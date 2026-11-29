@@ -169,6 +169,8 @@ impl Spreadsheet {
         }
         let backend = self.backend.clone();
         self.table_epoch += 1;
+        self.data_epoch += 1;
+        self.rename_epoch += 1;
         let table_epoch = self.table_epoch;
         self.status = "loading".to_string();
 
@@ -203,6 +205,8 @@ impl Spreadsheet {
         }
         let backend = self.backend.clone();
         self.table_epoch += 1;
+        self.data_epoch += 1;
+        self.rename_epoch += 1;
         let table_epoch = self.table_epoch;
         self.status = "loading".to_string();
 
@@ -263,6 +267,7 @@ impl Spreadsheet {
             return;
         }
         let backend = self.backend.clone();
+        self.rename_epoch += 1;
         let rename_epoch = self.rename_epoch;
         self.status = "loading".to_string();
 
@@ -276,7 +281,7 @@ impl Spreadsheet {
             .await;
 
             this.update(cx, |this, cx| {
-                if this.rename_epoch != rename_epoch || this.table_id != Some(id) {
+                if !should_apply_update(this.rename_epoch, rename_epoch, this.table_id, id) {
                     return;
                 }
                 match result {
@@ -296,10 +301,8 @@ impl Spreadsheet {
         cx.notify();
     }
 
-    fn request_delete(&mut self, id: TableId) {
-        if self.table_id.is_some() {
-            self.pending_delete = Some(id);
-        }
+    fn request_delete(&mut self) {
+        self.pending_delete = self.table_id;
     }
 
     fn cancel_delete(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -307,12 +310,22 @@ impl Spreadsheet {
         cx.notify();
     }
 
-    fn confirm_delete(&mut self, id: TableId, cx: &mut Context<Self>) {
+    fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.pending_delete else {
+            return;
+        };
         let Some(active_id) = self.table_id else {
             return;
         };
+        if id != active_id {
+            self.pending_delete = None;
+            cx.notify();
+            return;
+        }
         let backend = self.backend.clone();
         self.table_epoch += 1;
+        self.data_epoch += 1;
+        self.rename_epoch += 1;
         let table_epoch = self.table_epoch;
         self.pending_delete = None;
         self.status = "loading".to_string();
@@ -350,7 +363,7 @@ impl Spreadsheet {
             .await;
 
             this.update(cx, |this, cx| {
-                if this.table_epoch != table_epoch || this.table_id != Some(active_id) {
+                if !should_apply_update(this.table_epoch, table_epoch, this.table_id, active_id) {
                     return;
                 }
                 match result {
@@ -380,6 +393,7 @@ impl Spreadsheet {
                     return;
                 }
                 "escape" => {
+                    self.rename_epoch += 1;
                     self.renaming = false;
                     self.rename_draft.clear();
                 }
@@ -447,6 +461,7 @@ impl Spreadsheet {
         let (column, row) = self.selected;
         let text = self.draft.clone();
         let backend = self.backend.clone();
+        self.data_epoch += 1;
         let data_epoch = self.data_epoch;
 
         cx.spawn(async move |this, cx| {
@@ -470,7 +485,7 @@ impl Spreadsheet {
             .await;
 
             this.update(cx, |this, cx| {
-                if this.table_id != Some(id) || this.data_epoch != data_epoch {
+                if !should_apply_update(this.data_epoch, data_epoch, this.table_id, id) {
                     return;
                 }
                 match result {
@@ -506,6 +521,7 @@ impl Spreadsheet {
             .map(|_| Box::new(String::new()) as Box<dyn Value>)
             .collect();
         let backend = self.backend.clone();
+        self.data_epoch += 1;
         let data_epoch = self.data_epoch;
 
         cx.spawn(async move |this, cx| {
@@ -520,7 +536,7 @@ impl Spreadsheet {
             .await;
 
             this.update(cx, |this, cx| {
-                if this.table_id != Some(id) || this.data_epoch != data_epoch {
+                if !should_apply_update(this.data_epoch, data_epoch, this.table_id, id) {
                     return;
                 }
                 match result {
@@ -548,6 +564,7 @@ impl Spreadsheet {
             .map(|_| Box::new(String::new()) as Box<dyn Value>)
             .collect();
         let backend = self.backend.clone();
+        self.data_epoch += 1;
         let data_epoch = self.data_epoch;
 
         cx.spawn(async move |this, cx| {
@@ -562,7 +579,7 @@ impl Spreadsheet {
             .await;
 
             this.update(cx, |this, cx| {
-                if this.table_id != Some(id) || this.data_epoch != data_epoch {
+                if !should_apply_update(this.data_epoch, data_epoch, this.table_id, id) {
                     return;
                 }
                 match result {
@@ -687,9 +704,7 @@ impl Render for Spreadsheet {
                 .child(button(
                     "Delete",
                     cx.listener(|this: &mut Self, _, _, cx| {
-                        if let Some(id) = this.table_id {
-                            this.request_delete(id);
-                        }
+                        this.request_delete();
                         cx.notify();
                     }),
                 ));
@@ -755,7 +770,7 @@ impl Render for Spreadsheet {
                     .child(format!("Delete '{name}'?"))
                     .child(button(
                         "Confirm",
-                        cx.listener(move |this: &mut Self, _, _, cx| this.confirm_delete(id, cx)),
+                        cx.listener(|this: &mut Self, _, _, cx| this.confirm_delete(cx)),
                     ))
                     .child(button("Cancel", cx.listener(Self::cancel_delete))),
             );
@@ -1013,13 +1028,22 @@ fn button_glyph(button: WindowButton, expanded: bool) -> &'static str {
 }
 
 fn is_valid_table_name(name: &str) -> bool {
-    !name.trim().is_empty()
+    TableName::validate(name).is_ok()
 }
 
 fn startup_table_id(active: Option<TableId>, tables: &[TableSummary]) -> Option<TableId> {
     active
         .filter(|id| tables.iter().any(|table| table.id == *id))
         .or_else(|| tables.first().map(|table| table.id))
+}
+
+fn should_apply_update(
+    current_epoch: u64,
+    expected_epoch: u64,
+    current_id: Option<TableId>,
+    expected_id: TableId,
+) -> bool {
+    current_epoch == expected_epoch && current_id == Some(expected_id)
 }
 
 fn rename_error_status(error: &SheetahError) -> String {
@@ -1232,6 +1256,31 @@ mod tests {
         assert!(is_valid_table_name("Budget"));
         assert!(!is_valid_table_name(""));
         assert!(!is_valid_table_name("   "));
+    }
+
+    #[test]
+    fn next_table_name_skips_sequential_sheets() {
+        let tables = vec![
+            summary(1, "Sheet1"),
+            summary(2, "Sheet2"),
+            summary(3, "Sheet3"),
+        ];
+        assert_eq!(next_table_name(&tables), "Sheet4");
+    }
+
+    #[test]
+    fn async_update_requires_matching_epoch_and_table() {
+        let id = TableId::new(7);
+        assert!(should_apply_update(3, 3, Some(id), id));
+        assert!(!should_apply_update(2, 3, Some(id), id));
+        assert!(!should_apply_update(3, 3, Some(TableId::new(8)), id));
+        assert!(!should_apply_update(3, 3, None, id));
+    }
+
+    #[test]
+    fn invalid_table_name_has_generic_error_status() {
+        let error = SheetahError::InvalidTableName("   ".to_string());
+        assert!(rename_error_status(&error).contains("Invalid table name"));
     }
 
     /// Opt-in visual capture used to produce PR screenshots.
