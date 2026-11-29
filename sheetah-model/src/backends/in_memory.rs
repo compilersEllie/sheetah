@@ -94,6 +94,7 @@ impl Backend for InMemoryBackend {
     }
 
     async fn rename_table(&mut self, table_id: TableId, name: String) -> Result<()> {
+        TableName::validate(&name)?;
         let existing = self
             .tables
             .get(&table_id)
@@ -699,6 +700,106 @@ mod tests {
         };
         let mut backend = InMemoryBackend::new(options);
         backend.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn list_tables_sorts_equal_names_by_table_id() -> Result<()> {
+        let mut backend = setup_backend();
+        let higher = TableId::new(9);
+        let lower = TableId::new(2);
+        let name = TableName {
+            name: Some("Duplicate".to_string()),
+            clash: 0,
+        };
+        backend.insert(higher, Table::named(name.clone())).await?;
+        backend.insert(lower, Table::named(name)).await?;
+
+        assert_eq!(
+            backend.list_tables().await?,
+            vec![
+                TableSummary {
+                    id: lower,
+                    name: "Duplicate".to_string(),
+                },
+                TableSummary {
+                    id: higher,
+                    name: "Duplicate".to_string(),
+                },
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn list_tables_reports_unnamed_tables_as_untitled() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(7);
+        backend.insert(id, Table::unnamed()).await?;
+
+        assert_eq!(
+            backend.list_tables().await?,
+            vec![TableSummary {
+                id,
+                name: "Untitled".to_string(),
+            }]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rename_table_to_same_name_is_allowed() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(1);
+        backend
+            .insert(
+                id,
+                Table::named(TableName {
+                    name: Some("Sheet1".to_string()),
+                    clash: 0,
+                }),
+            )
+            .await?;
+
+        backend.rename_table(id, "Sheet1".to_string()).await?;
+        assert_eq!(backend.get(&id).await?.display_name(), "Sheet1");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rename_table_rejects_blank_names() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(1);
+        backend
+            .insert(
+                id,
+                Table::named(TableName {
+                    name: Some("Sheet1".to_string()),
+                    clash: 0,
+                }),
+            )
+            .await?;
+
+        for name in ["", "   "] {
+            let result = backend.rename_table(id, name.to_string()).await;
+            assert!(matches!(result, Err(SheetahError::InvalidTableName(_))));
+        }
+        assert_eq!(backend.get(&id).await?.display_name(), "Sheet1");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remove_table_clears_cell_data() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(1);
+        backend.insert(id, Table::unnamed()).await?;
+        let data = Values2D::new(Index::new(1), Index::new(1), vec![Box::new(1i32)])?;
+        backend.table_data_mut().insert(id, data);
+
+        backend.remove_table(id).await?;
+
+        assert!(backend.table_data().get(&id).is_none());
+        assert!(backend.get(&id).await.is_err());
         Ok(())
     }
 }

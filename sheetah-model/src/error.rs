@@ -10,6 +10,9 @@ pub enum SheetahError {
     #[error("Table with name '{0:?}' already exists")]
     DuplicateTable(Option<TableName>),
 
+    #[error("Invalid table name: {0:?}")]
+    InvalidTableName(String),
+
     #[error("Dimension mismatch: expected {expected}, found {found}")]
     DimensionMismatch { expected: Index, found: Index },
 
