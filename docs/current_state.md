@@ -45,4 +45,5 @@ added; list current tests with `cargo test --locked -- --list`. Screenshots are 
 
 `Table::id()` is a content-derived stable hash of the table's name, dependencies, derivation, and
 shape, so it changes after a rename or schema growth. The persisted SQLite key (`tables.id`,
-`cells.table_id`, `meta.active_table`) must be preserved; never recompute it as a storage key.
+`cells.table_id`, `meta.active_table`) must be preserved; never recompute it as a storage key. The
+UI allocates new storage ids from the highest existing stored id instead.

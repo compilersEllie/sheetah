@@ -238,6 +238,9 @@ impl Backend for InMemoryBackend {
     }
 
     async fn insert(&mut self, table: TableId, table_info: Table) -> Result<()> {
+        if let Some(name) = &table_info.name {
+            TableName::validate(name.display_name())?;
+        }
         if self.tables.contains_key(&table) {
             return Err(SheetahError::BackendError(format!(
                 "Backend {} already has table {:?}",
@@ -700,6 +703,49 @@ mod tests {
         };
         let mut backend = InMemoryBackend::new(options);
         backend.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn insert_rejects_blank_table_names() -> Result<()> {
+        let mut backend = setup_backend();
+        let blank = Table::named(TableName {
+            name: Some("   ".to_string()),
+            clash: 0,
+        });
+
+        let result = backend.insert(TableId::new(1), blank).await;
+        assert!(matches!(result, Err(SheetahError::InvalidTableName(_))));
+        assert!(backend.list_tables().await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn insert_seeds_a_zero_filled_grid() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(1);
+        let mut table = Table::named(TableName {
+            name: Some("Sheet1".to_string()),
+            clash: 0,
+        });
+        for field_id in 1..=4 {
+            table.shape.columns.add(None, field_id)?;
+            table.shape.rows.add(None, field_id)?;
+        }
+        backend.insert(id, table).await?;
+
+        let data = backend.table_data();
+        let grid = data.get(&id).expect("inserted table data");
+        assert_eq!(grid.columns().raw(), 4);
+        assert_eq!(grid.rows().raw(), 4);
+        for column in 0u32..4 {
+            for row in 0u32..4 {
+                assert_eq!(
+                    grid.get(Index::new(column), Index::new(row))?.to_text(),
+                    "0"
+                );
+            }
+        }
         Ok(())
     }
 

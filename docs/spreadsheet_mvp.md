@@ -58,9 +58,9 @@ A committed edit, `Add row`, and `Add column` also flush immediately. Text that 
 - Cell values as strings or `i32`; append-only row and column growth.
 - Durable save/load through the SQLite `Backend`: edits and growth are written on change,
   `Save` flushes on demand, and the active table and its grid are restored on launch.
-- Focused tests for value parsing, the zero-filled 4x4 seed, titlebar layout/button helpers, and
-  pure table-name/startup helpers in `sheetah-gpui`, plus SQLite backend round-trip tests in
-  `sheetah-model`. Headless screenshot capture is an opt-in test; see
+- Focused tests for value parsing, 4x4 seed dimensions, titlebar layout/button helpers, and pure
+  table-name/startup helpers in `sheetah-gpui`, plus backend tests for zero-filled insertion and
+  SQLite round-trips in `sheetah-model`. Headless screenshot capture is an opt-in test; see
   [`screenshots.md`](screenshots.md).
 
 ## Non-goals
@@ -86,6 +86,6 @@ Acceptance: launching the app shows an editable grid and a table sidebar, edits 
 table survive a restart, and backend round-trip tests cover insert, cell edits, row/column growth,
 flush, reload, and multi-table listing, rename, removal, and active-table persistence. The
 `sheetah-gpui` suite also covers
-titlebar button layout and the zero-filled 4x4 seed; screenshot capture is opt-in via
+titlebar button layout and seed dimensions; screenshot capture is opt-in via
 `SHEETAH_SCREENSHOT_DIR` and documented in [`screenshots.md`](screenshots.md). Test counts change
 as tests are added; verify current counts with `cargo test --locked -- --list` if needed.

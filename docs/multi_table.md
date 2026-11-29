@@ -46,14 +46,15 @@ then id.
   active selection, so no stored references are rekeyed.
 - New tables take the first free name in the sequence `Sheet1`, `Sheet2`, ...; deleting a table
   does not renumber the others.
+- New storage ids are allocated as one greater than the highest stored id, independently of table
+  name or shape. Reusing a freed display name therefore cannot collide with a previously stored id.
 
 ## Validation
 
 - A name is trimmed before commit; empty or whitespace-only names are rejected in the UI and by
-  the backend/model.
+  the backend/model on both insert and rename.
 - A name matching another table's display name is rejected by the backend/model
-  (`DuplicateTable`) and reported in the UI as an `error: ...` message. Validation is enforced in
-  both layers; either failure leaves the existing name in place and keeps the rename draft open
-  for correction.
+  (`DuplicateTable`) and surfaced in the UI as an `error: ...` message. Either failure leaves the
+  existing name in place and keeps the rename draft open for correction.
 - Verification commands are listed in [`spreadsheet_mvp.md`](spreadsheet_mvp.md#validation);
   backend tests cover listing, rename, removal, and active-table persistence.
