@@ -17,6 +17,7 @@ pub struct InMemoryBackend {
     options: BackendOptions,
     tables: HashMap<TableId, Table>,
     table_data: HashMap<TableId, InMemoryTable>,
+    active_table: Option<TableId>,
 }
 
 impl InMemoryBackend {
@@ -25,6 +26,7 @@ impl InMemoryBackend {
             options,
             tables: HashMap::new(),
             table_data: HashMap::new(),
+            active_table: None,
         }
     }
 
@@ -48,6 +50,7 @@ inventory::submit!(BackendKind {
             options,
             tables: HashMap::new(),
             table_data: HashMap::new(),
+            active_table: None,
         }))
     },
 });
@@ -124,7 +127,48 @@ impl Backend for InMemoryBackend {
             return Err(SheetahError::TableNotFound(table_id));
         }
         self.table_data.remove(&table_id);
+        if self.active_table == Some(table_id) {
+            self.active_table = None;
+        }
         Ok(())
+    }
+
+    async fn active_table(&self) -> Result<Option<TableId>> {
+        Ok(self.active_table)
+    }
+
+    async fn set_active_table(&mut self, table_id: Option<TableId>) -> Result<()> {
+        self.active_table = table_id;
+        Ok(())
+    }
+
+    async fn snapshot(&self, table_id: &TableId) -> Result<Vec<Vec<String>>> {
+        if !self.tables.contains_key(table_id) {
+            return Err(SheetahError::TableNotFound(*table_id));
+        }
+        let data = self.table_data.get(table_id).ok_or_else(|| {
+            SheetahError::BackendError(format!("Could not get table data for table {table_id:?}"))
+        })?;
+        // Use the data grid's dimensions, matching SqliteBackend::snapshot. The grid is the source
+        // of truth for cell values after row/column growth.
+        let columns = data.columns().raw() as usize;
+        let rows = data.rows().raw() as usize;
+        if columns == 0 || rows == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut snapshot = Vec::with_capacity(rows);
+        for row in 0..rows {
+            let mut values = Vec::with_capacity(columns);
+            for column in 0..columns {
+                values.push(
+                    data.get(Index::new(column as u32), Index::new(row as u32))?
+                        .to_text(),
+                );
+            }
+            snapshot.push(values);
+        }
+        Ok(snapshot)
     }
 
     async fn get_data(&self, view: &View) -> Result<Values2DRef> {
@@ -272,6 +316,7 @@ impl Backend for InMemoryBackend {
     }
 
     async fn destroy(&mut self) -> Result<()> {
+        self.active_table = None;
         Ok(())
     }
 }

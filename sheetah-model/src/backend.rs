@@ -47,6 +47,14 @@ pub trait Backend: Debug + Send + Sync {
     async fn rename_table(&mut self, table_id: TableId, name: String) -> Result<()>;
     async fn remove_table(&mut self, table_id: TableId) -> Result<()>;
 
+    /// Return the active table id, if the backend tracks one.
+    async fn active_table(&self) -> Result<Option<TableId>>;
+    /// Persist the active table id.
+    async fn set_active_table(&mut self, table_id: Option<TableId>) -> Result<()>;
+
+    /// Return all cell values as display strings in row-major order.
+    async fn snapshot(&self, table_id: &TableId) -> Result<Vec<Vec<String>>>;
+
     async fn get_data<'a>(&'a self, view: &View) -> Result<Values2DRef<'a>>;
 
     async fn set_data<'a, 'b>(
