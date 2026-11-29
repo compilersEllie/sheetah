@@ -85,7 +85,7 @@ impl Spreadsheet {
                     Some(id) => id,
                     None => {
                         let table = seed_table()?;
-                        let id = table.id();
+                        let id = next_table_id(&stored_tables);
                         guard.insert(id, table).await?;
                         guard.flush().await?;
                         id
@@ -213,9 +213,10 @@ impl Spreadsheet {
         cx.spawn(async move |this, cx| {
             let result = async {
                 let mut guard = backend.write().await;
-                let name = next_table_name(&guard.list_tables().await?);
+                let tables = guard.list_tables().await?;
+                let name = next_table_name(&tables);
+                let id = next_table_id(&tables);
                 let table = new_table(&name)?;
-                let id = table.id();
                 guard.insert(id, table).await?;
                 guard.flush().await?;
                 guard.set_active_table(Some(id)).await?;
@@ -349,7 +350,7 @@ impl Spreadsheet {
                     Some(id) => id,
                     None => {
                         let table = new_table("Sheet1")?;
-                        let id = table.id();
+                        let id = next_table_id(&tables);
                         guard.insert(id, table).await?;
                         tables = guard.list_tables().await?;
                         id
@@ -396,6 +397,7 @@ impl Spreadsheet {
                     self.rename_epoch += 1;
                     self.renaming = false;
                     self.rename_draft.clear();
+                    self.status = "ready".to_string();
                 }
                 "backspace" => {
                     self.rename_draft.pop();
@@ -1061,6 +1063,13 @@ fn next_table_name(tables: &[TableSummary]) -> String {
         .expect("table names are unbounded")
 }
 
+/// Storage ids are independent of table content: reusing a freed display name must not reuse the
+/// old stored id.
+fn next_table_id(tables: &[TableSummary]) -> TableId {
+    let highest = tables.iter().map(|table| table.id.raw()).max().unwrap_or(0);
+    TableId::new(highest.checked_add(1).expect("table id space exhausted"))
+}
+
 fn new_table(name: &str) -> Result<Table> {
     let mut table = Table::named(TableName {
         name: Some(name.to_string()),
@@ -1266,6 +1275,19 @@ mod tests {
             summary(3, "Sheet3"),
         ];
         assert_eq!(next_table_name(&tables), "Sheet4");
+    }
+
+    #[test]
+    fn next_table_id_does_not_reuse_stored_ids_after_rename() {
+        // `Sheet1` was renamed to `Budget`, leaving its original name free. A new `Sheet1` must
+        // not receive the old content-derived storage id.
+        let renamed = summary(1, "Budget");
+        assert_eq!(next_table_id(&[renamed]), TableId::new(2));
+        assert_eq!(next_table_id(&[]), TableId::new(1));
+        assert_eq!(
+            next_table_id(&[summary(4, "A"), summary(9, "B")]),
+            TableId::new(10)
+        );
     }
 
     #[test]
