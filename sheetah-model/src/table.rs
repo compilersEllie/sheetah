@@ -1,3 +1,4 @@
+use crate::error::{Result, SheetahError};
 use crate::shape::Shape;
 use crate::{editor::Pos, optic::OpticId};
 use byteorder::{BigEndian, ByteOrder};
@@ -17,6 +18,14 @@ impl_stable_hash!(TableName { name, clash });
 impl TableName {
     pub fn display_name(&self) -> &str {
         self.name.as_deref().unwrap_or("Untitled")
+    }
+
+    /// Reject names that would render as blank after trimming.
+    pub fn validate(name: &str) -> Result<()> {
+        if name.trim().is_empty() {
+            return Err(SheetahError::InvalidTableName(name.to_string()));
+        }
+        Ok(())
     }
 }
 

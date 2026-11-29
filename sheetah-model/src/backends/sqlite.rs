@@ -3,7 +3,7 @@ use crate::backends::in_memory::InMemoryBackend;
 use crate::editor::{Index, Pos, View};
 use crate::error::{Result, SheetahError};
 use crate::shape::FieldId;
-use crate::table::{Table, TableId};
+use crate::table::{Table, TableId, TableName};
 use crate::value::{Value, Values, Values2D, Values2DRef};
 use async_trait::async_trait;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -160,6 +160,7 @@ impl Backend for SqliteBackend {
     }
 
     async fn rename_table(&mut self, table_id: TableId, name: String) -> Result<()> {
+        TableName::validate(&name)?;
         self.memory.rename_table(table_id, name).await
     }
 
@@ -653,6 +654,129 @@ mod tests {
         backend.insert(id, table).await?;
         backend.flush().await?;
         backend.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_round_trips_added_column() -> Result<()> {
+        let path = test_path("add-column");
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        let table = sheet("Sheet1")?;
+        let id = table.id();
+        backend.insert(id, table).await?;
+        backend
+            .add_column(
+                id,
+                5,
+                Index::new(2),
+                vec![
+                    Box::new("new".to_string()) as Box<dyn Value>,
+                    Box::new(9i32),
+                ],
+            )
+            .await?;
+        backend.flush().await?;
+        drop(backend);
+
+        let mut reloaded = SqliteBackend::new(options(&path));
+        reloaded.setup().await?;
+        let snapshot = reloaded.snapshot(&id).await?;
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(snapshot[0].len(), 3);
+        assert_eq!(snapshot[0][2], "new");
+        assert_eq!(snapshot[1][2], "9");
+
+        reloaded.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_rejects_blank_rename() -> Result<()> {
+        let path = test_path("blank-rename");
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        let table = sheet("Sheet1")?;
+        let id = table.id();
+        backend.insert(id, table).await?;
+
+        for name in ["", "   "] {
+            let result = backend.rename_table(id, name.to_string()).await;
+            assert!(matches!(result, Err(SheetahError::InvalidTableName(_))));
+        }
+        assert_eq!(backend.get(&id).await?.display_name(), "Sheet1");
+
+        backend.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn active_table_before_setup_returns_backend_error() {
+        let mut backend = SqliteBackend::new(options(&test_path("active-before-setup")));
+
+        assert!(matches!(
+            backend.active_table().await,
+            Err(SheetahError::BackendError(_))
+        ));
+        assert!(matches!(
+            backend.set_active_table(Some(TableId::new(1))).await,
+            Err(SheetahError::BackendError(_))
+        ));
+        assert!(matches!(
+            backend.set_active_table(None).await,
+            Err(SheetahError::BackendError(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn active_table_rejects_malformed_id() -> Result<()> {
+        let path = test_path("malformed-active");
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        {
+            let connection = backend.connection.lock().expect("sqlite connection lock");
+            let sqlite = connection.as_ref().expect("open sqlite connection");
+            sqlite
+                .execute(
+                    "INSERT INTO meta (key, value) VALUES (?, ?)",
+                    params![ACTIVE_TABLE_KEY, "not-a-table-id"],
+                )
+                .expect("insert malformed active id");
+        }
+
+        assert!(matches!(
+            backend.active_table().await,
+            Err(SheetahError::BackendError(_))
+        ));
+
+        backend.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_flush_before_setup_returns_backend_error() {
+        let mut backend = SqliteBackend::new(options(&test_path("flush-before-setup")));
+        assert!(matches!(
+            backend.flush().await,
+            Err(SheetahError::BackendError(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn sqlite_destroy_before_setup_is_noop() -> Result<()> {
+        let path = test_path("destroy-before-setup");
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.destroy().await?;
+
+        assert!(!path.exists());
         Ok(())
     }
 }
