@@ -1,0 +1,11 @@
+[package]
+name = "sheetah-tui"
+version = "0.1.0"
+authors = ["Ellie Pratt <ellie@skfl.tech>"]
+edition = "2024"
+
+[dependencies]
+sheetah-model = { path = "../sheetah-model" }
+crossterm = "0.28"
+ratatui = "0.29"
+tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread", "sync"] }

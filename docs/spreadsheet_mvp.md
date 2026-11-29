@@ -1,6 +1,8 @@
 # Spreadsheet MVP slice
 
-A local-first, multi-table spreadsheet slice in the GPUI desktop shell, backed by SQLite.
+A local-first, multi-table spreadsheet slice with GPUI desktop and ratatui terminal frontends,
+backed by SQLite. Both frontends delegate all domain behaviour to the shared
+`SpreadsheetSession<B: Backend>` in `sheetah-model/src/session.rs`; they only map input and render.
 
 ## Running the MVP
 
@@ -8,13 +10,18 @@ From the workspace root:
 
 ```bash
 cargo run -p sheetah-gpui
+cargo run -p sheetah-tui
 ```
 
-A centred window opens with a table sidebar and a grid for the active table. On first launch the
-app creates the SQLite database `sheetah.sqlite` in the current working directory, seeds a 4x4 table
-named `Sheet1` (4 rows by 4 columns) with `0i32` in every cell, and saves it. On later launches it
-restores the last active table from that file, so edits and the table selection survive a restart.
-See [`multi_table.md`](multi_table.md) for table management details and
+The GPUI command opens a centred window with a table sidebar and a grid for the active table. The
+TUI command opens an alternate screen with a table list, grid, status line, and key help line. The
+TUI uses `ratatui` 0.29 and `crossterm` 0.28 and the same SQLite backend/path as GPUI, so both can
+be run against the same `sheetah.sqlite` in the current working directory.
+
+On first launch either frontend creates that database, seeds a 4x4 table named `Sheet1` (4 rows by
+4 columns) with `0i32` in every cell, and saves it. On later launches it restores the last active
+table from that file, so edits and the table selection survive a restart. See
+[`multi_table.md`](multi_table.md) for table management details and
 [`current_state.md`](current_state.md) for runtime vs cargo-test database paths.
 
 The window requests client-side decorations and the title `Sheetah`. A custom titlebar is drawn
@@ -26,7 +33,7 @@ resizable/minimizable settings. The titlebar can be dragged to move the window; 
 maximizes or restores the window, and the minimize, maximize, and close buttons perform those
 actions. The maximize button shows a restore glyph when the window is maximized or tiled.
 
-## Controls
+## GPUI controls
 
 | Input | Action |
 | --- | --- |
@@ -45,29 +52,51 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | Add column | Append an empty column at the right. |
 | Save | Flush the backend to disk. |
 
-A committed edit, `Add row`, and `Add column` also flush immediately. Text that parses as an
-`i32` is stored as a number; everything else is stored as a string. The status line shows
-`loading`, `ready`, `saved`, or an `error: ...` message.
+## TUI controls
+
+| Input | Action |
+| --- | --- |
+| Arrow keys | Move the selection one cell within the grid. |
+| Enter | Start editing the selected cell (draft starts as its current value); press again to commit. |
+| Esc | Cancel the cell edit or the current mode. |
+| Backspace | Delete the last draft character while editing or renaming. |
+| Typed characters | Append to the cell draft while editing or to the name draft while renaming. |
+| `n` | Create the next free `SheetN` and switch to it. |
+| `r` | Open a rename draft for the active table. |
+| `d` | Request deletion of the active table; `y` confirms, `n` or Esc cancels. |
+| `a` | Append an empty row at the bottom. |
+| `c` | Append an empty column at the right. |
+| `s` | Flush the backend to disk. |
+| `[` / `]` | Switch to the previous / next table, wrapping around the list. |
+| `q` | Quit. |
+
+Both frontends call the same session commands, so editing, table management, validation, and status
+messages behave identically. Text that parses as an `i32` is stored as a number; everything else is
+stored as a string. The status line shows `loading`, `ready`, `saved`, or an `error: ...` message.
+A committed edit, add row, add column, create, rename, and delete also flush immediately.
 
 ## Scope
 
 - One workspace, one SQLite backend (`local`), multiple persisted tables (`Sheet1` seeded when
-  none exist).
-- Left sidebar to list, switch, create, rename, and delete tables; one active grid at a time.
-- Grid rendering with click selection and keyboard editing.
+  none exist), shared by both frontends.
+- Table list to list, switch, create, rename, and delete tables; one active grid at a time. GPUI
+  uses a left sidebar with clicks and buttons; the TUI uses a left list and keys.
+- Grid rendering with click selection in GPUI and arrow-key selection in both frontends.
 - Cell values as strings or `i32`; append-only row and column growth.
 - Durable save/load through the SQLite `Backend`: edits and growth are written on change,
-  `Save` flushes on demand, and the active table and its grid are restored on launch.
-- Focused tests for value parsing, 4x4 seed dimensions, titlebar layout/button helpers, and pure
-  table-name/startup helpers in `sheetah-gpui`, plus backend tests for zero-filled insertion and
-  SQLite round-trips in `sheetah-model`. Headless screenshot capture is an opt-in test; see
-  [`screenshots.md`](screenshots.md).
+  `Save` (GPUI button / TUI `s`) flushes on demand, and the active table and its grid are restored
+  on launch by the shared session.
+- Focused tests in `sheetah-model` cover the session layer, value parsing, table helpers, zero-filled
+  insertion, and SQLite round-trips (including shared-session persistence); `sheetah-gpui` covers
+  4x4 seed dimensions and titlebar layout/button helpers, and `sheetah-tui` covers 5 pure UI helper
+  cases. Headless screenshot capture is an opt-in test; see [`screenshots.md`](screenshots.md).
 
 ## Non-goals
 
 - Formulas, cell references, charts, chart DSL, tags, backlinks, graph view.
 - Forms, LoqSeq character sheets, Borg backup, packaging.
-- CLI/TUI, additional backends or workspaces, schema/query console.
+- Full CLI (argument parsing and backup commands), additional backends or workspaces,
+  schema/query console. The spreadsheet TUI itself is shipped.
 - CSV import/export and Postgres persistence (backend stubs only).
 - Recomputing `TableId` after schema growth or rename; the stored identifier is preserved.
 - Rich text, cell formatting, undo/redo, deleting or resizing rows/columns.
@@ -78,14 +107,17 @@ From the workspace root:
 
 ```bash
 cargo test --locked
+cargo test -p sheetah-tui --locked
 cargo clippy --all-features -- -D warnings
 cargo fmt --all -- --check
 ```
 
-Acceptance: launching the app shows an editable grid and a table sidebar, edits and the active
-table survive a restart, and backend round-trip tests cover insert, cell edits, row/column growth,
-flush, reload, and multi-table listing, rename, removal, and active-table persistence. The
-`sheetah-gpui` suite also covers
-titlebar button layout and seed dimensions; screenshot capture is opt-in via
-`SHEETAH_SCREENSHOT_DIR` and documented in [`screenshots.md`](screenshots.md). Test counts change
-as tests are added; verify current counts with `cargo test --locked -- --list` if needed.
+Acceptance: launching either frontend shows an editable grid and a table list/sidebar, edits and
+the active table survive a restart, and backend/session round-trip tests cover insert, cell edits,
+row/column growth, flush, reload, and multi-table listing, rename, removal, and active-table
+persistence. The `sheetah-gpui` suite also covers titlebar button layout and seed dimensions; the
+`sheetah-tui` suite covers status, help, cell draft, delete prompt, and table-switch helpers.
+Screenshot capture is opt-in via `SHEETAH_SCREENSHOT_DIR` and documented in
+[`screenshots.md`](screenshots.md). The pty smoke test renders the table list, grid, and status and
+quits on `q`. Current counts are 156 model, 2 GPUI, and 5 TUI tests; they change as tests are added,
+so verify with `cargo test --locked -- --list` if needed.
