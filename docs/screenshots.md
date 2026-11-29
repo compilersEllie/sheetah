@@ -1,7 +1,9 @@
 # Screenshots
 
-These images are captured from the real GPUI renderer in headless mode, so they show the same
-layout and styling as the desktop app without needing a display server.
+The desktop images are captured from the real GPUI renderer in headless mode, so they show the
+same layout and styling as the desktop app without needing a display server. The terminal image is
+captured from the real `sheetah-tui` binary running in a fixed-size tmux pane, then rendered to PNG
+from its ANSI pane capture.
 
 ## Current UI
 
@@ -9,6 +11,14 @@ layout and styling as the desktop app without needing a display server.
 
 The sidebar lists persisted tables, the grid shows the active table, and the title bar uses the
 client-side decoration layout.
+
+## Terminal UI
+
+![Sheetah TUI with the table list and edited cells](screenshots/tui.png)
+
+The terminal frontend shows the same two persisted tables, with `Sheet1` active and two edited
+cells (`42` and `hello`). The status line, grid selection, and key help line are all part of the
+TUI; the screenshot is generated from a fresh temporary database, not the runtime `sheetah.sqlite`.
 
 ## Original spreadsheet MVP
 
@@ -50,3 +60,16 @@ The harness uses `HeadlessAppContext` with the platform headless renderer, loads
 opens a 900x560 client-decorated window, waits for startup to finish, then calls
 `capture_screenshot` and saves the PNG. At 2x scaling the output is 1800x1120. Because the test runs
 in `sheetah-gpui/`, the database it creates is `sheetah-gpui/sheetah.sqlite`.
+
+### Regenerating the TUI screenshot
+
+From the workspace root, with `tmux`, `python3`, and Pillow installed:
+
+```bash
+scripts/capture-tui-screenshot.sh tui.png
+```
+
+The script builds `sheetah-tui`, runs it in a fresh 90x28 tmux pane, sends the keys that create
+the demo state shown above, captures the pane with ANSI colors, and renders it with
+`scripts/render-tui-pane.py`. It uses a temporary working directory, so it never touches the
+runtime `sheetah.sqlite`; an optional second argument changes the output directory.

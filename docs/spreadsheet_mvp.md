@@ -70,6 +70,9 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | `[` / `]` | Switch to the previous / next table, wrapping around the list. |
 | `q` | Quit. |
 
+See [`screenshots.md`](screenshots.md) for a captured TUI session showing two tables and edited
+cells.
+
 Both frontends call the same session commands, so editing, table management, validation, and status
 messages behave identically. Text that parses as an `i32` is stored as a number; everything else is
 stored as a string. The status line shows `loading`, `ready`, `saved`, or an `error: ...` message.

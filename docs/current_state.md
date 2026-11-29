@@ -58,8 +58,9 @@ warnings` all pass. The TUI was also smoke-tested in a pty:
 it renders the table list, grid, and status line and quits on `q`. `tarpaulin` defaults to the
 `ptrace` engine, which needs tracing permissions and may fail in containers or CI; use `--engine
 llvm` when `ptrace` is unavailable. Test counts change as tests are added; list current tests with
-`cargo test --locked -- --list`. Screenshots are opt-in via `SHEETAH_SCREENSHOT_DIR` /
-`SHEETAH_SCREENSHOT_NAME` and `scripts/capture-screenshot.sh NAME`.
+`cargo test --locked -- --list`. GPUI screenshots are opt-in via `SHEETAH_SCREENSHOT_DIR` /
+`SHEETAH_SCREENSHOT_NAME` and `scripts/capture-screenshot.sh NAME`; the TUI screenshot is
+regenerated with `scripts/capture-tui-screenshot.sh`. See [`screenshots.md`](screenshots.md).
 
 ## `TableId` caveat
 
