@@ -15,7 +15,7 @@ persisted tables by display name; one table is active and its grid is shown.
 | --- | --- |
 | Click a table in the sidebar | Make it active; the selection is persisted. |
 | New table | Create the lowest unused `SheetN` and make it active. |
-| Rename | Open an inline draft of the active table's name. |
+| Rename | Open a rename draft shown below the sidebar buttons for the active table's name. |
 | Enter / Escape (in rename draft) | Commit the name / cancel without changing it. |
 | Delete | Show a confirmation bar with Confirm and Cancel. |
 
@@ -35,8 +35,13 @@ then id.
 
 ## Identity rules
 
-- Tables are keyed by `TableId`, not by display name: cells and the active selection reference
-  that id.
+> **Warning:** `Table::id()` is content-derived (a stable hash of the name, dependencies,
+> derivation, and shape) and changes after a rename or schema growth. The persisted SQLite key
+> (`tables.id`, `cells.table_id`, `meta.active_table`) must be preserved and must never be
+> recomputed with `Table::id()`.
+
+- Tables are keyed by a stored `TableId`, not by display name: cells and the active selection
+  reference that id.
 - Rename changes only the display name. It preserves the stored `TableId`, cell data, and the
   active selection, so no stored references are rekeyed.
 - New tables take the first free name in the sequence `Sheet1`, `Sheet2`, ...; deleting a table
@@ -44,9 +49,11 @@ then id.
 
 ## Validation
 
-- A name is trimmed before commit; empty or whitespace-only names are rejected.
-- A name matching another table's display name is rejected by the backend (`DuplicateTable`).
-  Either failure leaves the existing name in place, keeps the rename draft open for correction,
-  and shows an `error: ...` status message.
+- A name is trimmed before commit; empty or whitespace-only names are rejected in the UI and by
+  the backend/model.
+- A name matching another table's display name is rejected by the backend/model
+  (`DuplicateTable`) and reported in the UI as an `error: ...` message. Validation is enforced in
+  both layers; either failure leaves the existing name in place and keeps the rename draft open
+  for correction.
 - Verification commands are listed in [`spreadsheet_mvp.md`](spreadsheet_mvp.md#validation);
   backend tests cover listing, rename, removal, and active-table persistence.

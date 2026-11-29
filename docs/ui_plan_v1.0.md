@@ -1,6 +1,9 @@
 # Wayfinder Specification
 *Final agreed-upon specs for UI/DSL implementation (v1.0)*
 
+> **Future target spec:** This is not the shipped UI. The current UI is documented in
+> [`spreadsheet_mvp.md`](spreadsheet_mvp.md).
+
  ---
 
 ## 1. Backend Navigation & Tagging
@@ -50,7 +53,7 @@ Project → Backend (e.g., "Finance") → Table (e.g., "Budget") → Views (e.g.
 
 ────────────────────────────────────────────────────────────────────────────────
 
-3. Final Validation
+## 3. Validation
 
 ✅ Tags: #tagname (Obsidian syntax) — not tag:tagname
 ✅ DSL: ```chart ... ``` — **not** <!-- DSL: ... -->

@@ -11,10 +11,11 @@ cargo run -p sheetah-gpui
 ```
 
 A centred window opens with a table sidebar and a grid for the active table. On first launch the
-app creates the SQLite database `sheetah.sqlite` in the current working directory, seeds an empty
-4x4 table named `Sheet1` (4 rows by 4 columns), and saves it. On later launches it restores the
-last active table from that file, so edits and the table selection survive a restart. See
-[`multi_table.md`](multi_table.md) for table management details.
+app creates the SQLite database `sheetah.sqlite` in the current working directory, seeds a 4x4 table
+named `Sheet1` (4 rows by 4 columns) with `0i32` in every cell, and saves it. On later launches it
+restores the last active table from that file, so edits and the table selection survive a restart.
+See [`multi_table.md`](multi_table.md) for table management details and
+[`current_state.md`](current_state.md) for runtime vs cargo-test database paths.
 
 The window requests client-side decorations and the title `Sheetah`. A custom titlebar is drawn
 when the platform uses client-side decorations, and on macOS and Windows where the native
@@ -57,8 +58,10 @@ A committed edit, `Add row`, and `Add column` also flush immediately. Text that 
 - Cell values as strings or `i32`; append-only row and column growth.
 - Durable save/load through the SQLite `Backend`: edits and growth are written on change,
   `Save` flushes on demand, and the active table and its grid are restored on launch.
-- Focused tests for value parsing, the 4x4 seed, and pure table-name/startup helpers in
-  `sheetah-gpui`, plus SQLite backend round-trip tests in `sheetah-model`.
+- Focused tests for value parsing, the zero-filled 4x4 seed, titlebar layout/button helpers, and
+  pure table-name/startup helpers in `sheetah-gpui`, plus SQLite backend round-trip tests in
+  `sheetah-model`. Headless screenshot capture is an opt-in test; see
+  [`screenshots.md`](screenshots.md).
 
 ## Non-goals
 
@@ -81,4 +84,8 @@ cargo fmt --all -- --check
 
 Acceptance: launching the app shows an editable grid and a table sidebar, edits and the active
 table survive a restart, and backend round-trip tests cover insert, cell edits, row/column growth,
-flush, reload, and multi-table listing, rename, removal, and active-table persistence.
+flush, reload, and multi-table listing, rename, removal, and active-table persistence. The
+`sheetah-gpui` suite also covers
+titlebar button layout and the zero-filled 4x4 seed; screenshot capture is opt-in via
+`SHEETAH_SCREENSHOT_DIR` and documented in [`screenshots.md`](screenshots.md). Test counts change
+as tests are added; verify current counts with `cargo test --locked -- --list` if needed.
