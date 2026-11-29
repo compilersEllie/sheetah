@@ -21,7 +21,6 @@ pub enum SheetahError {
 
     #[error("SQLite database uses the legacy JSON format; recreate the database")]
     LegacySqliteFormat,
-
     #[error("Dimension mismatch: expected {expected}, found {found}")]
     DimensionMismatch { expected: Index, found: Index },
 
