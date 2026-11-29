@@ -337,7 +337,6 @@ mod tests {
         async fn snapshot(&self, _table_id: &TableId) -> Result<Vec<Vec<String>>> {
             Ok(Vec::new())
         }
-
         async fn get_data<'a>(&'a self, _view: &View) -> Result<Values2DRef<'a>> {
             Values2DRef::new(Index::new(0), Index::new(0), Vec::new())
         }
