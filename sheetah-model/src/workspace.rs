@@ -308,6 +308,18 @@ mod tests {
                 .ok_or(SheetahError::TableNotFound(table_id))
         }
 
+        async fn active_table(&self) -> Result<Option<TableId>> {
+            Ok(None)
+        }
+
+        async fn set_active_table(&mut self, _table_id: Option<TableId>) -> Result<()> {
+            Ok(())
+        }
+
+        async fn snapshot(&self, _table_id: &TableId) -> Result<Vec<Vec<String>>> {
+            Ok(Vec::new())
+        }
+
         async fn get_data<'a>(&'a self, _view: &View) -> Result<Values2DRef<'a>> {
             Values2DRef::new(Index::new(0), Index::new(0), Vec::new())
         }

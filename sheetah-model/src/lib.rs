@@ -19,6 +19,8 @@ mod optic_store_test;
 pub mod optics;
 pub mod shape;
 
+pub mod session;
+
 #[cfg(test)]
 mod shape_test;
 pub mod table;

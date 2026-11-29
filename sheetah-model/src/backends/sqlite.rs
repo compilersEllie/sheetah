@@ -101,29 +101,34 @@ impl SqliteBackend {
     }
 
     pub async fn set_active_table(&mut self, table_id: Option<TableId>) -> Result<()> {
-        let mut connection = self
-            .connection
-            .lock()
-            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
-        let sqlite = connection
-            .as_mut()
-            .ok_or_else(|| backend_error("store active table", "backend is not set up"))?;
-        match table_id {
-            Some(id) => {
-                sqlite
-                    .execute(
-                        "INSERT INTO meta (key, value) VALUES (?, ?)
-                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        params![ACTIVE_TABLE_KEY, id.raw().to_string()],
-                    )
-                    .map_err(|error| backend_error("store active table", error))?;
-            }
-            None => {
-                sqlite
-                    .execute("DELETE FROM meta WHERE key = ?", params![ACTIVE_TABLE_KEY])
-                    .map_err(|error| backend_error("clear active table", error))?;
+        {
+            let mut connection = self
+                .connection
+                .lock()
+                .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
+            let sqlite = connection
+                .as_mut()
+                .ok_or_else(|| backend_error("store active table", "backend is not set up"))?;
+            match table_id {
+                Some(id) => {
+                    sqlite
+                        .execute(
+                            "INSERT INTO meta (key, value) VALUES (?, ?)
+                             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                            params![ACTIVE_TABLE_KEY, id.raw().to_string()],
+                        )
+                        .map_err(|error| backend_error("store active table", error))?;
+                }
+                None => {
+                    sqlite
+                        .execute("DELETE FROM meta WHERE key = ?", params![ACTIVE_TABLE_KEY])
+                        .map_err(|error| backend_error("clear active table", error))?;
+                }
             }
         }
+        // Keep the in-memory mirror in sync with the persistent meta row so both backends behave
+        // identically for callers that inspect their cached state.
+        self.memory.set_active_table(table_id).await?;
         Ok(())
     }
 }
@@ -166,6 +171,18 @@ impl Backend for SqliteBackend {
 
     async fn remove_table(&mut self, table_id: TableId) -> Result<()> {
         self.memory.remove_table(table_id).await
+    }
+
+    async fn active_table(&self) -> Result<Option<TableId>> {
+        SqliteBackend::active_table(self).await
+    }
+
+    async fn set_active_table(&mut self, table_id: Option<TableId>) -> Result<()> {
+        SqliteBackend::set_active_table(self, table_id).await
+    }
+
+    async fn snapshot(&self, table_id: &TableId) -> Result<Vec<Vec<String>>> {
+        SqliteBackend::snapshot(self, table_id).await
     }
 
     async fn get_data<'a>(&'a self, view: &View) -> Result<Values2DRef<'a>> {
