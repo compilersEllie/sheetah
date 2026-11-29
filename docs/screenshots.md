@@ -20,7 +20,9 @@ This is the UI from PR #19: one editable 4x4 grid with cell editing and window c
 
 The capture harness is an opt-in test named `capture_screenshot_when_requested` in
 `sheetah-gpui/src/main.rs`. It does nothing unless `SHEETAH_SCREENSHOT_DIR` is set, so it is safe to
-leave in the normal test suite.
+leave in the normal test suite. In other words, it writes files only when that variable is set: if
+you export it globally, an ordinary `cargo test` will capture screenshots and touch the cargo-test
+database at `sheetah-gpui/sheetah.sqlite`.
 
 From the workspace root, run the helper script:
 
@@ -35,6 +37,9 @@ That writes `docs/screenshots/multi-table.png`. With no arguments it writes
 ```bash
 scripts/capture-screenshot.sh custom.png /tmp/screenshots --keep-db
 ```
+
+`--keep-db` preserves the cargo-test DB at `sheetah-gpui/sheetah.sqlite`, not the runtime DB at
+workspace-root `sheetah.sqlite`; see [`current_state.md`](current_state.md) for the path split.
 
 Under the hood, the script deletes `sheetah-gpui/sheetah.sqlite` (unless `--keep-db` is passed) so
 the app seeds a fresh `Sheet1` 4x4 grid, sets `SHEETAH_SCREENSHOT_DIR` and

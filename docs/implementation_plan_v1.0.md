@@ -1,3 +1,7 @@
+> **Historical v1 plan:** This document records the original v1 architecture, not current scope.
+> The shipped thin-slice docs are authoritative: [`spreadsheet_mvp.md`](spreadsheet_mvp.md) and
+> [`multi_table.md`](multi_table.md).
+
 ```
 crates/
   model/     # Domain types
@@ -200,9 +204,11 @@ This is intentionally simplified; real implementation would use serde/chrono/uui
 
 ---
 
-## Suggested MVP scope
+## Suggested MVP scope (historical)
 
-1. **MVP 1:** Notes + Markdown editor + backlinks + search + Borg backup.
-2. **MVP 2:** Spreadsheet with one sheet, formulas, charts, CSV import/export, SQLite storage.
-3. **MVP 3:** Forms + interactive UI + CLI/TUI.
+1. **MVP 1 (historical):** Notes + Markdown editor + backlinks + search + Borg backup.
+2. **MVP 2 (future scope):** Spreadsheet with one sheet, plus formulas, charts, and CSV
+   import/export — future work, not the current MVP. SQLite storage shipped in the thin slice via
+   `rusqlite`.
+3. **MVP 3 (future scope):** Forms + interactive UI + CLI/TUI.
 
