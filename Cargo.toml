@@ -3,4 +3,5 @@ resolver = "3"
 members = [
     "sheetah-gpui",
     "sheetah-model",
+    "sheetah-tui",
 ]

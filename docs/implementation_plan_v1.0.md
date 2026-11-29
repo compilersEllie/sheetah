@@ -1,6 +1,7 @@
 > **Historical v1 plan:** This document records the original v1 architecture, not current scope.
 > The shipped thin-slice docs are authoritative: [`spreadsheet_mvp.md`](spreadsheet_mvp.md) and
-> [`multi_table.md`](multi_table.md).
+> [`multi_table.md`](multi_table.md). The spreadsheet TUI MVP in `sheetah-tui` is now shipped;
+> ratatui/CLI items below are marked shipped only where that slice covers them.
 
 ```
 crates/
@@ -13,7 +14,7 @@ crates/
   forms/     # Form schema + validation/renderer
   backup/    # Borg integration
   app/       # gpui-based desktop shell
-  cli/       # ratatui/CLI interface
+  cli/       # ratatui/CLI interface (spreadsheet TUI shipped as sheetah-tui; full CLI planned)
 ```
 
 ### Module responsibilities
@@ -68,8 +69,9 @@ crates/
   - `gpui` views for editor, sheets, forms, charts.
 
 - `cli`
-  - `clap` commands
-  - `ratatui` TUI for spreadsheet/status/backup.
+  - `clap` commands (planned).
+  - `ratatui` TUI for spreadsheet/status/backup: spreadsheet grid, table lifecycle, and status
+    shipped in `sheetah-tui` via the shared `SpreadsheetSession`; backup/status commands planned.
 
 ### Data flow sketch
 
@@ -82,6 +84,10 @@ UI (gpui / ratatui)
 ```
 
 For notes: source of truth may be Markdown files; index in SQLite.
+
+In the shipped slice, both frontends (`gpui` and `ratatui`) map input to the shared
+`sheetah-model` `SpreadsheetSession<B: Backend>`, which writes through `Backend` to SQLite; a
+separate `Core actions` layer is still future design.
 
 For spreadsheets: source of truth may be SQLite/Postgres; CSV import/export.
 
@@ -180,10 +186,10 @@ This is intentionally simplified; real implementation would use serde/chrono/uui
 - Add charts data model and rendering.
 
 ### Phase 4 — Forms + UI/CLI
-- Implement form schema/renderer.
-- Implement basic gpui views.
-- Implement ratatui CLI/TUI.
-- Wire backup, notes, sheets together.
+- Implement form schema/renderer (planned).
+- Implement basic gpui views (shipped for the spreadsheet slice).
+- Implement ratatui CLI/TUI (spreadsheet TUI shipped in `sheetah-tui`; full CLI planned).
+- Wire backup, notes, sheets together (planned).
 
 ### Phase 5 — Polish / packaging
 - Packaging, installers.
@@ -194,7 +200,9 @@ This is intentionally simplified; real implementation would use serde/chrono/uui
 
 ## Immediate open questions / decisions to make together
 
-1. **Primary interface:** Desktop app via `gpui` first, CLI/TUI via `ratatui` second? Or TUI first for spreadsheet/status?
+1. **Primary interface:** Resolved for the shipped slice: desktop via `gpui` first, then a
+   spreadsheet TUI via `ratatui`, both sharing one session layer and SQLite database. A full
+   CLI/TUI beyond the spreadsheet remains open.
 2. **What is LoqSeq exactly?** RPG character sheets? If so, forms are central. Need exact field types.
 3. **Formula engine scope:** Do we want Excel-compatible formulas? Could use an existing Rust crate or build custom parser.
 4. **Backup scope:** Borg only, or also filesystem snapshots, Git, zip?
@@ -210,5 +218,6 @@ This is intentionally simplified; real implementation would use serde/chrono/uui
 2. **MVP 2 (future scope):** Spreadsheet with one sheet, plus formulas, charts, and CSV
    import/export — future work, not the current MVP. SQLite storage shipped in the thin slice via
    `rusqlite`.
-3. **MVP 3 (future scope):** Forms + interactive UI + CLI/TUI.
+3. **MVP 3 (partly shipped, mostly future scope):** Forms + interactive UI + CLI/TUI. The
+   spreadsheet TUI is shipped in `sheetah-tui`; forms, charts, Borg backup, and a full CLI are not.
 

@@ -1,15 +1,18 @@
 # Multiple tables
 
-The spreadsheet MVP keeps several tables in one SQLite-backed workspace. The left sidebar lists
-persisted tables by display name; one table is active and its grid is shown.
+The spreadsheet MVP keeps several tables in one SQLite-backed workspace. Both frontends list
+persisted tables by display name; one table is active and its grid is shown. Table lifecycle lives
+in the shared `SpreadsheetSession<B: Backend>` in `sheetah-model/src/session.rs`, so the GPUI and TUI
+frontends follow the same rules.
 
 ## Scope
 
 - List, switch, create, rename, and delete tables; only one grid is visible at a time.
 - Cell editing, row/column growth, and `Save` act on the active table.
 - Deleting the last table seeds a fresh `Sheet1`.
+- Both frontends use the same stored table ids and active-table selection.
 
-## Controls
+## GPUI controls
 
 | Input | Action |
 | --- | --- |
@@ -21,6 +24,19 @@ persisted tables by display name; one table is active and its grid is shown.
 
 Deleting the active table makes the first remaining table active.
 
+## TUI controls
+
+| Input | Action |
+| --- | --- |
+| `[` / `]` | Switch to the previous / next table, wrapping around the list. |
+| `n` | Create the lowest unused `SheetN` and make it active. |
+| `r` | Open a rename draft; type characters, Backspace deletes one, Enter commits, Esc cancels. |
+| `d` | Request deletion; `y` confirms, `n` or Esc cancels. |
+
+See [`spreadsheet_mvp.md`](spreadsheet_mvp.md#tui-controls) for the full key map. Deleting the active
+table picks the stored active id if it still exists, otherwise the first remaining table, and seeds
+`Sheet1` if none remain.
+
 ## Storage
 
 `sheetah.sqlite` stores table metadata in `tables` (`id`, `table_json`), cell values in `cells`
@@ -29,9 +45,10 @@ Deleting the active table makes the first remaining table active.
 listed table, and seeds `Sheet1` if no tables are stored. Switching, creating, deleting, and
 startup persist the active id.
 
-In `sheetah-model`, the `Backend` trait exposes `list_tables`, `rename_table`, and `remove_table`;
-`SqliteBackend` adds `active_table` / `set_active_table`. The list is sorted by display name and
-then id.
+In `sheetah-model`, the `Backend` trait exposes `list_tables`, `rename_table`, `remove_table`,
+`active_table`, `set_active_table`, and `snapshot`; the last three make the shared session possible
+for any backend. `InMemoryBackend` and `SqliteBackend` implement them (the test `MockBackend` has
+stubs). The list is sorted by display name and then id.
 
 ## Identity rules
 
@@ -51,10 +68,11 @@ then id.
 
 ## Validation
 
-- A name is trimmed before commit; empty or whitespace-only names are rejected in the UI and by
-  the backend/model on both insert and rename.
+- A name is trimmed before commit; empty or whitespace-only names are rejected by the shared
+  session (`TableName::validate`), by both frontends, and by the backend/model on insert and rename.
 - A name matching another table's display name is rejected by the backend/model
-  (`DuplicateTable`) and surfaced in the UI as an `error: ...` message. Either failure leaves the
-  existing name in place and keeps the rename draft open for correction.
+  (`DuplicateTable`) and surfaced as an `error: ...` message in the status line. Either failure
+  leaves the existing name in place and keeps the rename draft open for correction.
 - Verification commands are listed in [`spreadsheet_mvp.md`](spreadsheet_mvp.md#validation);
-  backend tests cover listing, rename, removal, and active-table persistence.
+  backend and session tests cover listing, rename, removal, blank-name validation, stored-id
+  allocation, and active-table persistence on both in-memory and SQLite backends.

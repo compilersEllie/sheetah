@@ -15,8 +15,9 @@
   - LoqSeq / RPG character sheets
   - Google Sheets / Excel
   - Basic PowerPoint / presentation features
-- Rust-based, multi-crate workspace. The current shell uses `gpui-fast` + `rusqlite`; `sqlx`,
-  `ratatui`, Postgres, and Borg are planned and not yet implemented.
+- Rust-based, multi-crate workspace. The desktop shell uses `gpui-fast` and the terminal shell
+  uses `ratatui`; both share one model/session layer and SQLite storage via `rusqlite`. `sqlx`,
+  Postgres, and Borg are planned and not yet implemented.
 
 ### Functional requirements (draft)
 
@@ -50,20 +51,27 @@
 - Local-first / offline-first.
 - Performance for large notes and large sheets.
 - Security / encryption at rest.
-- Cross-platform desktop + CLI/TUI.
+- Cross-platform desktop + terminal UI (desktop and spreadsheet TUI shipped; full CLI planned).
 - Rust compile-time safety, good error messages.
 
 ### Running the MVP
 
-The SQLite-backed spreadsheet MVP lives in the `sheetah-gpui` crate. Run it from the workspace root:
+The SQLite-backed spreadsheet MVP has two frontends, `sheetah-gpui` and `sheetah-tui`. Run either
+from the workspace root:
 
 ```bash
 cargo run -p sheetah-gpui
+cargo run -p sheetah-tui
 ```
 
-It opens an editable grid with a sidebar of persisted tables, backed by `sheetah.sqlite` in the
-working directory, in a window with client-side decorations and a custom `Sheetah` titlebar. See
-[`docs/spreadsheet_mvp.md`](docs/spreadsheet_mvp.md) for controls, scope, and validation, and
+Both open an editable grid with a list of persisted tables, backed by the same `sheetah.sqlite` in
+the current working directory. The GPUI shell uses a window with client-side decorations and a
+custom `Sheetah` titlebar; the TUI (`ratatui` + `crossterm`) uses an alternate screen with a table
+list, grid, status line, and help line. Both delegate table lifecycle, editing, growth, saving, and
+startup state to `sheetah-model/src/session.rs`, so they can be used against the same database
+safely; the frontends only map input and render.
+
+See [`docs/spreadsheet_mvp.md`](docs/spreadsheet_mvp.md) for controls, scope, and validation, and
 [`docs/multi_table.md`](docs/multi_table.md) for table management, storage, and identity rules.
 See [`docs/screenshots.md`](docs/screenshots.md) for screenshots and how to regenerate them, and
 [`docs/current_state.md`](docs/current_state.md) for the implemented crates, database paths, and
