@@ -12,7 +12,8 @@ use gpui::{
 use gpui_platform::application;
 use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
-use sheetah_model::session::{SpreadsheetSession, SpreadsheetState};
+use sheetah_model::schema::ColumnKind;
+use sheetah_model::session::{InputMode, SpreadsheetSession, SpreadsheetState};
 use sheetah_model::table::TableId;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use tokio::sync::RwLock;
 struct Spreadsheet {
     session: SpreadsheetSession<SqliteBackend>,
     titlebar_drag_armed: bool,
+    column_dropdown_open: bool,
     focus_handle: FocusHandle,
 }
 
@@ -34,6 +36,7 @@ impl Spreadsheet {
         let this = Self {
             session: SpreadsheetSession::new(backend),
             titlebar_drag_armed: false,
+            column_dropdown_open: false,
             focus_handle: cx.focus_handle(),
         };
         let session = this.session.clone();
@@ -109,6 +112,26 @@ impl Spreadsheet {
             return;
         }
         let state = self.state();
+        if state.input_mode() == InputMode::ColumnEditor {
+            match event.keystroke.key.as_str() {
+                "enter" => {
+                    self.commit_column_editor(cx);
+                    return;
+                }
+                "escape" => self.cancel_column_editor(cx),
+                "backspace" => self.session.pop_column_editor_char(),
+                "up" => self.session.cycle_column_editor_kind(-1),
+                "down" => self.session.cycle_column_editor_kind(1),
+                key => {
+                    let character = event.keystroke.key_char.as_deref().unwrap_or(key);
+                    for character in character.chars() {
+                        self.session.push_column_editor_char(character);
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
         if state.renaming {
             match event.keystroke.key.as_str() {
                 "enter" => {
@@ -138,6 +161,7 @@ impl Spreadsheet {
                 }
                 self.session.start_edit();
             }
+            "e" => self.begin_column_editor(state.selected_column(), cx),
             "escape" => self.session.cancel_edit(),
             "backspace" if state.editing => self.session.pop_edit_char(),
             "up" => self.session.move_selection(0, -1),
@@ -160,6 +184,31 @@ impl Spreadsheet {
         cx.spawn(async move |this, cx| {
             let _ = session.commit_edit().await;
             this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    fn begin_column_editor(&mut self, column: u32, cx: &mut Context<Self>) {
+        self.column_dropdown_open = false;
+        self.session.begin_column_editor(column);
+        cx.notify();
+    }
+
+    fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
+        self.column_dropdown_open = false;
+        self.session.cancel_column_editor();
+        cx.notify();
+    }
+
+    fn commit_column_editor(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.commit_column_editor().await;
+            this.update(cx, |this, cx| {
+                this.column_dropdown_open = false;
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }
@@ -201,11 +250,41 @@ impl Focusable for Spreadsheet {
 impl Render for Spreadsheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state();
-        let columns = state.cells.first().map_or(0, Vec::len);
-        let mut cells: Vec<Stateful<Div>> = Vec::new();
-        for (row, values) in state.cells.iter().enumerate() {
-            for column in 0..values.len() {
-                let column = column as u32;
+        let column_count = state.cells.first().map_or(0, Vec::len);
+        let mut columns: Vec<Stateful<Div>> = Vec::new();
+        for column in 0..column_count {
+            let column = column as u32;
+            let width = px(grid_column_width_px(&state, column));
+            let mut header =
+                div()
+                    .id(format!("column-{column}"))
+                    .w(width)
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(0x45475a))
+                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                        this.begin_column_editor(column, cx);
+                    }))
+                    .child(div().text_sm().child(state.column_name(column)))
+                    .child(div().text_xs().child(
+                        state.column_schema(column).map_or_else(
+                            || "no schema".to_string(),
+                            |schema| schema.compact_label(),
+                        ),
+                    ));
+            if state.selected_column() == column {
+                header = header.bg(rgb(0x585b70));
+            }
+
+            let mut column_element = div()
+                .id(format!("grid-column-{column}"))
+                .w(width)
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(header);
+            for row in 0..state.cells.len() {
                 let row = row as u32;
                 let selected = state.is_selected(column, row);
                 let text = state.displayed_cell(column, row);
@@ -217,7 +296,7 @@ impl Render for Spreadsheet {
                 let mut cell = div()
                     .id(format!("cell-{column}-{row}"))
                     .on_click(listener)
-                    .min_w(px(96.))
+                    .w(width)
                     .px_2()
                     .py_1()
                     .rounded_sm()
@@ -226,8 +305,9 @@ impl Render for Spreadsheet {
                 if selected {
                     cell = cell.bg(rgb(0x585b70));
                 }
-                cells.push(cell);
+                column_element = column_element.child(cell);
             }
+            columns.push(column_element);
         }
 
         let mut table_list = div()
@@ -304,21 +384,84 @@ impl Render for Spreadsheet {
             )))
             .child(
                 div()
-                    .px_4()
-                    .pb_1()
-                    .text_sm()
-                    .child(format!("Schema: {}", state.schema_line())),
-            )
-            .child(
-                div()
                     .flex_1()
-                    .grid()
-                    .grid_cols(columns.max(1) as u16)
-                    .gap_1()
+                    .flex()
+                    .gap_2()
                     .px_4()
                     .pb_4()
-                    .children(cells),
+                    .children(columns),
             );
+        if let Some(editor) = state.column_editor.clone() {
+            let mut panel = div()
+                .mx_4()
+                .mb_2()
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .rounded_md()
+                .bg(rgb(0x313244))
+                .child(format!(
+                    "Column {} — name: {}",
+                    state.column_name(editor.column),
+                    editor.name
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(format!("Type: {}", editor.kind().label()))
+                        .child(button(
+                            "Change type",
+                            cx.listener(|this: &mut Self, _, _, cx| {
+                                this.column_dropdown_open = !this.column_dropdown_open;
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button(
+                            "Save",
+                            cx.listener(|this: &mut Self, _, _, cx| this.commit_column_editor(cx)),
+                        ))
+                        .child(button(
+                            "Cancel",
+                            cx.listener(|this: &mut Self, _, _, cx| {
+                                this.cancel_column_editor(cx);
+                            }),
+                        )),
+                );
+            if self.column_dropdown_open {
+                panel = panel.child(
+                    div().flex().flex_col().gap_1().children(
+                        ColumnKind::OPTIONS
+                            .iter()
+                            .copied()
+                            .enumerate()
+                            .map(|(index, kind)| {
+                                let selected = index == editor.kind_index;
+                                div().id(format!("type-{index}")).child(button(
+                                    if selected {
+                                        format!("✓ {}", kind.label())
+                                    } else {
+                                        kind.label()
+                                    },
+                                    cx.listener(move |this: &mut Self, _, _, cx| {
+                                        this.session.select_column_editor_kind(index);
+                                        this.column_dropdown_open = false;
+                                        cx.notify();
+                                    }),
+                                ))
+                            }),
+                    ),
+                );
+            }
+            main = main.child(panel);
+        }
         if let Some(id) = state.pending_delete {
             let name = state
                 .tables
@@ -360,6 +503,23 @@ impl Render for Spreadsheet {
         root.bg(rgb(0x1e1e2e))
             .child(div().flex().flex_1().child(table_list).child(main))
     }
+}
+
+fn grid_column_width_px(state: &SpreadsheetState, column: u32) -> f32 {
+    let heading = state
+        .column_heading(column)
+        .lines()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0);
+    let value = state
+        .cells
+        .iter()
+        .enumerate()
+        .map(|(row, _)| state.displayed_cell(column, row as u32).chars().count())
+        .max()
+        .unwrap_or(0);
+    (heading.max(value) + 2).clamp(10, 32) as f32 * 8.0
 }
 
 fn button(
@@ -644,6 +804,43 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sheetah_model::{
+        editor::{Index, Pos},
+        schema::{ColumnKind, ColumnSchema},
+    };
+
+    #[test]
+    fn grid_column_width_fits_heading_and_values() {
+        let mut state = SpreadsheetState {
+            tables: Vec::new(),
+            table_id: None,
+            cells: vec![vec!["0".to_string(), "hello".to_string()]],
+            selected: Pos {
+                column: Index::new(0),
+                row: Index::new(0),
+            },
+            draft: String::new(),
+            editing: false,
+            rename_draft: String::new(),
+            renaming: false,
+            pending_delete: None,
+            status: "ready".to_string(),
+            next_field_id: 3,
+            column_field_ids: vec![1, 2],
+            column_names: vec!["Amount".to_string(), "Note".to_string()],
+            column_schemas: vec![
+                ColumnSchema::default(),
+                ColumnSchema::manual(ColumnKind::Text),
+            ],
+            column_editor: None,
+        };
+
+        assert_eq!(grid_column_width_px(&state, 0), 120.0);
+        assert_eq!(grid_column_width_px(&state, 1), 176.0);
+
+        state.cells[0][1] = "x".repeat(64);
+        assert_eq!(grid_column_width_px(&state, 1), 256.0);
+    }
 
     #[test]
     fn titlebar_buttons_follow_platform_and_window_controls() {
