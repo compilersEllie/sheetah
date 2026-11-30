@@ -12,6 +12,19 @@ from its ANSI pane capture.
 The sidebar lists persisted tables, the grid shows the active table, and the title bar uses the
 client-side decoration layout.
 
+## GPUI column headings and editor
+
+![GPUI column headings with schema](screenshots/gpui-column-headings.png)
+
+Each GPUI heading shows the stored column name plus a compact effective type. This image uses a
+temporary database seeded with two manual overrides (`Amount` / `text (manual)` and `Active` /
+`bool (manual)`).
+
+![GPUI column editor with type dropdown](screenshots/gpui-column-editor.png)
+
+Clicking a heading opens the shared editor. The name draft is editable by typing, the type dropdown
+lists every supported kind, and Save/Cancel commit or discard the change.
+
 ## Terminal UI
 
 ![Sheetah TUI with the table list and edited cells](screenshots/tui.png)
@@ -61,10 +74,11 @@ scripts/capture-screenshot.sh multi-table.png
 
 That writes `docs/screenshots/multi-table.png`. With no arguments it writes
 `docs/screenshots/sheetah.png`; an optional second argument changes the output directory. Pass
-`--keep-db` to preserve an existing database and capture a custom state:
+`--keep-db` to preserve an existing database and `--state editor` to render the prepared column
+editor state:
 
 ```bash
-scripts/capture-screenshot.sh custom.png /tmp/screenshots --keep-db
+scripts/capture-screenshot.sh custom.png /tmp/screenshots --keep-db --state editor
 ```
 
 `--keep-db` preserves the cargo-test DB at `sheetah-gpui/sheetah.sqlite`, not the runtime DB at
@@ -77,8 +91,19 @@ the output path; the test is a no-op without `SHEETAH_SCREENSHOT_DIR`.
 
 The harness uses `HeadlessAppContext` with the platform headless renderer, loads the app fonts,
 opens a 900x560 client-decorated window, waits for startup to finish, then calls
-`capture_screenshot` and saves the PNG. At 2x scaling the output is 1800x1120. Because the test runs
-in `sheetah-gpui/`, the database it creates is `sheetah-gpui/sheetah.sqlite`.
+`capture_screenshot` and saves the PNG. At 2x scaling the default output is 1800x1120; `editor`
+state uses a taller 900x820 client area so the full dropdown is visible. Because the test runs in
+`sheetah-gpui/`, the database it creates is `sheetah-gpui/sheetah.sqlite`.
+
+The GPUI column screenshot pair is regenerated with:
+
+```bash
+scripts/capture-gpui-column-shots.sh
+```
+
+That script seeds a fresh GPUI test database with two manual overrides, then captures
+`gpui-column-headings.png` and `gpui-column-editor.png`. It accepts an optional output directory and
+never touches the runtime database.
 
 ### Regenerating the TUI screenshot
 
