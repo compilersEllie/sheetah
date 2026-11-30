@@ -526,9 +526,17 @@ impl<B: Backend> SpreadsheetSession<B> {
     }
 
     pub fn cancel_edit(&self) {
+        if !self.state.lock().expect("session state lock").editing {
+            return;
+        }
+        // Invalidate any in-flight commit so it cannot reapply after the user discards the draft.
+        self.bump(Guard::Data);
         let mut state = self.state.lock().expect("session state lock");
         state.editing = false;
         state.draft.clear();
+        if state.status.starts_with("error:") {
+            state.status = "ready".to_string();
+        }
     }
 
     pub fn move_selection(&self, column_delta: i32, row_delta: i32) {
@@ -1338,6 +1346,81 @@ mod tests {
         assert!(state.status.starts_with("error:"));
         assert!(state.editing);
         assert_eq!(state.draft, "abc");
+        assert_eq!(state.cells[0][0], "0");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_edit_can_be_corrected_and_committed() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.start_edit();
+        session.set_edit_draft("abc");
+        session.commit_edit().await?;
+
+        let rejected = session.state();
+        assert!(rejected.status.starts_with("error:"));
+        assert!(rejected.editing);
+        assert_eq!(rejected.draft, "abc");
+
+        session.set_edit_draft("42");
+        session.commit_edit().await?;
+
+        let saved = session.state();
+        assert_eq!(saved.status, "saved");
+        assert!(!saved.editing);
+        assert!(saved.draft.is_empty());
+        assert_eq!(saved.cells[0][0], "42");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancel_edit_clears_the_error_and_restores_the_saved_value() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.start_edit();
+        session.set_edit_draft("abc");
+        session.commit_edit().await?;
+        assert!(session.state().status.starts_with("error:"));
+
+        session.cancel_edit();
+
+        let state = session.state();
+        assert!(!state.editing);
+        assert!(state.draft.is_empty());
+        assert_eq!(state.status, "ready");
+        assert_eq!(state.displayed_cell(0, 0), "0");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancel_edit_supersedes_an_inflight_commit() -> Result<()> {
+        let backend = backend();
+        let session = SpreadsheetSession::opened(backend.clone()).await?;
+        session.start_edit();
+        session.set_edit_draft("42");
+
+        // Hold the backend lock until cancel_edit has invalidated the pending commit.
+        let held = backend.write().await;
+        let before = session.epochs.lock().expect("epoch lock").data;
+        let worker = {
+            let session = session.clone();
+            tokio::spawn(async move { session.commit_edit().await })
+        };
+        for _ in 0..1000 {
+            if session.epochs.lock().expect("epoch lock").data > before {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(session.epochs.lock().expect("epoch lock").data > before);
+
+        session.cancel_edit();
+        drop(held);
+        worker.await.expect("commit task")?;
+
+        let state = session.state();
+        assert_eq!(state.status, "ready");
+        assert!(!state.editing);
+        assert!(state.draft.is_empty());
         assert_eq!(state.cells[0][0], "0");
         Ok(())
     }

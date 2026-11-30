@@ -76,9 +76,11 @@ cells.
 Both frontends call the same session commands, so editing, table management, validation, and status
 messages behave identically. Each column has an effective type inferred from its stored values:
 empty columns start as text, integers/floats widen only when needed, mixed families fall back to
-text, and manual overrides are never overwritten. Inferred numeric columns reject non-numeric input
-with an error status and keep the draft open. The status line shows `loading`, `ready`, `saved`, or
-an `error: ...` message. A committed edit, add row, add column, create, rename, and delete also
+text, and manual overrides are never overwritten. Invalid input is not discarded: the status line
+shows `error: ...`, the cell keeps displaying the draft, and the user can either correct the draft
+and press Enter again or press Esc to cancel and restore the saved value (clearing the error). The
+status line shows `loading`, `ready`, `saved`, or an `error: ...` message. A committed edit, add row,
+add column, create, rename, and delete also
 flush immediately. See [`auto_schema.md`](auto_schema.md) for the supported types and storage
 format; there are no frontend schema controls yet.
 
@@ -128,5 +130,5 @@ persistence. The `sheetah-gpui` suite also covers titlebar button layout and see
 `sheetah-tui` suite covers status, help, cell draft, delete prompt, and table-switch helpers.
 Screenshot capture is opt-in via `SHEETAH_SCREENSHOT_DIR` and documented in
 [`screenshots.md`](screenshots.md). The pty smoke test renders the table list, grid, and status and
-quits on `q`. Current counts are 183 model, 2 GPUI, and 5 TUI tests; they change as tests are added,
+quits on `q`. Current counts are 186 model, 2 GPUI, and 5 TUI tests; they change as tests are added,
 so verify with `cargo test --locked -- --list` if needed.
