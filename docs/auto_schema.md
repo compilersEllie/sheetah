@@ -40,10 +40,11 @@ never overwritten by inference. Inferred kinds may be refined as values are adde
 
 1. An empty column is inferred `Text` until a committed value gives stronger evidence.
 2. Mixed value families fall back to `Text`; integers and floats together widen to `f64`.
-3. Manual overrides are strict: a value that does not parse under the chosen kind is rejected with
-   an `error: ...` status, and the cell draft stays open for correction.
-4. An inferred numeric column also rejects non-numeric input, but may widen to a larger integer or
-   floating-point kind when the new value requires it.
+3. Manual overrides are strict: a value that does not parse under the chosen kind produces an
+   `error: ...` status and leaves the draft open; the user must correct it and press Enter or press
+   Esc to cancel and restore the saved value.
+4. An inferred numeric column follows the same correction-or-cancel rule for non-numeric input, but
+   may widen to a larger integer or floating-point kind when the new value requires it.
 5. Blank drafts are stored as blank cells (SQL `NULL`) and do not affect inference.
 
 There are no schema controls in the GPUI or TUI frontends yet. Both frontends get the behavior from

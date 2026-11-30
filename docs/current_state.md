@@ -56,7 +56,7 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 183 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 186 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, and legacy-format rejection), 2 `sheetah-gpui` tests, and
 5 pure `sheetah-tui` UI helper tests.
 `cargo fmt --all -- --check`, `cargo test --locked`, and `cargo clippy --all-features -- -D
