@@ -135,3 +135,234 @@ async fn handle_key(
     }
     Ok(false)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        error::Error,
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    static NEXT_DB: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempDb(PathBuf);
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    async fn opened_session() -> Result<(SpreadsheetSession<SqliteBackend>, TempDb), Box<dyn Error>>
+    {
+        let id = NEXT_DB.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "sheetah-tui-keys-{}-{id}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let backend = Arc::new(RwLock::new(SqliteBackend::new(BackendOptions {
+            name: "tui-test".to_string(),
+            version: "0".to_string(),
+            relative_path: path.clone(),
+        })));
+        let session = SpreadsheetSession::opened(backend).await?;
+        Ok((session, TempDb(path)))
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[tokio::test]
+    async fn grid_keys_drive_the_shared_session() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+
+        for code in [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right] {
+            assert!(!handle_key(&session, key(code)).await?);
+        }
+        let selected = session.state().selected;
+        assert_eq!((selected.column.raw(), selected.row.raw()), (1, 1));
+
+        assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
+        assert!(session.state().editing);
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        assert!(!session.state().editing);
+
+        assert!(!handle_key(&session, key(KeyCode::Char('n'))).await?);
+        assert_eq!(session.state().tables.len(), 2);
+        let second = session.state().table_id.expect("second table");
+        assert!(!handle_key(&session, key(KeyCode::Char(']'))).await?);
+        let first = session.state().table_id.expect("first table");
+        assert_ne!(first, second);
+        assert!(!handle_key(&session, key(KeyCode::Char('['))).await?);
+        assert_eq!(session.state().table_id, Some(second));
+
+        assert!(!handle_key(&session, key(KeyCode::Char('e'))).await?);
+        assert!(session.state().column_editor.is_some());
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        assert!(session.state().column_editor.is_none());
+
+        assert!(!handle_key(&session, key(KeyCode::Char('r'))).await?);
+        assert!(session.state().renaming);
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        assert!(!session.state().renaming);
+
+        assert!(!handle_key(&session, key(KeyCode::Char('d'))).await?);
+        assert!(session.state().pending_delete.is_some());
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        assert!(session.state().pending_delete.is_none());
+
+        let rows = session.state().cells.len();
+        let columns = session.state().cells[0].len();
+        assert!(!handle_key(&session, key(KeyCode::Char('a'))).await?);
+        assert!(!handle_key(&session, key(KeyCode::Char('c'))).await?);
+        assert_eq!(session.state().cells.len(), rows + 1);
+        assert_eq!(session.state().cells[0].len(), columns + 1);
+
+        assert!(!handle_key(&session, key(KeyCode::Char('s'))).await?);
+        assert_eq!(session.state().status, "saved");
+        assert!(!handle_key(&session, key(KeyCode::Char('?'))).await?);
+        assert!(handle_key(&session, key(KeyCode::Char('q'))).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn confirm_delete_keys_cancel_confirm_and_quit() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+
+        session.request_delete();
+        assert!(!handle_key(&session, key(KeyCode::Char('n'))).await?);
+        assert!(session.state().pending_delete.is_none());
+
+        session.request_delete();
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        assert!(session.state().pending_delete.is_none());
+
+        session.create_table().await?;
+        assert_eq!(session.state().tables.len(), 2);
+        let original = session.state().table_id.expect("original table");
+        session.request_delete();
+        assert!(!handle_key(&session, key(KeyCode::Char('y'))).await?);
+        assert_eq!(session.state().tables.len(), 1);
+        assert_ne!(session.state().table_id, Some(original));
+
+        session.request_delete();
+        assert!(handle_key(&session, key(KeyCode::Char('q'))).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn column_editor_keys_edit_navigate_and_commit() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+
+        session.begin_column_editor(0);
+        let original = session.state().column_editor.expect("editor").name;
+        assert!(!handle_key(&session, key(KeyCode::Char('!'))).await?);
+        assert_eq!(
+            session.state().column_editor.expect("editor").name,
+            format!("{original}!")
+        );
+        assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
+        assert_eq!(
+            session.state().column_editor.expect("editor").name,
+            original
+        );
+
+        let kind_index = session.state().column_editor.expect("editor").kind_index;
+        assert!(!handle_key(&session, key(KeyCode::Up)).await?);
+        assert_ne!(
+            session.state().column_editor.expect("editor").kind_index,
+            kind_index
+        );
+        assert!(!handle_key(&session, key(KeyCode::Down)).await?);
+        assert_eq!(
+            session.state().column_editor.expect("editor").kind_index,
+            kind_index
+        );
+
+        assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
+        assert!(session.state().column_editor.is_none());
+        assert_eq!(session.state().status, "saved");
+
+        session.begin_column_editor(0);
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        assert!(session.state().column_editor.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rename_and_cell_edit_keys_commit_or_cancel() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+
+        session.begin_rename();
+        assert!(!handle_key(&session, key(KeyCode::Char('!'))).await?);
+        assert_eq!(session.state().rename_draft, "Sheet1!");
+        assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
+        assert_eq!(session.state().rename_draft, "Sheet1");
+        assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
+        assert!(!session.state().renaming);
+        assert_eq!(session.state().status, "saved");
+
+        session.begin_rename();
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        assert!(!session.state().renaming);
+
+        session.start_edit();
+        assert!(!handle_key(&session, key(KeyCode::Char('7'))).await?);
+        assert_eq!(session.state().draft, "07");
+        assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
+        assert_eq!(session.state().draft, "0");
+        assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
+        assert!(!session.state().editing);
+        assert_eq!(session.state().status, "saved");
+
+        session.start_edit();
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        assert!(!session.state().editing);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn modified_keys_are_ignored() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let before = session.state();
+
+        let modified = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+        assert!(!handle_key(&session, modified).await?);
+        assert_eq!(session.state().selected, before.selected);
+        assert_eq!(session.state().status, before.status);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unhandled_keys_are_ignored_in_every_mode() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let unsupported = key(KeyCode::F(1));
+
+        assert!(!handle_key(&session, unsupported).await?);
+
+        session.request_delete();
+        assert!(!handle_key(&session, unsupported).await?);
+        assert!(session.state().pending_delete.is_some());
+        session.cancel_delete();
+
+        session.begin_rename();
+        assert!(!handle_key(&session, unsupported).await?);
+        assert!(session.state().renaming);
+        session.cancel_rename();
+
+        session.start_edit();
+        assert!(!handle_key(&session, unsupported).await?);
+        assert!(session.state().editing);
+        session.cancel_edit();
+
+        session.begin_column_editor(0);
+        assert!(!handle_key(&session, unsupported).await?);
+        assert!(session.state().column_editor.is_some());
+        session.cancel_column_editor();
+        Ok(())
+    }
+}

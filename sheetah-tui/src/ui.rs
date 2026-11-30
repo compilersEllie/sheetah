@@ -214,6 +214,7 @@ pub fn delete_prompt(state: &SpreadsheetState) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
     use sheetah_model::{
         backend::TableSummary,
         editor::{Index, Pos},
@@ -251,6 +252,18 @@ mod tests {
             column_editor: None,
             ..SpreadsheetState::default()
         }
+    }
+
+    fn render_text(state: &SpreadsheetState, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal.draw(|frame| draw(frame, state)).expect("draw");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
     }
 
     #[test]
@@ -306,5 +319,68 @@ mod tests {
             delete_prompt(&state),
             Some("Delete 'Notes'? y = confirm, n/Esc = cancel".to_string())
         );
+    }
+
+    #[test]
+    fn delete_prompt_falls_back_for_an_unknown_table() {
+        let mut state = state();
+        state.pending_delete = Some(TableId::new(999));
+        assert_eq!(
+            delete_prompt(&state),
+            Some("Delete 'this table'? y = confirm, n/Esc = cancel".to_string())
+        );
+    }
+
+    #[test]
+    fn column_widths_handles_empty_and_minimum_only_grids() {
+        let mut empty = state();
+        empty.cells.clear();
+        assert!(column_widths(&empty, 80).is_empty());
+
+        let state = state();
+        assert_eq!(column_widths(&state, 0), vec![1, 1]);
+    }
+
+    #[test]
+    fn column_editor_lines_returns_none_without_an_editor() {
+        assert_eq!(column_editor_lines(&state()), None);
+    }
+
+    #[test]
+    fn draw_renders_status_tables_and_grid() {
+        let screen = render_text(&state(), 80, 24);
+        assert!(screen.contains("Budget"));
+        assert!(screen.contains("Amount"));
+        assert!(screen.contains("hello"));
+        assert!(screen.contains("ready"));
+        assert!(screen.contains("move"));
+    }
+
+    #[test]
+    fn draw_renders_delete_prompt_and_column_editor_popup() {
+        let mut state = state();
+        state.pending_delete = Some(TableId::new(999));
+        state.column_editor = Some(ColumnEditor {
+            column: 0,
+            name: "Total".to_string(),
+            kind_index: 2,
+        });
+        let screen = render_text(&state, 80, 24);
+        assert!(screen.contains("Delete 'this table'?"));
+        assert!(screen.contains("Column"));
+        assert!(screen.contains("Type options:"));
+        assert!(screen.contains("Total"));
+    }
+
+    #[test]
+    fn draw_skips_a_column_editor_that_cannot_fit() {
+        let mut state = state();
+        state.column_editor = Some(ColumnEditor {
+            column: 0,
+            name: "Total".to_string(),
+            kind_index: 2,
+        });
+        let screen = render_text(&state, 30, 6);
+        assert!(!screen.contains("Type options:"));
     }
 }
