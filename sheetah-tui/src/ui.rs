@@ -13,6 +13,7 @@ pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
+            Constraint::Length(1),
             Constraint::Min(0),
             Constraint::Length(1),
         ])
@@ -22,11 +23,15 @@ pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
         Paragraph::new(status_line(state)).style(Style::default().fg(Color::Yellow)),
         vertical[0],
     );
+    frame.render_widget(
+        Paragraph::new(schema_line(state)).style(Style::default().fg(Color::Blue)),
+        vertical[1],
+    );
 
     let body = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(24), Constraint::Min(0)])
-        .split(vertical[1]);
+        .split(vertical[2]);
     draw_tables(frame, state, body[0]);
     draw_grid(frame, state, body[1]);
 
@@ -43,7 +48,7 @@ pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
         );
     }
 
-    frame.render_widget(Paragraph::new(help_line()), vertical[2]);
+    frame.render_widget(Paragraph::new(help_line()), vertical[3]);
 }
 
 fn draw_tables(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
@@ -103,6 +108,10 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
 
 pub fn status_line(state: &SpreadsheetState) -> String {
     format!("Sheetah — {} — {}", state.active_table_name(), state.status)
+}
+
+pub fn schema_line(state: &SpreadsheetState) -> String {
+    format!("Schema: {}", state.schema_line())
 }
 
 pub fn help_line() -> &'static str {
@@ -183,6 +192,14 @@ mod tests {
     #[test]
     fn status_line_shows_active_table_and_status() {
         assert_eq!(status_line(&state()), "Sheetah — Budget — ready");
+    }
+
+    #[test]
+    fn schema_line_shows_each_column_schema() {
+        assert_eq!(
+            schema_line(&state()),
+            "Schema: 0: text (inferred)  1: text (inferred)"
+        );
     }
 
     #[test]

@@ -20,6 +20,20 @@ The terminal frontend shows the same two persisted tables, with `Sheet1` active 
 cells (`42` and `hello`). The status line, grid selection, and key help line are all part of the
 TUI; the screenshot is generated from a fresh temporary database, not the runtime `sheetah.sqlite`.
 
+## Invalid draft and schema line
+
+![TUI invalid draft with an error status](screenshots/tui-invalid-draft.png)
+
+Invalid input is kept in the cell draft with an `error: ...` status. The user can correct it and
+press Enter, or press Esc to restore the saved value. The blue line below the status is the
+read-only per-column schema display.
+
+![TUI per-column schema line](screenshots/tui-schema.png)
+
+The schema line shows each column's effective kind and source, for example `0: text (manual)` and
+`1: bool (manual)`. This screenshot uses a temporary database seeded by the app with two manual
+overrides applied for demonstration; there are no frontend schema controls yet.
+
 ## Original spreadsheet MVP
 
 ![Single-table spreadsheet MVP](screenshots/mvp.png)
@@ -73,3 +87,13 @@ The script builds `sheetah-tui`, runs it in a fresh 90x28 tmux pane, sends the k
 the demo state shown above, captures the pane with ANSI colors, and renders it with
 `scripts/render-tui-pane.py`. It uses a temporary working directory, so it never touches the
 runtime `sheetah.sqlite`; an optional second argument changes the output directory.
+
+The error and schema images are regenerated with:
+
+```bash
+scripts/capture-tui-validation-shots.sh
+```
+
+That script captures the invalid draft state in one temporary database, then seeds a second
+temporary database with two manual column-schema overrides for the schema-line screenshot. It
+accepts an optional output directory and never touches the runtime database.

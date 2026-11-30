@@ -304,6 +304,13 @@ impl Render for Spreadsheet {
             )))
             .child(
                 div()
+                    .px_4()
+                    .pb_1()
+                    .text_sm()
+                    .child(format!("Schema: {}", state.schema_line())),
+            )
+            .child(
+                div()
                     .flex_1()
                     .grid()
                     .grid_cols(columns.max(1) as u16)
