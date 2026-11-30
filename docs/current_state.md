@@ -12,9 +12,10 @@ are historical/future targets; the shipped thin slice is described in
   `Shape` / `FieldId`, `Value` / `Values` / `Values2D`, `Editor` / `View` / `Pos` / `Rect`,
   `Workspace`, and `SheetahError`. The new `schema` module defines `ColumnKind`, `NumberKind`,
   `SchemaSource`, `ColumnSchema`, `infer_column`, `parse_for`, and `parse_value`.
-  `SpreadsheetState` also exposes `InputMode`, `displayed_cell`, `column_schema`, and
-  `column_schemas`, so both frontends use the same mode priority, draft/saved-cell rule, and column
-  metadata.
+  `SpreadsheetState` also exposes `InputMode`, `displayed_cell`, `column_schema`,
+  `desired_column_width`, and `column_schemas`, so both frontends use the same mode priority,
+  draft/saved-cell rule, column metadata, and sizing rule. `BackendOptions::local_sqlite()` is the
+  single source for the frontends' database settings, and table navigation wraps in the session.
   The persistence seam is `Backend` (`insert`, `get`,
   `list_tables`, `rename_table`, `remove_table`, `set_column_schema`, `active_table`,
   `set_active_table`, `snapshot`, `get_data`, `set_data`, `add_row`, `add_column`, `setup`, `flush`); active-table and snapshot
@@ -56,11 +57,11 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 197 `sheetah-model` tests (including schema inference/parsing, the session
-layer, native-column SQLite persistence, and legacy-format rejection), 3 `sheetah-gpui` tests, and
-8 pure `sheetah-tui` UI helper tests.
-`cargo fmt --all -- --check`, `cargo test --locked`, and `cargo clippy --all-features -- -D
-warnings` all pass. The TUI was also smoke-tested in a pty:
+The suite currently has 216 `sheetah-model` tests (including schema inference/parsing, the session
+layer, native-column SQLite persistence, and legacy-format rejection), 4 `sheetah-gpui` tests, and
+6 pure `sheetah-tui` UI helper tests.
+`cargo fmt --all -- --check`, `cargo test --locked`, `cargo clippy --all-features -- -D
+warnings`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` all pass. The TUI was also smoke-tested in a pty:
 it renders the table list, grid, and status line and quits on `q`. `tarpaulin` defaults to the
 `ptrace` engine, which needs tracing permissions and may fail in containers or CI; use `--engine
 llvm` when `ptrace` is unavailable. Test counts change as tests are added; list current tests with

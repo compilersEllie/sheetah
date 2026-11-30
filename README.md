@@ -34,8 +34,8 @@
 - Charts: bar/line/pie from spreadsheet data.
 - Import/export CSV.
 - Persist to SQLite (current, via `rusqlite`); Postgres is planned and not yet implemented.
-- Model-level auto-schema with manual overrides is implemented; a query console and frontend schema
-  controls are still planned.
+- Auto-schema with manual overrides and column-name/type controls in both frontends is implemented;
+  a query console is still planned.
 
 #### Backup / storage (planned; not implemented)
 - Support SQLite (current); Postgres, CSV, and Borg backup are planned and not yet implemented.
