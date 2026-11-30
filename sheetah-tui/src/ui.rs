@@ -4,11 +4,16 @@ use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
+    text::{Line, Span, Text},
     widgets::{
         Block, Borders, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table, TableState,
     },
 };
-use sheetah_model::{schema::ColumnKind, session::SpreadsheetState};
+use sheetah_model::{
+    markdown::{InlineStyle, MarkdownLineKind, render_markdown},
+    schema::ColumnKind,
+    session::SpreadsheetState,
+};
 
 pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
     let vertical = Layout::default()
@@ -50,8 +55,26 @@ pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
 }
 
 fn draw_tables(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
-    let items = state.tables.iter().map(|table| {
-        ListItem::new(table.name.clone()).style(if Some(table.id) == state.table_id {
+    let mut items = Vec::new();
+    for backend in &state.backends {
+        let selected = state.selected_backend.as_deref() == Some(backend.name.as_str());
+        let marker = if selected { ">" } else { " " };
+        items.push(
+            ListItem::new(format!("{marker} {} ({})", backend.name, backend.kind)).style(
+                if selected {
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::Cyan)
+                },
+            ),
+        );
+    }
+    items.extend(state.tables.iter().map(|table| {
+        let selected = Some(table.id) == state.table_id;
+        let marker = if selected { "*" } else { " " };
+        ListItem::new(format!("  {marker} {}", table.name)).style(if selected {
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::White)
@@ -59,7 +82,15 @@ fn draw_tables(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
         } else {
             Style::default()
         })
-    });
+    }));
+
+    if !state.tag_results.is_empty() || state.tag_filter.is_some() {
+        items.push(ListItem::new("  # results").style(Style::default().fg(Color::DarkGray)));
+        for table in &state.tag_results {
+            items.push(ListItem::new(format!("    # {}", table.name)));
+        }
+    }
+
     let list = List::new(items).block(
         Block::default()
             .title(" Tables ")
@@ -67,12 +98,12 @@ fn draw_tables(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
             .border_style(Style::default().fg(Color::Blue)),
     );
     let mut list_state = ListState::default();
-    list_state.select(
-        state
-            .tables
-            .iter()
-            .position(|table| Some(table.id) == state.table_id),
-    );
+    let selected = state
+        .tables
+        .iter()
+        .position(|table| Some(table.id) == state.table_id)
+        .map(|index| index + state.backends.len());
+    list_state.select(selected);
     frame.render_stateful_widget(list, area, &mut list_state);
 }
 
@@ -94,16 +125,17 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
     let rows = state.cells.iter().enumerate().map(|(row, values)| {
         Row::new(values.iter().enumerate().map(|(column, _)| {
             let text = state.displayed_cell(column as u32, row as u32);
-            if state.is_selected(column as u32, row as u32) {
-                Cell::from(text).style(
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::White)
-                        .add_modifier(Modifier::BOLD),
-                )
+            let selected = state.is_selected(column as u32, row as u32);
+            let cell_style = if selected {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::White)
+                    .add_modifier(Modifier::BOLD)
             } else {
-                Cell::from(text)
-            }
+                Style::default()
+            };
+            let content = markdown_cell_text(state, column as u32, &text, cell_style);
+            Cell::from(content).style(cell_style)
         }))
     });
     let widths = column_widths(state, area.width.saturating_sub(2))
@@ -147,7 +179,75 @@ pub fn column_widths(state: &SpreadsheetState, available: u16) -> Vec<u16> {
 }
 
 pub fn status_line(state: &SpreadsheetState) -> String {
-    format!("Sheetah — {} — {}", state.active_table_name(), state.status)
+    let mut line = format!("Sheetah — {} — {}", state.active_table_name(), state.status);
+    if let Some(tag) = &state.tag_filter {
+        line.push_str(&format!(" — #{}", tag));
+    }
+    line
+}
+
+fn markdown_cell_text(
+    state: &SpreadsheetState,
+    column: u32,
+    text: &str,
+    base: Style,
+) -> Text<'static> {
+    let Some(schema) = state.column_schema(column) else {
+        return Text::from(text.to_string());
+    };
+    if schema.kind != ColumnKind::Text {
+        return Text::from(text.to_string());
+    }
+    let document = render_markdown(text);
+    let lines = document
+        .lines
+        .into_iter()
+        .map(|line| {
+            let mut spans = Vec::new();
+            if !line.prefix.is_empty() {
+                spans.push(Span::styled(
+                    line.prefix,
+                    markdown_prefix_style(line.kind, base),
+                ));
+            }
+            for span in line.spans {
+                spans.push(Span::styled(
+                    span.text,
+                    markdown_span_style(span.style, base),
+                ));
+            }
+            Line::from(spans)
+        })
+        .collect::<Vec<_>>();
+    Text::from(lines)
+}
+
+fn markdown_prefix_style(kind: MarkdownLineKind, base: Style) -> Style {
+    let style = base.add_modifier(Modifier::BOLD);
+    match kind {
+        MarkdownLineKind::Heading(_) => style.fg(Color::Cyan),
+        MarkdownLineKind::ListItem => style.fg(Color::Yellow),
+        MarkdownLineKind::BlockQuote => style.fg(Color::Green),
+        MarkdownLineKind::CodeBlock => style.fg(Color::Magenta),
+        MarkdownLineKind::Paragraph => style,
+    }
+}
+
+fn markdown_span_style(style: InlineStyle, base: Style) -> Style {
+    let mut out = base;
+    if style.contains(InlineStyle::BOLD) {
+        out = out.add_modifier(Modifier::BOLD);
+    }
+    if style.contains(InlineStyle::ITALIC) {
+        out = out.add_modifier(Modifier::ITALIC);
+    }
+    if style.contains(InlineStyle::CODE) {
+        out = out.fg(Color::Magenta);
+    }
+    if style.contains(InlineStyle::LINK) {
+        out = out.fg(Color::Blue).add_modifier(Modifier::UNDERLINED);
+    }
+    out
 }
 
 pub fn help_line() -> &'static str {

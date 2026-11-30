@@ -3,7 +3,7 @@
 //! Frontends own input mapping and rendering only. Table lifecycle, cell editing, growth,
 //! persistence, and the resulting UI state live here so the GPUI shell and TUI cannot drift.
 
-use crate::backend::{Backend, TableSummary};
+use crate::backend::{Backend, BackendSummary, TableSummary};
 use crate::editor::{Index, Pos, Rect, View};
 use crate::error::{Result, SheetahError};
 use crate::schema::{
@@ -12,6 +12,7 @@ use crate::schema::{
 };
 use crate::shape::{FieldId, FieldInfo};
 use crate::table::{Table, TableId, TableName};
+use crate::tags::{TaggedItem, parse_tag_query};
 use crate::value::{Value, Values, Values2D};
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
@@ -20,6 +21,8 @@ use tokio::sync::RwLock;
 #[derive(Clone, Debug, Default)]
 pub struct SpreadsheetState {
     pub tables: Vec<TableSummary>,
+    pub backends: Vec<BackendSummary>,
+    pub selected_backend: Option<String>,
     pub table_id: Option<TableId>,
     pub cells: Vec<Vec<String>>,
     pub selected: Pos,
@@ -31,6 +34,12 @@ pub struct SpreadsheetState {
     /// User-visible command result: `loading`, `ready`, `saved`, or `error: ...`. Frontends render
     /// this instead of interpreting command `Result`s.
     pub status: String,
+    pub available_tags: Vec<String>,
+    pub selected_table_tags: Vec<String>,
+    pub tag_filter_draft: String,
+    pub tag_filter_editing: bool,
+    pub tag_filter: Option<String>,
+    pub tag_results: Vec<TableSummary>,
     pub next_field_id: u32,
     pub column_field_ids: Vec<FieldId>,
     pub column_names: Vec<String>,
@@ -209,6 +218,8 @@ impl<B: Backend> SpreadsheetSession<B> {
             backend,
             state: Arc::new(Mutex::new(SpreadsheetState {
                 tables: Vec::new(),
+                backends: Vec::new(),
+                selected_backend: None,
                 table_id: None,
                 cells: vec![vec![String::new(); 4]; 4],
                 selected: Pos::default(),
@@ -218,6 +229,12 @@ impl<B: Backend> SpreadsheetSession<B> {
                 renaming: false,
                 pending_delete: None,
                 status: "loading".to_string(),
+                available_tags: Vec::new(),
+                selected_table_tags: Vec::new(),
+                tag_filter_draft: String::new(),
+                tag_filter_editing: false,
+                tag_filter: None,
+                tag_results: Vec::new(),
                 next_field_id: 100,
                 column_field_ids: (1..=4).collect(),
                 column_names: (0..4).map(spreadsheet_column_name).collect(),
@@ -257,14 +274,24 @@ impl<B: Backend> SpreadsheetSession<B> {
             let loaded = load_table(&*guard, id).await?;
             guard.set_active_table(Some(id)).await?;
             let tables = guard.list_tables().await?;
-            Ok::<_, SheetahError>((tables, loaded))
+            let selected_table_tags = guard.tags_for(TaggedItem::Table(id)).await?;
+            let available_tags = available_tags_from_summaries(&guard.list_tags().await?);
+            let backend = BackendSummary {
+                name: guard.name().to_string(),
+                kind: guard.kind().to_string(),
+            };
+            Ok::<_, SheetahError>((tables, loaded, backend, selected_table_tags, available_tags))
         }
         .await;
 
         match result {
-            Ok((tables, loaded)) => {
+            Ok((tables, loaded, backend, selected_table_tags, available_tags)) => {
                 self.try_apply(Guard::All, expected, |state| {
                     apply_loaded(state, tables, loaded, "ready");
+                    state.selected_backend = Some(backend.name.clone());
+                    state.backends = vec![backend];
+                    state.selected_table_tags = selected_table_tags;
+                    state.available_tags = available_tags;
                 });
                 Ok(())
             }
@@ -378,14 +405,20 @@ impl<B: Backend> SpreadsheetSession<B> {
             let mut guard = self.backend.write().await;
             let loaded = load_table(&*guard, id).await?;
             guard.set_active_table(Some(id)).await?;
-            Ok::<_, SheetahError>(loaded)
+            let selected_table_tags = guard.tags_for(TaggedItem::Table(id)).await?;
+            let available_tags = available_tags_from_summaries(&guard.list_tags().await?);
+            Ok::<_, SheetahError>((loaded, selected_table_tags, available_tags))
         }
         .await;
 
         match result {
-            Ok(loaded) => self.try_apply(Guard::All, expected, |state| {
-                apply_loaded(state, tables, loaded, "ready");
-            }),
+            Ok((loaded, selected_table_tags, available_tags)) => {
+                self.try_apply(Guard::All, expected, |state| {
+                    apply_loaded(state, tables, loaded, "ready");
+                    state.selected_table_tags = selected_table_tags;
+                    state.available_tags = available_tags;
+                })
+            }
             Err(error) => self.apply_error(Guard::All, expected, error),
         }
         Ok(())
@@ -410,14 +443,20 @@ impl<B: Backend> SpreadsheetSession<B> {
             guard.set_active_table(Some(id)).await?;
             let loaded = load_table(&*guard, id).await?;
             let tables = guard.list_tables().await?;
-            Ok::<_, SheetahError>((tables, loaded))
+            let selected_table_tags = guard.tags_for(TaggedItem::Table(id)).await?;
+            let available_tags = available_tags_from_summaries(&guard.list_tags().await?);
+            Ok::<_, SheetahError>((tables, loaded, selected_table_tags, available_tags))
         }
         .await;
 
         match result {
-            Ok((tables, loaded)) => self.try_apply(Guard::All, expected, |state| {
-                apply_loaded(state, tables, loaded, "saved");
-            }),
+            Ok((tables, loaded, selected_table_tags, available_tags)) => {
+                self.try_apply(Guard::All, expected, |state| {
+                    apply_loaded(state, tables, loaded, "saved");
+                    state.selected_table_tags = selected_table_tags;
+                    state.available_tags = available_tags;
+                })
+            }
             Err(error) => self.apply_error(Guard::All, expected, error),
         }
         Ok(())
@@ -456,6 +495,30 @@ impl<B: Backend> SpreadsheetSession<B> {
         let mut state = self.state.lock().expect("session state lock");
         state.renaming = false;
         state.rename_draft.clear();
+        state.status = "ready".to_string();
+    }
+
+    pub fn begin_tag_filter(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        state.tag_filter_editing = true;
+        state.status = "ready".to_string();
+    }
+
+    pub fn push_tag_filter_char(&self, ch: char) {
+        let mut state = self.state.lock().expect("session state lock");
+        state.tag_filter_editing = true;
+        state.tag_filter_draft.push(ch);
+    }
+
+    pub fn pop_tag_filter_char(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        state.tag_filter_draft.pop();
+    }
+
+    pub fn cancel_tag_filter(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        state.tag_filter_editing = false;
+        state.tag_filter_draft.clear();
         state.status = "ready".to_string();
     }
 
@@ -1007,6 +1070,89 @@ impl<B: Backend> SpreadsheetSession<B> {
         Ok(())
     }
 
+    pub async fn apply_tag_filter(&self) -> Result<()> {
+        let expected = self.bump(Guard::Data);
+        let draft = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .tag_filter_draft
+            .clone();
+        let Some(tag) = parse_tag_query(&draft) else {
+            let mut state = self.state.lock().expect("session state lock");
+            state.status = "error: enter a tag like #sales".to_string();
+            return Ok(());
+        };
+        self.set_status("loading");
+        let backend = Arc::clone(&self.backend);
+        let result = async move {
+            let guard = backend.read().await;
+            let items = guard.items_with_tag(&tag).await?;
+            let tables = guard.list_tables().await?;
+            Ok::<_, SheetahError>((tag, items, tables))
+        }
+        .await;
+        match result {
+            Ok((tag, items, tables)) => {
+                self.try_apply(Guard::Data, expected, |state| {
+                    state.tag_filter = Some(tag);
+                    state.tag_filter_editing = false;
+                    state.tag_filter_draft =
+                        format!("#{}", state.tag_filter.as_deref().unwrap_or(""));
+                    state.tag_results = tag_results_from_items(&items, &tables);
+                    state.status = "ready".to_string();
+                });
+                Ok(())
+            }
+            Err(error) => {
+                self.apply_error(Guard::Data, expected, error);
+                Ok(())
+            }
+        }
+    }
+
+    pub async fn clear_tag_filter(&self) -> Result<()> {
+        self.bump(Guard::Data);
+        let mut state = self.state.lock().expect("session state lock");
+        state.tag_filter = None;
+        state.tag_filter_editing = false;
+        state.tag_filter_draft.clear();
+        state.tag_results.clear();
+        state.status = "ready".to_string();
+        Ok(())
+    }
+
+    pub async fn set_table_tags(&self, table_id: TableId, tags: Vec<String>) -> Result<()> {
+        let backend = Arc::clone(&self.backend);
+        let state = Arc::clone(&self.state);
+        self.set_status("loading");
+        let result = async move {
+            let mut guard = backend.write().await;
+            guard.set_tags(TaggedItem::Table(table_id), tags).await?;
+            guard.flush().await?;
+            let table_tags = guard.tags_for(TaggedItem::Table(table_id)).await?;
+            let available = available_tags_from_summaries(&guard.list_tags().await?);
+            let active = state.lock().expect("session state lock").table_id;
+            Ok::<_, SheetahError>((table_tags, available, active))
+        }
+        .await;
+        match result {
+            Ok((table_tags, available, active)) => {
+                let mut state = self.state.lock().expect("session state lock");
+                state.available_tags = available;
+                if active == Some(table_id) {
+                    state.selected_table_tags = table_tags;
+                }
+                state.status = "ready".to_string();
+                Ok(())
+            }
+            Err(error) => {
+                self.set_status(error_status(&error));
+                Err(error)
+            }
+        }
+    }
+
     pub async fn save(&self) -> Result<()> {
         let expected = self.bump(Guard::Data);
         self.set_status("loading");
@@ -1120,6 +1266,7 @@ fn apply_loaded(
     state.rename_draft.clear();
     state.renaming = false;
     state.pending_delete = None;
+    state.selected_table_tags.clear();
     state.status = status.to_string();
 }
 
@@ -1264,7 +1411,37 @@ pub fn error_status(error: &SheetahError) -> String {
     }
 }
 
-pub fn startup_table_id(active: Option<TableId>, tables: &[TableSummary]) -> Option<TableId> {
+pub fn tag_results_from_items(items: &[TaggedItem], tables: &[TableSummary]) -> Vec<TableSummary> {
+    let mut results = Vec::new();
+    for item in items {
+        match item {
+            TaggedItem::Table(id) => {
+                if let Some(table) = tables.iter().find(|table| &table.id == id) {
+                    results.push(table.clone());
+                }
+            }
+        }
+    }
+    results.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.id.raw().cmp(&right.id.raw()))
+    });
+    results.dedup_by_key(|table| table.id);
+    results
+}
+
+fn available_tags_from_summaries(summaries: &[crate::tags::TagSummary]) -> Vec<String> {
+    let mut tags: Vec<_> = summaries
+        .iter()
+        .map(|summary| summary.tag.clone())
+        .collect();
+    tags.sort();
+    tags.dedup();
+    tags
+}
+
+fn startup_table_id(active: Option<TableId>, tables: &[TableSummary]) -> Option<TableId> {
     active
         .filter(|id| tables.iter().any(|table| table.id == *id))
         .or_else(|| tables.first().map(|table| table.id))
@@ -1423,6 +1600,10 @@ mod tests {
         assert_eq!(state.status, "ready");
         assert_eq!(state.table_id, Some(TableId::new(1)));
         assert_eq!(state.tables, vec![summary(1, "Sheet1")]);
+        assert_eq!(state.backends.len(), 1);
+        assert_eq!(state.backends[0].name, "session-test");
+        assert_eq!(state.backends[0].kind, "In Memory (volatile)");
+        assert_eq!(state.selected_backend.as_deref(), Some("session-test"));
         assert_eq!(state.cells.len(), 4);
         assert!(
             state
@@ -1451,6 +1632,66 @@ mod tests {
         let empty = SpreadsheetSession::new(backend());
         empty.select_adjacent_table(1).await?;
         assert!(empty.state().tables.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn setting_table_tags_updates_state_and_persists() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let table = TableId::new(1);
+
+        session
+            .set_table_tags(table, vec!["#Sales".to_string(), "finance".to_string()])
+            .await?;
+
+        let state = session.state();
+        assert_eq!(
+            state.selected_table_tags,
+            vec!["finance".to_string(), "sales".to_string()]
+        );
+        assert_eq!(
+            state.available_tags,
+            vec!["finance".to_string(), "sales".to_string()]
+        );
+
+        session.create_table().await?;
+        assert!(session.state().selected_table_tags.is_empty());
+        session.select_table(table).await?;
+        assert_eq!(
+            session.state().selected_table_tags,
+            vec!["finance".to_string(), "sales".to_string()]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tag_filter_returns_matching_tables_without_tree_traversal() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let first = TableId::new(1);
+        session.create_table().await?;
+        let second = TableId::new(2);
+
+        session
+            .set_table_tags(first, vec!["sales".to_string()])
+            .await?;
+        session
+            .set_table_tags(second, vec!["ops".to_string()])
+            .await?;
+
+        session.begin_tag_filter();
+        for ch in "#sales".chars() {
+            session.push_tag_filter_char(ch);
+        }
+        session.apply_tag_filter().await?;
+
+        let state = session.state();
+        assert_eq!(state.tag_filter_draft, "#sales");
+        assert_eq!(state.tag_filter.as_deref(), Some("sales"));
+        assert_eq!(state.tag_results, vec![summary(1, "Sheet1")]);
+
+        session.clear_tag_filter().await?;
+        assert_eq!(session.state().tag_filter, None);
+        assert!(session.state().tag_results.is_empty());
         Ok(())
     }
 

@@ -64,6 +64,14 @@ CREATE TABLE IF NOT EXISTS sheetah_sorts (
     direction TEXT NOT NULL,
     PRIMARY KEY (table_id, axis, field_id)
 );
+CREATE TABLE IF NOT EXISTS sheetah_tags (
+    owner_kind TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    PRIMARY KEY (owner_kind, owner_id, tag)
+);
+CREATE INDEX IF NOT EXISTS sheetah_tags_by_tag
+    ON sheetah_tags(tag, owner_kind, owner_id);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -113,6 +121,52 @@ fn has_legacy_format(sqlite: &Connection) -> Result<bool> {
         )
         .map_err(|error| backend_error("detect sqlite format", error))?;
     Ok(count > 0)
+}
+
+fn ensure_tags_schema(sqlite: &Connection) -> Result<()> {
+    let table: Option<String> = sqlite
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sheetah_tags'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| backend_error("detect sqlite tag table", error))?;
+    if table.is_none() {
+        return Ok(());
+    }
+
+    let mut statement = sqlite
+        .prepare("PRAGMA table_info(sheetah_tags)")
+        .map_err(|error| backend_error("read sqlite tag schema", error))?;
+    let columns = statement
+        .query_map([], |row| {
+            let notnull: i64 = row.get(3)?;
+            Ok((
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                notnull != 0,
+            ))
+        })
+        .map_err(|error| backend_error("read sqlite tag schema", error))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|error| backend_error("read sqlite tag schema", error))?;
+
+    let expected = [
+        ("owner_kind", "TEXT", true),
+        ("owner_id", "TEXT", true),
+        ("tag", "TEXT", true),
+    ];
+    if columns.len() != expected.len()
+        || !columns.iter().zip(expected).all(|(column, want)| {
+            column.0 == want.0 && column.1.eq_ignore_ascii_case(want.1) && column.2 == want.2
+        })
+    {
+        return Err(SheetahError::BackendError(
+            "unsupported sqlite tag schema".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn check_format(sqlite: &mut Connection) -> Result<()> {
@@ -430,6 +484,44 @@ fn load_table_metadata(sqlite: &Connection, id: &[u8]) -> Result<Table> {
     Ok(table)
 }
 
+fn load_tags(
+    sqlite: &Connection,
+) -> Result<std::collections::HashMap<crate::tags::TaggedItem, std::collections::BTreeSet<String>>>
+{
+    let mut statement = sqlite
+        .prepare("SELECT owner_kind, owner_id, tag FROM sheetah_tags")
+        .map_err(|error| backend_error("prepare sqlite tags", error))?;
+    let mut tags = std::collections::HashMap::<
+        crate::tags::TaggedItem,
+        std::collections::BTreeSet<String>,
+    >::new();
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|error| backend_error("load sqlite tags", error))?;
+    for row in rows {
+        let (owner_kind, owner_id, tag) =
+            row.map_err(|error| backend_error("read sqlite tag", error))?;
+        let Some(normalized) = crate::tags::normalize_tag(&tag) else {
+            continue;
+        };
+        if owner_kind != "table" {
+            continue;
+        }
+        let raw = u128::from_str_radix(&owner_id, 16)
+            .map_err(|error| backend_error("read sqlite tag owner", error))?;
+        tags.entry(crate::tags::TaggedItem::Table(TableId::new(raw)))
+            .or_default()
+            .insert(normalized);
+    }
+    Ok(tags)
+}
+
 fn load_cells(sqlite: &Connection, id: TableId, table: &Table) -> Result<Values2D> {
     let columns = table.shape.columns.order();
     let rows = table.shape.rows.order().len();
@@ -630,6 +722,22 @@ impl Backend for SqliteBackend {
         self.memory.remove_table(table_id).await
     }
 
+    async fn list_tags(&self) -> Result<Vec<crate::tags::TagSummary>> {
+        self.memory.list_tags().await
+    }
+
+    async fn tags_for(&self, item: crate::tags::TaggedItem) -> Result<Vec<String>> {
+        self.memory.tags_for(item).await
+    }
+
+    async fn set_tags(&mut self, item: crate::tags::TaggedItem, tags: Vec<String>) -> Result<()> {
+        self.memory.set_tags(item, tags).await
+    }
+
+    async fn items_with_tag(&self, tag: &str) -> Result<Vec<crate::tags::TaggedItem>> {
+        self.memory.items_with_tag(tag).await
+    }
+
     async fn set_column_schema(
         &mut self,
         table: TableId,
@@ -723,6 +831,7 @@ impl Backend for SqliteBackend {
             sqlite
                 .execute_batch(SCHEMA)
                 .map_err(|error| backend_error("create sqlite schema", error))?;
+            ensure_tags_schema(sqlite)?;
             check_format(sqlite)?;
 
             let ids: Vec<Vec<u8>> = {
@@ -743,12 +852,14 @@ impl Backend for SqliteBackend {
                 let cells = load_cells(sqlite, id, &table)?;
                 loaded.push((id, table, cells));
             }
-            loaded
+            let tags = load_tags(sqlite)?;
+            (loaded, tags)
         };
 
-        for (id, table, cells) in loaded {
+        for (id, table, cells) in loaded.0 {
             self.memory.insert_with_data(id, table, cells)?;
         }
+        self.memory.replace_tags(loaded.1);
         Ok(())
     }
 
@@ -788,6 +899,7 @@ impl Backend for SqliteBackend {
                  DELETE FROM sheetah_sorts;
                  DELETE FROM sheetah_dimensions;
                  DELETE FROM sheetah_fields;
+                 DELETE FROM sheetah_tags;
                  DELETE FROM sheetah_tables;",
             )
             .map_err(|error| backend_error("clear sqlite metadata", error))?;
@@ -945,6 +1057,20 @@ impl Backend for SqliteBackend {
                 transaction
                     .execute(&insert_sql, rusqlite::params_from_iter(bound.iter()))
                     .map_err(|error| backend_error("store sqlite cell", error))?;
+            }
+        }
+
+        for (item, tags) in self.memory.tags() {
+            let (owner_kind, owner_id) = match item {
+                crate::tags::TaggedItem::Table(id) => ("table", format!("{:032x}", id.raw())),
+            };
+            for tag in tags {
+                transaction
+                    .execute(
+                        "INSERT INTO sheetah_tags (owner_kind, owner_id, tag) VALUES (?, ?, ?)",
+                        params![owner_kind, owner_id, tag],
+                    )
+                    .map_err(|error| backend_error("store sqlite tag", error))?;
             }
         }
 
@@ -1149,6 +1275,41 @@ mod tests {
         );
         assert_eq!(reloaded.snapshot(&first_id).await?.len(), 2);
 
+        reloaded.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_persists_tags_across_reload() -> Result<()> {
+        let path = test_path("tags");
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        let table = sheet("Sheet1")?;
+        let table_id = table.id();
+        backend.insert(table_id, table).await?;
+        backend
+            .set_tags(
+                crate::tags::TaggedItem::Table(table_id),
+                vec![
+                    "#Sales".to_string(),
+                    "finance".to_string(),
+                    "sales".to_string(),
+                ],
+            )
+            .await?;
+        backend.flush().await?;
+        drop(backend);
+
+        let mut reloaded = SqliteBackend::new(options(&path));
+        reloaded.setup().await?;
+        let item = crate::tags::TaggedItem::Table(table_id);
+        assert_eq!(
+            reloaded.tags_for(item).await?,
+            vec!["finance".to_string(), "sales".to_string()]
+        );
+        assert_eq!(reloaded.items_with_tag("#finance").await?, vec![item]);
         reloaded.destroy().await?;
         Ok(())
     }

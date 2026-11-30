@@ -11,6 +11,11 @@ pub mod optic;
 #[cfg(test)]
 mod optic_test;
 
+pub mod markdown;
+
+#[cfg(test)]
+mod markdown_test;
+
 pub mod optic_store;
 
 #[cfg(test)]
@@ -32,6 +37,10 @@ pub mod table;
 
 #[cfg(test)]
 mod table_test;
+pub mod tags;
+
+#[cfg(test)]
+mod tags_test;
 pub mod value;
 
 #[cfg(test)]

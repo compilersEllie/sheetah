@@ -4,10 +4,11 @@ use crate::error::{Result, SheetahError};
 use crate::schema::{ColumnSchema, infer_column};
 use crate::shape::{FieldId, FieldInfo};
 use crate::table::{Table, TableId, TableName};
+use crate::tags::{TagSummary, TaggedItem, normalize_tag};
 use crate::value::ValueInfo;
 use crate::value::{Value, Values, Values2D, Values2DRef};
 use async_trait::async_trait;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Debug;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -19,6 +20,7 @@ pub struct InMemoryBackend {
     options: BackendOptions,
     tables: HashMap<TableId, Table>,
     table_data: HashMap<TableId, InMemoryTable>,
+    tags: HashMap<TaggedItem, BTreeSet<String>>,
     active_table: Option<TableId>,
 }
 
@@ -28,6 +30,7 @@ impl InMemoryBackend {
             options,
             tables: HashMap::new(),
             table_data: HashMap::new(),
+            tags: HashMap::new(),
             active_table: None,
         }
     }
@@ -38,6 +41,14 @@ impl InMemoryBackend {
 
     pub(crate) fn table_data(&self) -> &HashMap<TableId, Values2D> {
         &self.table_data
+    }
+
+    pub(crate) fn tags(&self) -> &HashMap<TaggedItem, BTreeSet<String>> {
+        &self.tags
+    }
+
+    pub(crate) fn replace_tags(&mut self, tags: HashMap<TaggedItem, BTreeSet<String>>) {
+        self.tags = tags;
     }
 
     /// Insert a table and its already-decoded cells. Used when loading typed SQLite storage where
@@ -116,6 +127,7 @@ inventory::submit!(BackendKind {
             options,
             tables: HashMap::new(),
             table_data: HashMap::new(),
+            tags: HashMap::new(),
             active_table: None,
         }))
     },
@@ -162,6 +174,62 @@ impl Backend for InMemoryBackend {
         Ok(summaries)
     }
 
+    async fn list_tags(&self) -> Result<Vec<TagSummary>> {
+        let mut summaries = Vec::new();
+        for (item, tags) in &self.tags {
+            summaries.extend(tags.iter().map(|tag| TagSummary {
+                item: *item,
+                tag: tag.clone(),
+            }));
+        }
+        summaries.sort();
+        Ok(summaries)
+    }
+
+    async fn tags_for(&self, item: TaggedItem) -> Result<Vec<String>> {
+        Ok(self
+            .tags
+            .get(&item)
+            .map(|tags| tags.iter().cloned().collect())
+            .unwrap_or_default())
+    }
+
+    async fn set_tags(&mut self, item: TaggedItem, tags: Vec<String>) -> Result<()> {
+        match item {
+            TaggedItem::Table(table_id) => {
+                if !self.tables.contains_key(&table_id) {
+                    return Err(SheetahError::TableNotFound(table_id));
+                }
+            }
+        }
+
+        let mut normalized = BTreeSet::new();
+        for raw in tags {
+            let tag = normalize_tag(&raw)
+                .ok_or_else(|| SheetahError::BackendError(format!("invalid tag: {raw}")))?;
+            normalized.insert(tag);
+        }
+        if normalized.is_empty() {
+            self.tags.remove(&item);
+        } else {
+            self.tags.insert(item, normalized);
+        }
+        Ok(())
+    }
+
+    async fn items_with_tag(&self, tag: &str) -> Result<Vec<TaggedItem>> {
+        let tag = normalize_tag(tag)
+            .ok_or_else(|| SheetahError::BackendError(format!("invalid tag: {tag}")))?;
+        let mut items: Vec<_> = self
+            .tags
+            .iter()
+            .filter(|(_, tags)| tags.contains(&tag))
+            .map(|(item, _)| *item)
+            .collect();
+        items.sort();
+        Ok(items)
+    }
+
     async fn rename_table(&mut self, table_id: TableId, name: String) -> Result<()> {
         TableName::validate(&name)?;
         let existing = self
@@ -193,6 +261,7 @@ impl Backend for InMemoryBackend {
             return Err(SheetahError::TableNotFound(table_id));
         }
         self.table_data.remove(&table_id);
+        self.tags.remove(&TaggedItem::Table(table_id));
         if self.active_table == Some(table_id) {
             self.active_table = None;
         }
@@ -447,6 +516,7 @@ impl Backend for InMemoryBackend {
 
     async fn destroy(&mut self) -> Result<()> {
         self.active_table = None;
+        self.tags.clear();
         Ok(())
     }
 }
@@ -513,6 +583,61 @@ mod tests {
         let backend = setup_backend();
         let result = backend.get(&TableId::new(999)).await;
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn tags_are_normalized_deduplicated_and_searchable() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(7);
+        backend.insert(id, Table::unnamed()).await?;
+        let item = TaggedItem::Table(id);
+
+        backend
+            .set_tags(
+                item,
+                vec![
+                    "#Sales".to_string(),
+                    "sales".to_string(),
+                    "Finance".to_string(),
+                ],
+            )
+            .await?;
+
+        assert_eq!(
+            backend.tags_for(item).await?,
+            vec!["finance".to_string(), "sales".to_string()]
+        );
+        assert_eq!(
+            backend.list_tags().await?,
+            vec![
+                TagSummary {
+                    item,
+                    tag: "finance".to_string(),
+                },
+                TagSummary {
+                    item,
+                    tag: "sales".to_string(),
+                },
+            ]
+        );
+        assert_eq!(backend.items_with_tag("#Sales").await?, vec![item]);
+        assert!(backend.items_with_tag("missing").await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn removing_a_table_removes_its_tags() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(8);
+        backend.insert(id, Table::unnamed()).await?;
+        let item = TaggedItem::Table(id);
+        backend.set_tags(item, vec!["sales".to_string()]).await?;
+
+        backend.remove_table(id).await?;
+
+        assert!(backend.list_tags().await?.is_empty());
+        assert!(backend.items_with_tag("sales").await?.is_empty());
+        Ok(())
     }
 
     #[tokio::test]
