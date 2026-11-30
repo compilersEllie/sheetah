@@ -189,12 +189,18 @@ impl FieldInfo {
         self.name.as_deref()
     }
 
-    pub fn set_name(&mut self, name: String) -> Result<()> {
+    /// Validate and canonicalize a user-facing column name. Every caller that writes a stored name
+    /// crosses this seam so trimming and control-character rejection cannot drift.
+    pub fn validate_name(name: &str) -> Result<String> {
         let name = name.trim().to_string();
         if name.is_empty() || name.chars().any(char::is_control) {
             return Err(SheetahError::InvalidColumnName(name));
         }
-        self.name = Some(name);
+        Ok(name)
+    }
+
+    pub fn set_name(&mut self, name: String) -> Result<()> {
+        self.name = Some(Self::validate_name(&name)?);
         Ok(())
     }
 

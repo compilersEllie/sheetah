@@ -2,6 +2,7 @@
 mod tests {
     use crate::editor::Index;
     use crate::error::Result;
+    use crate::schema::{ColumnKind, ColumnSchema};
     use crate::shape::*;
     use crate::value::ValueInfo;
     use stable_hash::crypto::CryptoStableHasher;
@@ -65,6 +66,20 @@ mod tests {
     }
 
     #[test]
+    fn field_name_validation_returns_the_canonical_trimmed_name() {
+        assert_eq!(
+            FieldInfo::validate_name("  Amount  ").expect("valid name"),
+            "Amount"
+        );
+        for invalid in ["", "   ", "bad\nname", "bad\tname"] {
+            assert!(matches!(
+                FieldInfo::validate_name(invalid),
+                Err(crate::error::SheetahError::InvalidColumnName(_))
+            ));
+        }
+    }
+
+    #[test]
     fn field_names_are_trimmed_and_must_not_be_blank() {
         let mut info = FieldInfo::new(1, None, ValueInfo::default());
         info.set_name("  Amount  ".to_string()).expect("valid name");
@@ -78,6 +93,44 @@ mod tests {
             crate::error::SheetahError::InvalidColumnName(_)
         ));
         assert_eq!(info.stored_name(), Some("Amount"));
+    }
+
+    #[test]
+    fn upsert_field_replaces_existing_and_appends_unknown() -> Result<()> {
+        let mut shape = Shape::default();
+        shape.add_field(FieldInfo::new(
+            1,
+            Some("old".to_string()),
+            ValueInfo::default(),
+        ))?;
+        shape.add_field(FieldInfo::new(
+            2,
+            Some("keep".to_string()),
+            ValueInfo::default(),
+        ))?;
+
+        let mut replacement = FieldInfo::new(1, Some("new".to_string()), ValueInfo::default());
+        replacement.set_schema(ColumnSchema::manual(ColumnKind::Text));
+        shape.upsert_field(replacement);
+
+        assert_eq!(shape.fields().len(), 2);
+        assert_eq!(shape.field(1).map(FieldInfo::name), Some("new"));
+        assert_eq!(
+            shape.field(1).map(FieldInfo::schema),
+            Some(ColumnSchema::manual(ColumnKind::Text))
+        );
+        assert_eq!(shape.field(2).map(FieldInfo::name), Some("keep"));
+
+        let mut appended = FieldInfo::new(3, Some("third".to_string()), ValueInfo::default());
+        appended.set_schema(ColumnSchema::manual(ColumnKind::Bool));
+        shape.upsert_field(appended);
+
+        assert_eq!(shape.fields().len(), 3);
+        assert_eq!(
+            shape.field(3).map(FieldInfo::schema),
+            Some(ColumnSchema::manual(ColumnKind::Bool))
+        );
+        Ok(())
     }
 
     #[test]

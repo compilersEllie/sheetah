@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
 
 /// All state a frontend needs in order to render the spreadsheet and handle input.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SpreadsheetState {
     pub tables: Vec<TableSummary>,
     pub table_id: Option<TableId>,
@@ -28,6 +28,8 @@ pub struct SpreadsheetState {
     pub rename_draft: String,
     pub renaming: bool,
     pub pending_delete: Option<TableId>,
+    /// User-visible command result: `loading`, `ready`, `saved`, or `error: ...`. Frontends render
+    /// this instead of interpreting command `Result`s.
     pub status: String,
     pub next_field_id: u32,
     pub column_field_ids: Vec<FieldId>,
@@ -124,17 +126,18 @@ impl SpreadsheetState {
         )
     }
 
-    /// Compact read-only summary of the active table's column schemas for frontends to display.
-    pub fn schema_line(&self) -> String {
-        if self.column_schemas.is_empty() {
-            return "no columns".to_string();
-        }
-        self.column_schemas
+    /// Desired width in characters for a column: wide enough for its heading or any displayed
+    /// value, capped so one long cell cannot hide the rest of the grid.
+    pub fn desired_column_width(&self, column: u32) -> usize {
+        let heading = self.column_heading(column).chars().count();
+        let value = self
+            .cells
             .iter()
             .enumerate()
-            .map(|(column, schema)| format!("{column}: {}", schema.label()))
-            .collect::<Vec<_>>()
-            .join("  ")
+            .map(|(row, _)| self.displayed_cell(column, row as u32).chars().count())
+            .max()
+            .unwrap_or(0);
+        (heading.max(value) + 2).clamp(10, 32)
     }
 
     pub fn input_mode(&self) -> InputMode {
@@ -278,9 +281,9 @@ impl<B: Backend> SpreadsheetSession<B> {
         self.state.lock().expect("session state lock").clone()
     }
 
-    /// Set a status message directly. Frontends use this sparingly; async commands set status via
-    /// the epoch-guarded paths below.
-    pub fn set_status(&self, status: impl Into<String>) {
+    /// Set a status message directly. Only session commands call this; async completions use the
+    /// epoch-guarded paths below.
+    fn set_status(&self, status: impl Into<String>) {
         self.state.lock().expect("session state lock").status = status.into();
     }
 
@@ -337,6 +340,27 @@ impl<B: Backend> SpreadsheetSession<B> {
         };
         state.editing = false;
         state.draft.clear();
+    }
+
+    /// Move to the next or previous table, wrapping around. Table navigation is shared domain
+    /// behavior so frontends do not implement different ordering rules.
+    pub async fn select_adjacent_table(&self, direction: i32) -> Result<()> {
+        let next = {
+            let state = self.state.lock().expect("session state lock");
+            if state.tables.is_empty() {
+                return Ok(());
+            }
+            let current = state
+                .tables
+                .iter()
+                .position(|table| Some(table.id) == state.table_id);
+            let Some(current) = current else {
+                return Ok(());
+            };
+            let index = (current as i32 + direction).rem_euclid(state.tables.len() as i32) as usize;
+            state.tables[index].id
+        };
+        self.select_table(next).await
     }
 
     pub async fn select_table(&self, id: TableId) -> Result<()> {
@@ -411,11 +435,6 @@ impl<B: Backend> SpreadsheetSession<B> {
         state.draft.clear();
     }
 
-    /// Replace the rename draft wholesale (useful for select-all editing in a frontend).
-    pub fn set_rename_draft(&self, text: impl Into<String>) {
-        self.state.lock().expect("session state lock").rename_draft = text.into();
-    }
-
     pub fn push_rename_char(&self, character: char) {
         self.state
             .lock()
@@ -481,7 +500,7 @@ impl<B: Backend> SpreadsheetSession<B> {
 
     /// Open the editor for a column heading. Existing cell/table-name drafts are discarded.
     pub fn begin_column_editor(&self, column: u32) {
-        let draft = {
+        {
             let mut state = self.state.lock().expect("session state lock");
             if state.table_id.is_none() || state.column_field_ids.get(column as usize).is_none() {
                 return;
@@ -508,11 +527,9 @@ impl<B: Backend> SpreadsheetSession<B> {
             if state.status.starts_with("error:") {
                 state.status = "ready".to_string();
             }
-            state.column_editor.clone()
-        };
+        }
         // Invalidate any in-flight cell edit so it cannot apply under the open editor.
         self.bump(Guard::Data);
-        drop(draft);
     }
 
     pub fn set_column_editor_name(&self, text: impl Into<String>) {
@@ -602,7 +619,7 @@ impl<B: Backend> SpreadsheetSession<B> {
     /// Commit both the heading name and the manually chosen type. Invalid input stays in the
     /// editor with an error status so it can be corrected or cancelled.
     pub async fn commit_column_editor(&self) -> Result<()> {
-        let (editor, id, field_id, rows) = {
+        let (editor, name, id, field_id, rows) = {
             let mut state = self.state.lock().expect("session state lock");
             let Some(editor) = state.column_editor.clone() else {
                 return Ok(());
@@ -613,14 +630,15 @@ impl<B: Backend> SpreadsheetSession<B> {
             let Some(field_id) = state.column_field_ids.get(editor.column as usize).copied() else {
                 return Ok(());
             };
-            if !is_valid_column_name(&editor.name) {
-                state.status =
-                    "error: column name cannot be empty or contain control characters".to_string();
-                return Ok(());
-            }
-            (editor, id, field_id, state.cells.len() as u32)
+            let name = match FieldInfo::validate_name(&editor.name) {
+                Ok(name) => name,
+                Err(error) => {
+                    state.status = error_status(&error);
+                    return Ok(());
+                }
+            };
+            (editor, name, id, field_id, state.cells.len() as u32)
         };
-        let name = editor.name.trim().to_string();
         let schema = ColumnSchema::manual(editor.kind());
         let expected = self.bump(Guard::Data);
         self.set_status("loading");
@@ -740,11 +758,6 @@ impl<B: Backend> SpreadsheetSession<B> {
         }
         state.editing = true;
         state.draft = state.current_cell().to_string();
-    }
-
-    /// Replace the cell draft wholesale (useful for select-all editing in a frontend).
-    pub fn set_edit_draft(&self, text: impl Into<String>) {
-        self.state.lock().expect("session state lock").draft = text.into();
     }
 
     pub fn push_edit_char(&self, character: char) {
@@ -995,16 +1008,33 @@ impl<B: Backend> SpreadsheetSession<B> {
     }
 
     pub async fn save(&self) -> Result<()> {
+        let expected = self.bump(Guard::Data);
+        self.set_status("loading");
         let result = async {
             self.backend.write().await.flush().await?;
             Ok::<_, SheetahError>(())
         }
         .await;
         match result {
-            Ok(()) => self.set_status("saved"),
-            Err(error) => self.set_status(error_status(&error)),
+            Ok(()) => self.try_apply(Guard::Data, expected, |state| {
+                state.status = "saved".to_string();
+            }),
+            Err(error) => self.apply_error(Guard::Data, expected, error),
         }
         Ok(())
+    }
+}
+
+/// Wholesale draft setters used only by model tests. Frontends drive drafts through the public
+/// `push_*_char` / `pop_*` commands so they cannot bypass input-mode handling.
+#[cfg(test)]
+impl<B: Backend> SpreadsheetSession<B> {
+    fn set_rename_draft(&self, text: impl Into<String>) {
+        self.state.lock().expect("session state lock").rename_draft = text.into();
+    }
+
+    fn set_edit_draft(&self, text: impl Into<String>) {
+        self.state.lock().expect("session state lock").draft = text.into();
     }
 }
 
@@ -1222,10 +1252,6 @@ fn value_for_edit(
     }
 }
 
-pub fn parse_cell_value(text: &str) -> Box<dyn Value> {
-    parse_value(text)
-}
-
 pub fn error_status(error: &SheetahError) -> String {
     match error {
         SheetahError::DuplicateTable(_) => {
@@ -1236,15 +1262,6 @@ pub fn error_status(error: &SheetahError) -> String {
         }
         _ => format!("error: {error}"),
     }
-}
-
-pub fn is_valid_table_name(name: &str) -> bool {
-    TableName::validate(name).is_ok()
-}
-
-pub fn is_valid_column_name(name: &str) -> bool {
-    let name = name.trim();
-    !name.is_empty() && !name.chars().any(char::is_control)
 }
 
 pub fn startup_table_id(active: Option<TableId>, tables: &[TableSummary]) -> Option<TableId> {
@@ -1325,6 +1342,29 @@ mod tests {
         }
     }
 
+    async fn seed_first_column(
+        backend: &Arc<RwLock<InMemoryBackend>>,
+        session: &SpreadsheetSession<InMemoryBackend>,
+        make_value: fn() -> Box<dyn Value>,
+    ) -> Result<()> {
+        let id = session.state().table_id.expect("opened table");
+        let values = (0..4).map(|_| make_value()).collect();
+        backend
+            .write()
+            .await
+            .set_data(
+                id,
+                &Pos {
+                    column: Index::new(0),
+                    row: Index::new(0),
+                },
+                Values2D::new(Index::new(1), Index::new(4), values)?,
+            )
+            .await?;
+        session.open().await?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn open_seeds_a_zero_filled_active_table() -> Result<()> {
         let session = SpreadsheetSession::opened(backend()).await?;
@@ -1342,18 +1382,116 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn adjacent_table_navigation_wraps_and_ignores_missing_active_table() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.create_table().await?;
+        assert_eq!(session.state().table_id, Some(TableId::new(2)));
+
+        session.select_adjacent_table(1).await?;
+        assert_eq!(session.state().table_id, Some(TableId::new(1)));
+        session.select_adjacent_table(-1).await?;
+        assert_eq!(session.state().table_id, Some(TableId::new(2)));
+
+        session.state.lock().expect("state lock").table_id = None;
+        session.select_adjacent_table(1).await?;
+        assert_eq!(session.state().table_id, None);
+
+        let empty = SpreadsheetSession::new(backend());
+        empty.select_adjacent_table(1).await?;
+        assert!(empty.state().tables.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn select_cell_and_select_table_switch_snapshot_and_clear_draft() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.create_table().await?;
+        session.start_edit();
+        session.set_edit_draft("99");
+
+        session.select_cell(2, 3);
+        let state = session.state();
+        assert!(state.is_selected(2, 3));
+        assert!(!state.editing);
+        assert!(state.draft.is_empty());
+
+        session.select_table(TableId::new(1)).await?;
+        let state = session.state();
+        assert_eq!(state.table_id, Some(TableId::new(1)));
+        assert_eq!(state.status, "ready");
+        assert!(state.draft.is_empty());
+        assert!(!state.editing);
+
+        session.select_table(TableId::new(1)).await?;
+        assert_eq!(session.state().status, "ready");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn move_selection_clamps_at_grid_edges_and_clears_draft() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.start_edit();
+        session.set_edit_draft("42");
+
+        session.move_selection(1, 1);
+        let state = session.state();
+        assert!(state.is_selected(1, 1));
+        assert!(!state.editing);
+        assert!(state.draft.is_empty());
+
+        session.select_cell(3, 3);
+        session.move_selection(1, 1);
+        assert!(session.state().is_selected(3, 3));
+        session.move_selection(-2, -2);
+        assert!(session.state().is_selected(1, 1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_save_cannot_overwrite_a_newer_status() -> Result<()> {
+        let backend = backend();
+        let session = SpreadsheetSession::opened(backend.clone()).await?;
+        let initial = session.epochs.lock().expect("epoch lock").data;
+        let held = backend.write().await;
+        let worker = {
+            let session = session.clone();
+            tokio::spawn(async move { session.save().await })
+        };
+        for _ in 0..100 {
+            let started = {
+                let epochs = session.epochs.lock().expect("epoch lock");
+                epochs.data > initial
+            };
+            if started {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        session.set_status("ready");
+        session.bump(Guard::Data);
+        drop(held);
+        worker.await.expect("save task")?;
+        assert_eq!(session.state().status, "ready");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancel_delete_discards_the_pending_confirmation() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.request_delete();
+        assert!(session.state().pending_delete.is_some());
+        assert_eq!(session.state().input_mode(), InputMode::ConfirmDelete);
+
+        session.cancel_delete();
+        assert_eq!(session.state().pending_delete, None);
+        assert_eq!(session.state().input_mode(), InputMode::Grid);
+        Ok(())
+    }
+
     #[test]
-    fn schema_line_summarizes_column_schemas() {
-        let mut state = SpreadsheetState {
-            tables: Vec::new(),
-            table_id: None,
-            cells: Vec::new(),
-            selected: Pos::default(),
-            draft: String::new(),
-            editing: false,
-            rename_draft: String::new(),
-            renaming: false,
-            pending_delete: None,
+    fn column_headings_show_name_and_effective_schema() {
+        let state = SpreadsheetState {
             status: "ready".to_string(),
             next_field_id: 3,
             column_field_ids: vec![1, 2],
@@ -1366,17 +1504,78 @@ mod tests {
                 ColumnSchema::manual(ColumnKind::Text),
             ],
             column_editor: None,
+            ..SpreadsheetState::default()
         };
-        assert_eq!(
-            state.schema_line(),
-            "0: number(i32, inferred)  1: text (manual)"
-        );
-
         assert_eq!(state.column_heading(0), "Amount · i32");
         assert_eq!(state.column_heading(1), "Note · text (manual)");
+    }
 
-        state.column_schemas.clear();
-        assert_eq!(state.schema_line(), "no columns");
+    #[test]
+    fn input_mode_uses_one_priority_order_for_every_frontend() {
+        let mut state = SpreadsheetState {
+            pending_delete: Some(TableId::new(1)),
+            column_editor: Some(ColumnEditor {
+                column: 0,
+                name: "Amount".to_string(),
+                kind_index: 0,
+            }),
+            renaming: true,
+            editing: true,
+            ..SpreadsheetState::default()
+        };
+        assert_eq!(state.input_mode(), InputMode::ConfirmDelete);
+
+        state.pending_delete = None;
+        assert_eq!(state.input_mode(), InputMode::ColumnEditor);
+        state.column_editor = None;
+        assert_eq!(state.input_mode(), InputMode::Renaming);
+        state.renaming = false;
+        assert_eq!(state.input_mode(), InputMode::Editing);
+        state.editing = false;
+        assert_eq!(state.input_mode(), InputMode::Grid);
+    }
+
+    #[test]
+    fn displayed_cell_shows_the_draft_only_for_the_selected_cell() {
+        let state = SpreadsheetState {
+            cells: vec![vec!["0".to_string(), "1".to_string()]],
+            selected: Pos {
+                column: Index::new(0),
+                row: Index::new(0),
+            },
+            draft: "42".to_string(),
+            editing: true,
+            ..SpreadsheetState::default()
+        };
+        assert_eq!(state.displayed_cell(0, 0), "42");
+        assert_eq!(state.displayed_cell(1, 0), "1");
+        assert_eq!(state.current_cell(), "0");
+        assert_eq!(state.selected_column(), 0);
+        assert_eq!(state.selected_row(), 0);
+        assert_eq!(state.column_name(9), "J");
+    }
+
+    #[test]
+    fn desired_column_width_fits_headings_and_caps_long_values() {
+        let state = SpreadsheetState {
+            cells: vec![vec!["0".to_string(), "x".repeat(64)]],
+            column_names: vec!["Amount".to_string(), "Note".to_string()],
+            column_schemas: vec![
+                ColumnSchema::default(),
+                ColumnSchema::manual(ColumnKind::Text),
+            ],
+            ..SpreadsheetState::default()
+        };
+        assert_eq!(state.desired_column_width(0), 15);
+        assert_eq!(state.desired_column_width(1), 32);
+    }
+
+    #[test]
+    fn clamp_axis_handles_empty_grids_and_edges() {
+        assert_eq!(clamp_axis(0, 5, 0), 0);
+        assert_eq!(clamp_axis(2, 1, 4), 3);
+        assert_eq!(clamp_axis(0, -2, 4), 0);
+        assert_eq!(clamp_axis(3, 2, 4), 3);
     }
 
     #[test]
@@ -1461,9 +1660,13 @@ mod tests {
 
     #[test]
     fn table_name_helpers_reject_blank_names() {
-        assert!(is_valid_table_name("Budget"));
-        assert!(!is_valid_table_name(""));
-        assert!(!is_valid_table_name("   "));
+        assert!(TableName::validate("Budget").is_ok());
+        for blank in ["", "   "] {
+            assert!(matches!(
+                TableName::validate(blank),
+                Err(SheetahError::InvalidTableName(_))
+            ));
+        }
     }
 
     #[test]
@@ -1558,11 +1761,13 @@ mod tests {
         let edit = session.clone();
         let edit_task = tokio::spawn(async move { edit.commit_edit().await });
         for _ in 0..100 {
-            let epochs = session.epochs.lock().expect("session epoch lock");
-            if epochs.rename > initial.rename && epochs.data > initial.data {
+            let ready = {
+                let epochs = session.epochs.lock().expect("session epoch lock");
+                epochs.rename > initial.rename && epochs.data > initial.data
+            };
+            if ready {
                 break;
             }
-            drop(epochs);
             tokio::task::yield_now().await;
         }
         drop(guard);
@@ -1586,14 +1791,19 @@ mod tests {
         );
         let invalid = SheetahError::InvalidTableName("   ".to_string());
         assert!(error_status(&invalid).contains("Invalid table name"));
+        let invalid_column = SheetahError::InvalidColumnName("bad\nname".to_string());
+        assert_eq!(
+            error_status(&invalid_column),
+            "error: column name cannot be empty or contain control characters"
+        );
     }
 
     #[test]
     fn cell_values_parse_numbers_and_keep_text() {
-        assert_eq!(parse_cell_value("42").to_text(), "42");
-        assert_eq!(parse_cell_value("-7").to_text(), "-7");
-        assert_eq!(parse_cell_value("hello").to_text(), "hello");
-        assert_eq!(parse_cell_value("").to_text(), "");
+        assert_eq!(parse_value("42").to_text(), "42");
+        assert_eq!(parse_value("-7").to_text(), "-7");
+        assert_eq!(parse_value("hello").to_text(), "hello");
+        assert_eq!(parse_value("").to_text(), "");
     }
 
     #[tokio::test]
@@ -1782,6 +1992,91 @@ mod tests {
             }
         );
         assert_eq!(state.status, "saved");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn inferred_numeric_edits_widen_from_every_start_kind() -> Result<()> {
+        type WidenCase = (fn() -> Box<dyn Value>, &'static str, NumberKind);
+        let cases: Vec<WidenCase> = vec![
+            (|| Box::new(1i8), "200", NumberKind::I16),
+            (|| Box::new(1i16), "40000", NumberKind::I32),
+            (|| Box::new(1i32), "2147483648", NumberKind::I64),
+            (|| Box::new(1i64), "9223372036854775808", NumberKind::F64),
+            (|| Box::new(1i128), "9223372036854775808", NumberKind::F64),
+            (|| Box::new(1.5f32), "1e300", NumberKind::F64),
+            (|| Box::new(1.5f64), "1e300", NumberKind::F64),
+        ];
+        for (make_value, draft, expected) in cases {
+            let backend = backend();
+            let session = SpreadsheetSession::opened(backend.clone()).await?;
+            seed_first_column(&backend, &session, make_value).await?;
+            session.start_edit();
+            session.set_edit_draft(draft);
+            session.commit_edit().await?;
+            assert_eq!(
+                session.state().column_schemas[0].kind,
+                ColumnKind::Number(expected),
+                "draft {draft}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn inferred_kind_edits_cover_text_bool_date_and_empty_draft() -> Result<()> {
+        {
+            let store = backend();
+            let session = SpreadsheetSession::opened(store.clone()).await?;
+            seed_first_column(&store, &session, || Box::new("old".to_string())).await?;
+            assert_eq!(session.state().column_schemas[0].kind, ColumnKind::Text);
+            for draft in ["hello", "42"] {
+                session.start_edit();
+                session.set_edit_draft(draft);
+                session.commit_edit().await?;
+                assert_eq!(session.state().cells[0][0], draft);
+                assert_eq!(session.state().column_schemas[0].kind, ColumnKind::Text);
+            }
+        }
+
+        {
+            let store = backend();
+            let session = SpreadsheetSession::opened(store.clone()).await?;
+            seed_first_column(&store, &session, || {
+                parse_for(ColumnKind::Bool, "true").expect("bool value")
+            })
+            .await?;
+            session.start_edit();
+            session.set_edit_draft("true");
+            session.commit_edit().await?;
+            assert_eq!(session.state().cells[0][0], "true");
+            assert_eq!(session.state().column_schemas[0].kind, ColumnKind::Bool);
+        }
+
+        {
+            let store = backend();
+            let session = SpreadsheetSession::opened(store.clone()).await?;
+            seed_first_column(&store, &session, || {
+                parse_for(ColumnKind::Date, "2026-01-02").expect("date value")
+            })
+            .await?;
+            session.start_edit();
+            session.set_edit_draft("2026-01-03");
+            session.commit_edit().await?;
+            assert_eq!(session.state().cells[0][0], "2026-01-03");
+            assert_eq!(session.state().column_schemas[0].kind, ColumnKind::Date);
+        }
+
+        {
+            let store = backend();
+            let session = SpreadsheetSession::opened(store.clone()).await?;
+            seed_first_column(&store, &session, || Box::new(1i32)).await?;
+            session.start_edit();
+            session.set_edit_draft("");
+            session.commit_edit().await?;
+            assert_eq!(session.state().cells[0][0], "");
+            assert_eq!(session.state().status, "saved");
+        }
         Ok(())
     }
 
