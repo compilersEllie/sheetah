@@ -50,8 +50,9 @@ never overwritten by inference. Inferred kinds may be refined as values are adde
 Both frontends put the effective type in the column heading, alongside the column name. Headings use
 a compact label (`i64` for inferred, `text (manual)` for an override) so short values remain visible.
 Clicking a heading in GPUI or pressing `e` on the selected column
-in the TUI opens the shared column editor: a name text field plus a type dropdown containing `Text`,
-`Bool`, `Number (I8…F64)`, and `Date`. Committing the editor renames the field and stores the choice
+in the TUI opens the shared column editor: a name text field plus a type selector containing `Text`,
+`Bool`, `Number (I8…F64)`, and `Date` (a popup dropdown in GPUI, Up/Down selection in the TUI).
+Committing the editor renames the field and stores the choice
 as a manual override through `SpreadsheetSession::commit_column_editor`; an invalid name or a value
 incompatible with the chosen type keeps the editor open with an `error: ...` status. Esc cancels
 without changing the column. The underlying session method `set_column_schema` remains available for
