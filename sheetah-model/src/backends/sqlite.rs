@@ -989,7 +989,7 @@ mod tests {
     use super::*;
     use crate::backend::TableSummary;
     use crate::optic::OpticId;
-    use crate::schema::{ColumnKind, ColumnSchema};
+    use crate::schema::{ColumnKind, ColumnSchema, NumberKind};
     use crate::shape::FieldInfo;
     use crate::table::TableName;
     use crate::value::{Blank, ValueInfo};
@@ -1606,6 +1606,149 @@ mod tests {
             backend.setup().await,
             Err(SheetahError::LegacySqliteFormat)
         ));
+
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn sql_value_uses_native_sqlite_types() -> Result<()> {
+        use rusqlite::types::Value as SqlValue;
+
+        assert_eq!(sql_value(&Blank, ColumnKind::Text)?, SqlValue::Null);
+        assert_eq!(sql_value(&true, ColumnKind::Bool)?, SqlValue::Integer(1));
+        assert_eq!(
+            sql_value(&"2026-01-02".to_string(), ColumnKind::Date)?,
+            SqlValue::Text("2026-01-02".to_string())
+        );
+        assert_eq!(
+            sql_value(&-7i8, ColumnKind::Number(NumberKind::I8))?,
+            SqlValue::Integer(-7)
+        );
+        assert_eq!(
+            sql_value(&1234i16, ColumnKind::Number(NumberKind::I16))?,
+            SqlValue::Integer(1234)
+        );
+        assert_eq!(
+            sql_value(&42i32, ColumnKind::Number(NumberKind::I32))?,
+            SqlValue::Integer(42)
+        );
+        assert_eq!(
+            sql_value(&9i64, ColumnKind::Number(NumberKind::I64))?,
+            SqlValue::Integer(9)
+        );
+        assert_eq!(
+            sql_value(&5i128, ColumnKind::Number(NumberKind::I128))?,
+            SqlValue::Integer(5)
+        );
+        assert_eq!(
+            sql_value(&1.25f32, ColumnKind::Number(NumberKind::F32))?,
+            SqlValue::Real(1.25)
+        );
+        assert_eq!(
+            sql_value(&2.5f64, ColumnKind::Number(NumberKind::F64))?,
+            SqlValue::Real(2.5)
+        );
+        assert!(
+            sql_value(
+                &(i64::MAX as i128 + 1),
+                ColumnKind::Number(NumberKind::I128)
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn value_from_sql_reads_native_types() -> Result<()> {
+        use rusqlite::types::Value as SqlValue;
+
+        let sqlite =
+            Connection::open_in_memory().map_err(|error| backend_error("open sqlite", error))?;
+        let read = |stored: SqlValue, kind: ColumnKind| -> Result<String> {
+            sqlite
+                .query_row("SELECT ?1", params![stored], |row| {
+                    Ok(value_from_sql(row, 0, kind).map(|value| value.to_text()))
+                })
+                .map_err(|error| backend_error("query sqlite", error))?
+        };
+
+        assert_eq!(read(SqlValue::Null, ColumnKind::Text)?, "");
+        assert_eq!(read(SqlValue::Integer(1), ColumnKind::Bool)?, "true");
+        assert_eq!(read(SqlValue::Integer(42), ColumnKind::Text)?, "42");
+        assert_eq!(
+            read(SqlValue::Integer(42), ColumnKind::Number(NumberKind::F32))?,
+            "42.0"
+        );
+        assert_eq!(
+            read(SqlValue::Integer(42), ColumnKind::Number(NumberKind::I64))?,
+            "42"
+        );
+        assert_eq!(
+            read(SqlValue::Integer(42), ColumnKind::Number(NumberKind::I128))?,
+            "42"
+        );
+        assert_eq!(
+            read(SqlValue::Real(1.5), ColumnKind::Number(NumberKind::F32))?,
+            "1.5"
+        );
+        assert_eq!(
+            read(SqlValue::Real(1.5), ColumnKind::Number(NumberKind::F64))?,
+            "1.5"
+        );
+        assert_eq!(read(SqlValue::Real(1.5), ColumnKind::Text)?, "1.5");
+        assert_eq!(
+            read(SqlValue::Text("hello".to_string()), ColumnKind::Text)?,
+            "hello"
+        );
+
+        assert!(
+            read(
+                SqlValue::Integer(i64::MAX),
+                ColumnKind::Number(NumberKind::I8)
+            )
+            .is_err()
+        );
+        assert!(
+            read(
+                SqlValue::Integer(i64::MAX),
+                ColumnKind::Number(NumberKind::I16)
+            )
+            .is_err()
+        );
+        assert!(
+            read(
+                SqlValue::Integer(i64::MAX),
+                ColumnKind::Number(NumberKind::I32)
+            )
+            .is_err()
+        );
+        assert!(read(SqlValue::Real(1.5), ColumnKind::Bool).is_err());
+        assert!(read(SqlValue::Blob(vec![0xff]), ColumnKind::Text).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_rejects_unknown_schema_format() -> Result<()> {
+        let path = test_path("unknown-format");
+        let _ = std::fs::remove_file(&path);
+        {
+            let sqlite =
+                Connection::open(&path).map_err(|error| backend_error("open sqlite", error))?;
+            sqlite
+                .execute_batch(SCHEMA)
+                .map_err(|error| backend_error("create sqlite schema", error))?;
+            sqlite
+                .execute(
+                    "INSERT INTO meta (key, value) VALUES (?, ?)",
+                    params![FORMAT_KEY, "future"],
+                )
+                .map_err(|error| backend_error("store sqlite format", error))?;
+        }
+
+        let mut backend = SqliteBackend::new(options(&path));
+        let error = backend.setup().await.expect_err("unknown format");
+        assert!(format!("{error}").contains("unsupported sqlite schema format: future"));
 
         std::fs::remove_file(path).ok();
         Ok(())
