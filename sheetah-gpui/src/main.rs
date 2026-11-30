@@ -4,14 +4,15 @@ mod fonts;
 
 use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, ClickEvent, Context, Decorations, Div,
-    FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Render, Stateful, TitlebarOptions, Window, WindowBounds, WindowButton,
-    WindowButtonLayout, WindowControlArea, WindowControls, WindowDecorations, WindowOptions,
-    MAX_BUTTONS_PER_SIDE,
+    FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Render, Stateful, StyledText, TitlebarOptions, Window,
+    WindowBounds, WindowButton, WindowButtonLayout, WindowControlArea, WindowControls,
+    WindowDecorations, WindowOptions, MAX_BUTTONS_PER_SIDE,
 };
 use gpui_platform::application;
 use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
+use sheetah_model::markdown::{render_markdown, InlineStyle};
 use sheetah_model::schema::ColumnKind;
 use sheetah_model::session::{ColumnEditor, InputMode, SpreadsheetSession, SpreadsheetState};
 use sheetah_model::table::TableId;
@@ -50,6 +51,11 @@ enum KeyAction {
     InsertEdit(String),
     StartEdit,
     BeginColumnEditor,
+    BeginTagFilter,
+    ApplyTagFilter,
+    CancelTagFilter,
+    PopTagFilterChar,
+    InsertTagFilter(String),
     MoveSelection(i32, i32),
 }
 
@@ -95,6 +101,14 @@ fn key_action(
             _ => KeyAction::InsertEdit(typed),
         },
         InputMode::Grid => {
+            if state.tag_filter_editing {
+                return match key {
+                    "enter" => KeyAction::ApplyTagFilter,
+                    "escape" => KeyAction::CancelTagFilter,
+                    "backspace" => KeyAction::PopTagFilterChar,
+                    _ => KeyAction::InsertTagFilter(typed),
+                };
+            }
             if state.table_id.is_none() {
                 return KeyAction::Ignore;
             }
@@ -106,6 +120,7 @@ fn key_action(
                 "down" => KeyAction::MoveSelection(0, 1),
                 "left" => KeyAction::MoveSelection(-1, 0),
                 "right" => KeyAction::MoveSelection(1, 0),
+                "t" => KeyAction::BeginTagFilter,
                 _ => KeyAction::Notify,
             }
         }
@@ -246,6 +261,18 @@ impl Spreadsheet {
             }
             KeyAction::StartEdit => self.session.start_edit(),
             KeyAction::BeginColumnEditor => self.begin_column_editor(state.selected_column(), cx),
+            KeyAction::BeginTagFilter => self.session.begin_tag_filter(),
+            KeyAction::ApplyTagFilter => {
+                self.apply_tag_filter(cx);
+                return;
+            }
+            KeyAction::CancelTagFilter => self.session.cancel_tag_filter(),
+            KeyAction::PopTagFilterChar => self.session.pop_tag_filter_char(),
+            KeyAction::InsertTagFilter(text) => {
+                for character in text.chars() {
+                    self.session.push_tag_filter_char(character);
+                }
+            }
             KeyAction::MoveSelection(columns, rows) => self.session.move_selection(columns, rows),
         }
         cx.notify();
@@ -311,6 +338,15 @@ impl Spreadsheet {
         })
         .detach();
     }
+
+    fn apply_tag_filter(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.apply_tag_filter().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
 }
 
 impl Focusable for Spreadsheet {
@@ -366,7 +402,7 @@ impl Render for Spreadsheet {
                     .py_1()
                     .rounded_sm()
                     .bg(rgb(0x313244))
-                    .child(text);
+                    .child(markdown_cell_text(&state, column, &text));
                 if selected {
                     cell = cell.bg(rgb(0x585b70));
                 }
@@ -377,13 +413,36 @@ impl Render for Spreadsheet {
 
         let mut table_list = div()
             .id("tables")
-            .w(px(180.))
+            .w(px(220.))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .gap_2()
             .p_3()
             .bg(rgb(0x11111b))
+            .child(div().text_sm().child("Project"))
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(0x1e1e2e))
+                    .child("Local"),
+            )
+            .children(state.backends.iter().map(|backend| {
+                let selected = state.selected_backend.as_deref() == Some(backend.name.as_str());
+                let mut item = div()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .child(format!("{} ({})", backend.name, backend.kind));
+                item = if selected {
+                    item.bg(rgb(0x45475a))
+                } else {
+                    item.bg(rgb(0x313244))
+                };
+                item
+            }))
             .child(div().text_sm().child("Tables"))
             .children(state.tables.iter().map(|table| {
                 let id = table.id;
@@ -404,6 +463,39 @@ impl Render for Spreadsheet {
                         .hover(|style| style.bg(rgb(0x45475a)))
                 };
                 item
+            }))
+            .child(
+                div()
+                    .id("tag-filter")
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(if state.tag_filter_editing {
+                        rgb(0x45475a)
+                    } else {
+                        rgb(0x313244)
+                    })
+                    .child(if state.tag_filter_draft.is_empty() {
+                        "Filter tags: press t, type #tag, Enter".to_string()
+                    } else {
+                        state.tag_filter_draft.clone()
+                    }),
+            )
+            .children(
+                (!state.tag_results.is_empty() || state.tag_filter.is_some())
+                    .then(|| div().text_sm().child("Tag results")),
+            )
+            .children(state.tag_results.iter().map(|table| {
+                let id = table.id;
+                div()
+                    .id(format!("tag-result-{}", id.raw()))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(0x313244))
+                    .hover(|style| style.bg(rgb(0x45475a)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_table(id, cx)))
+                    .child(format!("# {}", table.name))
             }))
             .child(button("New table", cx.listener(Self::create_table)));
         if state.table_id.is_some() {
@@ -622,7 +714,65 @@ fn grid_column_width_px(state: &SpreadsheetState, column: u32) -> f32 {
 }
 
 fn status_line(state: &SpreadsheetState) -> String {
-    format!("{} — {}", state.active_table_name(), state.status)
+    let mut line = format!("{} — {}", state.active_table_name(), state.status);
+    if let Some(tag) = &state.tag_filter {
+        line.push_str(&format!(" — #{}", tag));
+    }
+    line
+}
+
+fn markdown_cell_text(state: &SpreadsheetState, column: u32, text: &str) -> impl IntoElement {
+    let Some(schema) = state.column_schema(column) else {
+        return div().child(text.to_string()).into_any_element();
+    };
+    if schema.kind != ColumnKind::Text || !sheetah_model::markdown::looks_like_markdown(text) {
+        return div().child(text.to_string()).into_any_element();
+    }
+    let document = render_markdown(text);
+    let mut lines = Vec::new();
+    for line in document.lines {
+        let mut highlights = Vec::new();
+        let mut full = String::new();
+        if !line.prefix.is_empty() {
+            let start = full.len();
+            full.push_str(&line.prefix);
+            let end = full.len();
+            highlights.push((
+                start..end,
+                HighlightStyle {
+                    font_weight: Some(FontWeight::BOLD),
+                    ..HighlightStyle::default()
+                },
+            ));
+        }
+        for span in line.spans {
+            let start = full.len();
+            full.push_str(&span.text);
+            let end = full.len();
+            let mut style = HighlightStyle::default();
+            if span.style.contains(InlineStyle::BOLD) {
+                style.font_weight = Some(FontWeight::BOLD);
+            }
+            if span.style.contains(InlineStyle::ITALIC) {
+                style.font_style = Some(gpui::FontStyle::Italic);
+            }
+            if span.style.contains(InlineStyle::CODE) {
+                style.background_color = Some(gpui::hsla(0.0, 0.0, 1.0, 0.08));
+            }
+            if span.style.contains(InlineStyle::LINK) {
+                style.underline = Some(gpui::UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(gpui::hsla(210.0 / 360.0, 0.8, 0.6, 1.0)),
+                    wavy: false,
+                });
+            }
+            if style != HighlightStyle::default() {
+                highlights.push((start..end, style));
+            }
+        }
+        lines.push(div().child(StyledText::new(full).with_highlights(highlights)));
+    }
+    div().flex().flex_col().children(lines).into_any_element()
 }
 
 fn column_editor_heading(state: &SpreadsheetState, editor: &ColumnEditor) -> String {
