@@ -1,0 +1,84 @@
+# Auto-schema
+
+Spreadsheet columns have an effective value type that is inferred from their stored values, with
+manual overrides that inference never replaces. The logic lives in `sheetah-model::schema` and is
+enforced by `SpreadsheetSession<B: Backend>`, so both frontends behave identically without duplicating
+parsing or type logic.
+
+## Supported types
+
+- `Text`: `smol_str::SmolStr`. Large-document support via `ropey` remains a TODO.
+- `Bool`: `bool`, parsed from `true` / `false` (case-insensitive).
+- `Number`: the existing numeric `Value` implementations (`i8`, `i16`, `i32`, `i64`, `i128`,
+  `f32`, `f64`). Inference never narrows below the concrete integer type already stored, so
+  widening happens only when a value does not fit the current kind. Integers are limited to the
+  signed 64-bit range because that is SQLite's native `INTEGER` range; larger values are rejected
+  as invalid cell values before they can be committed.
+- `Date`: `chrono::NaiveDate`, parsed as `YYYY-MM-DD`.
+
+Arrays are deliberately out of scope and remain a TODO.
+
+## Interface
+
+`sheetah_model::schema` exposes:
+
+- `ColumnKind` — `Text`, `Bool`, `Number(NumberKind)`, `Date`.
+- `SchemaSource` — `Inferred` or `Manual`.
+- `ColumnSchema { kind, source }` — `Default` is inferred `Text`.
+- `infer_column(&[&dyn Value]) -> ColumnKind` — pure inference over typed stored values.
+- `parse_for(kind, &str) -> Result<Box<dyn Value>>` — canonical parse/validation for a kind.
+- `parse_value(&str) -> Box<dyn Value>` — inference for untyped text (bool, date, integer, decimal,
+  then text).
+
+`ColumnSchema` is stored on each column's `FieldInfo` in `Table.shape`. The shared session exposes
+`SpreadsheetState::column_schema` and `SpreadsheetSession::set_column_schema(column, schema)`. Manual
+overrides are validated against every existing cell, survive edits, growth, and restarts, and are
+never overwritten by inference. Inferred kinds may be refined as values are added. The stored
+`TableId` is never recomputed when schema changes.
+
+## Rules
+
+1. An empty column is inferred `Text` until a committed value gives stronger evidence.
+2. Mixed value families fall back to `Text`; integers and floats together widen to `f64`.
+3. Manual overrides are strict: a value that does not parse under the chosen kind is rejected with
+   an `error: ...` status, and the cell draft stays open for correction.
+4. An inferred numeric column also rejects non-numeric input, but may widen to a larger integer or
+   floating-point kind when the new value requires it.
+5. Blank drafts are stored as blank cells (SQL `NULL`) and do not affect inference.
+
+There are no schema controls in the GPUI or TUI frontends yet. Both frontends get the behavior from
+the shared session; a frontend control can be added later by calling `set_column_schema`.
+
+## SQLite storage
+
+Cell data is stored in **wide, natively typed SQLite columns**, not as typetag JSON strings or
+blobs. Each spreadsheet table gets a dedicated SQLite table named `table_<id>` (the id is 32 hex
+digits) whose columns are `col_<field_id>` with the affinity implied by the effective
+`ColumnKind`: `INTEGER` for bool and integers, `REAL` for floats, and `TEXT` for text and dates.
+Blank cells are `NULL`. Data can therefore be queried directly with ordinary SQLite tools and gets
+normal SQLite indexing and query behavior.
+
+Metadata is relational instead of a `table_json` / `value_json` blob:
+
+- `sheetah_tables`: stored id, display name, name clash counter.
+- `sheetah_fields`: field id, name, `ValueInfo`, schema source, column kind, and number kind.
+- `sheetah_dimensions` / `sheetah_sorts`: column and row order and sort directions.
+- `sheetah_dependencies` / `sheetah_derivations`: table dependencies and optic ids.
+- `meta`: `active_table` and the storage format version.
+
+This is a **new-format-only** change: databases written by the JSON-based backend are not migrated.
+`setup` detects the legacy `tables` / `cells` layout and returns
+`SheetahError::LegacySqliteFormat`; recreate the database instead of silently mixing formats.
+
+## Test seams
+
+1. Pure inference: `schema::infer_column` over typed `Value`s, including proptest coverage.
+2. Parsing: `schema::parse_for` acceptance/rejection per kind.
+3. Persistence: `Backend::{insert, set_column_schema, flush, setup}` via native column affinities,
+   `typeof(...)` checks, manual-schema/date round-trips, and legacy-database rejection.
+4. Enforcement: `SpreadsheetSession::{commit_edit, add_column, set_column_schema}` through public
+   session commands.
+
+## Out of scope
+
+Frontend schema controls, formulas, form schemas, CSV, and array support.

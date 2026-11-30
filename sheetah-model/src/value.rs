@@ -1,12 +1,14 @@
 use crate::editor::{Index, Pos};
 use crate::error::{Result, SheetahError};
 use crate::optic::OpticId;
+use chrono::NaiveDate;
+use smol_str::SmolStr;
 use stable_hash::{StableHash, StableHasher, impl_stable_hash};
 use std::any::{Any, TypeId};
 use std::fmt::Debug;
 
 #[typetag::serde(tag = "type")]
-pub trait Value: Debug + Sync + Send + 'static {
+pub trait Value: Debug + Sync + Send + Any + 'static {
     // TODO: Add localisation support #4
     // TODO(feat): Use garde for validstion #3
     // https://docs.rs/garde/latest/garde/#basic-usage-example
@@ -20,14 +22,12 @@ pub trait Value: Debug + Sync + Send + 'static {
         format!("{:?}", self)
     }
 
-    fn type_id(&self) -> TypeId {
-        Any::type_id(self)
-    }
-
     fn make_info(&self) -> ValueInfo {
         ValueInfo {
             name: self.name(),
-            type_id_hash: unsafe { std::mem::transmute::<std::any::TypeId, u128>(self.type_id()) },
+            type_id_hash: unsafe {
+                std::mem::transmute::<std::any::TypeId, u128>(Any::type_id(self))
+            },
             chosen_format: None,
         }
     }
@@ -166,6 +166,95 @@ impl Value for f64 {
     }
 }
 
+/// Internal marker for an empty cell. Blanks are stored as SQL `NULL` and do not affect schema
+/// inference.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Blank;
+
+#[typetag::serde]
+impl Value for Blank {
+    fn name(&self) -> String {
+        "blank".to_string()
+    }
+
+    fn cloned(&self) -> Box<dyn Value> {
+        Box::new(*self)
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        b"n".to_vec()
+    }
+
+    fn to_text(&self) -> String {
+        String::new()
+    }
+}
+
+#[typetag::serde]
+impl Value for bool {
+    fn name(&self) -> String {
+        "boolean".to_string()
+    }
+
+    fn cloned(&self) -> Box<dyn Value> {
+        Box::new(*self)
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        vec![b'b', *self as u8]
+    }
+
+    fn to_text(&self) -> String {
+        self.to_string()
+    }
+}
+
+#[typetag::serde]
+impl Value for SmolStr {
+    fn name(&self) -> String {
+        "text".to_string()
+    }
+
+    fn cloned(&self) -> Box<dyn Value> {
+        Box::new(self.clone())
+    }
+
+    fn to_text(&self) -> String {
+        self.to_string()
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        b"S".iter()
+            .chain(&self.len().to_be_bytes())
+            .chain(self.as_bytes())
+            .cloned()
+            .collect()
+    }
+}
+
+// TODO(feat): Support larger documents with a rope-backed text value.
+#[typetag::serde]
+impl Value for NaiveDate {
+    fn name(&self) -> String {
+        "date".to_string()
+    }
+
+    fn cloned(&self) -> Box<dyn Value> {
+        Box::new(*self)
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        b"d".iter()
+            .chain(&self.to_string().into_bytes())
+            .cloned()
+            .collect()
+    }
+
+    fn to_text(&self) -> String {
+        self.format("%Y-%m-%d").to_string()
+    }
+}
+
 #[typetag::serde]
 impl Value for String {
     fn name(&self) -> String {
@@ -267,6 +356,11 @@ impl ValueInfo {
         unsafe { std::mem::transmute(self.type_id_hash) }
     }
 
+    #[inline]
+    pub fn type_id_hash(&self) -> u128 {
+        self.type_id_hash
+    }
+
     pub fn format(&self) -> &Option<OpticId> {
         &self.chosen_format
     }
@@ -307,7 +401,7 @@ impl Values2D {
     #[inline]
     pub fn get(&self, column: Index, row: Index) -> Result<&dyn Value> {
         let ind = self.index(column, row)?.raw() as usize;
-        Ok(&self.values[ind])
+        Ok(self.values[ind].as_ref())
     }
 
     #[inline]
@@ -434,6 +528,9 @@ impl Values2D {
 
     #[inline]
     pub fn rows(&self) -> Index {
+        if self.columns.raw() == 0 {
+            return Index::new(0);
+        }
         // TODO(perf): Avoid divide methods
         ((self.len() as u32) / self.columns.raw()).into()
     }
@@ -502,6 +599,9 @@ impl<'a> Values2DRef<'a> {
 
     #[inline]
     pub fn rows(&self) -> Index {
+        if self.columns.raw() == 0 {
+            return Index::new(0);
+        }
         // TODO(perf): Avoid divide methods
         ((self.len() as u32) / self.columns.raw()).into()
     }

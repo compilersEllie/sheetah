@@ -4,9 +4,13 @@
 //! persistence, and the resulting UI state live here so the GPUI shell and TUI cannot drift.
 
 use crate::backend::{Backend, TableSummary};
-use crate::editor::{Index, Pos};
+use crate::editor::{Index, Pos, Rect, View};
 use crate::error::{Result, SheetahError};
-use crate::shape::FieldId;
+use crate::schema::{
+    ColumnKind, ColumnSchema, NumberKind, SchemaSource, infer_column, is_blank, parse_for,
+    parse_value,
+};
+use crate::shape::{FieldId, FieldInfo};
 use crate::table::{Table, TableId, TableName};
 use crate::value::{Value, Values, Values2D};
 use std::sync::{Arc, Mutex};
@@ -26,6 +30,8 @@ pub struct SpreadsheetState {
     pub pending_delete: Option<TableId>,
     pub status: String,
     pub next_field_id: u32,
+    pub column_field_ids: Vec<FieldId>,
+    pub column_schemas: Vec<ColumnSchema>,
 }
 
 /// Which input mode a frontend is in. Both frontends use this instead of re-deriving mode priority.
@@ -78,6 +84,11 @@ impl SpreadsheetState {
         }
     }
 
+    /// Effective type metadata for a displayed column.
+    pub fn column_schema(&self, column: u32) -> Option<ColumnSchema> {
+        self.column_schemas.get(column as usize).copied()
+    }
+
     pub fn input_mode(&self) -> InputMode {
         if self.pending_delete.is_some() {
             InputMode::ConfirmDelete
@@ -96,6 +107,8 @@ pub struct LoadedTable {
     pub id: TableId,
     pub cells: Vec<Vec<String>>,
     pub next_field_id: u32,
+    pub column_field_ids: Vec<FieldId>,
+    pub column_schemas: Vec<ColumnSchema>,
 }
 
 /// Independent guards for the kinds of async work a frontend can start. A table-changing command
@@ -152,6 +165,8 @@ impl<B: Backend> SpreadsheetSession<B> {
                 pending_delete: None,
                 status: "loading".to_string(),
                 next_field_id: 100,
+                column_field_ids: (1..=4).collect(),
+                column_schemas: vec![ColumnSchema::default(); 4],
             })),
             epochs: Arc::new(Mutex::new(Epochs::default())),
         }
@@ -533,19 +548,29 @@ impl<B: Backend> SpreadsheetSession<B> {
     }
 
     pub async fn commit_edit(&self) -> Result<()> {
-        let (id, pos, text) = {
+        let (id, pos, text, schema, rows) = {
             let state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
-            (id, state.selected, state.draft.clone())
+            (
+                id,
+                state.selected,
+                state.draft.clone(),
+                state.column_schema(state.selected.column.raw()),
+                state.cells.len() as u32,
+            )
+        };
+        let Some(schema) = schema else {
+            return Ok(());
         };
         let expected = self.bump(Guard::Data);
 
         let result = async {
-            let value = parse_cell_value(&text);
-            let display = value.to_text();
             let mut guard = self.backend.write().await;
+            let column = column_values(&*guard, id, pos.column.raw(), rows).await?;
+            let value = value_for_edit(schema, &text, &column)?;
+            let display = value.to_text();
             guard
                 .set_data(
                     id,
@@ -554,12 +579,13 @@ impl<B: Backend> SpreadsheetSession<B> {
                 )
                 .await?;
             guard.flush().await?;
-            Ok::<_, SheetahError>(display)
+            let schemas = current_column_schemas(&*guard, id).await?;
+            Ok::<_, SheetahError>((display, schemas))
         }
         .await;
 
         match result {
-            Ok(display) => self.try_apply(Guard::Data, expected, |state| {
+            Ok((display, schemas)) => self.try_apply(Guard::Data, expected, |state| {
                 if state.table_id != Some(id) {
                     return;
                 }
@@ -570,10 +596,19 @@ impl<B: Backend> SpreadsheetSession<B> {
                 {
                     *cell = display;
                 }
+                state.column_schemas = schemas;
                 state.status = "saved".to_string();
                 state.editing = false;
                 state.draft.clear();
             }),
+            Err(error @ SheetahError::InvalidCellValue { .. }) => {
+                let status = error_status(&error);
+                self.try_apply(Guard::Data, expected, |state| {
+                    // Keep the draft open for correction, but only if no newer data command has
+                    // superseded this edit.
+                    state.status = status;
+                });
+            }
             Err(error) => self.apply_error(Guard::Data, expected, error),
         }
         Ok(())
@@ -596,7 +631,7 @@ impl<B: Backend> SpreadsheetSession<B> {
         };
         let expected = self.bump(Guard::Data);
         let row: Values = (0..columns)
-            .map(|_| Box::new(String::new()) as Box<dyn Value>)
+            .map(|_| Box::new(crate::value::Blank) as Box<dyn Value>)
             .collect();
 
         let result = async {
@@ -605,16 +640,18 @@ impl<B: Backend> SpreadsheetSession<B> {
                 .add_row(id, field_id, Index::new(row_index), row)
                 .await?;
             guard.flush().await?;
-            Ok::<_, SheetahError>(())
+            let schemas = current_column_schemas(&*guard, id).await?;
+            Ok::<_, SheetahError>(schemas)
         }
         .await;
 
         match result {
-            Ok(()) => self.try_apply(Guard::Data, expected, |state| {
+            Ok(schemas) => self.try_apply(Guard::Data, expected, |state| {
                 if state.table_id != Some(id) {
                     return;
                 }
                 state.cells.push(vec![String::new(); columns]);
+                state.column_schemas = schemas;
                 state.status = "saved".to_string();
             }),
             Err(error) => self.apply_error(Guard::Data, expected, error),
@@ -634,7 +671,7 @@ impl<B: Backend> SpreadsheetSession<B> {
         };
         let expected = self.bump(Guard::Data);
         let column: Values = (0..rows)
-            .map(|_| Box::new(String::new()) as Box<dyn Value>)
+            .map(|_| Box::new(crate::value::Blank) as Box<dyn Value>)
             .collect();
 
         let result = async {
@@ -643,18 +680,68 @@ impl<B: Backend> SpreadsheetSession<B> {
                 .add_column(id, field_id, Index::new(column_index), column)
                 .await?;
             guard.flush().await?;
-            Ok::<_, SheetahError>(())
+            let schemas = current_column_schemas(&*guard, id).await?;
+            Ok::<_, SheetahError>(schemas)
         }
         .await;
 
         match result {
-            Ok(()) => self.try_apply(Guard::Data, expected, |state| {
+            Ok(schemas) => self.try_apply(Guard::Data, expected, |state| {
                 if state.table_id != Some(id) {
                     return;
                 }
                 for cells in &mut state.cells {
                     cells.push(String::new());
                 }
+                state.column_field_ids.push(field_id);
+                state.column_schemas = schemas;
+                state.status = "saved".to_string();
+            }),
+            Err(error) => self.apply_error(Guard::Data, expected, error),
+        }
+        Ok(())
+    }
+
+    /// Set a column's effective schema. Existing values must parse under the requested kind; the
+    /// override is then stored as `Manual` so inference cannot replace it.
+    pub async fn set_column_schema(&self, column: u32, schema: ColumnSchema) -> Result<()> {
+        let (id, field_id, rows) = {
+            let state = self.state.lock().expect("session state lock");
+            let Some(id) = state.table_id else {
+                return Ok(());
+            };
+            let Some(field_id) = state.column_field_ids.get(column as usize).copied() else {
+                return Ok(());
+            };
+            (id, field_id, state.cells.len() as u32)
+        };
+
+        let expected = self.bump(Guard::Data);
+        self.set_status("loading");
+        let result = async {
+            let mut guard = self.backend.write().await;
+            // Validate the typed values actually stored by the backend, not a possibly stale UI
+            // snapshot. This check happens under the same lock as the schema change, so a
+            // concurrent edit cannot slip an incompatible value past it.
+            let values = column_values(&*guard, id, column, rows).await?;
+            for value in &values {
+                if !is_blank(value.as_ref()) {
+                    parse_for(schema.kind, &value.to_text())?;
+                }
+            }
+            guard.set_column_schema(id, field_id, schema).await?;
+            guard.flush().await?;
+            let schemas = current_column_schemas(&*guard, id).await?;
+            Ok::<_, SheetahError>(schemas)
+        }
+        .await;
+
+        match result {
+            Ok(schemas) => self.try_apply(Guard::Data, expected, |state| {
+                if state.table_id != Some(id) {
+                    return;
+                }
+                state.column_schemas = schemas;
                 state.status = "saved".to_string();
             }),
             Err(error) => self.apply_error(Guard::Data, expected, error),
@@ -685,15 +772,38 @@ async fn load_table<B: Backend>(backend: &B, id: TableId) -> Result<LoadedTable>
         .order()
         .iter()
         .chain(table.shape.rows.order())
+        .chain(table.shape.fields().iter().map(FieldInfo::id))
         .copied()
         .max()
         .unwrap_or(0)
         .saturating_add(1);
+    let (column_field_ids, column_schemas) = column_metadata(table);
     Ok(LoadedTable {
         id,
         cells,
         next_field_id,
+        column_field_ids,
+        column_schemas,
     })
+}
+
+fn column_metadata(table: &Table) -> (Vec<FieldId>, Vec<ColumnSchema>) {
+    let field_ids = table.shape.columns.order().to_vec();
+    let schemas = field_ids
+        .iter()
+        .map(|field_id| {
+            table
+                .shape
+                .field(*field_id)
+                .map_or(ColumnSchema::default(), |field| field.schema())
+        })
+        .collect();
+    (field_ids, schemas)
+}
+
+async fn current_column_schemas<B: Backend>(backend: &B, id: TableId) -> Result<Vec<ColumnSchema>> {
+    let table = backend.get(&id).await?;
+    Ok(column_metadata(table).1)
 }
 
 fn apply_loaded(
@@ -706,6 +816,8 @@ fn apply_loaded(
     state.table_id = Some(loaded.id);
     state.cells = loaded.cells;
     state.next_field_id = loaded.next_field_id;
+    state.column_field_ids = loaded.column_field_ids;
+    state.column_schemas = loaded.column_schemas;
     state.selected = Pos::default();
     state.draft.clear();
     state.editing = false;
@@ -728,11 +840,124 @@ fn clamp_axis(current: u32, delta: i32, limit: i32) -> u32 {
     (current as i32 + delta).clamp(0, limit - 1) as u32
 }
 
-pub fn parse_cell_value(text: &str) -> Box<dyn Value> {
-    match text.parse::<i32>() {
-        Ok(number) => Box::new(number),
-        Err(_) => Box::new(text.to_string()),
+/// Read a column as typed values, including blank markers, so inference never depends on display
+/// strings.
+async fn column_values<B: Backend>(
+    backend: &B,
+    table: TableId,
+    column: u32,
+    rows: u32,
+) -> Result<Vec<Box<dyn Value>>> {
+    let view = View {
+        table,
+        cursor: Pos::default(),
+        window: Rect {
+            start: Pos {
+                column: Index::new(column),
+                row: Index::new(0),
+            },
+            columns: Index::new(1),
+            rows: Index::new(rows),
+        },
+        text_start: 0,
+        text_length: 0,
+        selected: Vec::new(),
+        shape: Default::default(),
+    };
+    let data = backend.get_data(&view).await?;
+    Ok((0..data.rows().raw())
+        .map(|row| data.get(Index::new(0), Index::new(row)).cloned())
+        .collect())
+}
+
+fn widening_order(kind: NumberKind) -> &'static [NumberKind] {
+    match kind {
+        NumberKind::I8 => &[
+            NumberKind::I8,
+            NumberKind::I16,
+            NumberKind::I32,
+            NumberKind::I64,
+            NumberKind::I128,
+            NumberKind::F64,
+        ],
+        NumberKind::I16 => &[
+            NumberKind::I16,
+            NumberKind::I32,
+            NumberKind::I64,
+            NumberKind::I128,
+            NumberKind::F64,
+        ],
+        NumberKind::I32 => &[
+            NumberKind::I32,
+            NumberKind::I64,
+            NumberKind::I128,
+            NumberKind::F64,
+        ],
+        NumberKind::I64 => &[NumberKind::I64, NumberKind::I128, NumberKind::F64],
+        NumberKind::I128 => &[NumberKind::I128, NumberKind::F64],
+        NumberKind::F32 => &[NumberKind::F32, NumberKind::F64],
+        NumberKind::F64 => &[NumberKind::F64],
     }
+}
+
+fn invalid_cell_error(schema: ColumnSchema, text: &str) -> SheetahError {
+    SheetahError::InvalidCellValue {
+        kind: schema.kind.name().to_string(),
+        value: text.to_string(),
+    }
+}
+
+/// Resolve a draft against a column's effective schema. Manual schemas are strict; inferred
+/// schemas may widen numeric kinds or acquire a type from an otherwise empty column.
+fn value_for_edit(
+    schema: ColumnSchema,
+    text: &str,
+    column: &[Box<dyn Value>],
+) -> Result<Box<dyn Value>> {
+    if text.is_empty() {
+        return parse_for(schema.kind, text);
+    }
+    if schema.source == SchemaSource::Manual {
+        return parse_for(schema.kind, text);
+    }
+
+    match schema.kind {
+        ColumnKind::Text => {
+            let candidate = parse_value(text);
+            let mut values: Vec<&dyn Value> = column
+                .iter()
+                .map(|value| value.as_ref())
+                .filter(|value| !is_blank(*value))
+                .collect();
+            values.push(candidate.as_ref());
+            parse_for(infer_column(&values), text)
+        }
+        ColumnKind::Number(number) => {
+            let mut candidate = None;
+            for kind in widening_order(number) {
+                if let Ok(value) = parse_for(ColumnKind::Number(*kind), text) {
+                    candidate = Some(value);
+                    break;
+                }
+            }
+            let candidate = candidate.ok_or_else(|| invalid_cell_error(schema, text))?;
+            let mut values: Vec<&dyn Value> = column
+                .iter()
+                .map(|value| value.as_ref())
+                .filter(|value| !is_blank(*value))
+                .collect();
+            values.push(candidate.as_ref());
+            match infer_column(&values) {
+                ColumnKind::Number(kind) => parse_for(ColumnKind::Number(kind), text),
+                _ => Err(invalid_cell_error(schema, text)),
+            }
+        }
+        ColumnKind::Bool | ColumnKind::Date => parse_for(schema.kind, text),
+    }
+}
+
+pub fn parse_cell_value(text: &str) -> Box<dyn Value> {
+    parse_value(text)
 }
 
 pub fn error_status(error: &SheetahError) -> String {
@@ -773,6 +998,9 @@ pub fn new_table(name: &str) -> Result<Table> {
         clash: 0,
     });
     for field_id in 1..=4 {
+        table
+            .shape
+            .add_field(FieldInfo::new(field_id, None, Value::make_info(&0i32)))?;
         table.shape.columns.add(None, field_id)?;
         table.shape.rows.add(None, field_id)?;
     }
@@ -789,6 +1017,7 @@ mod tests {
     use crate::backend::BackendOptions;
     use crate::backends::in_memory::InMemoryBackend;
     use crate::backends::sqlite::SqliteBackend;
+    use crate::schema::{ColumnKind, ColumnSchema, NumberKind};
     use std::path::PathBuf;
 
     fn backend() -> Arc<RwLock<InMemoryBackend>> {
@@ -952,7 +1181,7 @@ mod tests {
         let backend = backend();
         let session = SpreadsheetSession::opened(backend.clone()).await?;
         session.start_edit();
-        session.set_edit_draft("stale");
+        session.set_edit_draft("123");
 
         // Hold the backend lock so the edit completes only after a newer command has bumped the
         // data epoch. The stale completion must leave the newer state untouched.
@@ -975,7 +1204,7 @@ mod tests {
         assert_eq!(state.cells[0][0], "0");
         assert_eq!(state.status, "ready");
         assert!(state.editing);
-        assert_eq!(state.draft, "stale");
+        assert_eq!(state.draft, "123");
         Ok(())
     }
 
@@ -1094,6 +1323,205 @@ mod tests {
         assert_eq!(
             restored.state().active_table_name(),
             original.active_table_name()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commit_edit_rejects_text_in_an_inferred_number_column() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.start_edit();
+        session.set_edit_draft("abc");
+        session.commit_edit().await?;
+
+        let state = session.state();
+        assert!(state.status.starts_with("error:"));
+        assert!(state.editing);
+        assert_eq!(state.draft, "abc");
+        assert_eq!(state.cells[0][0], "0");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn inferred_schema_widens_after_a_valid_number_edit() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        assert_eq!(
+            session.state().column_schemas[0].kind,
+            ColumnKind::Number(NumberKind::I32)
+        );
+
+        session.start_edit();
+        session.set_edit_draft("2147483648");
+        session.commit_edit().await?;
+
+        let state = session.state();
+        assert_eq!(state.cells[0][0], "2147483648");
+        assert_eq!(
+            state.column_schemas[0],
+            ColumnSchema {
+                kind: ColumnKind::Number(NumberKind::I64),
+                source: crate::schema::SchemaSource::Inferred,
+            }
+        );
+        assert_eq!(state.status, "saved");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn manual_text_override_accepts_text_and_numbers() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session
+            .set_column_schema(0, ColumnSchema::manual(ColumnKind::Text))
+            .await?;
+
+        session.start_edit();
+        session.set_edit_draft("hello");
+        session.commit_edit().await?;
+        assert_eq!(session.state().cells[0][0], "hello");
+
+        session.start_edit();
+        session.set_edit_draft("42");
+        session.commit_edit().await?;
+
+        let state = session.state();
+        assert_eq!(state.cells[0][0], "42");
+        assert_eq!(
+            state.column_schemas[0],
+            ColumnSchema::manual(ColumnKind::Text)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn manual_override_rejects_incompatible_values_and_keeps_the_draft() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session
+            .set_column_schema(0, ColumnSchema::manual(ColumnKind::Number(NumberKind::I32)))
+            .await?;
+
+        session.start_edit();
+        session.set_edit_draft("nope");
+        session.commit_edit().await?;
+
+        let state = session.state();
+        assert!(state.status.starts_with("error:"));
+        assert!(state.editing);
+        assert_eq!(state.draft, "nope");
+        assert_eq!(state.cells[0][0], "0");
+        assert_eq!(
+            state.column_schemas[0],
+            ColumnSchema::manual(ColumnKind::Number(NumberKind::I32))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn manual_override_survives_a_restart() -> Result<()> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "sheetah-schema-{}-{unique}.sqlite",
+            std::process::id()
+        ));
+        let options = BackendOptions {
+            name: "schema-sqlite".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let session =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
+                .await?;
+        session
+            .set_column_schema(0, ColumnSchema::manual(ColumnKind::Text))
+            .await?;
+        session.start_edit();
+        session.set_edit_draft("notes");
+        session.commit_edit().await?;
+
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        let state = reopened.state();
+        assert_eq!(state.cells[0][0], "notes");
+        assert_eq!(
+            state.column_schemas[0],
+            ColumnSchema::manual(ColumnKind::Text)
+        );
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_invalid_edit_does_not_overwrite_newer_status() -> Result<()> {
+        let backend = backend();
+        let session = SpreadsheetSession::opened(backend.clone()).await?;
+        session.start_edit();
+        session.set_edit_draft("abc");
+
+        // Hold the backend lock so the edit has bumped its epoch but has not completed yet.
+        let held = backend.write().await;
+        let before = session.epochs.lock().expect("epoch lock").data;
+        let worker = {
+            let session = session.clone();
+            tokio::spawn(async move { session.commit_edit().await })
+        };
+        for _ in 0..1000 {
+            if session.epochs.lock().expect("epoch lock").data > before {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(session.epochs.lock().expect("epoch lock").data > before);
+
+        session.bump(Guard::Data);
+        drop(held);
+        worker.await.expect("commit task")?;
+
+        let state = session.state();
+        assert_eq!(state.status, "ready");
+        assert!(state.editing);
+        assert_eq!(state.draft, "abc");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_column_schema_validates_stored_typed_values() -> Result<()> {
+        let backend = backend();
+        let session = SpreadsheetSession::opened(backend.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        let field_id = session.state().column_field_ids[0];
+
+        {
+            let mut guard = backend.write().await;
+            guard
+                .set_data(
+                    id,
+                    &Pos {
+                        column: Index::new(0),
+                        row: Index::new(0),
+                    },
+                    Values2D::new(
+                        Index::new(1),
+                        Index::new(1),
+                        vec![Box::new("hello".to_string())],
+                    )?,
+                )
+                .await?;
+        }
+        // Simulate a display snapshot that is stale relative to the backend's typed value.
+        session.state.lock().expect("state lock").cells[0][0] = "42".to_string();
+
+        session
+            .set_column_schema(0, ColumnSchema::manual(ColumnKind::Number(NumberKind::I32)))
+            .await?;
+
+        assert!(session.state().status.starts_with("error:"));
+        let guard = backend.read().await;
+        let table = guard.get(&id).await?;
+        assert_eq!(
+            table.shape.field(field_id).expect("stored field").schema(),
+            ColumnSchema::default()
         );
         Ok(())
     }

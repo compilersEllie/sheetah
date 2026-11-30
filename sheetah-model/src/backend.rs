@@ -1,5 +1,6 @@
 use crate::editor::{Index, Pos, View};
 use crate::error::Result;
+use crate::schema::ColumnSchema;
 use crate::shape::FieldId;
 use crate::table::{Table, TableId};
 use crate::value::{Values, Values2D, Values2DRef};
@@ -46,6 +47,14 @@ pub trait Backend: Debug + Send + Sync {
     async fn list_tables(&self) -> Result<Vec<TableSummary>>;
     async fn rename_table(&mut self, table_id: TableId, name: String) -> Result<()>;
     async fn remove_table(&mut self, table_id: TableId) -> Result<()>;
+
+    /// Set the effective type for a column. Manual overrides are preserved by inference.
+    async fn set_column_schema(
+        &mut self,
+        table: TableId,
+        field_id: FieldId,
+        schema: ColumnSchema,
+    ) -> Result<()>;
 
     /// Return the active table id, if the backend tracks one.
     async fn active_table(&self) -> Result<Option<TableId>>;

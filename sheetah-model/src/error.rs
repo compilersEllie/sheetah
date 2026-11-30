@@ -13,6 +13,12 @@ pub enum SheetahError {
     #[error("Invalid table name: {0:?}")]
     InvalidTableName(String),
 
+    #[error("Invalid {kind} value: {value:?}")]
+    InvalidCellValue { kind: String, value: String },
+
+    #[error("SQLite database uses the legacy JSON format; recreate the database")]
+    LegacySqliteFormat,
+
     #[error("Dimension mismatch: expected {expected}, found {found}")]
     DimensionMismatch { expected: Index, found: Index },
 

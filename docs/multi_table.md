@@ -39,23 +39,27 @@ table picks the stored active id if it still exists, otherwise the first remaini
 
 ## Storage
 
-`sheetah.sqlite` stores table metadata in `tables` (`id`, `table_json`), cell values in `cells`
-(`table_id`, `row`, `col`, `value_json`), and the active selection in `meta` under the key
-`active_table`. On launch, the app restores that id if the table still exists, otherwise the first
-listed table, and seeds `Sheet1` if no tables are stored. Switching, creating, deleting, and
-startup persist the active id.
+`sheetah.sqlite` stores table metadata relationally in `sheetah_tables`, `sheetah_fields`,
+`sheetah_dimensions`, `sheetah_sorts`, `sheetah_dependencies`, and `sheetah_derivations`. Each
+spreadsheet table has its own `table_<id>` data table with natively typed `col_<field_id>` columns;
+the active selection and storage format version live in `meta`. See
+[`auto_schema.md`](auto_schema.md) for the column-affiliation rules. Legacy JSON-format databases
+are not migrated: `setup` returns `SheetahError::LegacySqliteFormat` and asks for a fresh database.
+On launch, the app restores the active id if the table still exists, otherwise the first listed
+table, and seeds `Sheet1` if no tables are stored. Switching, creating, deleting, and startup
+persist the active id.
 
 In `sheetah-model`, the `Backend` trait exposes `list_tables`, `rename_table`, `remove_table`,
-`active_table`, `set_active_table`, and `snapshot`; the last three make the shared session possible
-for any backend. `InMemoryBackend` and `SqliteBackend` implement them (the test `MockBackend` has
-stubs). The list is sorted by display name and then id.
+`set_column_schema`, `active_table`, `set_active_table`, `snapshot`, `get_data`, and `set_data`;
+these make the shared session possible for any backend. `InMemoryBackend` and `SqliteBackend`
+implement them (the test `MockBackend` has stubs). The list is sorted by display name and then id.
 
 ## Identity rules
 
 > **Warning:** `Table::id()` is content-derived (a stable hash of the name, dependencies,
-> derivation, and shape) and changes after a rename or schema growth. The persisted SQLite key
-> (`tables.id`, `cells.table_id`, `meta.active_table`) must be preserved and must never be
-> recomputed with `Table::id()`.
+> derivation, and shape) and changes after a rename or schema growth. The persisted SQLite keys
+> (`sheetah_tables.id`, `sheetah_*.table_id`, the `table_<id>` data table name, and
+> `meta.active_table`) must be preserved and must never be recomputed with `Table::id()`.
 
 - Tables are keyed by a stored `TableId`, not by display name: cells and the active selection
   reference that id.

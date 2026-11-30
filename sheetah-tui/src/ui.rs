@@ -172,6 +172,11 @@ mod tests {
             pending_delete: None,
             status: "ready".to_string(),
             next_field_id: 5,
+            column_field_ids: vec![1, 2],
+            column_schemas: vec![
+                sheetah_model::schema::ColumnSchema::default(),
+                sheetah_model::schema::ColumnSchema::default(),
+            ],
         }
     }
 

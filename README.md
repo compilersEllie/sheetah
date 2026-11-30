@@ -34,7 +34,8 @@
 - Charts: bar/line/pie from spreadsheet data.
 - Import/export CSV.
 - Persist to SQLite (current, via `rusqlite`); Postgres is planned and not yet implemented.
-- Maybe schema management / query console.
+- Model-level auto-schema with manual overrides is implemented; a query console and frontend schema
+  controls are still planned.
 
 #### Backup / storage (planned; not implemented)
 - Support SQLite (current); Postgres, CSV, and Borg backup are planned and not yet implemented.
@@ -69,7 +70,10 @@ the current working directory. The GPUI shell uses a window with client-side dec
 custom `Sheetah` titlebar; the TUI (`ratatui` + `crossterm`) uses an alternate screen with a table
 list, grid, status line, and help line. Both delegate table lifecycle, editing, growth, saving, and
 startup state to `sheetah-model/src/session.rs`, so they can be used against the same database
-safely; the frontends only map input and render.
+safely; the frontends only map input and render. Cells are stored in wide, natively typed SQLite
+columns so the database is directly queryable; column types are inferred in the model with manual
+overrides that inference cannot replace. See [`docs/auto_schema.md`](docs/auto_schema.md). Legacy
+JSON-format databases are not migrated and are rejected with a clear error.
 
 See [`docs/spreadsheet_mvp.md`](docs/spreadsheet_mvp.md) for controls, scope, and validation, and
 [`docs/multi_table.md`](docs/multi_table.md) for table management, storage, and identity rules.

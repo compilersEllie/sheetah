@@ -1,8 +1,10 @@
 use crate::backend::{Backend, BackendKind, BackendOptions, TableSummary};
 use crate::editor::{Index, Pos, View};
 use crate::error::{Result, SheetahError};
-use crate::shape::FieldId;
+use crate::schema::{ColumnSchema, infer_column};
+use crate::shape::{FieldId, FieldInfo};
 use crate::table::{Table, TableId, TableName};
+use crate::value::ValueInfo;
 use crate::value::{Value, Values, Values2D, Values2DRef};
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -38,9 +40,73 @@ impl InMemoryBackend {
         &self.table_data
     }
 
-    pub(crate) fn table_data_mut(&mut self) -> &mut HashMap<TableId, Values2D> {
-        &mut self.table_data
+    /// Insert a table and its already-decoded cells. Used when loading typed SQLite storage where
+    /// the stored schema must be preserved exactly.
+    pub(crate) fn insert_with_data(
+        &mut self,
+        table_id: TableId,
+        table_info: Table,
+        data: Values2D,
+    ) -> Result<()> {
+        if let Some(name) = &table_info.name {
+            TableName::validate(name.display_name())?;
+        }
+        if self.tables.contains_key(&table_id) {
+            return Err(SheetahError::BackendError(format!(
+                "Backend {} already has table {:?}",
+                self.options.name, table_id
+            )));
+        }
+        self.tables.insert(table_id, table_info);
+        self.table_data.insert(table_id, data);
+        Ok(())
     }
+
+    fn refresh_column_schema(
+        &mut self,
+        table: TableId,
+        field_id: FieldId,
+        column: u32,
+    ) -> Result<()> {
+        let table_info = self
+            .tables
+            .get_mut(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        let data = self
+            .table_data
+            .get(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        let Some(field) = table_info.shape.field_mut(field_id) else {
+            return Ok(());
+        };
+        let values: Vec<&dyn Value> = (0..data.rows().raw())
+            .map(|row| {
+                data.get(Index::new(column), Index::new(row))
+                    .expect("column value exists")
+            })
+            .collect();
+        let inferred = infer_column(&values);
+        let refined = field.schema().refined(inferred);
+        field.set_schema(refined);
+        Ok(())
+    }
+}
+
+fn ensure_column_fields(table: &mut Table) -> Result<()> {
+    let missing: Vec<FieldId> = table
+        .shape
+        .columns
+        .order()
+        .iter()
+        .copied()
+        .filter(|field_id| table.shape.field(*field_id).is_none())
+        .collect();
+    for field_id in missing {
+        table
+            .shape
+            .add_field(FieldInfo::new(field_id, None, ValueInfo::default()))?;
+    }
+    Ok(())
 }
 
 inventory::submit!(BackendKind {
@@ -218,6 +284,18 @@ impl Backend for InMemoryBackend {
             });
         }
 
+        let touched: Vec<(u32, FieldId)> = (0..data.columns().raw())
+            .filter_map(|offset| {
+                table_info
+                    .shape
+                    .columns
+                    .order()
+                    .get((pos.column.raw() + offset) as usize)
+                    .copied()
+                    .map(|field_id| (pos.column.raw() + offset, field_id))
+            })
+            .collect();
+
         let table_data = self.table_data.get_mut(&table).ok_or_else(|| {
             SheetahError::BackendError(format!("Could not get table data for table {:?}", table))
         })?;
@@ -229,6 +307,9 @@ impl Backend for InMemoryBackend {
                 pos.row + cursor.row,
                 data.get(cursor.column, cursor.row)?.cloned(),
             )?;
+        }
+        for (column, field_id) in touched {
+            self.refresh_column_schema(table, field_id, column)?;
         }
         Ok(())
     }
@@ -248,7 +329,7 @@ impl Backend for InMemoryBackend {
         let table_info = self
             .tables
             .get_mut(&table)
-            .ok_or_else(|| SheetahError::TableNotFound(table))?;
+            .ok_or(SheetahError::TableNotFound(table))?;
         table_info
             .shape
             .rows
@@ -272,26 +353,46 @@ impl Backend for InMemoryBackend {
         let table_info = self
             .tables
             .get_mut(&table)
-            .ok_or_else(|| SheetahError::TableNotFound(table))?;
+            .ok_or(SheetahError::TableNotFound(table))?;
         table_info
             .shape
             .columns
             .add(Some(column_index.raw() as usize), field_id)?;
+        if table_info.shape.field(field_id).is_none() {
+            table_info
+                .shape
+                .add_field(FieldInfo::new(field_id, None, ValueInfo::default()))?;
+        }
+        let new_column = table_info
+            .shape
+            .columns
+            .order()
+            .iter()
+            .position(|id| *id == field_id)
+            .unwrap_or(column_index.raw() as usize) as u32;
 
+        self.refresh_column_schema(table, field_id, new_column)?;
         Ok(())
     }
 
-    async fn insert(&mut self, table: TableId, table_info: Table) -> Result<()> {
-        if let Some(name) = &table_info.name {
-            TableName::validate(name.display_name())?;
-        }
-        if self.tables.contains_key(&table) {
-            return Err(SheetahError::BackendError(format!(
-                "Backend {} already has table {:?}",
-                self.options.name, table
-            )));
-        }
+    async fn set_column_schema(
+        &mut self,
+        table: TableId,
+        field_id: FieldId,
+        schema: ColumnSchema,
+    ) -> Result<()> {
+        let table_info = self
+            .tables
+            .get_mut(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        let field = table_info.shape.field_mut(field_id).ok_or_else(|| {
+            SheetahError::BackendError(format!("Field {field_id} not found in table {table:?}"))
+        })?;
+        field.set_schema(schema);
+        Ok(())
+    }
 
+    async fn insert(&mut self, table: TableId, mut table_info: Table) -> Result<()> {
         let dims = table_info.dims();
         let num_elements = (dims.column.raw() * dims.row.raw()) as usize;
         let mut values: Vec<Box<dyn Value>> = Vec::with_capacity(num_elements);
@@ -299,9 +400,21 @@ impl Backend for InMemoryBackend {
             values.push(Box::new(0i32));
         }
         let table_data = Values2D::new(dims.column, dims.row, values)?;
+        ensure_column_fields(&mut table_info)?;
+        let fields: Vec<(u32, FieldId)> = table_info
+            .shape
+            .columns
+            .order()
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(column, field_id)| (column as u32, field_id))
+            .collect();
 
-        self.tables.insert(table, table_info);
-        self.table_data.insert(table, table_data);
+        self.insert_with_data(table, table_info, table_data)?;
+        for (column, field_id) in fields {
+            self.refresh_column_schema(table, field_id, column)?;
+        }
         Ok(())
     }
 
@@ -885,7 +998,7 @@ mod tests {
         let id = TableId::new(1);
         backend.insert(id, Table::unnamed()).await?;
         let data = Values2D::new(Index::new(1), Index::new(1), vec![Box::new(1i32)])?;
-        backend.table_data_mut().insert(id, data);
+        backend.table_data.insert(id, data);
 
         backend.remove_table(id).await?;
 

@@ -2,27 +2,67 @@ use crate::backend::{Backend, BackendKind, BackendOptions, TableSummary};
 use crate::backends::in_memory::InMemoryBackend;
 use crate::editor::{Index, Pos, View};
 use crate::error::{Result, SheetahError};
-use crate::shape::FieldId;
+use crate::schema::{ColumnKind, ColumnSchema, SchemaSource, is_blank, parse_for};
+use crate::shape::{Dimension, FieldId, FieldInfo, SortOrder};
 use crate::table::{Table, TableId, TableName};
-use crate::value::{Value, Values, Values2D, Values2DRef};
+use crate::value::{Value, ValueInfo, Values, Values2D, Values2DRef};
 use async_trait::async_trait;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
+use std::any::Any;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
 
+const FORMAT_VERSION: &str = "typed-wide-v1";
+
+/// Relational metadata. Cell values are never stored here: each spreadsheet table gets its own
+/// wide table with native SQLite column affinities.
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS tables (
-    id TEXT PRIMARY KEY,
-    table_json TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS sheetah_tables (
+    id BLOB PRIMARY KEY,
+    name TEXT,
+    clash INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS cells (
-    table_id TEXT NOT NULL,
-    row INTEGER NOT NULL,
-    col INTEGER NOT NULL,
-    value_json TEXT NOT NULL,
-    PRIMARY KEY (table_id, row, col)
+CREATE TABLE IF NOT EXISTS sheetah_dependencies (
+    table_id BLOB NOT NULL,
+    dependency_name TEXT NOT NULL,
+    dependency_clash INTEGER NOT NULL,
+    dependency_id BLOB NOT NULL,
+    PRIMARY KEY (table_id, dependency_name)
+);
+CREATE TABLE IF NOT EXISTS sheetah_derivations (
+    table_id BLOB NOT NULL,
+    ordinal INTEGER NOT NULL,
+    optic_id TEXT NOT NULL,
+    PRIMARY KEY (table_id, ordinal)
+);
+CREATE TABLE IF NOT EXISTS sheetah_fields (
+    table_id BLOB NOT NULL,
+    field_id INTEGER NOT NULL,
+    name TEXT,
+    kind_name TEXT,
+    kind_type_id TEXT NOT NULL,
+    kind_format TEXT,
+    source TEXT NOT NULL,
+    column_kind TEXT NOT NULL,
+    number_kind TEXT,
+    PRIMARY KEY (table_id, field_id)
+);
+CREATE TABLE IF NOT EXISTS sheetah_dimensions (
+    table_id BLOB NOT NULL,
+    axis TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    field_id INTEGER NOT NULL,
+    PRIMARY KEY (table_id, axis, ordinal)
+);
+CREATE TABLE IF NOT EXISTS sheetah_sorts (
+    table_id BLOB NOT NULL,
+    axis TEXT NOT NULL,
+    field_id INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL,
+    direction TEXT NOT NULL,
+    PRIMARY KEY (table_id, axis, field_id)
 );
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -31,6 +71,423 @@ CREATE TABLE IF NOT EXISTS meta (
 ";
 
 const ACTIVE_TABLE_KEY: &str = "active_table";
+const FORMAT_KEY: &str = "schema_format";
+
+fn table_id_bytes(id: TableId) -> [u8; 16] {
+    id.raw().to_be_bytes()
+}
+
+fn table_id_from_bytes(bytes: Vec<u8>) -> Result<TableId> {
+    let bytes: [u8; 16] = bytes
+        .try_into()
+        .map_err(|_| backend_error("read sqlite table id", "expected a 16-byte id"))?;
+    Ok(TableId::new(u128::from_be_bytes(bytes)))
+}
+
+fn data_table_name(id: TableId) -> String {
+    let name: String = table_id_bytes(id)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("table_{name}")
+}
+
+fn field_column_name(field_id: FieldId) -> String {
+    format!("col_{field_id}")
+}
+
+fn quoted(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+fn as_any(value: &dyn Value) -> &dyn Any {
+    value as &dyn Any
+}
+
+fn has_legacy_format(sqlite: &Connection) -> Result<bool> {
+    let count: i64 = sqlite
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('tables', 'cells')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| backend_error("detect sqlite format", error))?;
+    Ok(count > 0)
+}
+
+fn check_format(sqlite: &mut Connection) -> Result<()> {
+    let stored: Option<String> = sqlite
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?",
+            params![FORMAT_KEY],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| backend_error("read sqlite format", error))?;
+    match stored {
+        None => {
+            sqlite
+                .execute(
+                    "INSERT INTO meta (key, value) VALUES (?, ?)",
+                    params![FORMAT_KEY, FORMAT_VERSION],
+                )
+                .map_err(|error| backend_error("store sqlite format", error))?;
+            Ok(())
+        }
+        Some(value) if value == FORMAT_VERSION => Ok(()),
+        Some(value) => Err(SheetahError::BackendError(format!(
+            "unsupported sqlite schema format: {value}"
+        ))),
+    }
+}
+
+fn sql_value(value: &dyn Value, kind: ColumnKind) -> Result<rusqlite::types::Value> {
+    if is_blank(value) {
+        return Ok(rusqlite::types::Value::Null);
+    }
+    // Canonicalize through the effective column schema before binding, so a schema change or a
+    // widening inference cannot leave a value whose concrete Rust type disagrees with the column.
+    let typed = parse_for(kind, &value.to_text())?;
+    let any = as_any(typed.as_ref());
+    match kind {
+        ColumnKind::Bool => {
+            let boolean = any
+                .downcast_ref::<bool>()
+                .ok_or_else(|| backend_error("store native bool", "expected bool"))?;
+            Ok(rusqlite::types::Value::Integer(*boolean as i64))
+        }
+        ColumnKind::Text | ColumnKind::Date => Ok(rusqlite::types::Value::Text(typed.to_text())),
+        ColumnKind::Number(number) => {
+            use crate::schema::NumberKind;
+            let integer = |number: i128| -> Result<rusqlite::types::Value> {
+                let value = i64::try_from(number).map_err(|_| {
+                    backend_error(
+                        "store native integer",
+                        "value is outside SQLite INTEGER range",
+                    )
+                })?;
+                Ok(rusqlite::types::Value::Integer(value))
+            };
+            match number {
+                NumberKind::I8 => integer(
+                    *any.downcast_ref::<i8>()
+                        .ok_or_else(|| backend_error("store native integer", "expected i8"))?
+                        as i128,
+                ),
+                NumberKind::I16 => integer(
+                    *any.downcast_ref::<i16>()
+                        .ok_or_else(|| backend_error("store native integer", "expected i16"))?
+                        as i128,
+                ),
+                NumberKind::I32 => integer(
+                    *any.downcast_ref::<i32>()
+                        .ok_or_else(|| backend_error("store native integer", "expected i32"))?
+                        as i128,
+                ),
+                NumberKind::I64 => integer(
+                    *any.downcast_ref::<i64>()
+                        .ok_or_else(|| backend_error("store native integer", "expected i64"))?
+                        as i128,
+                ),
+                NumberKind::I128 => integer(
+                    *any.downcast_ref::<i128>()
+                        .ok_or_else(|| backend_error("store native integer", "expected i128"))?,
+                ),
+                NumberKind::F32 => {
+                    let decimal = *any
+                        .downcast_ref::<f32>()
+                        .ok_or_else(|| backend_error("store native real", "expected f32"))?;
+                    Ok(rusqlite::types::Value::Real(decimal as f64))
+                }
+                NumberKind::F64 => {
+                    let decimal = *any
+                        .downcast_ref::<f64>()
+                        .ok_or_else(|| backend_error("store native real", "expected f64"))?;
+                    Ok(rusqlite::types::Value::Real(decimal))
+                }
+            }
+        }
+    }
+}
+
+fn value_from_sql(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+    kind: ColumnKind,
+) -> Result<Box<dyn Value>> {
+    let value = row
+        .get_ref(index)
+        .map_err(|error| backend_error("read native value", error))?;
+    match value {
+        ValueRef::Null => Ok(Box::new(crate::value::Blank)),
+        ValueRef::Integer(number) => match kind {
+            ColumnKind::Bool => Ok(Box::new(number != 0)),
+            ColumnKind::Text | ColumnKind::Date => parse_for(kind, &number.to_string()),
+            ColumnKind::Number(crate::schema::NumberKind::F32) => Ok(Box::new(number as f32)),
+            ColumnKind::Number(crate::schema::NumberKind::F64) => Ok(Box::new(number as f64)),
+            ColumnKind::Number(crate::schema::NumberKind::I8) => {
+                Ok(Box::new(i8::try_from(number).map_err(|error| {
+                    backend_error("read native integer", error)
+                })?))
+            }
+            ColumnKind::Number(crate::schema::NumberKind::I16) => {
+                Ok(Box::new(i16::try_from(number).map_err(|error| {
+                    backend_error("read native integer", error)
+                })?))
+            }
+            ColumnKind::Number(crate::schema::NumberKind::I32) => {
+                Ok(Box::new(i32::try_from(number).map_err(|error| {
+                    backend_error("read native integer", error)
+                })?))
+            }
+            ColumnKind::Number(crate::schema::NumberKind::I64) => Ok(Box::new(number)),
+            ColumnKind::Number(crate::schema::NumberKind::I128) => Ok(Box::new(number as i128)),
+        },
+        ValueRef::Real(number) => match kind {
+            ColumnKind::Number(crate::schema::NumberKind::F32) => Ok(Box::new(number as f32)),
+            ColumnKind::Number(crate::schema::NumberKind::F64) => Ok(Box::new(number)),
+            ColumnKind::Text | ColumnKind::Date => parse_for(kind, &number.to_string()),
+            _ => Err(backend_error(
+                "read native value",
+                "expected REAL, INTEGER or TEXT for this kind",
+            )),
+        },
+        ValueRef::Text(text) | ValueRef::Blob(text) => {
+            let text = std::str::from_utf8(text)
+                .map_err(|error| backend_error("read native text", error))?;
+            parse_for(kind, text)
+        }
+    }
+}
+
+fn load_dimension(sqlite: &Connection, id: &[u8], axis: &str) -> Result<Dimension> {
+    let mut dimension = Dimension::default();
+    let mut statement = sqlite
+        .prepare(
+            "SELECT field_id FROM sheetah_dimensions
+             WHERE table_id = ? AND axis = ? ORDER BY ordinal",
+        )
+        .map_err(|error| backend_error("prepare sqlite dimensions", error))?;
+    let fields = statement
+        .query_map(params![id, axis], |row| row.get::<_, i64>(0))
+        .map_err(|error| backend_error("read sqlite dimensions", error))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| backend_error("collect sqlite dimensions", error))?;
+    for field in fields {
+        dimension.add(None, field as FieldId)?;
+    }
+    Ok(dimension)
+}
+
+fn load_sorts(sqlite: &Connection, id: &[u8], axis: &str, dimension: &mut Dimension) -> Result<()> {
+    let mut statement = sqlite
+        .prepare(
+            "SELECT field_id, ordinal, direction FROM sheetah_sorts
+             WHERE table_id = ? AND axis = ? ORDER BY ordinal",
+        )
+        .map_err(|error| backend_error("prepare sqlite sorts", error))?;
+    let sorts = statement
+        .query_map(params![id, axis], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|error| backend_error("read sqlite sorts", error))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| backend_error("collect sqlite sorts", error))?;
+    for (field_id, ordinal, direction) in sorts {
+        let order = match direction.as_str() {
+            "ascending" => SortOrder::Ascending,
+            "descending" => SortOrder::Descending,
+            other => {
+                return Err(backend_error(
+                    "read sqlite sort",
+                    format!("unknown direction {other}"),
+                ));
+            }
+        };
+        let _ = ordinal;
+        dimension.add_sort(field_id as FieldId, order);
+    }
+    Ok(())
+}
+
+fn load_table_metadata(sqlite: &Connection, id: &[u8]) -> Result<Table> {
+    let (name, clash): (Option<String>, i64) = sqlite
+        .query_row(
+            "SELECT name, clash FROM sheetah_tables WHERE id = ?",
+            params![id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|error| backend_error("read sqlite table metadata", error))?;
+    let mut table = match name {
+        Some(name) => Table::named(TableName {
+            name: Some(name),
+            clash: clash as u32,
+        }),
+        None => Table::unnamed(),
+    };
+
+    let mut dependencies = sqlite
+        .prepare(
+            "SELECT dependency_name, dependency_clash, dependency_id FROM sheetah_dependencies
+             WHERE table_id = ? ORDER BY dependency_name",
+        )
+        .map_err(|error| backend_error("prepare sqlite dependencies", error))?;
+    let dependencies = dependencies
+        .query_map(params![id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        })
+        .map_err(|error| backend_error("read sqlite dependencies", error))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| backend_error("collect sqlite dependencies", error))?;
+    for (name, clash, id_bytes) in dependencies {
+        table.dependencies.insert(
+            TableName {
+                name: Some(name),
+                clash: clash as u32,
+            },
+            table_id_from_bytes(id_bytes)?,
+        );
+    }
+
+    let mut derivations = sqlite
+        .prepare("SELECT optic_id FROM sheetah_derivations WHERE table_id = ? ORDER BY ordinal")
+        .map_err(|error| backend_error("prepare sqlite derivations", error))?;
+    let derivations = derivations
+        .query_map(params![id], |row| row.get::<_, String>(0))
+        .map_err(|error| backend_error("read sqlite derivations", error))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| backend_error("collect sqlite derivations", error))?;
+    for optic in derivations {
+        let id = optic
+            .parse::<u128>()
+            .map_err(|error| backend_error("read sqlite derivation", error))?;
+        table.derivation.push(crate::optic::OpticId::new(id));
+    }
+
+    let mut fields = sqlite
+        .prepare(
+            "SELECT field_id, name, kind_name, kind_type_id, kind_format,
+                    source, column_kind, number_kind
+             FROM sheetah_fields WHERE table_id = ? ORDER BY field_id",
+        )
+        .map_err(|error| backend_error("prepare sqlite fields", error))?;
+    let fields = fields
+        .query_map(params![id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(7)?,
+            ))
+        })
+        .map_err(|error| backend_error("read sqlite fields", error))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| backend_error("collect sqlite fields", error))?;
+    for (field_id, name, kind_name, kind_type_id, kind_format, source, column_kind, number_kind) in
+        fields
+    {
+        let kind =
+            ColumnKind::from_parts(&column_kind, number_kind.as_deref()).ok_or_else(|| {
+                backend_error("read sqlite field", format!("unknown kind {column_kind}"))
+            })?;
+        let source = SchemaSource::from_storage(&source).ok_or_else(|| {
+            backend_error(
+                "read sqlite field",
+                format!("unknown schema source {source}"),
+            )
+        })?;
+        let type_id_hash = kind_type_id
+            .parse::<u128>()
+            .map_err(|error| backend_error("read sqlite field", error))?;
+        let mut value_info = ValueInfo::new(kind_name.unwrap_or_default(), type_id_hash);
+        if let Some(format) = kind_format {
+            let optic = format
+                .parse::<u128>()
+                .map_err(|error| backend_error("read sqlite field format", error))?;
+            value_info.set_format(crate::optic::OpticId::new(optic));
+        }
+        let mut info = FieldInfo::new(field_id as FieldId, name, value_info);
+        info.set_schema(ColumnSchema { kind, source });
+        table.shape.add_field(info)?;
+    }
+
+    table.shape.columns = load_dimension(sqlite, id, "columns")?;
+    table.shape.rows = load_dimension(sqlite, id, "rows")?;
+    load_sorts(sqlite, id, "columns", &mut table.shape.columns)?;
+    load_sorts(sqlite, id, "rows", &mut table.shape.rows)?;
+    Ok(table)
+}
+
+fn load_cells(sqlite: &Connection, id: TableId, table: &Table) -> Result<Values2D> {
+    let columns = table.shape.columns.order();
+    let rows = table.shape.rows.order().len();
+    if columns.is_empty() || rows == 0 {
+        return Values2D::new(
+            Index::new(columns.len() as u32),
+            Index::new(rows as u32),
+            Vec::new(),
+        );
+    }
+    let kinds: Vec<ColumnKind> = columns
+        .iter()
+        .map(|field_id| {
+            table
+                .shape
+                .field(*field_id)
+                .map_or(ColumnSchema::default(), |field| field.schema())
+                .kind
+        })
+        .collect();
+    let select_list = columns
+        .iter()
+        .map(|field_id| quoted(&field_column_name(*field_id)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT _row, {select_list} FROM {} ORDER BY _row",
+        quoted(&data_table_name(id))
+    );
+    let mut statement = sqlite
+        .prepare(&sql)
+        .map_err(|error| backend_error("prepare sqlite cell table", error))?;
+    let mut rows_iter = statement
+        .query([])
+        .map_err(|error| backend_error("read sqlite cell table", error))?;
+    let mut values = Vec::with_capacity(rows * columns.len());
+    let mut loaded_rows = 0usize;
+    while let Some(row) = rows_iter
+        .next()
+        .map_err(|error| backend_error("read sqlite cell row", error))?
+    {
+        for (index, kind) in kinds.iter().enumerate() {
+            values.push(value_from_sql(row, index + 1, *kind)?);
+        }
+        loaded_rows += 1;
+    }
+    if loaded_rows != rows {
+        return Err(backend_error(
+            "read sqlite cell table",
+            format!("expected {rows} rows, found {loaded_rows}"),
+        ));
+    }
+    Values2D::new(
+        Index::new(columns.len() as u32),
+        Index::new(rows as u32),
+        values,
+    )
+}
 
 #[derive(Debug)]
 pub struct SqliteBackend {
@@ -173,6 +630,15 @@ impl Backend for SqliteBackend {
         self.memory.remove_table(table_id).await
     }
 
+    async fn set_column_schema(
+        &mut self,
+        table: TableId,
+        field_id: FieldId,
+        schema: crate::schema::ColumnSchema,
+    ) -> Result<()> {
+        self.memory.set_column_schema(table, field_id, schema).await
+    }
+
     async fn active_table(&self) -> Result<Option<TableId>> {
         SqliteBackend::active_table(self).await
     }
@@ -242,65 +708,37 @@ impl Backend for SqliteBackend {
             let sqlite = connection
                 .as_mut()
                 .ok_or_else(|| backend_error("open sqlite database", "no connection"))?;
+            if has_legacy_format(sqlite)? {
+                return Err(SheetahError::LegacySqliteFormat);
+            }
             sqlite
                 .execute_batch(SCHEMA)
                 .map_err(|error| backend_error("create sqlite schema", error))?;
+            check_format(sqlite)?;
 
-            let tables: Vec<(String, String)> = {
+            let ids: Vec<Vec<u8>> = {
                 let mut statement = sqlite
-                    .prepare("SELECT id, table_json FROM tables")
+                    .prepare("SELECT id FROM sheetah_tables ORDER BY id")
                     .map_err(|error| backend_error("prepare sqlite tables", error))?;
                 statement
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .query_map([], |row| row.get::<_, Vec<u8>>(0))
                     .map_err(|error| backend_error("load sqlite tables", error))?
                     .collect::<rusqlite::Result<_>>()
                     .map_err(|error| backend_error("read sqlite tables", error))?
             };
 
-            let mut loaded = Vec::new();
-            for (id_text, table_json) in tables {
-                let id = TableId::new(
-                    id_text
-                        .parse()
-                        .map_err(|error| backend_error("parse table id", error))?,
-                );
-                let table: Table = serde_json::from_str(&table_json)
-                    .map_err(|error| backend_error("parse table json", error))?;
-                let cells: Vec<(i64, i64, String)> = {
-                    let mut statement = sqlite
-                    .prepare(
-                        "SELECT row, col, value_json FROM cells WHERE table_id = ? ORDER BY row, col",
-                    )
-                    .map_err(|error| backend_error("prepare sqlite cells", error))?;
-                    statement
-                        .query_map(params![&id_text], |row| {
-                            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                        })
-                        .map_err(|error| backend_error("load sqlite cells", error))?
-                        .collect::<rusqlite::Result<_>>()
-                        .map_err(|error| backend_error("read sqlite cells", error))?
-                };
-                let mut values = Vec::with_capacity(cells.len());
-                for (row, column, value_json) in cells {
-                    let value: Box<dyn Value> = serde_json::from_str(&value_json)
-                        .map_err(|error| backend_error("parse cell json", error))?;
-                    values.push((row, column, value));
-                }
-                loaded.push((id, table, values));
+            let mut loaded = Vec::with_capacity(ids.len());
+            for id_bytes in ids {
+                let id = table_id_from_bytes(id_bytes.clone())?;
+                let table = load_table_metadata(sqlite, &id_bytes)?;
+                let cells = load_cells(sqlite, id, &table)?;
+                loaded.push((id, table, cells));
             }
             loaded
         };
 
-        for (id, table, values) in loaded {
-            self.memory.insert(id, table).await?;
-            let data = self
-                .memory
-                .table_data_mut()
-                .get_mut(&id)
-                .ok_or(SheetahError::TableNotFound(id))?;
-            for (row, column, value) in values {
-                data.set(Index::new(column as u32), Index::new(row as u32), value)?;
-            }
+        for (id, table, cells) in loaded {
+            self.memory.insert_with_data(id, table, cells)?;
         }
         Ok(())
     }
@@ -316,44 +754,188 @@ impl Backend for SqliteBackend {
         let transaction = sqlite
             .transaction()
             .map_err(|error| backend_error("begin sqlite transaction", error))?;
+
+        let existing: Vec<String> = {
+            let mut statement = transaction
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'table\\_%' ESCAPE '\\'",
+                )
+                .map_err(|error| backend_error("prepare sqlite table names", error))?;
+            statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|error| backend_error("read sqlite table names", error))?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(|error| backend_error("collect sqlite table names", error))?
+        };
+        for name in existing {
+            transaction
+                .execute(&format!("DROP TABLE {}", quoted(&name)), [])
+                .map_err(|error| backend_error("drop sqlite cell table", error))?;
+        }
         transaction
-            .execute_batch("DELETE FROM cells; DELETE FROM tables;")
-            .map_err(|error| backend_error("clear sqlite state", error))?;
+            .execute_batch(
+                "DELETE FROM sheetah_dependencies;
+                 DELETE FROM sheetah_derivations;
+                 DELETE FROM sheetah_sorts;
+                 DELETE FROM sheetah_dimensions;
+                 DELETE FROM sheetah_fields;
+                 DELETE FROM sheetah_tables;",
+            )
+            .map_err(|error| backend_error("clear sqlite metadata", error))?;
 
-        {
-            let mut table_statement = transaction
-                .prepare("INSERT INTO tables (id, table_json) VALUES (?, ?)")
-                .map_err(|error| backend_error("prepare sqlite table insert", error))?;
-            let mut cell_statement = transaction
-                .prepare("INSERT INTO cells (table_id, row, col, value_json) VALUES (?, ?, ?, ?)")
-                .map_err(|error| backend_error("prepare sqlite cell insert", error))?;
+        for (id, table) in self.memory.tables() {
+            let id_bytes = table_id_bytes(*id);
+            let name = table.name.as_ref().map(|name| name.display_name());
+            let clash = table.name.as_ref().map_or(0, |name| name.clash as i64);
+            transaction
+                .execute(
+                    "INSERT INTO sheetah_tables (id, name, clash) VALUES (?, ?, ?)",
+                    params![id_bytes, name, clash],
+                )
+                .map_err(|error| backend_error("store sqlite table", error))?;
 
-            for (id, table) in self.memory.tables() {
-                let id_text = id.raw().to_string();
-                let table_json = serde_json::to_string(table)
-                    .map_err(|error| backend_error("encode table json", error))?;
-                table_statement
-                    .execute(params![&id_text, table_json])
-                    .map_err(|error| backend_error("store sqlite table", error))?;
-
-                let data = self
-                    .memory
-                    .table_data()
-                    .get(id)
-                    .ok_or(SheetahError::TableNotFound(*id))?;
-                if data.columns().raw() == 0 {
-                    continue;
+            for (dependency, dependency_id) in &table.dependencies {
+                transaction
+                    .execute(
+                        "INSERT INTO sheetah_dependencies
+                         (table_id, dependency_name, dependency_clash, dependency_id)
+                         VALUES (?, ?, ?, ?)",
+                        params![
+                            id_bytes,
+                            dependency.display_name(),
+                            dependency.clash as i64,
+                            table_id_bytes(*dependency_id)
+                        ],
+                    )
+                    .map_err(|error| backend_error("store sqlite dependency", error))?;
+            }
+            for (ordinal, optic) in table.derivation.iter().enumerate() {
+                transaction
+                    .execute(
+                        "INSERT INTO sheetah_derivations (table_id, ordinal, optic_id)
+                         VALUES (?, ?, ?)",
+                        params![id_bytes, ordinal as i64, optic.id.to_string()],
+                    )
+                    .map_err(|error| backend_error("store sqlite derivation", error))?;
+            }
+            for field in table.shape.fields() {
+                let schema = field.schema();
+                let column_kind = schema.kind.name();
+                let number_kind = schema.kind.number_kind().map(|kind| kind.as_str());
+                let kind_format = field.kind().format().map(|optic| optic.id.to_string());
+                transaction
+                    .execute(
+                        "INSERT INTO sheetah_fields
+                         (table_id, field_id, name, kind_name, kind_type_id, kind_format,
+                          source, column_kind, number_kind)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        params![
+                            id_bytes,
+                            *field.id() as i64,
+                            field.name().to_string(),
+                            field.kind().name(),
+                            field.kind().type_id_hash().to_string(),
+                            kind_format,
+                            schema.source.as_str(),
+                            column_kind,
+                            number_kind
+                        ],
+                    )
+                    .map_err(|error| backend_error("store sqlite field", error))?;
+            }
+            for (axis, dimension) in [
+                ("columns", &table.shape.columns),
+                ("rows", &table.shape.rows),
+            ] {
+                for (ordinal, field_id) in dimension.order().iter().enumerate() {
+                    transaction
+                        .execute(
+                            "INSERT INTO sheetah_dimensions (table_id, axis, ordinal, field_id)
+                             VALUES (?, ?, ?, ?)",
+                            params![id_bytes, axis, ordinal as i64, *field_id as i64],
+                        )
+                        .map_err(|error| backend_error("store sqlite dimension", error))?;
                 }
-                for row in 0..data.rows().raw() {
-                    for column in 0..data.columns().raw() {
-                        let value_json =
-                            serde_json::to_string(data.get(Index::new(column), Index::new(row))?)
-                                .map_err(|error| backend_error("encode cell json", error))?;
-                        cell_statement
-                            .execute(params![&id_text, row as i64, column as i64, value_json])
-                            .map_err(|error| backend_error("store sqlite cell", error))?;
-                    }
+                for (ordinal, (field_id, order)) in dimension.sort().iter().enumerate() {
+                    let direction = match order {
+                        SortOrder::Ascending => "ascending",
+                        SortOrder::Descending => "descending",
+                    };
+                    transaction
+                        .execute(
+                            "INSERT INTO sheetah_sorts (table_id, axis, field_id, ordinal, direction)
+                             VALUES (?, ?, ?, ?, ?)",
+                            params![id_bytes, axis, *field_id as i64, ordinal as i64, direction],
+                        )
+                        .map_err(|error| backend_error("store sqlite sort", error))?;
                 }
+            }
+
+            let fields: Vec<(FieldId, ColumnKind)> = table
+                .shape
+                .columns
+                .order()
+                .iter()
+                .map(|field_id| {
+                    let kind = table
+                        .shape
+                        .field(*field_id)
+                        .map_or(ColumnSchema::default(), |field| field.schema())
+                        .kind;
+                    (*field_id, kind)
+                })
+                .collect();
+            let mut definitions = vec!["_row INTEGER PRIMARY KEY".to_string()];
+            definitions.extend(fields.iter().map(|(field_id, kind)| {
+                format!(
+                    "{} {}",
+                    quoted(&field_column_name(*field_id)),
+                    kind.sqlite_affinity()
+                )
+            }));
+            let data_table = data_table_name(*id);
+            transaction
+                .execute(
+                    &format!(
+                        "CREATE TABLE {} ({})",
+                        quoted(&data_table),
+                        definitions.join(", ")
+                    ),
+                    [],
+                )
+                .map_err(|error| backend_error("create sqlite cell table", error))?;
+
+            let data = self
+                .memory
+                .table_data()
+                .get(id)
+                .ok_or(SheetahError::TableNotFound(*id))?;
+            let insert_sql = if fields.is_empty() {
+                format!("INSERT INTO {} (_row) VALUES (?)", quoted(&data_table))
+            } else {
+                let columns = fields
+                    .iter()
+                    .map(|(field_id, _)| quoted(&field_column_name(*field_id)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let placeholders = vec!["?"; fields.len() + 1].join(", ");
+                format!(
+                    "INSERT INTO {} (_row, {columns}) VALUES ({placeholders})",
+                    quoted(&data_table)
+                )
+            };
+            for row in 0..data.rows().raw() {
+                let mut bound: Vec<rusqlite::types::Value> =
+                    vec![rusqlite::types::Value::Integer(row as i64)];
+                for (column, (_, kind)) in fields.iter().enumerate() {
+                    bound.push(sql_value(
+                        data.get(Index::new(column as u32), Index::new(row))?,
+                        *kind,
+                    )?);
+                }
+                transaction
+                    .execute(&insert_sql, rusqlite::params_from_iter(bound.iter()))
+                    .map_err(|error| backend_error("store sqlite cell", error))?;
             }
         }
 
@@ -397,7 +979,12 @@ fn backend_error(context: &str, error: impl Display) -> SheetahError {
 mod tests {
     use super::*;
     use crate::backend::TableSummary;
+    use crate::optic::OpticId;
+    use crate::schema::{ColumnKind, ColumnSchema};
+    use crate::shape::FieldInfo;
     use crate::table::TableName;
+    use crate::value::{Blank, ValueInfo};
+    use chrono::NaiveDate;
 
     fn options(path: &Path) -> BackendOptions {
         BackendOptions {
@@ -419,6 +1006,11 @@ mod tests {
             name: Some(name.to_string()),
             clash: 0,
         });
+        for id in 1..=4 {
+            table
+                .shape
+                .add_field(FieldInfo::new(id, None, ValueInfo::default()))?;
+        }
         for id in 1..=2 {
             table.shape.columns.add(None, id)?;
             table.shape.rows.add(None, id + 1)?;
@@ -437,6 +1029,11 @@ mod tests {
         let table = sheet("Sheet1")?;
         let id = table.id();
         backend.insert(id, table).await?;
+        for field_id in [1, 2] {
+            backend
+                .set_column_schema(id, field_id, ColumnSchema::manual(ColumnKind::Text))
+                .await?;
+        }
         backend
             .set_data(
                 id,
@@ -794,6 +1391,214 @@ mod tests {
         backend.destroy().await?;
 
         assert!(!path.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_stores_values_in_native_typed_columns() -> Result<()> {
+        let path = test_path("native-columns");
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        let table = sheet("Sheet1")?;
+        let id = table.id();
+        backend.insert(id, table).await?;
+        backend
+            .set_column_schema(id, 2, ColumnSchema::manual(ColumnKind::Bool))
+            .await?;
+        backend
+            .set_data(
+                id,
+                &Pos {
+                    column: Index::new(0),
+                    row: Index::new(0),
+                },
+                Values2D::new(
+                    Index::new(1),
+                    Index::new(2),
+                    vec![Box::new(42i32), Box::new(43i32)],
+                )?,
+            )
+            .await?;
+        backend
+            .set_data(
+                id,
+                &Pos {
+                    column: Index::new(1),
+                    row: Index::new(0),
+                },
+                Values2D::new(
+                    Index::new(1),
+                    Index::new(2),
+                    vec![Box::new(true), Box::new(false)],
+                )?,
+            )
+            .await?;
+        backend.flush().await?;
+        drop(backend);
+
+        let sqlite =
+            Connection::open(&path).map_err(|error| backend_error("open sqlite", error))?;
+        let data_table = data_table_name(id);
+        let mut columns = sqlite
+            .prepare("SELECT name, type FROM pragma_table_info(?) ORDER BY cid")
+            .map_err(|error| backend_error("prepare pragma", error))?;
+        let affinities: Vec<(String, String)> = columns
+            .query_map(params![data_table], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|error| backend_error("read pragma", error))?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|error| backend_error("collect pragma", error))?;
+        assert!(affinities.contains(&("col_1".to_string(), "INTEGER".to_string())));
+        assert!(affinities.contains(&("col_2".to_string(), "INTEGER".to_string())));
+        drop(columns);
+
+        let numbered: (String, i64) = sqlite
+            .query_row(
+                &format!(
+                    "SELECT typeof(\"col_1\"), \"col_1\" FROM \"{data_table}\" WHERE _row = 0"
+                ),
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|error| backend_error("read native number", error))?;
+        assert_eq!(numbered, ("integer".to_string(), 42));
+
+        let boolean: i64 = sqlite
+            .query_row(
+                &format!("SELECT \"col_2\" FROM \"{data_table}\" WHERE _row = 0"),
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| backend_error("read native bool", error))?;
+        assert_eq!(boolean, 1);
+
+        let legacy_tables: i64 = sqlite
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('tables', 'cells')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| backend_error("check legacy tables", error))?;
+        assert_eq!(legacy_tables, 0);
+        let json_columns: i64 = sqlite
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE sql LIKE '%table_json%' OR sql LIKE '%value_json%'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| backend_error("check json columns", error))?;
+        assert_eq!(json_columns, 0);
+
+        drop(sqlite);
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_round_trips_manual_schema_and_dates() -> Result<()> {
+        let path = test_path("manual-schema");
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        let table = sheet("Sheet1")?;
+        let id = table.id();
+        backend.insert(id, table).await?;
+        backend
+            .set_column_schema(id, 1, ColumnSchema::manual(ColumnKind::Date))
+            .await?;
+        let date = NaiveDate::from_ymd_opt(2026, 1, 2).expect("valid date");
+        backend
+            .set_data(
+                id,
+                &Pos {
+                    column: Index::new(0),
+                    row: Index::new(0),
+                },
+                Values2D::new(
+                    Index::new(1),
+                    Index::new(2),
+                    vec![Box::new(date), Box::new(Blank)],
+                )?,
+            )
+            .await?;
+        backend.flush().await?;
+        drop(backend);
+
+        let mut reloaded = SqliteBackend::new(options(&path));
+        reloaded.setup().await?;
+        let field = reloaded
+            .get(&id)
+            .await?
+            .shape
+            .field(1)
+            .expect("stored field")
+            .clone();
+        assert_eq!(field.schema(), ColumnSchema::manual(ColumnKind::Date));
+        assert_eq!(reloaded.snapshot(&id).await?[0][0], "2026-01-02");
+
+        reloaded.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_round_trips_value_info_metadata() -> Result<()> {
+        let path = test_path("value-info");
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        let mut table = sheet("Sheet1")?;
+        let id = table.id();
+        let mut kind = ValueInfo::new("custom".to_string(), 99);
+        kind.set_format(OpticId::new(7));
+        table
+            .shape
+            .field_mut(1)
+            .expect("field 1")
+            .set_kind(kind.clone());
+        backend.insert(id, table).await?;
+        backend.flush().await?;
+        drop(backend);
+
+        let mut reloaded = SqliteBackend::new(options(&path));
+        reloaded.setup().await?;
+        let field = reloaded
+            .get(&id)
+            .await?
+            .shape
+            .field(1)
+            .expect("stored field");
+        assert_eq!(field.kind().name(), "custom");
+        assert_eq!(field.kind().type_id_hash(), 99);
+        assert_eq!(field.kind().format(), &Some(OpticId::new(7)));
+
+        reloaded.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_rejects_legacy_json_database() -> Result<()> {
+        let path = test_path("legacy-json");
+        let _ = std::fs::remove_file(&path);
+        {
+            let sqlite =
+                Connection::open(&path).map_err(|error| backend_error("open sqlite", error))?;
+            sqlite
+                .execute_batch(
+                    "CREATE TABLE tables (id TEXT PRIMARY KEY, table_json TEXT NOT NULL);",
+                )
+                .map_err(|error| backend_error("create legacy table", error))?;
+        }
+
+        let mut backend = SqliteBackend::new(options(&path));
+        assert!(matches!(
+            backend.setup().await,
+            Err(SheetahError::LegacySqliteFormat)
+        ));
+
+        std::fs::remove_file(path).ok();
         Ok(())
     }
 }
