@@ -419,3 +419,15 @@ pub fn parse_value(text: &str) -> Box<dyn Value> {
     }
     parse_for(ColumnKind::Text, text).expect("text parsing cannot fail")
 }
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+
+    #[test]
+    fn integer_bounds_cover_the_widest_kinds() {
+        assert_eq!(integer_bounds(NumberKind::I128), (i128::MIN, i128::MAX));
+        assert_eq!(integer_bounds(NumberKind::F32), (i128::MIN, i128::MAX));
+        assert_eq!(integer_bounds(NumberKind::F64), (i128::MIN, i128::MAX));
+    }
+}
