@@ -67,8 +67,8 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | Typed characters | Append to the cell draft while editing or to the name draft while renaming. |
 | `n` | Create the next free `SheetN` and switch to it. |
 | `r` | Open a rename draft for the active table. |
-| `e` | Open the column editor for the selected column (name field and type dropdown). |
-| ↑ / ↓ (in column editor) | Change the selected dropdown type; typed characters edit the name. |
+| `e` | Open the column editor for the selected column (name field and keyboard type list). |
+| ↑ / ↓ (in column editor) | Change the selected type in the list; typed characters edit the name. |
 | `d` | Request deletion of the active table; `y` confirms, `n` or Esc cancels. |
 | `a` | Append an empty row at the bottom. |
 | `c` | Append an empty column at the right. |
@@ -107,8 +107,9 @@ supported types and storage format.
   on launch by the shared session.
 - Focused tests in `sheetah-model` cover the session layer, value parsing, table helpers, zero-filled
   insertion, and SQLite round-trips (including shared-session persistence); `sheetah-gpui` covers
-  4x4 seed dimensions and titlebar layout/button helpers, and `sheetah-tui` covers 5 pure UI helper
-  cases. Headless screenshot capture is an opt-in test; see [`screenshots.md`](screenshots.md).
+  grid sizing, dropdown labels, and titlebar layout/button helpers, and `sheetah-tui` covers 6 pure
+  UI helper cases. Headless screenshot capture is an opt-in test; see
+  [`screenshots.md`](screenshots.md).
 
 ## Non-goals
 
@@ -134,9 +135,9 @@ cargo fmt --all -- --check
 Acceptance: launching either frontend shows an editable grid and a table list/sidebar, edits and
 the active table survive a restart, and backend/session round-trip tests cover insert, cell edits,
 row/column growth, flush, reload, and multi-table listing, rename, removal, and active-table
-persistence. The `sheetah-gpui` suite also covers titlebar button layout and seed dimensions; the
-`sheetah-tui` suite covers status, help, cell draft, delete prompt, and table-switch helpers.
+persistence. The `sheetah-gpui` suite also covers titlebar button layout and grid/dropdown helpers;
+the `sheetah-tui` suite covers status, headings, widths, editor lines, help, and delete prompt.
 Screenshot capture is opt-in via `SHEETAH_SCREENSHOT_DIR` and documented in
 [`screenshots.md`](screenshots.md). The pty smoke test renders the table list, grid, and status and
-quits on `q`. Current counts are 197 model, 3 GPUI, and 8 TUI tests; they change as tests are added,
+quits on `q`. Current counts are 216 model, 4 GPUI, and 6 TUI tests; they change as tests are added,
 so verify with `cargo test --locked -- --list` if needed.
