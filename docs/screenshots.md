@@ -20,19 +20,24 @@ The terminal frontend shows the same two persisted tables, with `Sheet1` active 
 cells (`42` and `hello`). The status line, grid selection, and key help line are all part of the
 TUI; the screenshot is generated from a fresh temporary database, not the runtime `sheetah.sqlite`.
 
-## Invalid draft and schema line
+## Invalid draft, column headings, and column editor
 
 ![TUI invalid draft with an error status](screenshots/tui-invalid-draft.png)
 
 Invalid input is kept in the cell draft with an `error: ...` status. The user can correct it and
-press Enter, or press Esc to restore the saved value. The blue line below the status is the
-read-only per-column schema display.
+press Enter, or press Esc to restore the saved value. Each grid heading now shows its column name
+and effective kind/source.
 
-![TUI per-column schema line](screenshots/tui-schema.png)
+![TUI column editor with type dropdown](screenshots/tui-column-editor.png)
 
-The schema line shows each column's effective kind and source, for example `0: text (manual)` and
-`1: bool (manual)`. This screenshot uses a temporary database seeded by the app with two manual
-overrides applied for demonstration; there are no frontend schema controls yet.
+Pressing `e` opens the shared column editor: a name text field plus a type dropdown. Up/Down moves
+the selection and typed characters edit the name; Enter commits and Esc cancels.
+
+![TUI column headings with manual schema](screenshots/tui-schema.png)
+
+The headings show kind and source, for example `Amount` / `text (manual)` and `Active` /
+`bool (manual)`. This screenshot uses a temporary database seeded by the app with two manual
+overrides applied for demonstration.
 
 ## Original spreadsheet MVP
 
@@ -94,6 +99,6 @@ The error and schema images are regenerated with:
 scripts/capture-tui-validation-shots.sh
 ```
 
-That script captures the invalid draft state in one temporary database, then seeds a second
-temporary database with two manual column-schema overrides for the schema-line screenshot. It
-accepts an optional output directory and never touches the runtime database.
+That script captures the invalid draft state and the open column editor in two temporary
+databases, then seeds a third with two manual column-schema overrides for the column-heading
+screenshot. It accepts an optional output directory and never touches the runtime database.

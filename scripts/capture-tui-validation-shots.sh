@@ -9,7 +9,7 @@ usage() {
     cat <<'USAGE'
 Usage: scripts/capture-tui-validation-shots.sh [OUTPUT_DIR]
 
-Capture the TUI invalid-draft error state and the read-only per-column schema line as PNGs.
+Capture the TUI invalid-draft error state, column-heading schema display, and column editor as PNGs.
 
   OUTPUT_DIR  Destination directory (default: docs/screenshots)
 
@@ -60,14 +60,23 @@ cleanup_session() {
     tmux kill-session -t "$1" >/dev/null 2>&1 || true
 }
 
+mkdir -p "$output_dir"
+
 error_dir="$work/error"
 error_session="sheetah-error-$$"
 new_session "$error_session" "$error_dir"
 tmux send-keys -t "$error_session" Enter BSpace h e l l o Enter
 sleep 1
-mkdir -p "$output_dir"
 capture "$error_session" tui-invalid-draft
 cleanup_session "$error_session"
+
+editor_dir="$work/editor"
+editor_session="sheetah-editor-$$"
+new_session "$editor_session" "$editor_dir"
+tmux send-keys -t "$editor_session" e BSpace A m o u n t Up Up Up Up
+sleep 1
+capture "$editor_session" tui-column-editor
+cleanup_session "$editor_session"
 
 schema_dir="$work/schema"
 schema_session="sheetah-schema-$$"
@@ -82,12 +91,12 @@ import sys
 
 connection = sqlite3.connect(sys.argv[1])
 connection.execute(
-    "UPDATE sheetah_fields SET source = 'manual', column_kind = 'text', number_kind = NULL "
-    "WHERE field_id = 1"
+    "UPDATE sheetah_fields SET name = 'Amount', source = 'manual', "
+    "column_kind = 'text', number_kind = NULL WHERE field_id = 1"
 )
 connection.execute(
-    "UPDATE sheetah_fields SET source = 'manual', column_kind = 'bool', number_kind = NULL "
-    "WHERE field_id = 2"
+    "UPDATE sheetah_fields SET name = 'Active', source = 'manual', "
+    "column_kind = 'bool', number_kind = NULL WHERE field_id = 2"
 )
 connection.commit()
 connection.close()

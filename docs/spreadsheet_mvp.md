@@ -43,11 +43,15 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | Enter / Escape (in rename draft) | Commit the name / cancel without changing it. |
 | Delete | Show a confirmation bar; Confirm removes the table, Cancel dismisses it. |
 | Click a cell | Select it; discards any in-progress edit. |
+| Click a column heading | Open the column editor for that column. |
 | Enter | Start editing the selected cell (draft starts as its current value); press again to commit. |
 | Type | Append a character to the draft while editing. |
 | Backspace | Delete the last draft character while editing. |
 | Escape | Discard the draft and leave edit mode. |
 | Arrow keys | Move the selection one cell within the grid; discards any in-progress edit. |
+| `e` | Open the column editor for the selected column. |
+| Enter / Escape (in column editor) | Commit the name and manual type / cancel without changing them. |
+| Up / Down (in column editor) | Move the type dropdown selection; typed characters edit the name. |
 | Add row | Append an empty row at the bottom. |
 | Add column | Append an empty column at the right. |
 | Save | Flush the backend to disk. |
@@ -63,6 +67,8 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | Typed characters | Append to the cell draft while editing or to the name draft while renaming. |
 | `n` | Create the next free `SheetN` and switch to it. |
 | `r` | Open a rename draft for the active table. |
+| `e` | Open the column editor for the selected column (name field and type dropdown). |
+| ↑ / ↓ (in column editor) | Change the selected dropdown type; typed characters edit the name. |
 | `d` | Request deletion of the active table; `y` confirms, `n` or Esc cancels. |
 | `a` | Append an empty row at the bottom. |
 | `c` | Append an empty column at the right. |
@@ -79,10 +85,12 @@ empty columns start as text, integers/floats widen only when needed, mixed famil
 text, and manual overrides are never overwritten. Invalid input is not discarded: the status line
 shows `error: ...`, the cell keeps displaying the draft, and the user can either correct the draft
 and press Enter again or press Esc to cancel and restore the saved value (clearing the error). The
-status line shows `loading`, `ready`, `saved`, or an `error: ...` message. A read-only schema line
-under the status line shows each column's effective kind and source. A committed edit, add row, add
-column, create, rename, and delete also flush immediately. See [`auto_schema.md`](auto_schema.md)
-for the supported types and storage format; there are no frontend schema controls yet.
+status line shows `loading`, `ready`, `saved`, or an `error: ...` message. Each heading shows the
+column's name and effective kind/source, and the shared column editor can rename the field and set a
+manual type from a dropdown. Column widths grow to fit headings and values, capped so one long cell
+cannot hide the rest of the grid. A committed edit, column editor commit, add row, add column,
+create, rename, and delete also flush immediately. See [`auto_schema.md`](auto_schema.md) for the
+supported types and storage format.
 
 ## Scope
 
@@ -130,5 +138,5 @@ persistence. The `sheetah-gpui` suite also covers titlebar button layout and see
 `sheetah-tui` suite covers status, help, cell draft, delete prompt, and table-switch helpers.
 Screenshot capture is opt-in via `SHEETAH_SCREENSHOT_DIR` and documented in
 [`screenshots.md`](screenshots.md). The pty smoke test renders the table list, grid, and status and
-quits on `q`. Current counts are 188 model, 2 GPUI, and 6 TUI tests; they change as tests are added,
+quits on `q`. Current counts are 197 model, 3 GPUI, and 8 TUI tests; they change as tests are added,
 so verify with `cargo test --locked -- --list` if needed.

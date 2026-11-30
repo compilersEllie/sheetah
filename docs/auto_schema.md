@@ -47,10 +47,15 @@ never overwritten by inference. Inferred kinds may be refined as values are adde
    may widen to a larger integer or floating-point kind when the new value requires it.
 5. Blank drafts are stored as blank cells (SQL `NULL`) and do not affect inference.
 
-Both frontends display a read-only, per-column schema line derived from
-`SpreadsheetState::schema_line()` (for example, `0: number(i32, inferred)  1: text (manual)`). There
-are still no frontend schema controls; behavior comes from the shared session, and a control can be
-added later by calling `set_column_schema`.
+Both frontends put the effective type in the column heading, alongside the column name. Headings use
+a compact label (`i64` for inferred, `text (manual)` for an override) so short values remain visible.
+Clicking a heading in GPUI or pressing `e` on the selected column
+in the TUI opens the shared column editor: a name text field plus a type dropdown containing `Text`,
+`Bool`, `Number (I8…F64)`, and `Date`. Committing the editor renames the field and stores the choice
+as a manual override through `SpreadsheetSession::commit_column_editor`; an invalid name or a value
+incompatible with the chosen type keeps the editor open with an `error: ...` status. Esc cancels
+without changing the column. The underlying session method `set_column_schema` remains available for
+model-level callers, and all parsing, validation, and persistence stay in `sheetah-model`.
 
 ## SQLite storage
 
@@ -77,11 +82,12 @@ This is a **new-format-only** change: databases written by the JSON-based backen
 
 1. Pure inference: `schema::infer_column` over typed `Value`s, including proptest coverage.
 2. Parsing: `schema::parse_for` acceptance/rejection per kind.
-3. Persistence: `Backend::{insert, set_column_schema, flush, setup}` via native column affinities,
-   `typeof(...)` checks, manual-schema/date round-trips, and legacy-database rejection.
-4. Enforcement: `SpreadsheetSession::{commit_edit, add_column, set_column_schema}` through public
-   session commands.
+3. Persistence: `Backend::{insert, rename_field, set_column_schema, flush, setup}` via native column
+   affinities, `typeof(...)` checks, manual-schema/date round-trips, and legacy-database rejection.
+4. Enforcement: `SpreadsheetSession::{commit_edit, commit_column_editor, add_column,
+   set_column_schema}` through public session commands, including invalid-name and incompatible-type
+   cases that keep the editor open.
 
 ## Out of scope
 
-Frontend schema controls, formulas, form schemas, CSV, and array support.
+Formulas, form schemas, CSV, and array support.
