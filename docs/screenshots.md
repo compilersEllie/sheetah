@@ -42,10 +42,10 @@ Invalid input is kept in the cell draft with an `error: ...` status. The user ca
 press Enter, or press Esc to restore the saved value. Each grid heading now shows its column name
 and effective kind/source.
 
-![TUI column editor with type dropdown](screenshots/tui-column-editor.png)
+![TUI column editor with type list](screenshots/tui-column-editor.png)
 
-Pressing `e` opens the shared column editor: a name text field plus a type dropdown. Up/Down moves
-the selection and typed characters edit the name; Enter commits and Esc cancels.
+Pressing `e` opens the shared column editor: a name text field plus a keyboard-driven type list.
+Up/Down moves the selection and typed characters edit the name; Enter commits and Esc cancels.
 
 ![TUI column headings with manual schema](screenshots/tui-schema.png)
 
