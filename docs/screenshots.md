@@ -16,14 +16,15 @@ client-side decoration layout.
 
 ![GPUI column headings with schema](screenshots/gpui-column-headings.png)
 
-Each GPUI heading shows the stored column name plus a compact effective type. This image uses a
-temporary database seeded with two manual overrides (`Amount` / `text (manual)` and `Active` /
-`bool (manual)`).
+Each GPUI heading shows the stored column name and compact effective type on one line, matching the
+TUI grid. This image uses a temporary database seeded with two manual overrides (`Amount` /
+`text (manual)` and `Active` / `bool (manual)`).
 
 ![GPUI column editor with type dropdown](screenshots/gpui-column-editor.png)
 
-Clicking a heading opens the shared editor. The name draft is editable by typing, the type dropdown
-lists every supported kind, and Save/Cancel commit or discard the change.
+Clicking a heading opens the shared editor. It shows a compact name field and a single dropdown
+control: clicking the selected type opens a popup list of every supported kind, and Save/Cancel
+commit or discard the change.
 
 ## Terminal UI
 
@@ -91,9 +92,8 @@ the output path; the test is a no-op without `SHEETAH_SCREENSHOT_DIR`.
 
 The harness uses `HeadlessAppContext` with the platform headless renderer, loads the app fonts,
 opens a 900x560 client-decorated window, waits for startup to finish, then calls
-`capture_screenshot` and saves the PNG. At 2x scaling the default output is 1800x1120; `editor`
-state uses a taller 900x820 client area so the full dropdown is visible. Because the test runs in
-`sheetah-gpui/`, the database it creates is `sheetah-gpui/sheetah.sqlite`.
+`capture_screenshot` and saves the PNG. At 2x scaling the output is 1800x1120. Because the test runs
+in `sheetah-gpui/`, the database it creates is `sheetah-gpui/sheetah.sqlite`.
 
 The GPUI column screenshot pair is regenerated with:
 
