@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+workspace_root=$(cd -- "$script_dir/.." && pwd)
+cd "$workspace_root"
+
+usage() {
+    cat <<'USAGE'
+Usage: scripts/capture-tui-validation-shots.sh [OUTPUT_DIR]
+
+Capture the TUI invalid-draft error state and the read-only per-column schema line as PNGs.
+
+  OUTPUT_DIR  Destination directory (default: docs/screenshots)
+
+Requires tmux, python3, and Pillow. Uses temporary working directories, so it never touches
+sheetah.sqlite in the workspace root.
+USAGE
+}
+
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+esac
+
+output_dir=${1:-$workspace_root/docs/screenshots}
+
+for tool in tmux python3; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "error: required tool not found: $tool" >&2
+        exit 1
+    fi
+done
+if ! python3 -c 'import PIL' >/dev/null 2>&1; then
+    echo "error: python3 Pillow is required (pip install pillow)" >&2
+    exit 1
+fi
+
+cargo build -p sheetah-tui --locked --quiet
+binary="$workspace_root/target/debug/sheetah-tui"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+new_session() {
+    local name=$1 dir=$2
+    mkdir -p "$dir"
+    tmux new-session -d -s "$name" -x 120 -y 30 -c "$dir" "$binary"
+    sleep 1
+}
+
+capture() {
+    local name=$1 target=$2
+    tmux capture-pane -p -e -t "$name" > "$work/$target.ansi"
+    python3 "$script_dir/render-tui-pane.py" "$work/$target.ansi" "$output_dir/$target.png"
+}
+
+cleanup_session() {
+    tmux kill-session -t "$1" >/dev/null 2>&1 || true
+}
+
+error_dir="$work/error"
+error_session="sheetah-error-$$"
+new_session "$error_session" "$error_dir"
+tmux send-keys -t "$error_session" Enter BSpace h e l l o Enter
+sleep 1
+mkdir -p "$output_dir"
+capture "$error_session" tui-invalid-draft
+cleanup_session "$error_session"
+
+schema_dir="$work/schema"
+schema_session="sheetah-schema-$$"
+new_session "$schema_session" "$schema_dir"
+tmux send-keys -t "$schema_session" q
+sleep 1
+cleanup_session "$schema_session"
+
+python3 - "$schema_dir/sheetah.sqlite" <<'PY'
+import sqlite3
+import sys
+
+connection = sqlite3.connect(sys.argv[1])
+connection.execute(
+    "UPDATE sheetah_fields SET source = 'manual', column_kind = 'text', number_kind = NULL "
+    "WHERE field_id = 1"
+)
+connection.execute(
+    "UPDATE sheetah_fields SET source = 'manual', column_kind = 'bool', number_kind = NULL "
+    "WHERE field_id = 2"
+)
+connection.commit()
+connection.close()
+PY
+
+new_session "$schema_session" "$schema_dir"
+sleep 1
+capture "$schema_session" tui-schema
+cleanup_session "$schema_session"

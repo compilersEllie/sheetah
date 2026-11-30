@@ -89,6 +89,19 @@ impl SpreadsheetState {
         self.column_schemas.get(column as usize).copied()
     }
 
+    /// Compact read-only summary of the active table's column schemas for frontends to display.
+    pub fn schema_line(&self) -> String {
+        if self.column_schemas.is_empty() {
+            return "no columns".to_string();
+        }
+        self.column_schemas
+            .iter()
+            .enumerate()
+            .map(|(column, schema)| format!("{column}: {}", schema.label()))
+            .collect::<Vec<_>>()
+            .join("  ")
+    }
+
     pub fn input_mode(&self) -> InputMode {
         if self.pending_delete.is_some() {
             InputMode::ConfirmDelete
@@ -1058,6 +1071,38 @@ mod tests {
                 .all(|row| { row.len() == 4 && row.iter().all(|cell| cell == "0") })
         );
         Ok(())
+    }
+
+    #[test]
+    fn schema_line_summarizes_column_schemas() {
+        let mut state = SpreadsheetState {
+            tables: Vec::new(),
+            table_id: None,
+            cells: Vec::new(),
+            selected: Pos::default(),
+            draft: String::new(),
+            editing: false,
+            rename_draft: String::new(),
+            renaming: false,
+            pending_delete: None,
+            status: "ready".to_string(),
+            next_field_id: 3,
+            column_field_ids: vec![1, 2],
+            column_schemas: vec![
+                ColumnSchema {
+                    kind: ColumnKind::Number(NumberKind::I32),
+                    source: crate::schema::SchemaSource::Inferred,
+                },
+                ColumnSchema::manual(ColumnKind::Text),
+            ],
+        };
+        assert_eq!(
+            state.schema_line(),
+            "0: number(i32, inferred)  1: text (manual)"
+        );
+
+        state.column_schemas.clear();
+        assert_eq!(state.schema_line(), "no columns");
     }
 
     #[tokio::test]

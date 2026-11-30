@@ -169,6 +169,15 @@ fn inferred_schema_can_be_refined() {
     );
 }
 
+#[test]
+fn column_schema_label_describes_kind_and_source() {
+    assert_eq!(ColumnSchema::default().label(), "text (inferred)");
+    assert_eq!(
+        ColumnSchema::manual(ColumnKind::Number(NumberKind::I64)).label(),
+        "number(i64, manual)"
+    );
+}
+
 proptest! {
     #[test]
     fn inferred_integer_kind_can_hold_every_source_value(

@@ -47,8 +47,10 @@ never overwritten by inference. Inferred kinds may be refined as values are adde
    may widen to a larger integer or floating-point kind when the new value requires it.
 5. Blank drafts are stored as blank cells (SQL `NULL`) and do not affect inference.
 
-There are no schema controls in the GPUI or TUI frontends yet. Both frontends get the behavior from
-the shared session; a frontend control can be added later by calling `set_column_schema`.
+Both frontends display a read-only, per-column schema line derived from
+`SpreadsheetState::schema_line()` (for example, `0: number(i32, inferred)  1: text (manual)`). There
+are still no frontend schema controls; behavior comes from the shared session, and a control can be
+added later by calling `set_column_schema`.
 
 ## SQLite storage
 

@@ -209,6 +209,17 @@ impl ColumnSchema {
         }
     }
 
+    /// Compact presentation label, e.g. `number(i32, inferred)` or `text (manual)`.
+    pub fn label(self) -> String {
+        let source = self.source.as_str();
+        match self.kind {
+            ColumnKind::Number(number) => format!("number({}, {source})", number.as_str()),
+            ColumnKind::Text => format!("text ({source})"),
+            ColumnKind::Bool => format!("bool ({source})"),
+            ColumnKind::Date => format!("date ({source})"),
+        }
+    }
+
     /// Refine an inferred schema; a manual override is always preserved.
     pub fn refined(self, kind: ColumnKind) -> Self {
         match self.source {
