@@ -59,9 +59,13 @@ cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 
 The suite currently has 230 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, and
-defensive no-op/error paths), 4 `sheetah-gpui` tests, and 6 pure `sheetah-tui` UI helper tests.
+defensive no-op/error paths), 17 `sheetah-gpui` tests, and 18 `sheetah-tui` tests. The frontend
+tests cover key mapping, presentation helpers, titlebar/window options, fonts, and TUI rendering
+with `TestBackend`; GPUI window/render wiring remains covered by the opt-in screenshot harness.
 Coverage of `sheetah-model` is 2096/2237 lines (93.70%) with the ptrace engine and 1914/2120
-lines (90.28%) with the documented LLVM engine.
+lines (90.28%) with the documented LLVM engine. Frontend ptrace coverage is
+`sheetah-gpui/src/main.rs` 109/507 (21.50%) plus `fonts.rs` 1/1, and `sheetah-tui/src/main.rs`
+50/74 (67.57%) plus `ui.rs` 122/122; LLVM reports 118/540 plus 2/2 and 54/82 plus 132/132.
 `cargo fmt --all -- --check`, `cargo test --locked`, `cargo clippy --all-features -- -D
 warnings`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` all pass. The TUI was also smoke-tested in a pty:
 it renders the table list, grid, and status line and quits on `q`. `tarpaulin` defaults to the
