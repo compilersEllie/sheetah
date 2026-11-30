@@ -56,9 +56,9 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 188 `sheetah-model` tests (including schema inference/parsing, the session
-layer, native-column SQLite persistence, and legacy-format rejection), 2 `sheetah-gpui` tests, and
-6 pure `sheetah-tui` UI helper tests.
+The suite currently has 197 `sheetah-model` tests (including schema inference/parsing, the session
+layer, native-column SQLite persistence, and legacy-format rejection), 3 `sheetah-gpui` tests, and
+8 pure `sheetah-tui` UI helper tests.
 `cargo fmt --all -- --check`, `cargo test --locked`, and `cargo clippy --all-features -- -D
 warnings` all pass. The TUI was also smoke-tested in a pty:
 it renders the table list, grid, and status line and quits on `q`. `tarpaulin` defaults to the
