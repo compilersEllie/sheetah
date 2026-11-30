@@ -184,7 +184,16 @@ impl FieldInfo {
         self.name.as_deref().unwrap_or("unnamed")
     }
 
+    /// The persisted name, if one has been set.
+    pub fn stored_name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
     pub fn set_name(&mut self, name: String) -> Result<()> {
+        let name = name.trim().to_string();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err(SheetahError::InvalidColumnName(name));
+        }
         self.name = Some(name);
         Ok(())
     }

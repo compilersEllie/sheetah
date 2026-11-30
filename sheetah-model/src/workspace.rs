@@ -317,6 +317,15 @@ mod tests {
             Ok(())
         }
 
+        async fn rename_field(
+            &mut self,
+            _table: TableId,
+            _field_id: FieldId,
+            _name: String,
+        ) -> Result<()> {
+            Ok(())
+        }
+
         async fn active_table(&self) -> Result<Option<TableId>> {
             Ok(None)
         }

@@ -13,6 +13,9 @@ pub enum SheetahError {
     #[error("Invalid table name: {0:?}")]
     InvalidTableName(String),
 
+    #[error("Invalid column name: {0:?}")]
+    InvalidColumnName(String),
+
     #[error("Invalid {kind} value: {value:?}")]
     InvalidCellValue { kind: String, value: String },
 

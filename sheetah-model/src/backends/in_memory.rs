@@ -392,6 +392,23 @@ impl Backend for InMemoryBackend {
         Ok(())
     }
 
+    async fn rename_field(
+        &mut self,
+        table: TableId,
+        field_id: FieldId,
+        name: String,
+    ) -> Result<()> {
+        let table_info = self
+            .tables
+            .get_mut(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        let field = table_info.shape.field_mut(field_id).ok_or_else(|| {
+            SheetahError::BackendError(format!("Field {field_id} not found in table {table:?}"))
+        })?;
+        field.set_name(name)?;
+        Ok(())
+    }
+
     async fn insert(&mut self, table: TableId, mut table_info: Table) -> Result<()> {
         let dims = table_info.dims();
         let num_elements = (dims.column.raw() * dims.row.raw()) as usize;

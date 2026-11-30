@@ -170,6 +170,34 @@ fn inferred_schema_can_be_refined() {
 }
 
 #[test]
+fn column_kind_options_cover_every_supported_type() {
+    let labels: Vec<_> = ColumnKind::OPTIONS
+        .iter()
+        .map(|kind| kind.label())
+        .collect();
+    assert_eq!(labels[0], "Text");
+    assert_eq!(labels[1], "Bool");
+    assert_eq!(labels[2], "Number (I8)");
+    assert_eq!(labels[9], "Date");
+}
+
+#[test]
+fn column_schema_compact_label_marks_only_manual_overrides() {
+    assert_eq!(
+        ColumnSchema {
+            kind: ColumnKind::Number(NumberKind::I32),
+            source: SchemaSource::Inferred,
+        }
+        .compact_label(),
+        "i32"
+    );
+    assert_eq!(
+        ColumnSchema::manual(ColumnKind::Number(NumberKind::F64)).compact_label(),
+        "f64 (manual)"
+    );
+}
+
+#[test]
 fn column_schema_label_describes_kind_and_source() {
     assert_eq!(ColumnSchema::default().label(), "text (inferred)");
     assert_eq!(
