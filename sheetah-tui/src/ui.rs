@@ -8,7 +8,7 @@ use ratatui::{
         Block, Borders, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table, TableState,
     },
 };
-use sheetah_model::{schema::ColumnKind, session::SpreadsheetState, table::TableId};
+use sheetah_model::{schema::ColumnKind, session::SpreadsheetState};
 
 pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
     let vertical = Layout::default()
@@ -93,7 +93,7 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
     }));
     let rows = state.cells.iter().enumerate().map(|(row, values)| {
         Row::new(values.iter().enumerate().map(|(column, _)| {
-            let text = cell_text(state, column as u32, row as u32);
+            let text = state.displayed_cell(column as u32, row as u32);
             if state.is_selected(column as u32, row as u32) {
                 Cell::from(text).style(
                     Style::default()
@@ -126,27 +126,7 @@ pub fn column_widths(state: &SpreadsheetState, available: u16) -> Vec<u16> {
         return Vec::new();
     }
     let mut widths: Vec<u16> = (0..columns)
-        .map(|column| {
-            let heading = state
-                .column_heading(column as u32)
-                .lines()
-                .map(|line| line.chars().count())
-                .max()
-                .unwrap_or(0);
-            let value = state
-                .cells
-                .iter()
-                .enumerate()
-                .map(|(row, _)| {
-                    state
-                        .displayed_cell(column as u32, row as u32)
-                        .chars()
-                        .count()
-                })
-                .max()
-                .unwrap_or(0);
-            (heading.max(value) + 2).clamp(10, 32) as u16
-        })
+        .map(|column| state.desired_column_width(column as u32) as u16)
         .collect();
     let minimum = (available / columns as u16).max(1);
     let mut excess = widths.iter().sum::<u16>().saturating_sub(available);
@@ -221,11 +201,6 @@ fn draw_column_editor(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
     );
 }
 
-/// Presentation helper delegating to the shared draft/display rule.
-pub fn cell_text(state: &SpreadsheetState, column: u32, row: u32) -> String {
-    state.displayed_cell(column, row)
-}
-
 pub fn delete_prompt(state: &SpreadsheetState) -> Option<String> {
     let id = state.pending_delete?;
     let name = state
@@ -234,20 +209,6 @@ pub fn delete_prompt(state: &SpreadsheetState) -> Option<String> {
         .find(|table| table.id == id)
         .map_or("this table", |table| table.name.as_str());
     Some(format!("Delete '{name}'? y = confirm, n/Esc = cancel"))
-}
-
-/// Wrap around the table list in the requested direction.
-pub fn adjacent_table(state: &SpreadsheetState, direction: i32) -> Option<TableId> {
-    if state.tables.is_empty() {
-        return None;
-    }
-    let current = state
-        .tables
-        .iter()
-        .position(|table| Some(table.id) == state.table_id)?;
-    let length = state.tables.len() as i32;
-    let next = (current as i32 + direction).rem_euclid(length) as usize;
-    state.tables.get(next).map(|table| table.id)
 }
 
 #[cfg(test)]
@@ -279,11 +240,6 @@ mod tests {
                 column: Index::new(0),
                 row: Index::new(0),
             },
-            draft: String::new(),
-            editing: false,
-            rename_draft: String::new(),
-            renaming: false,
-            pending_delete: None,
             status: "ready".to_string(),
             next_field_id: 5,
             column_field_ids: vec![1, 2],
@@ -293,6 +249,7 @@ mod tests {
                 ColumnSchema::manual(ColumnKind::Text),
             ],
             column_editor: None,
+            ..SpreadsheetState::default()
         }
     }
 
@@ -317,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn column_editor_shows_the_name_and_type_dropdown() {
+    fn column_editor_shows_the_name_and_type_options() {
         let mut state = state();
         state.column_editor = Some(ColumnEditor {
             column: 0,
@@ -341,16 +298,6 @@ mod tests {
     }
 
     #[test]
-    fn cell_text_prefers_the_draft_only_while_editing() {
-        let mut state = state();
-        assert_eq!(cell_text(&state, 0, 0), "0");
-        state.editing = true;
-        state.draft = "42".to_string();
-        assert_eq!(cell_text(&state, 0, 0), "42");
-        assert_eq!(cell_text(&state, 1, 0), "hello");
-    }
-
-    #[test]
     fn delete_prompt_uses_the_pending_table_name() {
         let mut state = state();
         assert_eq!(delete_prompt(&state), None);
@@ -359,17 +306,5 @@ mod tests {
             delete_prompt(&state),
             Some("Delete 'Notes'? y = confirm, n/Esc = cancel".to_string())
         );
-    }
-
-    #[test]
-    fn adjacent_table_wraps_in_both_directions() {
-        let state = state();
-        assert_eq!(adjacent_table(&state, 1), Some(TableId::new(2)));
-        assert_eq!(adjacent_table(&state, -1), Some(TableId::new(2)));
-
-        let mut last = state;
-        last.table_id = Some(TableId::new(2));
-        assert_eq!(adjacent_table(&last, 1), Some(TableId::new(1)));
-        assert_eq!(adjacent_table(&last, -1), Some(TableId::new(1)));
     }
 }
