@@ -16,6 +16,11 @@ pub mod optic_store;
 #[cfg(test)]
 mod optic_store_test;
 
+pub mod schema;
+
+#[cfg(test)]
+mod schema_test;
+
 pub mod optics;
 pub mod shape;
 

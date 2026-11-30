@@ -74,9 +74,13 @@ See [`screenshots.md`](screenshots.md) for a captured TUI session showing two ta
 cells.
 
 Both frontends call the same session commands, so editing, table management, validation, and status
-messages behave identically. Text that parses as an `i32` is stored as a number; everything else is
-stored as a string. The status line shows `loading`, `ready`, `saved`, or an `error: ...` message.
-A committed edit, add row, add column, create, rename, and delete also flush immediately.
+messages behave identically. Each column has an effective type inferred from its stored values:
+empty columns start as text, integers/floats widen only when needed, mixed families fall back to
+text, and manual overrides are never overwritten. Inferred numeric columns reject non-numeric input
+with an error status and keep the draft open. The status line shows `loading`, `ready`, `saved`, or
+an `error: ...` message. A committed edit, add row, add column, create, rename, and delete also
+flush immediately. See [`auto_schema.md`](auto_schema.md) for the supported types and storage
+format; there are no frontend schema controls yet.
 
 ## Scope
 
@@ -85,8 +89,10 @@ A committed edit, add row, add column, create, rename, and delete also flush imm
 - Table list to list, switch, create, rename, and delete tables; one active grid at a time. GPUI
   uses a left sidebar with clicks and buttons; the TUI uses a left list and keys.
 - Grid rendering with click selection in GPUI and arrow-key selection in both frontends.
-- Cell values as strings or `i32`; append-only row and column growth.
-- Durable save/load through the SQLite `Backend`: edits and growth are written on change,
+- Typed cell values (`Text`, `Bool`, `Number`, `Date`) with model-managed inference and manual
+  overrides; append-only row and column growth.
+- Durable save/load through the SQLite `Backend`: cells live in wide native typed columns and
+  metadata is relational, so the database is directly queryable; edits and growth are written on change,
   `Save` (GPUI button / TUI `s`) flushes on demand, and the active table and its grid are restored
   on launch by the shared session.
 - Focused tests in `sheetah-model` cover the session layer, value parsing, table helpers, zero-filled
@@ -122,5 +128,5 @@ persistence. The `sheetah-gpui` suite also covers titlebar button layout and see
 `sheetah-tui` suite covers status, help, cell draft, delete prompt, and table-switch helpers.
 Screenshot capture is opt-in via `SHEETAH_SCREENSHOT_DIR` and documented in
 [`screenshots.md`](screenshots.md). The pty smoke test renders the table list, grid, and status and
-quits on `q`. Current counts are 156 model, 2 GPUI, and 5 TUI tests; they change as tests are added,
+quits on `q`. Current counts are 183 model, 2 GPUI, and 5 TUI tests; they change as tests are added,
 so verify with `cargo test --locked -- --list` if needed.

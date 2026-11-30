@@ -308,6 +308,15 @@ mod tests {
                 .ok_or(SheetahError::TableNotFound(table_id))
         }
 
+        async fn set_column_schema(
+            &mut self,
+            _table: TableId,
+            _field_id: FieldId,
+            _schema: crate::schema::ColumnSchema,
+        ) -> Result<()> {
+            Ok(())
+        }
+
         async fn active_table(&self) -> Result<Option<TableId>> {
             Ok(None)
         }

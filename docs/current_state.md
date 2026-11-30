@@ -10,18 +10,23 @@ are historical/future targets; the shipped thin slice is described in
 - `sheetah-model`: domain model, storage, and the shared spreadsheet session. Key types are the
   async `Backend` trait, `BackendKind` / `BackendOptions`, `Table` / `TableName` / `TableId`,
   `Shape` / `FieldId`, `Value` / `Values` / `Values2D`, `Editor` / `View` / `Pos` / `Rect`,
-  `Workspace`, and `SheetahError`. `SpreadsheetState` also exposes `InputMode` and
-  `displayed_cell`, so both frontends use the same mode priority and draft/saved-cell rule.
+  `Workspace`, and `SheetahError`. The new `schema` module defines `ColumnKind`, `NumberKind`,
+  `SchemaSource`, `ColumnSchema`, `infer_column`, `parse_for`, and `parse_value`.
+  `SpreadsheetState` also exposes `InputMode`, `displayed_cell`, `column_schema`, and
+  `column_schemas`, so both frontends use the same mode priority, draft/saved-cell rule, and column
+  metadata.
   The persistence seam is `Backend` (`insert`, `get`,
-  `list_tables`, `rename_table`, `remove_table`, `active_table`, `set_active_table`, `snapshot`,
-  `get_data`, `set_data`, `add_row`, `add_column`, `setup`, `flush`); active-table and snapshot
+  `list_tables`, `rename_table`, `remove_table`, `set_column_schema`, `active_table`,
+  `set_active_table`, `snapshot`, `get_data`, `set_data`, `add_row`, `add_column`, `setup`, `flush`); active-table and snapshot
   support are implemented by `InMemoryBackend` and `SqliteBackend`, with stubs in the test-only
   `MockBackend`. `session.rs` provides `SpreadsheetSession<B: Backend>` and `SpreadsheetState`,
   which own table lifecycle (select/create/rename/delete), cell editing, row/column growth, save,
   startup seeding/active-table restore, status messages, and async stale-update guards. Guards are
   per command kind (table/data/rename), so an edit and a rename can both complete while stale
   results are still discarded atomically. Backends
-  live in `backends/` (`in_memory`, `sqlite`, and a planned `csv` stub).
+  live in `backends/` (`in_memory`, `sqlite`, and a planned `csv` stub). SQLite now stores cells in
+  wide native typed columns and metadata in relational tables; legacy JSON-format databases are
+  rejected instead of migrated. See [`auto_schema.md`](auto_schema.md).
 - `sheetah-gpui`: the GPUI desktop shell (`main.rs`, `fonts.rs`). It maps input to
   `SpreadsheetSession`, renders the sidebar, grid, and titlebar, and hosts the opt-in headless
   screenshot test.
@@ -51,8 +56,9 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 156 `sheetah-model` tests (including the session layer and its SQLite
-persistence test), 2 `sheetah-gpui` tests, and 5 pure `sheetah-tui` UI helper tests.
+The suite currently has 183 `sheetah-model` tests (including schema inference/parsing, the session
+layer, native-column SQLite persistence, and legacy-format rejection), 2 `sheetah-gpui` tests, and
+5 pure `sheetah-tui` UI helper tests.
 `cargo fmt --all -- --check`, `cargo test --locked`, and `cargo clippy --all-features -- -D
 warnings` all pass. The TUI was also smoke-tested in a pty:
 it renders the table list, grid, and status line and quits on `q`. `tarpaulin` defaults to the
@@ -65,7 +71,9 @@ regenerated with `scripts/capture-tui-screenshot.sh`. See [`screenshots.md`](scr
 ## `TableId` caveat
 
 `Table::id()` is a content-derived stable hash of the table's name, dependencies, derivation, and
-shape, so it changes after a rename or schema growth. The persisted SQLite key (`tables.id`,
-`cells.table_id`, `meta.active_table`) must be preserved; never recompute it as a storage key. The
+shape, so it changes after a rename or schema growth. The persisted SQLite keys (`sheetah_tables.id`,
+the relational `table_id` columns, the `table_<id>` data table name, and `meta.active_table`) must
+be preserved; never recompute them as storage keys. Column schema metadata is deliberately excluded
+from the stable hash. The
 shared session allocates new storage ids from the highest existing stored id instead, so both
 frontends follow the same rule.

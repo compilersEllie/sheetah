@@ -1,4 +1,5 @@
 use crate::error::Result;
+use crate::schema::ColumnSchema;
 use crate::{
     editor::{Index, Pos},
     error::SheetahError,
@@ -39,6 +40,12 @@ impl_stable_hash!(Shape {
     rows
 });
 
+// Schema metadata is intentionally excluded from `TableId`; stored ids must survive inference and
+// manual overrides.
+impl StableHash for ColumnSchema {
+    fn stable_hash<H: StableHasher>(&self, _field_address: H::Addr, _state: &mut H) {}
+}
+
 impl Shape {
     #[inline]
     pub fn fields(&self) -> &[FieldInfo] {
@@ -56,6 +63,23 @@ impl Shape {
     pub fn add_field(&mut self, info: FieldInfo) -> Result<()> {
         self.fields.push(info);
         Ok(())
+    }
+
+    #[inline]
+    pub fn field(&self, id: FieldId) -> Option<&FieldInfo> {
+        self.fields.iter().find(|field| *field.id() == id)
+    }
+
+    #[inline]
+    pub fn field_mut(&mut self, id: FieldId) -> Option<&mut FieldInfo> {
+        self.fields.iter_mut().find(|field| *field.id() == id)
+    }
+
+    pub fn upsert_field(&mut self, info: FieldInfo) {
+        match self.field_mut(*info.id()) {
+            Some(existing) => *existing = info,
+            None => self.fields.push(info),
+        }
     }
     // TODO(feat): Calculate the remainder, fields and their types, after taking out columns and rows, for each cell. #2
 }
@@ -119,13 +143,26 @@ pub struct FieldInfo {
     id: FieldId, // Unique ID per table.
     name: Option<String>,
     kind: ValueInfo, // Including type and format.
+    /// Effective column type and whether it was inferred or chosen explicitly.
+    #[serde(default)]
+    schema: ColumnSchema,
 }
 
-impl_stable_hash!(FieldInfo { id, name, kind });
+impl_stable_hash!(FieldInfo {
+    id,
+    name,
+    kind,
+    schema
+});
 
 impl FieldInfo {
     pub fn new(id: FieldId, name: Option<String>, kind: ValueInfo) -> Self {
-        Self { id, name, kind }
+        Self {
+            id,
+            name,
+            kind,
+            schema: ColumnSchema::default(),
+        }
     }
 
     pub fn id(&self) -> &FieldId {
@@ -162,5 +199,15 @@ impl FieldInfo {
 
     pub fn set_kind(&mut self, kind: ValueInfo) {
         self.kind = kind;
+    }
+
+    #[inline]
+    pub fn schema(&self) -> ColumnSchema {
+        self.schema
+    }
+
+    #[inline]
+    pub fn set_schema(&mut self, schema: ColumnSchema) {
+        self.schema = schema;
     }
 }
