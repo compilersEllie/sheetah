@@ -135,9 +135,10 @@ cargo fmt --all -- --check
 Acceptance: launching either frontend shows an editable grid and a table list/sidebar, edits and
 the active table survive a restart, and backend/session round-trip tests cover insert, cell edits,
 row/column growth, flush, reload, and multi-table listing, rename, removal, and active-table
-persistence. The `sheetah-gpui` suite also covers titlebar button layout and grid/dropdown helpers;
-the `sheetah-tui` suite covers status, headings, widths, editor lines, help, and delete prompt.
+persistence. The `sheetah-gpui` suite also covers key mapping, presentation helpers, titlebar
+decisions, window options, element builders, and fonts; the `sheetah-tui` suite covers key handling
+and rendering with `TestBackend` (status, headings, widths, editor lines, help, and delete prompt).
 Screenshot capture is opt-in via `SHEETAH_SCREENSHOT_DIR` and documented in
 [`screenshots.md`](screenshots.md). The pty smoke test renders the table list, grid, and status and
-quits on `q`. Current counts are 216 model, 4 GPUI, and 6 TUI tests; they change as tests are added,
-so verify with `cargo test --locked -- --list` if needed.
+quits on `q`. Current counts are 230 model, 17 GPUI, and 18 TUI tests; they change as tests are
+added, so verify with `cargo test --locked -- --list` if needed.
