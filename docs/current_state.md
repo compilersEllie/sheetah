@@ -8,23 +8,25 @@ are historical/future targets; the shipped thin slice is described in
 ## Crates and seams
 
 - `sheetah-model`: domain model, storage, and the shared spreadsheet session. Key types are the
-  async `Backend` trait, `BackendKind` / `BackendOptions`, `Table` / `TableName` / `TableId`,
-  `Shape` / `FieldId`, `Value` / `Values` / `Values2D`, `Editor` / `View` / `Pos` / `Rect`,
-  `Workspace`, and `SheetahError`. The new `schema` module defines `ColumnKind`, `NumberKind`,
-  `SchemaSource`, `ColumnSchema`, `infer_column`, `parse_for`, and `parse_value`.
-  `SpreadsheetState` also exposes `InputMode`, `displayed_cell`, `column_schema`,
-  `desired_column_width`, and `column_schemas`, so both frontends use the same mode priority,
-  draft/saved-cell rule, column metadata, and sizing rule. `BackendOptions::local_sqlite()` is the
-  single source for the frontends' database settings, and table navigation wraps in the session.
-  The persistence seam is `Backend` (`insert`, `get`,
-  `list_tables`, `rename_table`, `remove_table`, `set_column_schema`, `active_table`,
-  `set_active_table`, `snapshot`, `get_data`, `set_data`, `add_row`, `add_column`, `setup`, `flush`); active-table and snapshot
-  support are implemented by `InMemoryBackend` and `SqliteBackend`, with stubs in the test-only
-  `MockBackend`. `session.rs` provides `SpreadsheetSession<B: Backend>` and `SpreadsheetState`,
-  which own table lifecycle (select/create/rename/delete), cell editing, row/column growth, save,
-  startup seeding/active-table restore, status messages, and async stale-update guards. Guards are
-  per command kind (table/data/rename), so an edit and a rename can both complete while stale
-  results are still discarded atomically. Backends
+  async `Backend` trait, `BackendKind` / `BackendOptions` / `BackendSummary`, `Table` / `TableName` /
+  `TableId`, `Shape` / `FieldId`, `Value` / `Values` / `Values2D`, `Editor` / `View` / `Pos` / `Rect`,
+  `Workspace`, and `SheetahError`. The `schema` module defines `ColumnKind`, `NumberKind`,
+  `SchemaSource`, `ColumnSchema`, `infer_column`, `parse_for`, and `parse_value`. `tags` provides
+  normalized `#tag` parsing and `TaggedItem`/`TagSummary` ownership; `markdown` renders `Text` cells
+  into frontend-neutral styled spans via `pulldown-cmark` without changing persistence.
+  `SpreadsheetState` also exposes `InputMode`, backend/tree metadata, tag filter/results,
+  `displayed_cell`, `column_schema`, `desired_column_width`, and `column_schemas`, so both frontends
+  use the same mode priority, draft/saved-cell rule, column metadata, and sizing rule.
+  `BackendOptions::local_sqlite()` is the single source for the frontends' database settings, and
+  table navigation wraps in the session. The persistence seam is `Backend` (`insert`, `get`,
+  `list_tables`, `rename_table`, `remove_table`, tag methods, `set_column_schema`, `active_table`,
+  `set_active_table`, `snapshot`, `get_data`, `set_data`, `add_row`, `add_column`, `setup`, `flush`);
+  active-table, tag, and snapshot support are implemented by `InMemoryBackend` and `SqliteBackend`,
+  with stubs in the test-only `MockBackend`. `session.rs` provides `SpreadsheetSession<B: Backend>`
+  and `SpreadsheetState`, which own table lifecycle (select/create/rename/delete), tag
+  filter/set commands, cell editing, row/column growth, save, startup seeding/active-table restore,
+  status messages, and async stale-update guards. Guards are per command kind (table/data/rename), so
+  an edit and a rename can both complete while stale results are still discarded atomically. Backends
   live in `backends/` (`in_memory`, `sqlite`, and a planned `csv` stub). SQLite now stores cells in
   wide native typed columns and metadata in relational tables; legacy JSON-format databases are
   rejected instead of migrated. See [`auto_schema.md`](auto_schema.md).
@@ -57,9 +59,9 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 230 `sheetah-model` tests (including schema inference/parsing, the session
-layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, and
-defensive no-op/error paths), 17 `sheetah-gpui` tests, and 18 `sheetah-tui` tests. The frontend
+The suite currently has 241 `sheetah-model` tests (including schema inference/parsing, the session
+layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags, markdown
+rendering, and defensive no-op/error paths), 17 `sheetah-gpui` tests, and 18 `sheetah-tui` tests. The frontend
 tests cover key mapping, presentation helpers, titlebar/window options, fonts, and TUI rendering
 with `TestBackend`; GPUI window/render wiring remains covered by the opt-in screenshot harness.
 Coverage of `sheetah-model` is 2096/2237 lines (93.70%) with the ptrace engine and 1914/2120
