@@ -1365,6 +1365,57 @@ mod tests {
         Ok(())
     }
 
+    fn set_active_table(session: &SpreadsheetSession<InMemoryBackend>, id: Option<TableId>) {
+        session.state.lock().expect("session state lock").table_id = id;
+    }
+
+    fn epoch_value(session: &SpreadsheetSession<InMemoryBackend>, guard: Guard) -> u64 {
+        let epochs = session.epochs.lock().expect("epoch lock");
+        match guard {
+            Guard::All => epochs.table,
+            Guard::Data => epochs.data,
+            Guard::Rename => epochs.rename,
+        }
+    }
+
+    async fn wait_for_epoch(
+        session: &SpreadsheetSession<InMemoryBackend>,
+        guard: Guard,
+        initial: u64,
+    ) {
+        for _ in 0..1000 {
+            if epoch_value(session, guard) > initial {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("command did not bump its epoch");
+    }
+
+    /// Hold the backend lock while a command is in flight, then point the shared state at another
+    /// table so the completion must discard its result.
+    async fn run_with_stale_table<F, Fut>(
+        store: &Arc<RwLock<InMemoryBackend>>,
+        session: &SpreadsheetSession<InMemoryBackend>,
+        guard: Guard,
+        command: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(SpreadsheetSession<InMemoryBackend>) -> Fut,
+        Fut: std::future::Future<Output = Result<()>> + Send + 'static,
+    {
+        let initial = epoch_value(session, guard);
+        let held = store.write().await;
+        let worker = tokio::spawn(command(session.clone()));
+        wait_for_epoch(session, guard, initial).await;
+        {
+            let mut state = session.state.lock().expect("session state lock");
+            state.table_id = Some(TableId::new(999));
+        }
+        drop(held);
+        worker.await.expect("stale command task")
+    }
+
     #[tokio::test]
     async fn open_seeds_a_zero_filled_active_table() -> Result<()> {
         let session = SpreadsheetSession::opened(backend()).await?;
@@ -2350,6 +2401,329 @@ mod tests {
             session.state().column_editor.expect("editor").kind(),
             ColumnKind::Text
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commands_no_op_before_a_table_is_open() -> Result<()> {
+        let session = SpreadsheetSession::new(backend());
+        session.create_table().await?;
+        session.begin_rename();
+        session.push_rename_char('x');
+        session.pop_rename_char();
+        session.commit_rename().await?;
+
+        session.begin_column_editor(0);
+        session.set_column_editor_name("ignored");
+        session.push_column_editor_char('x');
+        session.pop_column_editor_char();
+        session.cycle_column_editor_kind(1);
+        session.select_column_editor_kind(usize::MAX);
+        session.cancel_column_editor();
+        session.commit_column_editor().await?;
+
+        session.request_delete();
+        session.cancel_delete();
+        session.confirm_delete().await?;
+
+        session.start_edit();
+        session.push_edit_char('x');
+        session.pop_edit_char();
+        session.cancel_edit();
+        session.commit_edit().await?;
+        session.add_row().await?;
+        session.add_column().await?;
+        session
+            .set_column_schema(0, ColumnSchema::manual(ColumnKind::Text))
+            .await?;
+
+        let state = session.state();
+        assert_eq!(state.status, "loading");
+        assert!(state.column_editor.is_none());
+        assert!(!state.editing);
+        assert!(!state.renaming);
+        assert_eq!(state.pending_delete, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn column_editor_draft_helpers_cover_every_input() -> Result<()> {
+        let backend = backend();
+        let session = SpreadsheetSession::opened(backend.clone()).await?;
+        session
+            .set_column_schema(0, ColumnSchema::manual(ColumnKind::Number(NumberKind::I16)))
+            .await?;
+        session.open().await?;
+
+        session.set_status("error: stale");
+        session.begin_column_editor(99);
+        assert!(session.state().column_editor.is_none());
+
+        session.begin_column_editor(0);
+        let state = session.state();
+        assert_eq!(state.status, "ready");
+        let editor = state.column_editor.expect("editor");
+        assert_eq!(editor.name, "A");
+        assert_eq!(editor.kind(), ColumnKind::Number(NumberKind::I16));
+
+        session.push_column_editor_char('!');
+        assert_eq!(session.state().column_editor.expect("editor").name, "A!");
+        session.pop_column_editor_char();
+        session.set_column_editor_name("Amount");
+        assert_eq!(
+            session.state().column_editor.expect("editor").name,
+            "Amount"
+        );
+
+        session.cycle_column_editor_kind(-1);
+        assert_eq!(
+            session.state().column_editor.expect("editor").kind(),
+            ColumnKind::Number(NumberKind::I8)
+        );
+        session.select_column_editor_kind(2);
+        assert_eq!(
+            session.state().column_editor.expect("editor").kind(),
+            ColumnKind::Number(NumberKind::I8)
+        );
+        session.select_column_editor_kind(usize::MAX);
+        assert_eq!(
+            session.state().column_editor.expect("editor").kind(),
+            ColumnKind::Number(NumberKind::I8)
+        );
+
+        session.set_status("error: inside editor");
+        session.cancel_column_editor();
+        assert!(session.state().column_editor.is_none());
+        assert_eq!(session.state().status, "ready");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rename_draft_helpers_edit_then_commit() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.begin_rename();
+        session.set_rename_draft("  Budget  ");
+        assert_eq!(session.state().rename_draft, "  Budget  ");
+        session.push_rename_char('!');
+        assert_eq!(session.state().rename_draft, "  Budget  !");
+        session.pop_rename_char();
+        assert_eq!(session.state().rename_draft, "  Budget  ");
+
+        session.commit_rename().await?;
+        let state = session.state();
+        assert_eq!(state.tables[0].name, "Budget");
+        assert!(!state.renaming);
+        assert!(state.rename_draft.is_empty());
+        assert_eq!(state.status, "saved");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_data_commands_ignore_completions_for_a_closed_table() -> Result<()> {
+        {
+            let store = backend();
+            let session = SpreadsheetSession::opened(store.clone()).await?;
+            session.start_edit();
+            run_with_stale_table(&store, &session, Guard::Data, |session| async move {
+                session.commit_edit().await
+            })
+            .await?;
+            assert_eq!(session.state().status, "ready");
+        }
+        {
+            let store = backend();
+            let session = SpreadsheetSession::opened(store.clone()).await?;
+            run_with_stale_table(&store, &session, Guard::Data, |session| async move {
+                session.add_row().await
+            })
+            .await?;
+            assert_eq!(session.state().status, "ready");
+        }
+        {
+            let store = backend();
+            let session = SpreadsheetSession::opened(store.clone()).await?;
+            run_with_stale_table(&store, &session, Guard::Data, |session| async move {
+                session.add_column().await
+            })
+            .await?;
+            assert_eq!(session.state().status, "ready");
+        }
+        {
+            let store = backend();
+            let session = SpreadsheetSession::opened(store.clone()).await?;
+            run_with_stale_table(&store, &session, Guard::Data, |session| async move {
+                session
+                    .set_column_schema(0, ColumnSchema::manual(ColumnKind::Text))
+                    .await
+            })
+            .await?;
+            assert_eq!(session.state().status, "loading");
+        }
+        {
+            let store = backend();
+            let session = SpreadsheetSession::opened(store.clone()).await?;
+            session.begin_column_editor(0);
+            run_with_stale_table(&store, &session, Guard::Data, |session| async move {
+                session.commit_column_editor().await
+            })
+            .await?;
+            assert_eq!(session.state().status, "loading");
+        }
+        {
+            let store = backend();
+            let session = SpreadsheetSession::opened(store.clone()).await?;
+            session.begin_rename();
+            session.set_rename_draft("Budget");
+            run_with_stale_table(&store, &session, Guard::Rename, |session| async move {
+                session.commit_rename().await
+            })
+            .await?;
+            assert_eq!(session.state().status, "loading");
+        }
+        {
+            let store = backend();
+            let session = SpreadsheetSession::opened(store.clone()).await?;
+            session.request_delete();
+            run_with_stale_table(&store, &session, Guard::All, |session| async move {
+                session.confirm_delete().await
+            })
+            .await?;
+            assert_eq!(session.state().status, "loading");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commands_report_backend_errors_for_missing_tables() -> Result<()> {
+        {
+            let session = SpreadsheetSession::opened(backend()).await?;
+            set_active_table(&session, Some(TableId::new(1)));
+            session.select_table(TableId::new(999)).await?;
+            assert!(session.state().status.starts_with("error:"));
+        }
+        {
+            let session = SpreadsheetSession::opened(backend()).await?;
+            set_active_table(&session, Some(TableId::new(999)));
+            session.set_rename_draft("Budget");
+            session.commit_rename().await?;
+            assert!(session.state().status.starts_with("error:"));
+        }
+        {
+            let session = SpreadsheetSession::opened(backend()).await?;
+            session.begin_column_editor(0);
+            set_active_table(&session, Some(TableId::new(999)));
+            session.commit_column_editor().await?;
+            assert!(session.state().status.starts_with("error:"));
+        }
+        {
+            let session = SpreadsheetSession::opened(backend()).await?;
+            {
+                let mut state = session.state.lock().expect("session state lock");
+                state.table_id = Some(TableId::new(999));
+                state.pending_delete = Some(TableId::new(999));
+            }
+            session.confirm_delete().await?;
+            assert!(session.state().status.starts_with("error:"));
+        }
+        {
+            let session = SpreadsheetSession::opened(backend()).await?;
+            session.start_edit();
+            set_active_table(&session, Some(TableId::new(999)));
+            session.commit_edit().await?;
+            assert!(session.state().status.starts_with("error:"));
+        }
+        {
+            let session = SpreadsheetSession::opened(backend()).await?;
+            set_active_table(&session, Some(TableId::new(999)));
+            session.add_row().await?;
+            assert!(session.state().status.starts_with("error:"));
+        }
+        {
+            let session = SpreadsheetSession::opened(backend()).await?;
+            set_active_table(&session, Some(TableId::new(999)));
+            session.add_column().await?;
+            assert!(session.state().status.starts_with("error:"));
+        }
+        {
+            let session = SpreadsheetSession::opened(backend()).await?;
+            set_active_table(&session, Some(TableId::new(999)));
+            session
+                .set_column_schema(0, ColumnSchema::manual(ColumnKind::Text))
+                .await?;
+            assert!(session.state().status.starts_with("error:"));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn open_and_save_report_sqlite_setup_failures() -> Result<()> {
+        let options = || BackendOptions {
+            name: "session-test".to_string(),
+            version: "1".to_string(),
+            relative_path: PathBuf::from("/dev/null/sheetah.sqlite"),
+        };
+        let store = Arc::new(RwLock::new(SqliteBackend::new(options())));
+        let session = SpreadsheetSession::new(store);
+        assert!(session.open().await.is_err());
+        assert!(session.state().status.starts_with("error:"));
+
+        let store = Arc::new(RwLock::new(SqliteBackend::new(options())));
+        let session = SpreadsheetSession::new(store);
+        session.save().await?;
+        assert!(session.state().status.starts_with("error:"));
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_widening_rejects_mixed_family_columns() {
+        let schema = ColumnSchema {
+            kind: ColumnKind::Number(NumberKind::I32),
+            source: crate::schema::SchemaSource::Inferred,
+        };
+        let text: Box<dyn Value> = Box::new("not numeric".to_string());
+        let column = vec![text];
+        assert!(value_for_edit(schema, "42", &column).is_err());
+    }
+
+    #[tokio::test]
+    async fn stale_and_out_of_range_inputs_are_ignored() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let active = session.state().table_id.expect("active table");
+
+        {
+            let mut state = session.state.lock().expect("session state lock");
+            state.pending_delete = Some(TableId::new(999));
+        }
+        session.confirm_delete().await?;
+        let state = session.state();
+        assert_eq!(state.table_id, Some(active));
+        assert_eq!(state.pending_delete, None);
+        assert_eq!(state.status, "ready");
+
+        session.begin_column_editor(0);
+        session
+            .state
+            .lock()
+            .expect("session state lock")
+            .column_editor
+            .as_mut()
+            .expect("editor")
+            .column = 99;
+        session.commit_column_editor().await?;
+        assert!(session.state().column_editor.is_some());
+        assert_eq!(session.state().status, "ready");
+
+        session.cancel_column_editor();
+        session.select_cell(99, 0);
+        session.start_edit();
+        session.push_edit_char('x');
+        session.commit_edit().await?;
+        assert_eq!(session.state().status, "ready");
+
+        session
+            .set_column_schema(99, ColumnSchema::manual(ColumnKind::Text))
+            .await?;
+        assert_eq!(session.state().status, "ready");
         Ok(())
     }
 }
