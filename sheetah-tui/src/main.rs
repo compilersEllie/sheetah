@@ -112,6 +112,13 @@ async fn handle_key(
             KeyCode::Char(character) => session.push_edit_char(character),
             _ => {}
         },
+        InputMode::Grid if state.tag_filter_editing => match code {
+            KeyCode::Enter => session.apply_tag_filter().await?,
+            KeyCode::Esc => session.cancel_tag_filter(),
+            KeyCode::Backspace => session.pop_tag_filter_char(),
+            KeyCode::Char(character) => session.push_tag_filter_char(character),
+            _ => {}
+        },
         InputMode::Grid => match code {
             KeyCode::Up => session.move_selection(0, -1),
             KeyCode::Down => session.move_selection(0, 1),
@@ -123,6 +130,7 @@ async fn handle_key(
             }
             KeyCode::Enter => session.start_edit(),
             KeyCode::Char('e') => session.begin_column_editor(state.selected_column()),
+            KeyCode::Char('t') => session.begin_tag_filter(),
             KeyCode::Char('n') => session.create_table().await?,
             KeyCode::Char('r') => session.begin_rename(),
             KeyCode::Char('d') => session.request_delete(),
