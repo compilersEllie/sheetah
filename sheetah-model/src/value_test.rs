@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn test_f32_value() {
-        let val = 3.14f32;
+        let val = 3.25f32;
         assert_eq!(val.name(), "decimal (f32)");
         let cloned = val.cloned();
         assert_eq!(cloned.name(), "decimal (f32)");
@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn test_f64_value() {
-        let val = 3.14f64;
+        let val = 3.25f64;
         assert_eq!(val.name(), "decimal (f64)");
         let cloned = val.cloned();
         assert_eq!(cloned.name(), "decimal (f64)");
@@ -120,6 +120,31 @@ mod tests {
         assert_eq!(none.name(), "none");
         assert_eq!(none.bytes(), vec![b'n']);
         assert_eq!(none.cloned().bytes(), none.bytes());
+    }
+
+    #[test]
+    fn blank_value_exposes_name_and_null_byte_tag() {
+        use crate::schema::{ColumnKind, parse_for};
+
+        let value = parse_for(ColumnKind::Text, "").expect("blank parses as text");
+        assert_eq!(value.name(), "blank");
+        assert_eq!(value.bytes(), vec![b'n']);
+        assert_eq!(value.to_text(), "");
+    }
+
+    #[test]
+    fn typed_value_bytes_keep_type_tags() {
+        use chrono::NaiveDate;
+        use smol_str::SmolStr;
+
+        assert_eq!(true.bytes(), vec![b'b', 1]);
+        assert_eq!(
+            SmolStr::new("hi").bytes(),
+            vec![b'S', 0, 0, 0, 0, 0, 0, 0, 2, b'h', b'i']
+        );
+
+        let date = NaiveDate::from_ymd_opt(2026, 1, 2).expect("valid date");
+        assert_eq!(date.bytes(), b"d2026-01-02".to_vec());
     }
 
     #[test]
@@ -364,6 +389,21 @@ mod tests {
 
         let empty = Values2DRef::new(Index::new(0), Index::new(0), vec![])?;
         assert!(empty.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn empty_values2dref_rows_and_dims_are_zero() -> Result<()> {
+        let empty = Values2DRef::new(Index::new(0), Index::new(0), vec![])?;
+        assert!(empty.is_empty());
+        assert_eq!(empty.rows(), Index::new(0));
+        assert_eq!(
+            empty.dims(),
+            Pos {
+                column: Index::new(0),
+                row: Index::new(0),
+            }
+        );
         Ok(())
     }
 

@@ -20,6 +20,17 @@ pub struct BackendOptions {
     pub relative_path: PathBuf,
 }
 
+impl BackendOptions {
+    /// Options for the local SQLite store used by the shipped desktop and TUI frontends.
+    pub fn local_sqlite() -> Self {
+        Self {
+            name: "local".to_string(),
+            version: "0".to_string(),
+            relative_path: PathBuf::from("sheetah.sqlite"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TableSummary {
     pub id: TableId,
@@ -98,4 +109,21 @@ pub trait Backend: Debug + Send + Sync {
 
     /// Destroy the backend, removing data from disk.
     async fn destroy(&mut self) -> Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_sqlite_options_are_shared_by_frontends() {
+        assert_eq!(
+            BackendOptions::local_sqlite(),
+            BackendOptions {
+                name: "local".to_string(),
+                version: "0".to_string(),
+                relative_path: PathBuf::from("sheetah.sqlite"),
+            }
+        );
+    }
 }
