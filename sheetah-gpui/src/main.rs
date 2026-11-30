@@ -15,7 +15,6 @@ use sheetah_model::backends::sqlite::SqliteBackend;
 use sheetah_model::schema::ColumnKind;
 use sheetah_model::session::{ColumnEditor, InputMode, SpreadsheetSession, SpreadsheetState};
 use sheetah_model::table::TableId;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -28,11 +27,9 @@ struct Spreadsheet {
 
 impl Spreadsheet {
     fn new(cx: &mut Context<Self>) -> Self {
-        let backend = Arc::new(RwLock::new(SqliteBackend::new(BackendOptions {
-            name: "local".to_string(),
-            version: "0".to_string(),
-            relative_path: PathBuf::from("sheetah.sqlite"),
-        })));
+        let backend = Arc::new(RwLock::new(SqliteBackend::new(
+            BackendOptions::local_sqlite(),
+        )));
         let this = Self {
             session: SpreadsheetSession::new(backend),
             titlebar_drag_armed: false,
@@ -112,8 +109,20 @@ impl Spreadsheet {
             return;
         }
         let state = self.state();
-        if state.input_mode() == InputMode::ColumnEditor {
-            match event.keystroke.key.as_str() {
+        match state.input_mode() {
+            InputMode::ConfirmDelete => match event.keystroke.key.as_str() {
+                "y" | "enter" => {
+                    self.confirm_delete(cx);
+                    return;
+                }
+                "n" | "escape" => {
+                    self.session.cancel_delete();
+                    cx.notify();
+                    return;
+                }
+                _ => return,
+            },
+            InputMode::ColumnEditor => match event.keystroke.key.as_str() {
                 "enter" => {
                     self.commit_column_editor(cx);
                     return;
@@ -128,12 +137,8 @@ impl Spreadsheet {
                         self.session.push_column_editor_char(character);
                     }
                 }
-            }
-            cx.notify();
-            return;
-        }
-        if state.renaming {
-            match event.keystroke.key.as_str() {
+            },
+            InputMode::Renaming => match event.keystroke.key.as_str() {
                 "enter" => {
                     self.commit_rename(cx);
                     return;
@@ -146,35 +151,37 @@ impl Spreadsheet {
                         self.session.push_rename_char(character);
                     }
                 }
-            }
-            cx.notify();
-            return;
-        }
-        if state.table_id.is_none() {
-            return;
-        }
-        match event.keystroke.key.as_str() {
-            "enter" => {
-                if state.editing {
+            },
+            InputMode::Editing => match event.keystroke.key.as_str() {
+                "enter" => {
                     self.commit_edit(cx);
                     return;
                 }
-                self.session.start_edit();
-            }
-            "e" => self.begin_column_editor(state.selected_column(), cx),
-            "escape" => self.session.cancel_edit(),
-            "backspace" if state.editing => self.session.pop_edit_char(),
-            "up" => self.session.move_selection(0, -1),
-            "down" => self.session.move_selection(0, 1),
-            "left" => self.session.move_selection(-1, 0),
-            "right" => self.session.move_selection(1, 0),
-            key if state.editing => {
-                let character = event.keystroke.key_char.as_deref().unwrap_or(key);
-                for character in character.chars() {
-                    self.session.push_edit_char(character);
+                "escape" => self.session.cancel_edit(),
+                "backspace" => self.session.pop_edit_char(),
+                "up" | "down" | "left" | "right" => {}
+                key => {
+                    let character = event.keystroke.key_char.as_deref().unwrap_or(key);
+                    for character in character.chars() {
+                        self.session.push_edit_char(character);
+                    }
+                }
+            },
+            InputMode::Grid => {
+                if state.table_id.is_none() {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "enter" => self.session.start_edit(),
+                    "e" => self.begin_column_editor(state.selected_column(), cx),
+                    "escape" => self.session.cancel_edit(),
+                    "up" => self.session.move_selection(0, -1),
+                    "down" => self.session.move_selection(0, 1),
+                    "left" => self.session.move_selection(-1, 0),
+                    "right" => self.session.move_selection(1, 0),
+                    _ => {}
                 }
             }
-            _ => {}
         }
         cx.notify();
     }
@@ -552,20 +559,7 @@ impl Render for Spreadsheet {
 }
 
 fn grid_column_width_px(state: &SpreadsheetState, column: u32) -> f32 {
-    let heading = state
-        .column_heading(column)
-        .lines()
-        .map(|line| line.chars().count())
-        .max()
-        .unwrap_or(0);
-    let value = state
-        .cells
-        .iter()
-        .enumerate()
-        .map(|(row, _)| state.displayed_cell(column, row as u32).chars().count())
-        .max()
-        .unwrap_or(0);
-    (heading.max(value) + 2).clamp(10, 32) as f32 * 8.0
+    state.desired_column_width(column) as f32 * 8.0
 }
 
 fn button(
@@ -871,18 +865,11 @@ mod tests {
     #[test]
     fn grid_column_width_fits_heading_and_values() {
         let mut state = SpreadsheetState {
-            tables: Vec::new(),
-            table_id: None,
             cells: vec![vec!["0".to_string(), "hello".to_string()]],
             selected: Pos {
                 column: Index::new(0),
                 row: Index::new(0),
             },
-            draft: String::new(),
-            editing: false,
-            rename_draft: String::new(),
-            renaming: false,
-            pending_delete: None,
             status: "ready".to_string(),
             next_field_id: 3,
             column_field_ids: vec![1, 2],
@@ -892,6 +879,7 @@ mod tests {
                 ColumnSchema::manual(ColumnKind::Text),
             ],
             column_editor: None,
+            ..SpreadsheetState::default()
         };
 
         assert_eq!(grid_column_width_px(&state, 0), 120.0);
