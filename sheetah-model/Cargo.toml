@@ -17,6 +17,7 @@ typetag = "0.2.23"
 smol_str = { version = "0.3.7", features = ["serde"] }
 chrono = { version = "0.4.45", default-features = false, features = ["std", "serde"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+pulldown-cmark = "0.13.6"
 
 [dev-dependencies]
 proptest = "1.4.0"

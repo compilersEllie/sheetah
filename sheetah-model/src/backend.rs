@@ -3,6 +3,7 @@ use crate::error::Result;
 use crate::schema::ColumnSchema;
 use crate::shape::FieldId;
 use crate::table::{Table, TableId};
+use crate::tags::{TagSummary, TaggedItem};
 use crate::value::{Values, Values2D, Values2DRef};
 use async_trait::async_trait;
 use std::fmt::Debug;
@@ -37,6 +38,13 @@ pub struct TableSummary {
     pub name: String,
 }
 
+/// A named backend instance as shown in the navigation tree. `kind` is the storage adapter name.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BackendSummary {
+    pub name: String,
+    pub kind: String,
+}
+
 #[derive(Clone)]
 pub struct BackendKind {
     pub name: &'static str,
@@ -58,6 +66,26 @@ pub trait Backend: Debug + Send + Sync {
     async fn list_tables(&self) -> Result<Vec<TableSummary>>;
     async fn rename_table(&mut self, table_id: TableId, name: String) -> Result<()>;
     async fn remove_table(&mut self, table_id: TableId) -> Result<()>;
+
+    /// All tag assignments stored by this backend, sorted by owner and tag.
+    async fn list_tags(&self) -> Result<Vec<TagSummary>> {
+        Ok(Vec::new())
+    }
+
+    /// Tags attached to one item, sorted alphabetically.
+    async fn tags_for(&self, _item: TaggedItem) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// Replace an item's tags. Implementations normalize and deduplicate tags.
+    async fn set_tags(&mut self, _item: TaggedItem, _tags: Vec<String>) -> Result<()> {
+        Ok(())
+    }
+
+    /// Items directly carrying a tag, without traversing the backend tree.
+    async fn items_with_tag(&self, _tag: &str) -> Result<Vec<TaggedItem>> {
+        Ok(Vec::new())
+    }
 
     /// Set the effective type for a column. Manual overrides are preserved by inference.
     async fn set_column_schema(
