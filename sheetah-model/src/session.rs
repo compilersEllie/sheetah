@@ -31,13 +31,30 @@ pub struct SpreadsheetState {
     pub status: String,
     pub next_field_id: u32,
     pub column_field_ids: Vec<FieldId>,
+    pub column_names: Vec<String>,
     pub column_schemas: Vec<ColumnSchema>,
+    pub column_editor: Option<ColumnEditor>,
+}
+
+/// Draft state for the column-heading editor. The type index points into `ColumnKind::OPTIONS`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ColumnEditor {
+    pub column: u32,
+    pub name: String,
+    pub kind_index: usize,
+}
+
+impl ColumnEditor {
+    pub fn kind(&self) -> ColumnKind {
+        ColumnKind::OPTIONS[self.kind_index]
+    }
 }
 
 /// Which input mode a frontend is in. Both frontends use this instead of re-deriving mode priority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InputMode {
     ConfirmDelete,
+    ColumnEditor,
     Renaming,
     Editing,
     Grid,
@@ -84,9 +101,27 @@ impl SpreadsheetState {
         }
     }
 
+    /// Display name for a column, falling back to a spreadsheet-style label for unnamed fields.
+    pub fn column_name(&self, column: u32) -> String {
+        self.column_names
+            .get(column as usize)
+            .cloned()
+            .unwrap_or_else(|| spreadsheet_column_name(column as usize))
+    }
+
     /// Effective type metadata for a displayed column.
     pub fn column_schema(&self, column: u32) -> Option<ColumnSchema> {
         self.column_schemas.get(column as usize).copied()
+    }
+
+    /// Heading containing the column's name and effective type on one line.
+    pub fn column_heading(&self, column: u32) -> String {
+        format!(
+            "{} · {}",
+            self.column_name(column),
+            self.column_schema(column)
+                .map_or_else(|| "no schema".to_string(), |schema| schema.compact_label())
+        )
     }
 
     /// Compact read-only summary of the active table's column schemas for frontends to display.
@@ -105,6 +140,8 @@ impl SpreadsheetState {
     pub fn input_mode(&self) -> InputMode {
         if self.pending_delete.is_some() {
             InputMode::ConfirmDelete
+        } else if self.column_editor.is_some() {
+            InputMode::ColumnEditor
         } else if self.renaming {
             InputMode::Renaming
         } else if self.editing {
@@ -121,6 +158,7 @@ pub struct LoadedTable {
     pub cells: Vec<Vec<String>>,
     pub next_field_id: u32,
     pub column_field_ids: Vec<FieldId>,
+    pub column_names: Vec<String>,
     pub column_schemas: Vec<ColumnSchema>,
 }
 
@@ -179,7 +217,9 @@ impl<B: Backend> SpreadsheetSession<B> {
                 status: "loading".to_string(),
                 next_field_id: 100,
                 column_field_ids: (1..=4).collect(),
+                column_names: (0..4).map(spreadsheet_column_name).collect(),
                 column_schemas: vec![ColumnSchema::default(); 4],
+                column_editor: None,
             })),
             epochs: Arc::new(Mutex::new(Epochs::default())),
         }
@@ -435,6 +475,187 @@ impl<B: Backend> SpreadsheetSession<B> {
                 state.status = "saved".to_string();
             }),
             Err(error) => self.apply_error(Guard::Rename, expected, error),
+        }
+        Ok(())
+    }
+
+    /// Open the editor for a column heading. Existing cell/table-name drafts are discarded.
+    pub fn begin_column_editor(&self, column: u32) {
+        let draft = {
+            let mut state = self.state.lock().expect("session state lock");
+            if state.table_id.is_none() || state.column_field_ids.get(column as usize).is_none() {
+                return;
+            }
+            state.pending_delete = None;
+            state.editing = false;
+            state.draft.clear();
+            state.renaming = false;
+            state.rename_draft.clear();
+            let name = state.column_name(column);
+            let kind_index = state
+                .column_schema(column)
+                .and_then(|schema| {
+                    ColumnKind::OPTIONS
+                        .iter()
+                        .position(|kind| *kind == schema.kind)
+                })
+                .unwrap_or(0);
+            state.column_editor = Some(ColumnEditor {
+                column,
+                name,
+                kind_index,
+            });
+            if state.status.starts_with("error:") {
+                state.status = "ready".to_string();
+            }
+            state.column_editor.clone()
+        };
+        // Invalidate any in-flight cell edit so it cannot apply under the open editor.
+        self.bump(Guard::Data);
+        drop(draft);
+    }
+
+    pub fn set_column_editor_name(&self, text: impl Into<String>) {
+        if let Some(editor) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .column_editor
+            .as_mut()
+        {
+            editor.name = text.into();
+        }
+    }
+
+    pub fn push_column_editor_char(&self, character: char) {
+        if let Some(editor) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .column_editor
+            .as_mut()
+        {
+            editor.name.push(character);
+        }
+    }
+
+    pub fn pop_column_editor_char(&self) {
+        if let Some(editor) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .column_editor
+            .as_mut()
+        {
+            editor.name.pop();
+        }
+    }
+
+    /// Move the type dropdown by `delta`, wrapping around the available kinds.
+    pub fn cycle_column_editor_kind(&self, delta: i32) {
+        if let Some(editor) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .column_editor
+            .as_mut()
+        {
+            let length = ColumnKind::OPTIONS.len() as i32;
+            editor.kind_index = (editor.kind_index as i32 + delta).rem_euclid(length) as usize;
+        }
+    }
+
+    /// Select a dropdown entry by index, ignoring out-of-range clicks.
+    pub fn select_column_editor_kind(&self, index: usize) {
+        if index >= ColumnKind::OPTIONS.len() {
+            return;
+        }
+        if let Some(editor) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .column_editor
+            .as_mut()
+        {
+            editor.kind_index = index;
+        }
+    }
+
+    pub fn cancel_column_editor(&self) {
+        let was_open = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .column_editor
+            .take()
+            .is_some();
+        if !was_open {
+            return;
+        }
+        self.bump(Guard::Data);
+        let mut state = self.state.lock().expect("session state lock");
+        if state.status.starts_with("error:") {
+            state.status = "ready".to_string();
+        }
+    }
+
+    /// Commit both the heading name and the manually chosen type. Invalid input stays in the
+    /// editor with an error status so it can be corrected or cancelled.
+    pub async fn commit_column_editor(&self) -> Result<()> {
+        let (editor, id, field_id, rows) = {
+            let mut state = self.state.lock().expect("session state lock");
+            let Some(editor) = state.column_editor.clone() else {
+                return Ok(());
+            };
+            let Some(id) = state.table_id else {
+                return Ok(());
+            };
+            let Some(field_id) = state.column_field_ids.get(editor.column as usize).copied() else {
+                return Ok(());
+            };
+            if !is_valid_column_name(&editor.name) {
+                state.status =
+                    "error: column name cannot be empty or contain control characters".to_string();
+                return Ok(());
+            }
+            (editor, id, field_id, state.cells.len() as u32)
+        };
+        let name = editor.name.trim().to_string();
+        let schema = ColumnSchema::manual(editor.kind());
+        let expected = self.bump(Guard::Data);
+        self.set_status("loading");
+
+        let result = async {
+            let mut guard = self.backend.write().await;
+            let values = column_values(&*guard, id, editor.column, rows).await?;
+            for value in &values {
+                if !is_blank(value.as_ref()) {
+                    parse_for(schema.kind, &value.to_text())?;
+                }
+            }
+            guard.rename_field(id, field_id, name).await?;
+            guard.set_column_schema(id, field_id, schema).await?;
+            guard.flush().await?;
+            current_column_metadata(&*guard, id).await
+        }
+        .await;
+
+        match result {
+            Ok((names, schemas)) => self.try_apply(Guard::Data, expected, |state| {
+                if state.table_id != Some(id) {
+                    return;
+                }
+                state.column_names = names;
+                state.column_schemas = schemas;
+                state.column_editor = None;
+                state.status = "saved".to_string();
+            }),
+            Err(error) => {
+                let status = error_status(&error);
+                self.try_apply(Guard::Data, expected, |state| {
+                    state.status = status;
+                });
+            }
         }
         Ok(())
     }
@@ -715,6 +936,9 @@ impl<B: Backend> SpreadsheetSession<B> {
                     cells.push(String::new());
                 }
                 state.column_field_ids.push(field_id);
+                state
+                    .column_names
+                    .push(spreadsheet_column_name(state.column_names.len()));
                 state.column_schemas = schemas;
                 state.status = "saved".to_string();
             }),
@@ -798,33 +1022,52 @@ async fn load_table<B: Backend>(backend: &B, id: TableId) -> Result<LoadedTable>
         .max()
         .unwrap_or(0)
         .saturating_add(1);
-    let (column_field_ids, column_schemas) = column_metadata(table);
+    let (column_field_ids, column_names, column_schemas) = column_metadata(table);
     Ok(LoadedTable {
         id,
         cells,
         next_field_id,
         column_field_ids,
+        column_names,
         column_schemas,
     })
 }
 
-fn column_metadata(table: &Table) -> (Vec<FieldId>, Vec<ColumnSchema>) {
+fn column_metadata(table: &Table) -> (Vec<FieldId>, Vec<String>, Vec<ColumnSchema>) {
     let field_ids = table.shape.columns.order().to_vec();
-    let schemas = field_ids
+    let (names, schemas) = field_ids
         .iter()
-        .map(|field_id| {
-            table
-                .shape
-                .field(*field_id)
-                .map_or(ColumnSchema::default(), |field| field.schema())
+        .enumerate()
+        .map(|(column, field_id)| {
+            let field = table.shape.field(*field_id);
+            let name = field
+                .and_then(|field| field.stored_name())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let name = if name.is_empty() {
+                spreadsheet_column_name(column)
+            } else {
+                name
+            };
+            let schema = field.map_or(ColumnSchema::default(), FieldInfo::schema);
+            (name, schema)
         })
-        .collect();
-    (field_ids, schemas)
+        .unzip();
+    (field_ids, names, schemas)
+}
+
+async fn current_column_metadata<B: Backend>(
+    backend: &B,
+    id: TableId,
+) -> Result<(Vec<String>, Vec<ColumnSchema>)> {
+    let table = backend.get(&id).await?;
+    let (_, names, schemas) = column_metadata(table);
+    Ok((names, schemas))
 }
 
 async fn current_column_schemas<B: Backend>(backend: &B, id: TableId) -> Result<Vec<ColumnSchema>> {
-    let table = backend.get(&id).await?;
-    Ok(column_metadata(table).1)
+    Ok(current_column_metadata(backend, id).await?.1)
 }
 
 fn apply_loaded(
@@ -838,7 +1081,9 @@ fn apply_loaded(
     state.cells = loaded.cells;
     state.next_field_id = loaded.next_field_id;
     state.column_field_ids = loaded.column_field_ids;
+    state.column_names = loaded.column_names;
     state.column_schemas = loaded.column_schemas;
+    state.column_editor = None;
     state.selected = Pos::default();
     state.draft.clear();
     state.editing = false;
@@ -982,15 +1227,24 @@ pub fn parse_cell_value(text: &str) -> Box<dyn Value> {
 }
 
 pub fn error_status(error: &SheetahError) -> String {
-    if matches!(error, SheetahError::DuplicateTable(_)) {
-        "error: a table with that name already exists".to_string()
-    } else {
-        format!("error: {error}")
+    match error {
+        SheetahError::DuplicateTable(_) => {
+            "error: a table with that name already exists".to_string()
+        }
+        SheetahError::InvalidColumnName(_) => {
+            "error: column name cannot be empty or contain control characters".to_string()
+        }
+        _ => format!("error: {error}"),
     }
 }
 
 pub fn is_valid_table_name(name: &str) -> bool {
     TableName::validate(name).is_ok()
+}
+
+pub fn is_valid_column_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty() && !name.chars().any(char::is_control)
 }
 
 pub fn startup_table_id(active: Option<TableId>, tables: &[TableSummary]) -> Option<TableId> {
@@ -1011,6 +1265,21 @@ pub fn next_table_name(tables: &[TableSummary]) -> String {
 pub fn next_table_id(tables: &[TableSummary]) -> TableId {
     let highest = tables.iter().map(|table| table.id.raw()).max().unwrap_or(0);
     TableId::new(highest.checked_add(1).expect("table id space exhausted"))
+}
+
+/// Spreadsheet-style labels (`A`, `B`, … `AA`) used until a column is renamed.
+pub fn spreadsheet_column_name(index: usize) -> String {
+    let mut label = String::new();
+    let mut remaining = index + 1;
+    while remaining > 0 {
+        let remainder = ((remaining - 1) % 26) as u32;
+        label.insert(
+            0,
+            char::from_u32(u32::from(b'A') + remainder).expect("letter"),
+        );
+        remaining = (remaining - 1) / 26;
+    }
+    label
 }
 
 pub fn new_table(name: &str) -> Result<Table> {
@@ -1088,6 +1357,7 @@ mod tests {
             status: "ready".to_string(),
             next_field_id: 3,
             column_field_ids: vec![1, 2],
+            column_names: vec!["Amount".to_string(), "Note".to_string()],
             column_schemas: vec![
                 ColumnSchema {
                     kind: ColumnKind::Number(NumberKind::I32),
@@ -1095,14 +1365,25 @@ mod tests {
                 },
                 ColumnSchema::manual(ColumnKind::Text),
             ],
+            column_editor: None,
         };
         assert_eq!(
             state.schema_line(),
             "0: number(i32, inferred)  1: text (manual)"
         );
 
+        assert_eq!(state.column_heading(0), "Amount · i32");
+        assert_eq!(state.column_heading(1), "Note · text (manual)");
+
         state.column_schemas.clear();
         assert_eq!(state.schema_line(), "no columns");
+    }
+
+    #[test]
+    fn spreadsheet_column_names_follow_spreadsheet_letters() {
+        assert_eq!(spreadsheet_column_name(0), "A");
+        assert_eq!(spreadsheet_column_name(25), "Z");
+        assert_eq!(spreadsheet_column_name(26), "AA");
     }
 
     #[tokio::test]
@@ -1349,12 +1630,21 @@ mod tests {
         session.set_edit_draft("123");
         session.commit_edit().await?;
         session.add_row().await?;
+        session.begin_column_editor(0);
+        session.set_column_editor_name("Amount");
+        session.select_column_editor_kind(8);
+        session.commit_column_editor().await?;
 
         let reopened =
             SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
         let state = reopened.state();
-        assert_eq!(state.cells[0][0], "123");
+        assert_eq!(state.cells[0][0], "123.0");
         assert_eq!(state.cells.len(), 5);
+        assert_eq!(state.column_names[0], "Amount");
+        assert_eq!(
+            state.column_schemas[0],
+            ColumnSchema::manual(ColumnKind::Number(NumberKind::F64))
+        );
         assert_eq!(state.status, "ready");
         std::fs::remove_file(path).ok();
         Ok(())
@@ -1650,6 +1940,120 @@ mod tests {
         assert_eq!(
             table.shape.field(field_id).expect("stored field").schema(),
             ColumnSchema::default()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn column_editor_renames_and_manually_sets_the_type() -> Result<()> {
+        let backend = backend();
+        let session = SpreadsheetSession::opened(backend.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        let field_id = session.state().column_field_ids[0];
+
+        session.begin_column_editor(0);
+        assert_eq!(
+            session.state().input_mode(),
+            crate::session::InputMode::ColumnEditor
+        );
+        session.set_column_editor_name("Amount");
+        session.select_column_editor_kind(8);
+        session.commit_column_editor().await?;
+
+        let state = session.state();
+        assert!(state.column_editor.is_none());
+        assert_eq!(state.column_names[0], "Amount");
+        assert_eq!(
+            state.column_schemas[0],
+            ColumnSchema::manual(ColumnKind::Number(NumberKind::F64))
+        );
+        assert_eq!(state.status, "saved");
+
+        let guard = backend.read().await;
+        let table = guard.get(&id).await?;
+        let field = table.shape.field(field_id).expect("stored field");
+        assert_eq!(field.stored_name(), Some("Amount"));
+        assert_eq!(
+            field.schema(),
+            ColumnSchema::manual(ColumnKind::Number(NumberKind::F64))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_column_name_keeps_the_editor_open() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.begin_column_editor(0);
+        session.set_column_editor_name("   ");
+        session.commit_column_editor().await?;
+
+        let state = session.state();
+        assert!(state.column_editor.is_some());
+        assert!(state.status.starts_with("error:"));
+        assert_eq!(state.column_names[0], "A");
+
+        session.cancel_column_editor();
+        assert!(session.state().column_editor.is_none());
+        assert_eq!(session.state().status, "ready");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn incompatible_manual_type_keeps_the_editor_open() -> Result<()> {
+        let backend = backend();
+        let session = SpreadsheetSession::opened(backend.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        let field_id = session.state().column_field_ids[0];
+        {
+            let mut guard = backend.write().await;
+            guard
+                .set_data(
+                    id,
+                    &Pos {
+                        column: Index::new(0),
+                        row: Index::new(0),
+                    },
+                    Values2D::new(
+                        Index::new(1),
+                        Index::new(1),
+                        vec![Box::new("hello".to_string())],
+                    )?,
+                )
+                .await?;
+        }
+
+        session.begin_column_editor(0);
+        session.set_column_editor_name("Flag");
+        session.select_column_editor_kind(1);
+        session.commit_column_editor().await?;
+
+        let state = session.state();
+        assert!(state.column_editor.is_some());
+        assert!(state.status.starts_with("error:"));
+        assert_eq!(state.column_names[0], "A");
+
+        let guard = backend.read().await;
+        let table = guard.get(&id).await?;
+        let field = table.shape.field(field_id).expect("stored field");
+        assert_eq!(field.stored_name(), None);
+        assert_eq!(field.schema(), ColumnSchema::default());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn column_kind_dropdown_wraps_in_both_directions() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.begin_column_editor(0);
+        session.select_column_editor_kind(0);
+        session.cycle_column_editor_kind(-1);
+        assert_eq!(
+            session.state().column_editor.expect("editor").kind(),
+            ColumnKind::Date
+        );
+        session.cycle_column_editor_kind(1);
+        assert_eq!(
+            session.state().column_editor.expect("editor").kind(),
+            ColumnKind::Text
         );
         Ok(())
     }

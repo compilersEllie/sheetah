@@ -639,6 +639,15 @@ impl Backend for SqliteBackend {
         self.memory.set_column_schema(table, field_id, schema).await
     }
 
+    async fn rename_field(
+        &mut self,
+        table: TableId,
+        field_id: FieldId,
+        name: String,
+    ) -> Result<()> {
+        self.memory.rename_field(table, field_id, name).await
+    }
+
     async fn active_table(&self) -> Result<Option<TableId>> {
         SqliteBackend::active_table(self).await
     }

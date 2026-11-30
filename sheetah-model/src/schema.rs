@@ -103,6 +103,30 @@ pub enum ColumnKind {
 }
 
 impl ColumnKind {
+    /// Every kind offered by the manual column-type dropdown.
+    pub const OPTIONS: [Self; 10] = [
+        Self::Text,
+        Self::Bool,
+        Self::Number(NumberKind::I8),
+        Self::Number(NumberKind::I16),
+        Self::Number(NumberKind::I32),
+        Self::Number(NumberKind::I64),
+        Self::Number(NumberKind::I128),
+        Self::Number(NumberKind::F32),
+        Self::Number(NumberKind::F64),
+        Self::Date,
+    ];
+
+    /// Short label for dropdowns and column headings.
+    pub fn label(self) -> String {
+        match self {
+            Self::Text => "Text".to_string(),
+            Self::Bool => "Bool".to_string(),
+            Self::Number(kind) => format!("Number ({})", kind.as_str().to_uppercase()),
+            Self::Date => "Date".to_string(),
+        }
+    }
+
     /// The top-level name stored in SQLite metadata.
     pub fn name(self) -> &'static str {
         match self {
@@ -217,6 +241,20 @@ impl ColumnSchema {
             ColumnKind::Text => format!("text ({source})"),
             ColumnKind::Bool => format!("bool ({source})"),
             ColumnKind::Date => format!("date ({source})"),
+        }
+    }
+
+    /// Compact heading label. Inferred kinds omit the source; manual overrides append `(manual)`.
+    pub fn compact_label(self) -> String {
+        let suffix = match self.source {
+            SchemaSource::Inferred => "",
+            SchemaSource::Manual => " (manual)",
+        };
+        match self.kind {
+            ColumnKind::Number(number) => format!("{}{}", number.as_str(), suffix),
+            ColumnKind::Text => format!("text{suffix}"),
+            ColumnKind::Bool => format!("bool{suffix}"),
+            ColumnKind::Date => format!("date{suffix}"),
         }
     }
 

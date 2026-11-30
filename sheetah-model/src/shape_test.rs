@@ -65,6 +65,22 @@ mod tests {
     }
 
     #[test]
+    fn field_names_are_trimmed_and_must_not_be_blank() {
+        let mut info = FieldInfo::new(1, None, ValueInfo::default());
+        info.set_name("  Amount  ".to_string()).expect("valid name");
+        assert_eq!(info.stored_name(), Some("Amount"));
+
+        let error = info
+            .set_name("   ".to_string())
+            .expect_err("blank column name");
+        assert!(matches!(
+            error,
+            crate::error::SheetahError::InvalidColumnName(_)
+        ));
+        assert_eq!(info.stored_name(), Some("Amount"));
+    }
+
+    #[test]
     fn test_sort_order_stable_hash() {
         let mut ascending = CryptoStableHasher::new();
         SortOrder::Ascending.stable_hash(FieldAddress::root(), &mut ascending);

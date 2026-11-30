@@ -342,4 +342,36 @@ mod tests {
 
         Ok(())
     }
+
+    #[tokio::test]
+    async fn rename_field_preserves_the_stored_field_id() -> Result<()> {
+        let options = BackendOptions {
+            name: "test".to_string(),
+            version: "0".to_string(),
+            relative_path: PathBuf::from("."),
+        };
+        let mut backend = InMemoryBackend::new(options);
+        let table_id = TableId::new(1);
+        let table = crate::session::new_table("Sheet1")?;
+        let field_id = table.shape.columns.order()[0];
+        backend.insert(table_id, table).await?;
+
+        backend
+            .rename_field(table_id, field_id, "Amount".to_string())
+            .await?;
+
+        let stored = backend.get(&table_id).await?;
+        assert_eq!(stored.shape.columns.order()[0], field_id);
+        assert_eq!(
+            stored.shape.field(field_id).expect("field").stored_name(),
+            Some("Amount")
+        );
+        assert!(
+            backend
+                .rename_field(table_id, 999, "Missing".to_string())
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
 }

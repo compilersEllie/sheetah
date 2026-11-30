@@ -56,6 +56,10 @@ pub trait Backend: Debug + Send + Sync {
         schema: ColumnSchema,
     ) -> Result<()>;
 
+    /// Rename a column's field while preserving its stored id.
+    async fn rename_field(&mut self, table: TableId, field_id: FieldId, name: String)
+    -> Result<()>;
+
     /// Return the active table id, if the backend tracks one.
     async fn active_table(&self) -> Result<Option<TableId>>;
     /// Persist the active table id.
