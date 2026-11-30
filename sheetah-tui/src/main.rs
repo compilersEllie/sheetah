@@ -91,6 +91,15 @@ async fn handle_key(
             KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => session.cancel_delete(),
             _ => {}
         },
+        InputMode::ColumnEditor => match code {
+            KeyCode::Enter => session.commit_column_editor().await?,
+            KeyCode::Esc => session.cancel_column_editor(),
+            KeyCode::Backspace => session.pop_column_editor_char(),
+            KeyCode::Up => session.cycle_column_editor_kind(-1),
+            KeyCode::Down => session.cycle_column_editor_kind(1),
+            KeyCode::Char(character) => session.push_column_editor_char(character),
+            _ => {}
+        },
         InputMode::Renaming => match code {
             KeyCode::Enter => session.commit_rename().await?,
             KeyCode::Esc => session.cancel_rename(),
@@ -117,6 +126,7 @@ async fn handle_key(
                 }
             }
             KeyCode::Enter => session.start_edit(),
+            KeyCode::Char('e') => session.begin_column_editor(state.selected_column()),
             KeyCode::Char('n') => session.create_table().await?,
             KeyCode::Char('r') => session.begin_rename(),
             KeyCode::Char('d') => session.request_delete(),

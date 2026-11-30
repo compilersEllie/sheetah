@@ -4,15 +4,16 @@ use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
-    widgets::{Block, Borders, Cell, List, ListItem, ListState, Paragraph, Row, Table, TableState},
+    widgets::{
+        Block, Borders, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table, TableState,
+    },
 };
-use sheetah_model::{session::SpreadsheetState, table::TableId};
+use sheetah_model::{schema::ColumnKind, session::SpreadsheetState, table::TableId};
 
 pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
     let vertical = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(0),
             Constraint::Length(1),
@@ -23,15 +24,11 @@ pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
         Paragraph::new(status_line(state)).style(Style::default().fg(Color::Yellow)),
         vertical[0],
     );
-    frame.render_widget(
-        Paragraph::new(schema_line(state)).style(Style::default().fg(Color::Blue)),
-        vertical[1],
-    );
 
     let body = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(24), Constraint::Min(0)])
-        .split(vertical[2]);
+        .split(vertical[1]);
     draw_tables(frame, state, body[0]);
     draw_grid(frame, state, body[1]);
 
@@ -47,8 +44,9 @@ pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
             area,
         );
     }
+    draw_column_editor(frame, state, body[1]);
 
-    frame.render_widget(Paragraph::new(help_line()), vertical[3]);
+    frame.render_widget(Paragraph::new(help_line()), vertical[2]);
 }
 
 fn draw_tables(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
@@ -80,8 +78,19 @@ fn draw_tables(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
 
 fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
     let columns = state.cells.first().map_or(0, Vec::len);
-    let header = Row::new((0..columns).map(|column| Cell::from(column.to_string())))
-        .style(Style::default().fg(Color::Cyan));
+    let header = Row::new((0..columns).map(|column| {
+        let cell = Cell::from(state.column_heading(column as u32));
+        if state.selected_column() == column as u32 {
+            cell.style(
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            cell.style(Style::default().fg(Color::Cyan))
+        }
+    }));
     let rows = state.cells.iter().enumerate().map(|(row, values)| {
         Row::new(values.iter().enumerate().map(|(column, _)| {
             let text = cell_text(state, column as u32, row as u32);
@@ -97,7 +106,9 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
             }
         }))
     });
-    let widths = (0..columns).map(|_| Constraint::Length(16));
+    let widths = column_widths(state, area.width.saturating_sub(2))
+        .into_iter()
+        .map(Constraint::Length);
     let table = Table::new(rows, widths)
         .header(header)
         .block(Block::default().title(" Grid ").borders(Borders::ALL));
@@ -106,16 +117,108 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
     frame.render_stateful_widget(table, area, &mut table_state);
 }
 
+/// Desired column widths: wide enough for the heading or the largest cell, capped so one long value
+/// cannot hide every other column. If the total exceeds the available width, shrink the widest
+/// columns first down to a one-character minimum (scrollbars will be added separately).
+pub fn column_widths(state: &SpreadsheetState, available: u16) -> Vec<u16> {
+    let columns = state.cells.first().map_or(0, Vec::len);
+    if columns == 0 {
+        return Vec::new();
+    }
+    let mut widths: Vec<u16> = (0..columns)
+        .map(|column| {
+            let heading = state
+                .column_heading(column as u32)
+                .lines()
+                .map(|line| line.chars().count())
+                .max()
+                .unwrap_or(0);
+            let value = state
+                .cells
+                .iter()
+                .enumerate()
+                .map(|(row, _)| {
+                    state
+                        .displayed_cell(column as u32, row as u32)
+                        .chars()
+                        .count()
+                })
+                .max()
+                .unwrap_or(0);
+            (heading.max(value) + 2).clamp(10, 32) as u16
+        })
+        .collect();
+    let minimum = (available / columns as u16).max(1);
+    let mut excess = widths.iter().sum::<u16>().saturating_sub(available);
+    while excess > 0 {
+        let Some(widest) = widths
+            .iter()
+            .enumerate()
+            .filter(|(_, width)| **width > minimum)
+            .max_by_key(|(_, width)| **width)
+            .map(|(index, _)| index)
+        else {
+            break;
+        };
+        widths[widest] -= 1;
+        excess -= 1;
+    }
+    widths
+}
+
 pub fn status_line(state: &SpreadsheetState) -> String {
     format!("Sheetah — {} — {}", state.active_table_name(), state.status)
 }
 
-pub fn schema_line(state: &SpreadsheetState) -> String {
-    format!("Schema: {}", state.schema_line())
+pub fn help_line() -> &'static str {
+    "↑↓←→ move  Enter edit  e column  n new  r rename  d delete  a row  c col  s save  [ ] switch  q quit"
 }
 
-pub fn help_line() -> &'static str {
-    "↑↓←→ move  Enter edit  n new  r rename  d delete  a row  c col  s save  [ ] switch  q quit"
+/// The column-heading editor is a name text field plus a keyboard-driven type dropdown.
+pub fn column_editor_lines(state: &SpreadsheetState) -> Option<Vec<String>> {
+    let editor = state.column_editor.as_ref()?;
+    let mut lines = vec![
+        format!(
+            "Column {} — name: {}",
+            state.column_name(editor.column),
+            editor.name
+        ),
+        format!("Type: ‹ {} ›", editor.kind().label()),
+        "Type options:".to_string(),
+    ];
+    lines.extend(ColumnKind::OPTIONS.iter().enumerate().map(|(index, kind)| {
+        let marker = if index == editor.kind_index { ">" } else { " " };
+        format!("{marker} {}", kind.label())
+    }));
+    lines.push("↑↓ choose type  Enter save  Esc cancel".to_string());
+    Some(lines)
+}
+
+fn draw_column_editor(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
+    let Some(lines) = column_editor_lines(state) else {
+        return;
+    };
+    let width = area.width.saturating_sub(4).min(48);
+    let height = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
+    if width < 20 || height == 0 {
+        return;
+    }
+    let popup = Rect {
+        x: area.x + (area.width.saturating_sub(width)) / 2,
+        y: area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines.join("\n")).block(
+            Block::default()
+                .title(" Column ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Yellow)),
+        ),
+        popup,
+    );
 }
 
 /// Presentation helper delegating to the shared draft/display rule.
@@ -153,6 +256,8 @@ mod tests {
     use sheetah_model::{
         backend::TableSummary,
         editor::{Index, Pos},
+        schema::{ColumnKind, ColumnSchema},
+        session::ColumnEditor,
         table::TableId,
     };
 
@@ -182,10 +287,12 @@ mod tests {
             status: "ready".to_string(),
             next_field_id: 5,
             column_field_ids: vec![1, 2],
+            column_names: vec!["Amount".to_string(), "Note".to_string()],
             column_schemas: vec![
-                sheetah_model::schema::ColumnSchema::default(),
-                sheetah_model::schema::ColumnSchema::default(),
+                ColumnSchema::default(),
+                ColumnSchema::manual(ColumnKind::Text),
             ],
+            column_editor: None,
         }
     }
 
@@ -195,18 +302,39 @@ mod tests {
     }
 
     #[test]
-    fn schema_line_shows_each_column_schema() {
-        assert_eq!(
-            schema_line(&state()),
-            "Schema: 0: text (inferred)  1: text (inferred)"
-        );
+    fn headings_include_each_column_name_and_schema() {
+        let state = state();
+        assert_eq!(state.column_heading(0), "Amount · text");
+        assert_eq!(state.column_heading(1), "Note · text (manual)");
+    }
+
+    #[test]
+    fn column_widths_fit_the_available_space_and_keep_a_minimum() {
+        let mut state = state();
+        state.cells[0][1] = "x".repeat(60);
+        assert_eq!(column_widths(&state, 100), vec![15, 32]);
+        assert_eq!(column_widths(&state, 15), vec![8, 7]);
+    }
+
+    #[test]
+    fn column_editor_shows_the_name_and_type_dropdown() {
+        let mut state = state();
+        state.column_editor = Some(ColumnEditor {
+            column: 0,
+            name: "Total".to_string(),
+            kind_index: 2,
+        });
+        let lines = column_editor_lines(&state).expect("editor lines");
+        assert!(lines[0].contains("Total"));
+        assert!(lines[1].contains("Number (I8)"));
+        assert_eq!(lines.iter().filter(|line| line.starts_with('>')).count(), 1);
     }
 
     #[test]
     fn help_line_documents_every_command() {
         let help = help_line();
         for key in [
-            "move", "edit", "new", "rename", "delete", "row", "col", "save", "quit",
+            "move", "edit", "column", "new", "rename", "delete", "row", "col", "save", "quit",
         ] {
             assert!(help.contains(key), "missing {key} in help line");
         }
