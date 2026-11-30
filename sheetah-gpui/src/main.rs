@@ -25,6 +25,93 @@ struct Spreadsheet {
     focus_handle: FocusHandle,
 }
 
+/// A key press reduced to the session command it means. Keeping this decision pure lets the GPUI
+/// event handler stay a thin dispatcher and makes every mode testable without a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum KeyAction {
+    /// No state change and no repaint.
+    Ignore,
+    /// A state change that still needs the generic repaint at the end of `handle_key`.
+    Notify,
+    ConfirmDelete,
+    CancelDelete,
+    CommitColumnEditor,
+    CancelColumnEditor,
+    PopColumnEditorChar,
+    CycleColumnEditor(i32),
+    InsertColumnEditor(String),
+    CommitRename,
+    CancelRename,
+    PopRenameChar,
+    InsertRename(String),
+    CommitEdit,
+    CancelEdit,
+    PopEditChar,
+    InsertEdit(String),
+    StartEdit,
+    BeginColumnEditor,
+    MoveSelection(i32, i32),
+}
+
+fn typed_text(key: &str, key_char: Option<&str>) -> String {
+    key_char.unwrap_or(key).chars().collect()
+}
+
+fn key_action(
+    state: &SpreadsheetState,
+    blocked: bool,
+    key: &str,
+    key_char: Option<&str>,
+) -> KeyAction {
+    if blocked {
+        return KeyAction::Ignore;
+    }
+    let typed = typed_text(key, key_char);
+    match state.input_mode() {
+        InputMode::ConfirmDelete => match key {
+            "y" | "enter" => KeyAction::ConfirmDelete,
+            "n" | "escape" => KeyAction::CancelDelete,
+            _ => KeyAction::Ignore,
+        },
+        InputMode::ColumnEditor => match key {
+            "enter" => KeyAction::CommitColumnEditor,
+            "escape" => KeyAction::CancelColumnEditor,
+            "backspace" => KeyAction::PopColumnEditorChar,
+            "up" => KeyAction::CycleColumnEditor(-1),
+            "down" => KeyAction::CycleColumnEditor(1),
+            _ => KeyAction::InsertColumnEditor(typed),
+        },
+        InputMode::Renaming => match key {
+            "enter" => KeyAction::CommitRename,
+            "escape" => KeyAction::CancelRename,
+            "backspace" => KeyAction::PopRenameChar,
+            _ => KeyAction::InsertRename(typed),
+        },
+        InputMode::Editing => match key {
+            "enter" => KeyAction::CommitEdit,
+            "escape" => KeyAction::CancelEdit,
+            "backspace" => KeyAction::PopEditChar,
+            "up" | "down" | "left" | "right" => KeyAction::Notify,
+            _ => KeyAction::InsertEdit(typed),
+        },
+        InputMode::Grid => {
+            if state.table_id.is_none() {
+                return KeyAction::Ignore;
+            }
+            match key {
+                "enter" => KeyAction::StartEdit,
+                "e" => KeyAction::BeginColumnEditor,
+                "escape" => KeyAction::CancelEdit,
+                "up" => KeyAction::MoveSelection(0, -1),
+                "down" => KeyAction::MoveSelection(0, 1),
+                "left" => KeyAction::MoveSelection(-1, 0),
+                "right" => KeyAction::MoveSelection(1, 0),
+                _ => KeyAction::Notify,
+            }
+        }
+    }
+}
+
 impl Spreadsheet {
     fn new(cx: &mut Context<Self>) -> Self {
         let backend = Arc::new(RwLock::new(SqliteBackend::new(
@@ -105,83 +192,61 @@ impl Spreadsheet {
 
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
-        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
-            return;
-        }
+        let blocked =
+            modifiers.control || modifiers.alt || modifiers.platform || modifiers.function;
         let state = self.state();
-        match state.input_mode() {
-            InputMode::ConfirmDelete => match event.keystroke.key.as_str() {
-                "y" | "enter" => {
-                    self.confirm_delete(cx);
-                    return;
-                }
-                "n" | "escape" => {
-                    self.session.cancel_delete();
-                    cx.notify();
-                    return;
-                }
-                _ => return,
-            },
-            InputMode::ColumnEditor => match event.keystroke.key.as_str() {
-                "enter" => {
-                    self.commit_column_editor(cx);
-                    return;
-                }
-                "escape" => self.cancel_column_editor(cx),
-                "backspace" => self.session.pop_column_editor_char(),
-                "up" => self.session.cycle_column_editor_kind(-1),
-                "down" => self.session.cycle_column_editor_kind(1),
-                key => {
-                    let character = event.keystroke.key_char.as_deref().unwrap_or(key);
-                    for character in character.chars() {
-                        self.session.push_column_editor_char(character);
-                    }
-                }
-            },
-            InputMode::Renaming => match event.keystroke.key.as_str() {
-                "enter" => {
-                    self.commit_rename(cx);
-                    return;
-                }
-                "escape" => self.session.cancel_rename(),
-                "backspace" => self.session.pop_rename_char(),
-                key => {
-                    let character = event.keystroke.key_char.as_deref().unwrap_or(key);
-                    for character in character.chars() {
-                        self.session.push_rename_char(character);
-                    }
-                }
-            },
-            InputMode::Editing => match event.keystroke.key.as_str() {
-                "enter" => {
-                    self.commit_edit(cx);
-                    return;
-                }
-                "escape" => self.session.cancel_edit(),
-                "backspace" => self.session.pop_edit_char(),
-                "up" | "down" | "left" | "right" => {}
-                key => {
-                    let character = event.keystroke.key_char.as_deref().unwrap_or(key);
-                    for character in character.chars() {
-                        self.session.push_edit_char(character);
-                    }
-                }
-            },
-            InputMode::Grid => {
-                if state.table_id.is_none() {
-                    return;
-                }
-                match event.keystroke.key.as_str() {
-                    "enter" => self.session.start_edit(),
-                    "e" => self.begin_column_editor(state.selected_column(), cx),
-                    "escape" => self.session.cancel_edit(),
-                    "up" => self.session.move_selection(0, -1),
-                    "down" => self.session.move_selection(0, 1),
-                    "left" => self.session.move_selection(-1, 0),
-                    "right" => self.session.move_selection(1, 0),
-                    _ => {}
+        match key_action(
+            &state,
+            blocked,
+            event.keystroke.key.as_str(),
+            event.keystroke.key_char.as_deref(),
+        ) {
+            KeyAction::Ignore => return,
+            KeyAction::Notify => {}
+            KeyAction::ConfirmDelete => {
+                self.confirm_delete(cx);
+                return;
+            }
+            KeyAction::CancelDelete => self.session.cancel_delete(),
+            KeyAction::CommitColumnEditor => {
+                self.commit_column_editor(cx);
+                return;
+            }
+            KeyAction::CancelColumnEditor => self.cancel_column_editor(cx),
+            KeyAction::PopColumnEditorChar => self.session.pop_column_editor_char(),
+            KeyAction::CycleColumnEditor(direction) => {
+                self.session.cycle_column_editor_kind(direction)
+            }
+            KeyAction::InsertColumnEditor(text) => {
+                for character in text.chars() {
+                    self.session.push_column_editor_char(character);
                 }
             }
+            KeyAction::CommitRename => {
+                self.commit_rename(cx);
+                return;
+            }
+            KeyAction::CancelRename => self.session.cancel_rename(),
+            KeyAction::PopRenameChar => self.session.pop_rename_char(),
+            KeyAction::InsertRename(text) => {
+                for character in text.chars() {
+                    self.session.push_rename_char(character);
+                }
+            }
+            KeyAction::CommitEdit => {
+                self.commit_edit(cx);
+                return;
+            }
+            KeyAction::CancelEdit => self.session.cancel_edit(),
+            KeyAction::PopEditChar => self.session.pop_edit_char(),
+            KeyAction::InsertEdit(text) => {
+                for character in text.chars() {
+                    self.session.push_edit_char(character);
+                }
+            }
+            KeyAction::StartEdit => self.session.start_edit(),
+            KeyAction::BeginColumnEditor => self.begin_column_editor(state.selected_column(), cx),
+            KeyAction::MoveSelection(columns, rows) => self.session.move_selection(columns, rows),
         }
         cx.notify();
     }
@@ -377,11 +442,7 @@ impl Render for Spreadsheet {
                     .child(button("Add column", cx.listener(Self::add_column)))
                     .child(button("Save", cx.listener(Self::save))),
             )
-            .child(div().px_4().py_1().text_sm().child(format!(
-                "{} — {}",
-                state.active_table_name(),
-                state.status
-            )))
+            .child(div().px_4().py_1().text_sm().child(status_line(&state)))
             .child(
                 div()
                     .flex_1()
@@ -392,7 +453,6 @@ impl Render for Spreadsheet {
                     .children(columns),
             );
         if let Some(editor) = state.column_editor.clone() {
-            let column_name = state.column_name(editor.column);
             let dropdown_label = column_type_dropdown_label(&editor, self.column_dropdown_open);
             let mut panel = div()
                 .mx_4()
@@ -407,7 +467,11 @@ impl Render for Spreadsheet {
                 .border_1()
                 .border_color(rgb(0x45475a))
                 .bg(rgb(0x181825))
-                .child(div().text_sm().child(format!("Edit column {column_name}")))
+                .child(
+                    div()
+                        .text_sm()
+                        .child(column_editor_heading(&state, &editor)),
+                )
                 .child(
                     div()
                         .flex()
@@ -515,13 +579,8 @@ impl Render for Spreadsheet {
             }
             main = main.child(panel);
         }
-        if let Some(id) = state.pending_delete {
-            let name = state
-                .tables
-                .iter()
-                .find(|table| table.id == id)
-                .map_or("this table", |table| table.name.as_str())
-                .to_string();
+        if state.pending_delete.is_some() {
+            let name = pending_delete_name(&state);
             main = main.child(
                 div()
                     .mx_4()
@@ -562,6 +621,56 @@ fn grid_column_width_px(state: &SpreadsheetState, column: u32) -> f32 {
     state.desired_column_width(column) as f32 * 8.0
 }
 
+fn status_line(state: &SpreadsheetState) -> String {
+    format!("{} — {}", state.active_table_name(), state.status)
+}
+
+fn column_editor_heading(state: &SpreadsheetState, editor: &ColumnEditor) -> String {
+    format!("Edit column {}", state.column_name(editor.column))
+}
+
+fn pending_delete_name(state: &SpreadsheetState) -> String {
+    let Some(id) = state.pending_delete else {
+        return String::new();
+    };
+    state
+        .tables
+        .iter()
+        .find(|table| table.id == id)
+        .map_or("this table", |table| table.name.as_str())
+        .to_string()
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScreenshotState {
+    Default,
+    Editor,
+}
+
+#[cfg(test)]
+fn screenshot_state(value: &str) -> ScreenshotState {
+    if value == "editor" {
+        ScreenshotState::Editor
+    } else {
+        ScreenshotState::Default
+    }
+}
+
+fn app_window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Sheetah".into()),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        app_owns_titlebar_drag: true,
+        window_decorations: Some(WindowDecorations::Client),
+        ..Default::default()
+    }
+}
+
 fn button(
     label: impl Into<String>,
     listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -599,27 +708,37 @@ enum TitlebarDoubleClick {
     Zoom,
 }
 
-fn titlebar_double_click_action() -> TitlebarDoubleClick {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TitlebarPlatform {
+    Windows,
+    Macos,
+    Other,
+}
+
+fn current_titlebar_platform() -> TitlebarPlatform {
     if cfg!(target_os = "windows") {
-        TitlebarDoubleClick::Native
+        TitlebarPlatform::Windows
     } else if cfg!(target_os = "macos") {
-        TitlebarDoubleClick::PlatformTitlebar
+        TitlebarPlatform::Macos
     } else {
-        TitlebarDoubleClick::Zoom
+        TitlebarPlatform::Other
     }
 }
 
-fn uses_explicit_titlebar_actions() -> bool {
-    titlebar_double_click_action() != TitlebarDoubleClick::Native
+fn double_click_action_for(platform: TitlebarPlatform) -> TitlebarDoubleClick {
+    match platform {
+        TitlebarPlatform::Windows => TitlebarDoubleClick::Native,
+        TitlebarPlatform::Macos => TitlebarDoubleClick::PlatformTitlebar,
+        TitlebarPlatform::Other => TitlebarDoubleClick::Zoom,
+    }
 }
 
-fn uses_custom_titlebar(window: &Window) -> bool {
-    cfg!(any(target_os = "macos", target_os = "windows"))
-        || matches!(window.window_decorations(), Decorations::Client { .. })
+fn explicit_actions_for(platform: TitlebarPlatform) -> bool {
+    double_click_action_for(platform) != TitlebarDoubleClick::Native
 }
 
-fn default_button_layout() -> WindowButtonLayout {
-    if cfg!(target_os = "macos") {
+fn button_layout_for(platform: TitlebarPlatform) -> WindowButtonLayout {
+    if platform == TitlebarPlatform::Macos {
         WindowButtonLayout {
             left: [
                 Some(WindowButton::Close),
@@ -640,12 +759,32 @@ fn default_button_layout() -> WindowButtonLayout {
     }
 }
 
+fn titlebar_double_click_action() -> TitlebarDoubleClick {
+    double_click_action_for(current_titlebar_platform())
+}
+
+fn uses_explicit_titlebar_actions() -> bool {
+    explicit_actions_for(current_titlebar_platform())
+}
+
+fn custom_titlebar_for(decorations: Decorations, platform: TitlebarPlatform) -> bool {
+    platform != TitlebarPlatform::Other || matches!(decorations, Decorations::Client { .. })
+}
+
+fn uses_custom_titlebar(window: &Window) -> bool {
+    custom_titlebar_for(window.window_decorations(), current_titlebar_platform())
+}
+
+fn default_button_layout() -> WindowButtonLayout {
+    button_layout_for(current_titlebar_platform())
+}
+
+fn expanded_from(maximized: bool, decorations: Decorations) -> bool {
+    maximized || matches!(decorations, Decorations::Client { tiling } if tiling.is_tiled())
+}
+
 fn window_is_expanded(window: &Window) -> bool {
-    window.is_maximized()
-        || matches!(
-            window.window_decorations(),
-            Decorations::Client { tiling } if tiling.is_tiled()
-        )
+    expanded_from(window.is_maximized(), window.window_decorations())
 }
 
 fn titlebar(window: &mut Window, cx: &mut Context<Spreadsheet>) -> impl IntoElement {
@@ -816,28 +955,15 @@ fn run_app() {
         }
 
         let bounds = Bounds::centered(None, size(px(720.), px(480.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Sheetah".into()),
-                    appears_transparent: true,
-                    traffic_light_position: None,
-                }),
-                app_owns_titlebar_drag: true,
-                window_decorations: Some(WindowDecorations::Client),
-                ..Default::default()
-            },
-            |window, cx| {
-                let spreadsheet = cx.new(Spreadsheet::new);
-                let entity_id = spreadsheet.entity_id();
-                window
-                    .observe_button_layout_changed(move |_, cx| cx.notify(entity_id))
-                    .detach();
-                spreadsheet.focus_handle(cx).focus(window, cx);
-                spreadsheet
-            },
-        )
+        cx.open_window(app_window_options(bounds), |window, cx| {
+            let spreadsheet = cx.new(Spreadsheet::new);
+            let entity_id = spreadsheet.entity_id();
+            window
+                .observe_button_layout_changed(move |_, cx| cx.notify(entity_id))
+                .detach();
+            spreadsheet.focus_handle(cx).focus(window, cx);
+            spreadsheet
+        })
         .unwrap();
     });
 }
@@ -857,7 +983,9 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::Tiling;
     use sheetah_model::{
+        backend::TableSummary,
         editor::{Index, Pos},
         schema::{ColumnKind, ColumnSchema},
     };
@@ -898,6 +1026,15 @@ mod tests {
         };
         assert_eq!(column_type_dropdown_label(&editor, false), "Number (I8)  ▾");
         assert_eq!(column_type_dropdown_label(&editor, true), "Number (I8)  ▴");
+
+        for (kind_index, kind) in ColumnKind::OPTIONS.iter().enumerate() {
+            let editor = ColumnEditor {
+                kind_index,
+                ..editor.clone()
+            };
+            assert!(column_type_dropdown_label(&editor, false).contains(&kind.label()));
+            assert!(column_type_dropdown_label(&editor, true).contains(&kind.label()));
+        }
     }
 
     #[test]
@@ -967,6 +1104,302 @@ mod tests {
         }
     }
 
+    fn state() -> SpreadsheetState {
+        SpreadsheetState {
+            tables: vec![TableSummary {
+                id: TableId::new(1),
+                name: "Sheet1".to_string(),
+            }],
+            table_id: Some(TableId::new(1)),
+            cells: vec![vec!["0".to_string(), "hello".to_string()]],
+            column_names: vec!["Amount".to_string(), "Note".to_string()],
+            status: "ready".to_string(),
+            ..SpreadsheetState::default()
+        }
+    }
+
+    #[test]
+    fn typed_text_prefers_the_character_reported_by_the_platform() {
+        assert_eq!(typed_text("key", Some("A")), "A");
+        assert_eq!(typed_text("a", None), "a");
+    }
+
+    #[test]
+    fn key_action_ignores_blocked_modifiers_and_missing_tables() {
+        assert_eq!(key_action(&state(), true, "y", None), KeyAction::Ignore);
+
+        let mut state = state();
+        state.table_id = None;
+        assert_eq!(key_action(&state, false, "up", None), KeyAction::Ignore);
+    }
+
+    #[test]
+    fn key_action_maps_confirm_delete_keys() {
+        let mut state = state();
+        state.pending_delete = Some(TableId::new(1));
+
+        assert_eq!(
+            key_action(&state, false, "y", None),
+            KeyAction::ConfirmDelete
+        );
+        assert_eq!(
+            key_action(&state, false, "enter", None),
+            KeyAction::ConfirmDelete
+        );
+        assert_eq!(
+            key_action(&state, false, "n", None),
+            KeyAction::CancelDelete
+        );
+        assert_eq!(
+            key_action(&state, false, "escape", None),
+            KeyAction::CancelDelete
+        );
+        assert_eq!(key_action(&state, false, "x", None), KeyAction::Ignore);
+    }
+
+    #[test]
+    fn key_action_maps_column_editor_keys() {
+        let mut state = state();
+        let editor = ColumnEditor {
+            column: 0,
+            name: "Amount".to_string(),
+            kind_index: 1,
+        };
+        state.column_editor = Some(editor.clone());
+
+        assert_eq!(
+            key_action(&state, false, "enter", None),
+            KeyAction::CommitColumnEditor
+        );
+        assert_eq!(
+            key_action(&state, false, "escape", None),
+            KeyAction::CancelColumnEditor
+        );
+        assert_eq!(
+            key_action(&state, false, "backspace", None),
+            KeyAction::PopColumnEditorChar
+        );
+        assert_eq!(
+            key_action(&state, false, "up", None),
+            KeyAction::CycleColumnEditor(-1)
+        );
+        assert_eq!(
+            key_action(&state, false, "down", None),
+            KeyAction::CycleColumnEditor(1)
+        );
+        assert_eq!(
+            key_action(&state, false, "x", Some("ab")),
+            KeyAction::InsertColumnEditor("ab".to_string())
+        );
+    }
+
+    #[test]
+    fn key_action_maps_rename_keys() {
+        let mut state = state();
+        state.renaming = true;
+
+        assert_eq!(
+            key_action(&state, false, "enter", None),
+            KeyAction::CommitRename
+        );
+        assert_eq!(
+            key_action(&state, false, "escape", None),
+            KeyAction::CancelRename
+        );
+        assert_eq!(
+            key_action(&state, false, "backspace", None),
+            KeyAction::PopRenameChar
+        );
+        assert_eq!(
+            key_action(&state, false, "x", Some("Y")),
+            KeyAction::InsertRename("Y".to_string())
+        );
+    }
+
+    #[test]
+    fn key_action_maps_edit_keys() {
+        let mut state = state();
+        state.editing = true;
+
+        assert_eq!(
+            key_action(&state, false, "enter", None),
+            KeyAction::CommitEdit
+        );
+        assert_eq!(
+            key_action(&state, false, "escape", None),
+            KeyAction::CancelEdit
+        );
+        assert_eq!(
+            key_action(&state, false, "backspace", None),
+            KeyAction::PopEditChar
+        );
+        for key in ["up", "down", "left", "right"] {
+            assert_eq!(key_action(&state, false, key, None), KeyAction::Notify);
+        }
+        assert_eq!(
+            key_action(&state, false, "7", None),
+            KeyAction::InsertEdit("7".to_string())
+        );
+    }
+
+    #[test]
+    fn key_action_maps_grid_keys() {
+        let state = state();
+
+        assert_eq!(
+            key_action(&state, false, "enter", None),
+            KeyAction::StartEdit
+        );
+        assert_eq!(
+            key_action(&state, false, "e", None),
+            KeyAction::BeginColumnEditor
+        );
+        assert_eq!(
+            key_action(&state, false, "escape", None),
+            KeyAction::CancelEdit
+        );
+        assert_eq!(
+            key_action(&state, false, "up", None),
+            KeyAction::MoveSelection(0, -1)
+        );
+        assert_eq!(
+            key_action(&state, false, "down", None),
+            KeyAction::MoveSelection(0, 1)
+        );
+        assert_eq!(
+            key_action(&state, false, "left", None),
+            KeyAction::MoveSelection(-1, 0)
+        );
+        assert_eq!(
+            key_action(&state, false, "right", None),
+            KeyAction::MoveSelection(1, 0)
+        );
+        assert_eq!(key_action(&state, false, "q", None), KeyAction::Notify);
+    }
+
+    #[test]
+    fn presentation_helpers_render_the_shared_state() {
+        let mut state = state();
+        assert_eq!(status_line(&state), "Sheet1 — ready");
+
+        let editor = ColumnEditor {
+            column: 1,
+            name: "Note".to_string(),
+            kind_index: 0,
+        };
+        assert_eq!(column_editor_heading(&state, &editor), "Edit column Note");
+
+        assert_eq!(pending_delete_name(&state), "");
+        state.pending_delete = Some(TableId::new(1));
+        assert_eq!(pending_delete_name(&state), "Sheet1");
+        state.pending_delete = Some(TableId::new(999));
+        assert_eq!(pending_delete_name(&state), "this table");
+        state.table_id = None;
+        state.status = "error: boom".to_string();
+        assert_eq!(status_line(&state), "Untitled — error: boom");
+    }
+
+    #[test]
+    fn screenshot_state_only_selects_the_editor_for_the_editor_value() {
+        assert_eq!(screenshot_state("editor"), ScreenshotState::Editor);
+        assert_eq!(screenshot_state("default"), ScreenshotState::Default);
+        assert_eq!(screenshot_state(""), ScreenshotState::Default);
+        assert_eq!(screenshot_state("bogus"), ScreenshotState::Default);
+    }
+
+    #[test]
+    fn titlebar_decisions_are_testable_for_every_platform() {
+        assert_eq!(
+            double_click_action_for(TitlebarPlatform::Windows),
+            TitlebarDoubleClick::Native
+        );
+        assert_eq!(
+            double_click_action_for(TitlebarPlatform::Macos),
+            TitlebarDoubleClick::PlatformTitlebar
+        );
+        assert_eq!(
+            double_click_action_for(TitlebarPlatform::Other),
+            TitlebarDoubleClick::Zoom
+        );
+        assert!(!explicit_actions_for(TitlebarPlatform::Windows));
+        assert!(explicit_actions_for(TitlebarPlatform::Macos));
+        assert!(explicit_actions_for(TitlebarPlatform::Other));
+
+        assert_eq!(
+            button_layout_for(TitlebarPlatform::Macos).left[0],
+            Some(WindowButton::Close)
+        );
+        assert_eq!(
+            button_layout_for(TitlebarPlatform::Other).right[2],
+            Some(WindowButton::Close)
+        );
+
+        assert!(custom_titlebar_for(
+            Decorations::Server,
+            TitlebarPlatform::Windows
+        ));
+        assert!(!custom_titlebar_for(
+            Decorations::Server,
+            TitlebarPlatform::Other
+        ));
+        assert!(custom_titlebar_for(
+            Decorations::Client {
+                tiling: Tiling::default()
+            },
+            TitlebarPlatform::Other
+        ));
+
+        assert!(expanded_from(true, Decorations::Server));
+        assert!(expanded_from(
+            false,
+            Decorations::Client {
+                tiling: Tiling::tiled()
+            }
+        ));
+        assert!(!expanded_from(
+            false,
+            Decorations::Client {
+                tiling: Tiling::default()
+            }
+        ));
+    }
+
+    #[test]
+    fn app_window_options_match_the_running_window() {
+        let bounds = Bounds {
+            origin: gpui::point(px(1.), px(2.)),
+            size: size(px(900.), px(560.)),
+        };
+        let options = app_window_options(bounds);
+
+        assert_eq!(options.window_bounds, Some(WindowBounds::Windowed(bounds)));
+        assert!(options.app_owns_titlebar_drag);
+        assert_eq!(options.window_decorations, Some(WindowDecorations::Client));
+        let titlebar = options.titlebar.expect("titlebar options");
+        assert_eq!(
+            titlebar.title.map(|title| title.to_string()),
+            Some("Sheetah".to_string())
+        );
+        assert!(titlebar.appears_transparent);
+        assert_eq!(titlebar.traffic_light_position, None);
+    }
+
+    #[test]
+    fn pure_element_builders_can_be_constructed_without_a_window() {
+        let _ = button("Save", |_, _, _| {}).into_element();
+        let _ = field_label("Name").into_element();
+    }
+
+    #[test]
+    fn fonts_load_without_a_window() {
+        let mut cx = gpui::HeadlessAppContext::with_platform(
+            gpui_platform::current_platform(true).text_system(),
+            Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        assert!(cx.update(|app| fonts::load_fonts(app)));
+    }
+
     /// Opt-in visual capture used to produce PR screenshots.
     #[test]
     fn capture_screenshot_when_requested() {
@@ -985,30 +1418,18 @@ mod tests {
         );
         assert!(cx.update(|app| fonts::load_fonts(app)));
 
+        let bounds = Bounds {
+            origin: gpui::point(px(0.), px(0.)),
+            size: size(px(900.), px(560.)),
+        };
         let window = cx
             .update(|app| {
-                app.open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds {
-                            origin: gpui::point(px(0.), px(0.)),
-                            size: size(px(900.), px(560.)),
-                        })),
-                        titlebar: Some(TitlebarOptions {
-                            title: Some("Sheetah".into()),
-                            appears_transparent: true,
-                            traffic_light_position: None,
-                        }),
-                        app_owns_titlebar_drag: true,
-                        window_decorations: Some(WindowDecorations::Client),
-                        ..Default::default()
-                    },
-                    |_, cx| cx.new(Spreadsheet::new),
-                )
+                app.open_window(app_window_options(bounds), |_, cx| cx.new(Spreadsheet::new))
             })
             .expect("open screenshot window");
 
         cx.run_until_parked();
-        if state == "editor" {
+        if screenshot_state(&state) == ScreenshotState::Editor {
             let spreadsheet = window.entity(&cx).expect("screenshot entity");
             spreadsheet.update(&mut cx, |this, cx| {
                 this.begin_column_editor(0, cx);
