@@ -13,7 +13,7 @@ use gpui_platform::application;
 use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
 use sheetah_model::schema::ColumnKind;
-use sheetah_model::session::{InputMode, SpreadsheetSession, SpreadsheetState};
+use sheetah_model::session::{ColumnEditor, InputMode, SpreadsheetSession, SpreadsheetState};
 use sheetah_model::table::TableId;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -255,24 +255,17 @@ impl Render for Spreadsheet {
         for column in 0..column_count {
             let column = column as u32;
             let width = px(grid_column_width_px(&state, column));
-            let mut header =
-                div()
-                    .id(format!("column-{column}"))
-                    .w(width)
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(rgb(0x45475a))
-                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                        this.begin_column_editor(column, cx);
-                    }))
-                    .child(div().text_sm().child(state.column_name(column)))
-                    .child(div().text_xs().child(
-                        state.column_schema(column).map_or_else(
-                            || "no schema".to_string(),
-                            |schema| schema.compact_label(),
-                        ),
-                    ));
+            let mut header = div()
+                .id(format!("column-{column}"))
+                .w(width)
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .bg(rgb(0x45475a))
+                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.begin_column_editor(column, cx);
+                }))
+                .child(div().text_sm().child(state.column_heading(column)));
             if state.selected_column() == column {
                 header = header.bg(rgb(0x585b70));
             }
@@ -392,37 +385,69 @@ impl Render for Spreadsheet {
                     .children(columns),
             );
         if let Some(editor) = state.column_editor.clone() {
+            let column_name = state.column_name(editor.column);
+            let dropdown_label = column_type_dropdown_label(&editor, self.column_dropdown_open);
             let mut panel = div()
                 .mx_4()
                 .mb_2()
                 .p_3()
+                .w(px(360.))
+                .relative()
                 .flex()
                 .flex_col()
                 .gap_2()
                 .rounded_md()
-                .bg(rgb(0x313244))
-                .child(format!(
-                    "Column {} — name: {}",
-                    state.column_name(editor.column),
-                    editor.name
-                ))
+                .border_1()
+                .border_color(rgb(0x45475a))
+                .bg(rgb(0x181825))
+                .child(div().text_sm().child(format!("Edit column {column_name}")))
                 .child(
                     div()
                         .flex()
-                        .gap_2()
                         .items_center()
-                        .child(format!("Type: {}", editor.kind().label()))
-                        .child(button(
-                            "Change type",
-                            cx.listener(|this: &mut Self, _, _, cx| {
-                                this.column_dropdown_open = !this.column_dropdown_open;
-                                cx.notify();
-                            }),
-                        )),
+                        .gap_2()
+                        .child(field_label("Name"))
+                        .child(
+                            div()
+                                .id("column-name-field")
+                                .flex_1()
+                                .px_3()
+                                .py_1()
+                                .rounded_sm()
+                                .bg(rgb(0x313244))
+                                .border_1()
+                                .border_color(rgb(0x585b70))
+                                .child(editor.name.clone()),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(field_label("Type"))
+                        .child(
+                            div()
+                                .id("column-type-dropdown")
+                                .flex_1()
+                                .px_3()
+                                .py_1()
+                                .rounded_sm()
+                                .bg(rgb(0x313244))
+                                .border_1()
+                                .border_color(rgb(0x585b70))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this: &mut Self, _, _, cx| {
+                                    this.column_dropdown_open = !this.column_dropdown_open;
+                                    cx.notify();
+                                }))
+                                .child(dropdown_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
                         .gap_2()
                         .child(button(
                             "Save",
@@ -437,27 +462,48 @@ impl Render for Spreadsheet {
                 );
             if self.column_dropdown_open {
                 panel = panel.child(
-                    div().flex().flex_col().gap_1().children(
-                        ColumnKind::OPTIONS
-                            .iter()
-                            .copied()
-                            .enumerate()
-                            .map(|(index, kind)| {
+                    div()
+                        .absolute()
+                        .left(px(76.))
+                        .top(px(-230.))
+                        .w(px(244.))
+                        .flex()
+                        .flex_col()
+                        .p_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(0x585b70))
+                        .bg(rgb(0x313244))
+                        .children(ColumnKind::OPTIONS.iter().copied().enumerate().map(
+                            |(index, kind)| {
                                 let selected = index == editor.kind_index;
-                                div().id(format!("type-{index}")).child(button(
-                                    if selected {
-                                        format!("✓ {}", kind.label())
-                                    } else {
-                                        kind.label()
-                                    },
-                                    cx.listener(move |this: &mut Self, _, _, cx| {
+                                let mut option = div()
+                                    .id(format!("column-type-option-{index}"))
+                                    .h(px(22.))
+                                    .px_2()
+                                    .flex()
+                                    .items_center()
+                                    .rounded_sm()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                                         this.session.select_column_editor_kind(index);
                                         this.column_dropdown_open = false;
                                         cx.notify();
-                                    }),
-                                ))
-                            }),
-                    ),
+                                    }))
+                                    .child(if selected {
+                                        format!("✓ {}", kind.label())
+                                    } else {
+                                        kind.label()
+                                    });
+                                if selected {
+                                    option = option.bg(rgb(0x585b70));
+                                } else {
+                                    option = option.hover(|style| style.bg(rgb(0x45475a)));
+                                }
+                                option
+                            },
+                        )),
                 );
             }
             main = main.child(panel);
@@ -537,6 +583,19 @@ fn button(
         .cursor_pointer()
         .on_click(listener)
         .child(label)
+}
+
+fn field_label(label: &'static str) -> impl IntoElement {
+    div()
+        .w(px(48.))
+        .text_sm()
+        .text_color(rgb(0x9399b2))
+        .child(label)
+}
+
+fn column_type_dropdown_label(editor: &ColumnEditor, open: bool) -> String {
+    let caret = if open { "▴" } else { "▾" };
+    format!("{}  {caret}", editor.kind().label())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -843,6 +902,17 @@ mod tests {
     }
 
     #[test]
+    fn column_type_dropdown_label_shows_selected_kind_and_state() {
+        let editor = ColumnEditor {
+            column: 0,
+            name: "Amount".to_string(),
+            kind_index: 2,
+        };
+        assert_eq!(column_type_dropdown_label(&editor, false), "Number (I8)  ▾");
+        assert_eq!(column_type_dropdown_label(&editor, true), "Number (I8)  ▴");
+    }
+
+    #[test]
     fn titlebar_buttons_follow_platform_and_window_controls() {
         let all = WindowControls {
             fullscreen: true,
@@ -919,11 +989,6 @@ mod tests {
             std::env::var("SHEETAH_SCREENSHOT_NAME").unwrap_or_else(|_| "sheetah.png".to_string());
         let state =
             std::env::var("SHEETAH_SCREENSHOT_STATE").unwrap_or_else(|_| "default".to_string());
-        let window_size = if state == "editor" {
-            size(px(900.), px(820.))
-        } else {
-            size(px(900.), px(560.))
-        };
 
         let mut cx = gpui::HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
@@ -938,7 +1003,7 @@ mod tests {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds {
                             origin: gpui::point(px(0.), px(0.)),
-                            size: window_size,
+                            size: size(px(900.), px(560.)),
                         })),
                         titlebar: Some(TitlebarOptions {
                             title: Some("Sheetah".into()),
