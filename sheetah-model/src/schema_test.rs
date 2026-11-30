@@ -198,11 +198,94 @@ fn column_schema_compact_label_marks_only_manual_overrides() {
 }
 
 #[test]
-fn column_schema_label_describes_kind_and_source() {
-    assert_eq!(ColumnSchema::default().label(), "text (inferred)");
+fn schema_enum_storage_names_and_labels_cover_all_variants() {
+    let numbers = [
+        NumberKind::I8,
+        NumberKind::I16,
+        NumberKind::I32,
+        NumberKind::I64,
+        NumberKind::I128,
+        NumberKind::F32,
+        NumberKind::F64,
+    ];
+    for kind in numbers {
+        let name = kind.as_str();
+        assert_eq!(NumberKind::from_storage(name), Some(kind));
+        assert_eq!(
+            ColumnKind::from_parts("number", Some(name)),
+            Some(ColumnKind::Number(kind))
+        );
+    }
+    assert_eq!(NumberKind::from_storage("i256"), None);
+    assert_eq!(ColumnKind::from_parts("number", None), None);
+    assert_eq!(ColumnKind::from_parts("bool", None), Some(ColumnKind::Bool));
+    assert_eq!(ColumnKind::from_parts("unknown", None), None);
+    assert_eq!(ColumnKind::Text.number_kind(), None);
     assert_eq!(
-        ColumnSchema::manual(ColumnKind::Number(NumberKind::I64)).label(),
-        "number(i64, manual)"
+        ColumnKind::Number(NumberKind::F32).number_kind(),
+        Some(NumberKind::F32)
+    );
+    assert_eq!(ColumnKind::Date.sqlite_affinity(), "TEXT");
+    assert_eq!(ColumnKind::Bool.sqlite_affinity(), "INTEGER");
+    assert_eq!(
+        ColumnKind::Number(NumberKind::F64).sqlite_affinity(),
+        "REAL"
+    );
+    assert_eq!(
+        ColumnKind::Number(NumberKind::I8).sqlite_affinity(),
+        "INTEGER"
+    );
+
+    assert_eq!(SchemaSource::Inferred.as_str(), "inferred");
+    assert_eq!(
+        SchemaSource::from_storage("manual"),
+        Some(SchemaSource::Manual)
+    );
+    assert_eq!(SchemaSource::from_storage("unknown"), None);
+
+    assert_eq!(ColumnSchema::default().compact_label(), "text");
+    assert_eq!(
+        ColumnSchema {
+            kind: ColumnKind::Bool,
+            source: SchemaSource::Inferred,
+        }
+        .compact_label(),
+        "bool"
+    );
+    assert_eq!(
+        ColumnSchema::manual(ColumnKind::Date).compact_label(),
+        "date (manual)"
+    );
+}
+
+#[test]
+fn parse_for_handles_width_limits_and_non_finite_numbers() {
+    assert_eq!(
+        parse_for(ColumnKind::Number(NumberKind::F32), "1.5")
+            .expect("f32 value")
+            .name(),
+        "decimal (f32)"
+    );
+    for text in ["NaN", "inf", "-inf"] {
+        assert!(parse_for(ColumnKind::Number(NumberKind::F32), text).is_err());
+        assert!(parse_for(ColumnKind::Number(NumberKind::F64), text).is_err());
+    }
+    assert!(parse_for(ColumnKind::Number(NumberKind::I16), "32768").is_err());
+    assert!(parse_for(ColumnKind::Number(NumberKind::I64), "9223372036854775808").is_err());
+}
+
+#[test]
+fn infer_column_handles_f64_only_and_i128_columns() {
+    let floats: Vec<Box<dyn Value>> = vec![Box::new(1.5f64), Box::new(2.5f64)];
+    assert_eq!(
+        infer_column(&borrow(&floats)),
+        ColumnKind::Number(NumberKind::F64)
+    );
+
+    let wide: Vec<Box<dyn Value>> = vec![Box::new(i128::MAX), Box::new(1i128)];
+    assert_eq!(
+        infer_column(&borrow(&wide)),
+        ColumnKind::Number(NumberKind::I128)
     );
 }
 
@@ -213,7 +296,7 @@ proptest! {
     ) {
         let boxed: Vec<Box<dyn Value>> = values
             .iter()
-            .map(|value| Box::new(*value as i64) as Box<dyn Value>)
+            .map(|value| Box::new(*value) as Box<dyn Value>)
             .collect();
         prop_assert!(matches!(
             infer_column(&borrow(&boxed)),

@@ -233,17 +233,6 @@ impl ColumnSchema {
         }
     }
 
-    /// Compact presentation label, e.g. `number(i32, inferred)` or `text (manual)`.
-    pub fn label(self) -> String {
-        let source = self.source.as_str();
-        match self.kind {
-            ColumnKind::Number(number) => format!("number({}, {source})", number.as_str()),
-            ColumnKind::Text => format!("text ({source})"),
-            ColumnKind::Bool => format!("bool ({source})"),
-            ColumnKind::Date => format!("date ({source})"),
-        }
-    }
-
     /// Compact heading label. Inferred kinds omit the source; manual overrides append `(manual)`.
     pub fn compact_label(self) -> String {
         let suffix = match self.source {
@@ -378,9 +367,6 @@ pub fn infer_column(values: &[&dyn Value]) -> ColumnKind {
     if !reals.is_empty() {
         return ColumnKind::Number(NumberKind::F64);
     }
-    if integers.is_empty() {
-        return ColumnKind::Text;
-    }
 
     let min = integers
         .iter()
@@ -402,13 +388,13 @@ pub fn infer_column(values: &[&dyn Value]) -> ColumnKind {
         (1, NumberKind::I16),
         (2, NumberKind::I32),
         (3, NumberKind::I64),
-        (4, NumberKind::I128),
     ] {
         let (low, high) = integer_bounds(kind);
         if width >= concrete_width && min >= low && max <= high {
             return ColumnKind::Number(kind);
         }
     }
+    // I128 is the widest integer representation and is already guaranteed to fit.
     ColumnKind::Number(NumberKind::I128)
 }
 
