@@ -126,4 +126,19 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn registered_backend_kinds_create_live_backends() {
+        let options = BackendOptions::local_sqlite();
+        let mut names = Vec::new();
+        for kind in inventory::iter::<BackendKind> {
+            names.push(kind.name);
+            let backend = (kind.create)(options.clone());
+            let guard = backend.blocking_read();
+            assert_eq!(guard.name(), options.name);
+            assert_eq!(guard.kind(), kind.name);
+        }
+        assert!(names.contains(&"In Memory (volatile)"));
+        assert!(names.contains(&"SQLite"));
+    }
 }

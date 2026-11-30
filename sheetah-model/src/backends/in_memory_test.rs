@@ -371,4 +371,54 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn missing_tables_and_empty_grids_are_handled() -> Result<()> {
+        let options = BackendOptions {
+            name: "test".to_string(),
+            version: "1".to_string(),
+            relative_path: PathBuf::from("memory"),
+        };
+        let mut backend = InMemoryBackend::new(options);
+        let missing = TableId::new(999);
+
+        assert!(backend.snapshot(&missing).await.is_err());
+        assert!(backend.get_mut(&missing).await.is_err());
+        assert!(backend.remove_table(missing).await.is_err());
+        assert!(
+            backend
+                .rename_table(missing, "Renamed".to_string())
+                .await
+                .is_err()
+        );
+        assert!(
+            backend
+                .add_row(missing, 1, Index::new(0), Vec::new())
+                .await
+                .is_err()
+        );
+        assert!(
+            backend
+                .add_column(missing, 1, Index::new(0), Vec::new())
+                .await
+                .is_err()
+        );
+        assert!(
+            backend
+                .set_column_schema(missing, 1, crate::schema::ColumnSchema::default())
+                .await
+                .is_err()
+        );
+        assert!(
+            backend
+                .rename_field(missing, 1, "Renamed".to_string())
+                .await
+                .is_err()
+        );
+
+        let empty_id = TableId::new(1);
+        backend.insert(empty_id, Table::unnamed()).await?;
+        assert!(backend.snapshot(&empty_id).await?.is_empty());
+        Ok(())
+    }
 }
