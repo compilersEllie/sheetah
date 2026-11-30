@@ -8,4 +8,4 @@
 tarpaulin-report.md
 *.profraw
 tickets/
-sheetah.sqlite
+*.sqlite

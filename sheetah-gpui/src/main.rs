@@ -917,6 +917,13 @@ mod tests {
         };
         let name =
             std::env::var("SHEETAH_SCREENSHOT_NAME").unwrap_or_else(|_| "sheetah.png".to_string());
+        let state =
+            std::env::var("SHEETAH_SCREENSHOT_STATE").unwrap_or_else(|_| "default".to_string());
+        let window_size = if state == "editor" {
+            size(px(900.), px(820.))
+        } else {
+            size(px(900.), px(560.))
+        };
 
         let mut cx = gpui::HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
@@ -931,7 +938,7 @@ mod tests {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds {
                             origin: gpui::point(px(0.), px(0.)),
-                            size: size(px(900.), px(560.)),
+                            size: window_size,
                         })),
                         titlebar: Some(TitlebarOptions {
                             title: Some("Sheetah".into()),
@@ -948,6 +955,17 @@ mod tests {
             .expect("open screenshot window");
 
         cx.run_until_parked();
+        if state == "editor" {
+            let spreadsheet = window.entity(&cx).expect("screenshot entity");
+            spreadsheet.update(&mut cx, |this, cx| {
+                this.begin_column_editor(0, cx);
+                this.session.set_column_editor_name("Amount");
+                this.session.select_column_editor_kind(0);
+                this.column_dropdown_open = true;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
         cx.update(|app| app.refresh_windows());
         cx.run_until_parked();
 
