@@ -11,16 +11,14 @@ use sheetah_model::{
     backends::sqlite::SqliteBackend,
     session::{InputMode, SpreadsheetSession},
 };
-use std::{error::Error, io, path::PathBuf, sync::Arc};
+use std::{error::Error, io, sync::Arc};
 use tokio::sync::RwLock;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let backend = Arc::new(RwLock::new(SqliteBackend::new(BackendOptions {
-        name: "local".to_string(),
-        version: "0".to_string(),
-        relative_path: PathBuf::from("sheetah.sqlite"),
-    })));
+    let backend = Arc::new(RwLock::new(SqliteBackend::new(
+        BackendOptions::local_sqlite(),
+    )));
     let session = SpreadsheetSession::new(backend);
     session.open().await?;
 
@@ -121,9 +119,7 @@ async fn handle_key(
             KeyCode::Right => session.move_selection(1, 0),
             KeyCode::Char('[') | KeyCode::Char(']') => {
                 let direction = if code == KeyCode::Char(']') { 1 } else { -1 };
-                if let Some(id) = ui::adjacent_table(&state, direction) {
-                    session.select_table(id).await?;
-                }
+                session.select_adjacent_table(direction).await?;
             }
             KeyCode::Enter => session.start_edit(),
             KeyCode::Char('e') => session.begin_column_editor(state.selected_column()),
