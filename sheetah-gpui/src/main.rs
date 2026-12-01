@@ -51,7 +51,6 @@ enum KeyAction {
     InsertEdit(String),
     StartEdit,
     BeginColumnEditor,
-    BeginTagFilter,
     ApplyTagFilter,
     CancelTagFilter,
     PopTagFilterChar,
@@ -120,7 +119,6 @@ fn key_action(
                 "down" => KeyAction::MoveSelection(0, 1),
                 "left" => KeyAction::MoveSelection(-1, 0),
                 "right" => KeyAction::MoveSelection(1, 0),
-                "t" => KeyAction::BeginTagFilter,
                 _ => KeyAction::Notify,
             }
         }
@@ -261,7 +259,6 @@ impl Spreadsheet {
             }
             KeyAction::StartEdit => self.session.start_edit(),
             KeyAction::BeginColumnEditor => self.begin_column_editor(state.selected_column(), cx),
-            KeyAction::BeginTagFilter => self.session.begin_tag_filter(),
             KeyAction::ApplyTagFilter => {
                 self.apply_tag_filter(cx);
                 return;
@@ -467,6 +464,7 @@ impl Render for Spreadsheet {
             .child(
                 div()
                     .id("tag-filter")
+                    .on_click(cx.listener(move |this, _, _, _cx| this.session.begin_tag_filter()))
                     .px_2()
                     .py_1()
                     .rounded_sm()
@@ -476,7 +474,7 @@ impl Render for Spreadsheet {
                         rgb(0x313244)
                     })
                     .child(if state.tag_filter_draft.is_empty() {
-                        "Filter tags: press t, type #tag, Enter".to_string()
+                        "Search tags...".to_string()
                     } else {
                         state.tag_filter_draft.clone()
                     }),
