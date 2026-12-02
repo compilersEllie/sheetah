@@ -394,6 +394,151 @@ fn format(prefix: &str, destination: &str) -> String {
     format!("{prefix}:{destination}")
 }
 
+/// Rewrite links that target `old` (a note id, matched case-insensitively with or without a
+/// `.md` suffix) so they point at `new` instead. Wiki links, embeds, and standard Markdown
+/// links are all updated; fenced code blocks are left untouched.
+pub fn rewrite_note_links(source: &str, old: &str, new: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut in_fence = false;
+    for line in source.split('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            out.push_str(line);
+        } else if in_fence {
+            out.push_str(line);
+        } else {
+            let rewritten = rewrite_wiki_line(line, old, new);
+            out.push_str(&rewrite_markdown_line(&rewritten, old, new));
+        }
+        out.push('\n');
+    }
+    out.pop();
+    out
+}
+
+/// Does this link token point at `old`? Accepts `./` prefixes and an optional `.md` suffix.
+fn link_token_matches(token: &str, old: &str) -> bool {
+    let trimmed = token.trim();
+    let without_dotslash = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    without_dotslash
+        .strip_suffix(".md")
+        .or_else(|| without_dotslash.strip_suffix(".MD"))
+        .unwrap_or(without_dotslash)
+        .eq_ignore_ascii_case(old)
+}
+
+/// Keep the `.md` suffix a rewritten token carried, so `[[trip.md]]` becomes `[[Journey.md]]`.
+fn token_suffix(token: &str) -> &'static str {
+    let trimmed = token.trim();
+    if trimmed.to_ascii_lowercase().ends_with(".md") {
+        ".md"
+    } else {
+        ""
+    }
+}
+
+fn rewrite_wiki_line(line: &str, old: &str, new: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find("[[") {
+        let content_start = open + 2;
+        let Some(end) = rest[content_start..].find("]]") else {
+            break;
+        };
+        let content_end = content_start + end;
+        let inner = &rest[content_start..content_end];
+        let (token, label) = match inner.split_once('|') {
+            Some((token, label)) => (token, Some(label)),
+            None => (inner, None),
+        };
+        if link_token_matches(token, old) {
+            out.push_str(&rest[..content_start]);
+            out.push_str(new);
+            out.push_str(token_suffix(token));
+            if let Some(label) = label {
+                out.push('|');
+                out.push_str(label);
+            }
+            out.push_str("]]");
+        } else {
+            out.push_str(&rest[..content_end + 2]);
+        }
+        rest = &rest[content_end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn rewrite_markdown_line(line: &str, old: &str, new: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find("](") {
+        let destination_start = open + 2;
+        let Some(end) = rest[destination_start..].find(')') else {
+            break;
+        };
+        let destination_end = destination_start + end;
+        let destination = &rest[destination_start..destination_end];
+        let bare = if let Some(inner) = destination.strip_prefix('<')
+            && let Some(inner) = inner.strip_suffix('>')
+        {
+            inner
+        } else {
+            destination
+        };
+        if link_token_matches(bare, old) {
+            out.push_str(&rest[..destination_start]);
+            out.push_str(new);
+            out.push_str(token_suffix(bare));
+            out.push(')');
+        } else {
+            out.push_str(&rest[..destination_end + 1]);
+        }
+        rest = &rest[destination_end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Set the frontmatter `title` to `name`, inserting frontmatter (or a title line) when the
+/// source has none. Non-title frontmatter keys are preserved.
+pub fn retitle_source(source: &str, name: &str) -> String {
+    let Some(rest) = source.strip_prefix("---\n") else {
+        return format!("---\ntitle: {name}\n---\n\n{source}");
+    };
+
+    let mut offset = 0usize;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end_matches(['\n', '\r']).trim_end() == "---" {
+            let head = &rest[..offset];
+            let tail = &rest[offset + line.len()..];
+            if head
+                .lines()
+                .any(|line| line.trim_start().starts_with("title:"))
+            {
+                let mut out = String::from("---\n");
+                for line in head.lines() {
+                    if line.trim_start().starts_with("title:") {
+                        out.push_str(&format!("title: {name}\n"));
+                    } else {
+                        out.push_str(line);
+                        out.push('\n');
+                    }
+                }
+                out.push_str("---\n");
+                out.push_str(tail);
+                return out;
+            }
+            return format!("---\ntitle: {name}\n{head}---\n{tail}");
+        }
+        offset += line.len();
+    }
+
+    // Unterminated frontmatter: treat the whole source as an untitled body.
+    format!("---\ntitle: {name}\n---\n\n{source}")
+}
+
 fn format_raw_wiki(inner: &str, embed: bool) -> String {
     if embed {
         format!("![[{inner}]]")

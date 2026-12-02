@@ -189,14 +189,14 @@ async fn deletes_selected_note_and_selects_next() {
 }
 
 #[tokio::test]
-async fn renames_note_and_keeps_source() {
+async fn renames_note_and_retitles() {
     let store = store_with_trip_and_packing().await;
     let session = NotesSession::opened(Arc::clone(&store))
         .await
         .expect("session opens");
 
     session
-        .rename_note(NoteId::new("Weekend Packing").unwrap())
+        .rename_note("Weekend Packing")
         .await
         .expect("note should rename");
 
@@ -205,7 +205,8 @@ async fn renames_note_and_keeps_source() {
         state.selected,
         Some(NoteId::new("Weekend Packing").unwrap())
     );
-    assert_eq!(state.source, PACKING);
+    let expected = "---\ntitle: Weekend Packing\n---\n\nSee [[Trip]].\n";
+    assert_eq!(state.source, expected);
     assert_eq!(state.status, "saved");
     assert!(
         store
@@ -223,7 +224,7 @@ async fn renames_note_and_keeps_source() {
             .await
             .unwrap()
             .source,
-        PACKING
+        expected
     );
 }
 
@@ -276,6 +277,10 @@ impl NoteStore for GatedStore {
 
     async fn backlinks(&self, id: &NoteId) -> Result<Vec<NoteSummary>> {
         self.inner.backlinks(id).await
+    }
+
+    async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
+        self.inner.resolve_link(target).await
     }
 }
 
@@ -615,4 +620,168 @@ async fn exposes_rendered_body_without_frontmatter() {
         "---\ntitle: Trip\n---\n\nSee **the falls**.\n"
     );
     assert_eq!(state.body, "See **the falls**.\n");
+}
+
+#[tokio::test]
+async fn follows_links_through_aliases() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    store
+        .write()
+        .await
+        .put_note(
+            NoteId::new("Weekend Away").unwrap(),
+            "---\ntitle: Weekend Away\naliases: [Trip]\n---\n\nBody.\n".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    session
+        .follow_link("Trip")
+        .await
+        .expect("alias link should follow");
+
+    assert_eq!(
+        session.state().selected,
+        Some(NoteId::new("Weekend Away").unwrap())
+    );
+}
+
+#[tokio::test]
+async fn following_a_missing_link_creates_the_note() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session
+        .follow_link("Map Ideas")
+        .await
+        .expect("missing link should create the note");
+
+    let state = session.state();
+    assert_eq!(state.selected, Some(NoteId::new("Map Ideas").unwrap()));
+    assert_eq!(state.source, "---\ntitle: Map Ideas\n---\n\n");
+    assert_eq!(state.status, "saved");
+    assert_eq!(state.notes.len(), 3);
+}
+
+#[tokio::test]
+async fn backlinks_match_note_aliases() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    {
+        let mut notes = store.write().await;
+        notes
+            .put_note(
+                NoteId::new("Weekend Away").unwrap(),
+                "---\ntitle: Weekend Away\naliases: [Trip]\n---\n\nBody.\n".to_owned(),
+            )
+            .await
+            .unwrap();
+        notes
+            .put_note(
+                NoteId::new("Packing").unwrap(),
+                "---\ntitle: Packing\n---\n\nSee [[Trip]].\n".to_owned(),
+            )
+            .await
+            .unwrap();
+    }
+
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    session
+        .select_note(NoteId::new("Weekend Away").unwrap())
+        .await
+        .expect("selects by id");
+
+    assert_eq!(
+        session.state().backlinks,
+        vec![NoteSummary {
+            id: NoteId::new("Packing").unwrap(),
+            title: "Packing".to_owned(),
+            tags: Vec::new(),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn renaming_rewrites_inbound_links_and_title() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    {
+        let mut notes = store.write().await;
+        notes
+            .put_note(
+                NoteId::new("Trip").unwrap(),
+                "---\ntitle: Trip\n---\n\nThe plan.\n".to_owned(),
+            )
+            .await
+            .unwrap();
+        notes
+            .put_note(
+                NoteId::new("Packing").unwrap(),
+                "---\ntitle: Packing\n---\n\nSee [[Trip|the trip]], [[trip.md]], ![[Trip]] and [budget](Trip.md).\n".to_owned(),
+            )
+            .await
+            .unwrap();
+    }
+
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    session
+        .select_note(NoteId::new("Trip").unwrap())
+        .await
+        .expect("selects trip");
+    session
+        .rename_note("Journey")
+        .await
+        .expect("note should rename");
+
+    let state = session.state();
+    assert_eq!(state.selected, Some(NoteId::new("Journey").unwrap()));
+    assert_eq!(state.source, "---\ntitle: Journey\n---\n\nThe plan.\n");
+    assert_eq!(
+        session
+            .state()
+            .notes
+            .iter()
+            .map(|note| note.title.clone())
+            .collect::<Vec<_>>(),
+        vec!["Journey".to_owned(), "Packing".to_owned()]
+    );
+
+    let packing = store
+        .read()
+        .await
+        .get_note(&NoteId::new("Packing").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        packing.source,
+        "---\ntitle: Packing\n---\n\nSee [[Journey|the trip]], [[Journey.md]], ![[Journey]] and [budget](Journey.md).\n"
+    );
+
+    session
+        .select_note(NoteId::new("Journey").unwrap())
+        .await
+        .expect("selects renamed note");
+    assert_eq!(
+        session.state().backlinks,
+        vec![NoteSummary {
+            id: NoteId::new("Packing").unwrap(),
+            title: "Packing".to_owned(),
+            tags: Vec::new(),
+        }]
+    );
+    assert!(
+        store
+            .read()
+            .await
+            .get_note(&NoteId::new("Trip").unwrap())
+            .await
+            .is_err()
+    );
 }

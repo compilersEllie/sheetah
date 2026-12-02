@@ -93,3 +93,53 @@ async fn file_store_round_trips_markdown_and_backlinks() {
         .await
         .expect("temp directory should clean up");
 }
+
+#[tokio::test]
+async fn file_store_resolves_ids_and_aliases() {
+    let root = temp_dir("notes-resolve");
+    let mut store = FileNoteStore::new(root.clone());
+    store
+        .put_note(
+            NoteId::new("Weekend Away").unwrap(),
+            "---\ntitle: Weekend Away\naliases: [Trip, Getaway]\n---\n\nBody.\n".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store.resolve_link("weekend-away").await.unwrap(),
+        Some(NoteId::new("Weekend Away").unwrap())
+    );
+    assert_eq!(
+        store.resolve_link("trip").await.unwrap(),
+        Some(NoteId::new("Weekend Away").unwrap())
+    );
+    assert_eq!(
+        store.resolve_link("getaway").await.unwrap(),
+        Some(NoteId::new("Weekend Away").unwrap())
+    );
+    assert_eq!(store.resolve_link("missing").await.unwrap(), None);
+
+    store
+        .put_note(
+            NoteId::new("Packing").unwrap(),
+            "---\ntitle: Packing\n---\n\nSee [[Trip]].\n".to_owned(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .backlinks(&NoteId::new("Weekend Away").unwrap())
+            .await
+            .unwrap(),
+        vec![NoteSummary {
+            id: NoteId::new("Packing").unwrap(),
+            title: "Packing".to_owned(),
+            tags: Vec::new(),
+        }]
+    );
+
+    tokio::fs::remove_dir_all(root)
+        .await
+        .expect("temp directory should clean up");
+}
