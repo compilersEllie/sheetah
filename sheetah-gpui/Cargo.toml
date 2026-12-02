@@ -5,6 +5,7 @@ edition = "2021"
 description = "GPUI desktop shell for Sheetah backed by the shared sheetah-model session"
 license = "MIT"
 repository = "https://github.com/compilersEllie/sheetah"
+homepage = "https://github.com/compilersEllie/sheetah"
 keywords = ["gpui", "spreadsheet", "database", "desktop"]
 categories = ["gui", "database"]
 

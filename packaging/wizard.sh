@@ -198,7 +198,7 @@ finish() {
 
 run_wizard() {
 
-TOTAL_STAGES=4
+TOTAL_STAGES=5
 
 banner "Sheetah release setup"
 
@@ -251,6 +251,18 @@ if confirm "Are gpui-fast and gpui-fast-platform available on crates.io?"; then
   note "Good."
 else
   warn "Publish sheetah-model + sheetah-tui, or skip sheetah-gpui until gpui-fast is available."
+fi
+
+# ── Stage 5: Homebrew tap (cargo-dist publishes the formula) ───────────────
+stage "Homebrew tap (cargo-dist)"
+say "cargo-dist generates a Homebrew formula and publishes it to a tap."
+open_url "https://github.com/new"
+step "Create a GitHub repo named 'homebrew-tap' (e.g. compilersEllie/homebrew-tap)."
+step "Create a token with 'repo' scope; add it as repo secret HOMEBREW_TAP_TOKEN."
+note "dist-workspace.toml [dist] tap = 'compilersEllie/homebrew-tap'; publish-jobs = ['homebrew']; installers += 'homebrew'."
+if confirm "Is homebrew-tap created?"; then
+  ask_secret HOMEBREW_TAP_TOKEN "Paste a token with 'repo' scope for the tap:"
+  set_secret HOMEBREW_TAP_TOKEN "$HOMEBREW_TAP_TOKEN"
 fi
 
 finish

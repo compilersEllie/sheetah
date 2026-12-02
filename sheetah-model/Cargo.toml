@@ -6,6 +6,7 @@ edition = "2024"
 description = "Shared spreadsheet/database domain model, storage backends, and session for Sheetah"
 license = "MIT"
 repository = "https://github.com/compilersEllie/sheetah"
+homepage = "https://github.com/compilersEllie/sheetah"
 keywords = ["spreadsheet", "database", "sqlite", "pkm", "grid"]
 categories = ["database", "data-structures"]
 
