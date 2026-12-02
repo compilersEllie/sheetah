@@ -33,6 +33,11 @@ CI additionally installs GTK/WebKit development packages for the gpui shell.
   - **>80% Coverage** for Supporting Modules: e.g., `backends/in_memory.rs`.
 - **Prioritization**: Work proceeds module-by-module through the Phase 1 "Critical Core" list.
 
+## Screenshots
+
+- **Every user-visible feature ships with screenshots**: capture a new image for a new view and regenerate every existing image whose UI the change alters.
+- Capture through the opt-in harness (e.g. `scripts/capture-screenshot.sh NAME`); see [`docs/screenshots.md`](docs/screenshots.md) for every script and variable. Commit the updated PNGs in `docs/screenshots/` and their `docs/screenshots.md` captions together with the change.
+
 ## Layout
 
 - `sheetah-model/`
