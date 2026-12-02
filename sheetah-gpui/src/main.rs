@@ -16,7 +16,7 @@ use gpui::{
 use gpui_platform::application;
 use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
-use sheetah_model::markdown::{render_markdown, InlineStyle};
+use sheetah_model::markdown::{render_markdown, InlineStyle, MarkdownLineKind};
 use sheetah_model::note::{LinkKind, NoteId, NoteLink, NoteSummary};
 use sheetah_model::note_store::FileNoteStore;
 use sheetah_model::notes_session::{NotesInputMode, NotesSession, NotesState};
@@ -1261,7 +1261,9 @@ fn markdown_cell_text(
     rendered_markdown(text, theme).into_any_element()
 }
 
-/// Render Markdown source as styled lines with the theme's code and link colors.
+/// Render Markdown source as styled lines with the theme's code and link colors. Line kinds map
+/// to their visual form: headings scale by level, code blocks and table rows go monospace, and
+/// blockquotes get a muted bar.
 fn rendered_markdown(text: &str, theme: &Theme) -> Div {
     let document = render_markdown(text);
     let mut lines = Vec::new();
@@ -1272,13 +1274,7 @@ fn rendered_markdown(text: &str, theme: &Theme) -> Div {
             let start = full.len();
             full.push_str(&line.prefix);
             let end = full.len();
-            highlights.push((
-                start..end,
-                HighlightStyle {
-                    font_weight: Some(FontWeight::BOLD),
-                    ..HighlightStyle::default()
-                },
-            ));
+            highlights.push((start..end, prefix_style(line.kind, theme)));
         }
         for span in line.spans {
             let start = full.len();
@@ -1290,6 +1286,12 @@ fn rendered_markdown(text: &str, theme: &Theme) -> Div {
             }
             if span.style.contains(InlineStyle::ITALIC) {
                 style.font_style = Some(gpui::FontStyle::Italic);
+            }
+            if span.style.contains(InlineStyle::STRIKETHROUGH) {
+                style.strikethrough = Some(gpui::StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: Some(theme.muted_foreground),
+                });
             }
             if span.style.contains(InlineStyle::CODE) {
                 style.background_color = Some(theme.code_background);
@@ -1305,9 +1307,47 @@ fn rendered_markdown(text: &str, theme: &Theme) -> Div {
                 highlights.push((start..end, style));
             }
         }
-        lines.push(div().child(StyledText::new(full).with_highlights(highlights)));
+        let text_element = div().child(StyledText::new(full).with_highlights(highlights));
+        let line_element = match line.kind {
+            MarkdownLineKind::Heading(level) => {
+                let heading = text_element.font_weight(FontWeight::BOLD);
+                match level {
+                    1 => heading.text_2xl(),
+                    2 => heading.text_xl(),
+                    3 => heading.text_lg(),
+                    _ => heading.text_base(),
+                }
+            }
+            MarkdownLineKind::CodeBlock => text_element
+                .font_family("monospace")
+                .px_2()
+                .bg(theme.code_background),
+            MarkdownLineKind::TableRow => text_element.font_family("monospace"),
+            MarkdownLineKind::BlockQuote => text_element
+                .border_l_2()
+                .border_color(theme.border)
+                .pl_2()
+                .text_color(theme.muted_foreground),
+            _ => text_element,
+        };
+        lines.push(line_element);
     }
     div().flex().flex_col().children(lines)
+}
+
+/// Prefix markers (`## `, `- `, `> `) read as chrome, not content: bold for headings, muted for
+/// every other marker.
+fn prefix_style(kind: MarkdownLineKind, theme: &Theme) -> HighlightStyle {
+    match kind {
+        MarkdownLineKind::Heading(_) => HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..HighlightStyle::default()
+        },
+        _ => HighlightStyle {
+            color: Some(theme.muted_foreground),
+            ..HighlightStyle::default()
+        },
+    }
 }
 
 fn column_editor_heading(state: &SpreadsheetState, editor: &ColumnEditor) -> String {
@@ -1357,7 +1397,7 @@ fn seed_notes_screenshot_dir() -> PathBuf {
     std::fs::create_dir_all(&root).expect("create notes screenshot directory");
     std::fs::write(
         root.join("spring-trip.md"),
-        "---\ntitle: Spring Trip\ntags: [travel, photo]\n---\n\n# Spring Trip\n\nPacking for the falls. See [Packing](Packing.md) for the full list.\n\n## Checklist\n\n- Tent and sleeping bag\n- Camera *and* a spare battery\n- Printed `map.png` as backup\n",
+        "---\ntitle: Spring Trip\ntags: [travel, photo]\n---\n\n# Spring Trip\n\nPacking for the falls. See [[Packing|the full list]]; the ~~old plan~~ is cancelled.\n\n## Checklist\n\n- Tent and sleeping bag\n- Camera *and* a spare battery\n\n## Gear\n\n| Item | Qty |\n| --- | --- |\n| Tent | 2 |\n| Stove | 1 |\n\n```text\nroute: falls -> basecamp\n```\n",
     )
     .expect("seed spring trip note");
     std::fs::write(
@@ -2158,6 +2198,10 @@ mod tests {
         let _ = field_label(&theme, "Name").into_element();
         let _ = section_label(&theme, IconName::Table, "Tables");
         let _ = rendered_markdown("# Heading\n\n**bold** and `code`", &theme);
+        let _ = rendered_markdown(
+            "## Scaled heading\n\n~~struck~~\n\n> quoted\n\n```text\nplain code\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |",
+            &theme,
+        );
         let _ = note_body_element(&notes_state(), &theme).into_element();
         let _ = icon(IconName::Note, theme.foreground, 16.0);
     }
