@@ -32,6 +32,20 @@ directory, never the runtime vault:
 scripts/capture-screenshot.sh notes-view.png --state notes
 ```
 
+## Notes editor
+
+![GPUI notes editor with a block cursor and selection](screenshots/notes-editing.png)
+
+Edit opens the source pane. Arrows, Home, and End move the cursor; Shift extends the
+selection; clicking a line jumps the cursor to it. The block cursor and selection background
+render inline, Enter inserts a newline, and Ctrl+S saves, Ctrl+V pastes, Ctrl+A selects all,
+Ctrl+Z/Y undo and redo. The status line marks unsaved drafts (`edited`). Seeded from the same
+temporary vault as the notes view:
+
+```bash
+scripts/capture-screenshot.sh notes-editing.png --state notes-editing
+```
+
 ## GPUI column headings and editor
 
 ![GPUI column headings with schema](screenshots/gpui-column-headings.png)
@@ -96,12 +110,13 @@ scripts/capture-screenshot.sh multi-table.png
 That writes `docs/screenshots/multi-table.png`. With no arguments it writes
 `docs/screenshots/sheetah.png`; an optional second argument changes the output directory. Pass
 `--keep-db` to preserve an existing database and `--state` to render a prepared UI state:
-`editor` opens the column editor, and `notes` switches to the notes view with a seeded
-temporary vault:
+`editor` opens the column editor, `notes` switches to the notes view with a seeded
+temporary vault, and `notes-editing` opens the notes editor with a cursor and selection:
 
 ```bash
 scripts/capture-screenshot.sh custom.png /tmp/screenshots --keep-db --state editor
 scripts/capture-screenshot.sh notes-view.png --state notes
+scripts/capture-screenshot.sh notes-editing.png --state notes-editing
 ```
 
 `--keep-db` preserves the cargo-test DB at `sheetah-gpui/sheetah.sqlite`, not the runtime DB at
