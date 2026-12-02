@@ -4,7 +4,7 @@
 //! their native text styling systems. This keeps Markdown semantics shared and persistence
 //! unchanged: stored values remain plain `ColumnKind::Text` strings.
 
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InlineStyle(u8);
@@ -16,6 +16,7 @@ impl InlineStyle {
     pub const CODE: Self = Self(1 << 2);
     pub const LINK: Self = Self(1 << 3);
     pub const STRIKETHROUGH: Self = Self(1 << 4);
+    pub const IMAGE: Self = Self(1 << 5);
 
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -53,7 +54,8 @@ pub enum MarkdownLineKind {
     ListItem,
     BlockQuote,
     CodeBlock,
-    /// One row of a GFM table, rendered as `| cell | cell |` in monospace-friendly form.
+    /// One row of a GFM table. Cells are padded to the widest column and aligned per the
+    /// divider, so monospace frontends show true columns.
     TableRow,
 }
 
@@ -116,7 +118,8 @@ pub fn looks_like_markdown(source: &str) -> bool {
 /// Render Markdown source into styled lines. The renderer is intentionally conservative: it keeps
 /// source-readable prefixes for headings/lists/quotes and treats unsupported constructs as text.
 /// Wiki links (`[[Note|Label]]`) are expanded to standard links first so they render styled like
-/// any other link; GFM tables render as `| cell |` rows with a divider after the head.
+/// any other link, images keep their alt text as an image-styled span, and GFM tables buffer their
+/// rows so columns can be padded and aligned per the divider.
 pub fn render_markdown(source: &str) -> MarkdownDocument {
     let source = &expand_wikilinks(source);
     let mut options = Options::empty();
@@ -130,9 +133,11 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
     let mut _pending_list_prefix: Option<String> = None;
     let mut blockquote_depth = 0usize;
     let mut in_code_block = false;
-    let mut in_table_head = false;
-    let mut table_columns = 0usize;
-    let mut cell_index = 0usize;
+    let mut table_alignment: Vec<Alignment> = Vec::new();
+    let mut table_rows: Vec<Vec<Vec<MarkdownSpan>>> = Vec::new();
+    let mut table_row: Vec<Vec<MarkdownSpan>> = Vec::new();
+    let mut table_cell: Vec<MarkdownSpan> = Vec::new();
+    let mut in_table = false;
 
     for event in parser {
         match event {
@@ -173,29 +178,17 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 Tag::Strong => style.insert(InlineStyle::BOLD),
                 Tag::Strikethrough => style.insert(InlineStyle::STRIKETHROUGH),
                 Tag::Link { .. } => style.insert(InlineStyle::LINK),
-                Tag::Table(_) => {
+                Tag::Image { .. } => style.insert(InlineStyle::IMAGE),
+                Tag::Table(alignment) => {
+                    in_table = true;
+                    table_alignment = alignment;
+                    table_row = Vec::new();
+                    table_cell = Vec::new();
                     start_block(&mut lines);
                 }
-                Tag::TableHead => {
-                    in_table_head = true;
-                    start_block(&mut lines);
-                    let line = lines.last_mut().expect("line");
-                    line.kind = MarkdownLineKind::TableRow;
-                    line.spans.push(MarkdownSpan::plain("| "));
-                    cell_index = 0;
-                }
-                Tag::TableRow => {
-                    start_block(&mut lines);
-                    let line = lines.last_mut().expect("line");
-                    line.kind = MarkdownLineKind::TableRow;
-                    line.spans.push(MarkdownSpan::plain("| "));
-                    cell_index = 0;
-                }
-                Tag::TableCell => {
-                    if cell_index > 0 {
-                        let line = lines.last_mut().expect("line");
-                        line.spans.push(MarkdownSpan::plain(" | "));
-                    }
+                Tag::TableHead | Tag::TableRow => {
+                    table_row = Vec::new();
+                    table_cell = Vec::new();
                 }
                 Tag::CodeBlock(_) => {
                     start_block(&mut lines);
@@ -220,32 +213,18 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 TagEnd::Strong => style.remove(InlineStyle::BOLD),
                 TagEnd::Strikethrough => style.remove(InlineStyle::STRIKETHROUGH),
                 TagEnd::Link => style.remove(InlineStyle::LINK),
+                TagEnd::Image => style.remove(InlineStyle::IMAGE),
                 TagEnd::TableCell => {
-                    cell_index += 1;
-                    if in_table_head {
-                        table_columns = table_columns.max(cell_index);
-                    }
+                    table_row.push(std::mem::take(&mut table_cell));
                 }
-                TagEnd::TableHead => {
-                    in_table_head = false;
-                    let line = lines.last_mut().expect("line");
-                    line.spans.push(MarkdownSpan::plain(" |"));
-                    let mut divider = String::from("|");
-                    for _ in 0..table_columns.max(1) {
-                        divider.push_str(" --- |");
-                    }
-                    lines.push(MarkdownLine {
-                        kind: MarkdownLineKind::TableRow,
-                        prefix: String::new(),
-                        spans: vec![MarkdownSpan::plain(divider)],
-                    });
-                }
-                TagEnd::TableRow => {
-                    let line = lines.last_mut().expect("line");
-                    line.spans.push(MarkdownSpan::plain(" |"));
+                TagEnd::TableHead | TagEnd::TableRow => {
+                    table_rows.push(std::mem::take(&mut table_row));
                 }
                 TagEnd::Table => {
-                    push_blank_line(&mut lines);
+                    in_table = false;
+                    flush_table(&mut lines, &table_rows, &table_alignment);
+                    table_alignment.clear();
+                    table_rows.clear();
                 }
                 TagEnd::CodeBlock => {
                     in_code_block = false;
@@ -253,14 +232,28 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 }
                 _ => {}
             },
-            Event::Text(text) => push_text(&mut lines, &text, style, in_code_block),
+            Event::Text(text) => {
+                if in_table {
+                    push_span(&mut table_cell, &text, style);
+                } else {
+                    push_text(&mut lines, &text, style, in_code_block);
+                }
+            }
             Event::Code(text) => {
                 let mut code_style = style;
                 code_style.insert(InlineStyle::CODE);
-                push_text(&mut lines, &text, code_style, false);
+                if in_table {
+                    push_span(&mut table_cell, &text, code_style);
+                } else {
+                    push_text(&mut lines, &text, code_style, false);
+                }
             }
             Event::SoftBreak | Event::HardBreak => {
-                push_text(&mut lines, "\n", style, in_code_block)
+                if in_table {
+                    push_span(&mut table_cell, " ", style);
+                } else {
+                    push_text(&mut lines, "\n", style, in_code_block)
+                }
             }
             Event::Rule => {
                 start_block(&mut lines);
@@ -290,6 +283,112 @@ fn heading_level(level: HeadingLevel) -> u8 {
         HeadingLevel::H4 => 4,
         HeadingLevel::H5 => 5,
         HeadingLevel::H6 => 6,
+    }
+}
+
+/// Emit buffered table rows as `| cell |` lines, padding every column to its widest cell and
+/// aligning per the divider. The divider is emitted after the head row and encodes the
+/// alignment GFM-style (`:---` / `---:` / `:---:`), so monospace frontends show true columns.
+fn flush_table(
+    lines: &mut Vec<MarkdownLine>,
+    rows: &[Vec<Vec<MarkdownSpan>>],
+    alignment: &[Alignment],
+) {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if columns == 0 {
+        return;
+    }
+    let mut widths = vec![0usize; columns];
+    for row in rows {
+        for (column, cell) in row.iter().enumerate() {
+            let width = cell
+                .iter()
+                .map(|span| span.text.chars().count())
+                .sum::<usize>();
+            widths[column] = widths[column].max(width);
+        }
+    }
+    for (index, row) in rows.iter().enumerate() {
+        let mut spans = vec![MarkdownSpan::plain("| ")];
+        for (column, cell_width) in widths.iter().enumerate() {
+            if column > 0 {
+                spans.push(MarkdownSpan::plain(" | "));
+            }
+            let cell = row.get(column).cloned().unwrap_or_default();
+            let width = cell
+                .iter()
+                .map(|span| span.text.chars().count())
+                .sum::<usize>();
+            let pad = cell_width.saturating_sub(width);
+            let (left, right) = match alignment.get(column).copied() {
+                Some(Alignment::Right) => (pad, 0),
+                Some(Alignment::Center) => (pad / 2, pad - pad / 2),
+                Some(Alignment::Left) | None | Some(Alignment::None) => (0, pad),
+            };
+            if left > 0 {
+                spans.push(MarkdownSpan::plain(" ".repeat(left)));
+            }
+            spans.extend(cell);
+            if right > 0 {
+                spans.push(MarkdownSpan::plain(" ".repeat(right)));
+            }
+        }
+        spans.push(MarkdownSpan::plain(" |"));
+        lines.push(MarkdownLine {
+            kind: MarkdownLineKind::TableRow,
+            prefix: String::new(),
+            spans,
+        });
+        if index == 0 {
+            let mut divider = String::from("| ");
+            for (column, cell_width) in widths.iter().enumerate() {
+                if column > 0 {
+                    divider.push_str(" | ");
+                }
+                divider.push_str(&divider_cell(
+                    *cell_width,
+                    alignment.get(column).copied().unwrap_or(Alignment::None),
+                ));
+            }
+            divider.push_str(" |");
+            lines.push(MarkdownLine {
+                kind: MarkdownLineKind::TableRow,
+                prefix: String::new(),
+                spans: vec![MarkdownSpan::plain(divider)],
+            });
+        }
+    }
+    push_blank_line(lines);
+}
+
+/// One divider cell, GFM-style, matching the column width.
+fn divider_cell(width: usize, alignment: Alignment) -> String {
+    match alignment {
+        Alignment::Left => format!(":{}", "-".repeat(width.saturating_sub(1))),
+        Alignment::Right => format!("{}:", "-".repeat(width.saturating_sub(1))),
+        Alignment::Center => {
+            let dashes = width.saturating_sub(2);
+            let left = dashes / 2 + dashes % 2;
+            format!(":{}{}:", "-".repeat(left), "-".repeat(dashes / 2))
+        }
+        Alignment::None => "-".repeat(width),
+    }
+}
+
+/// Append text to a span list, merging into the last span when the style matches.
+fn push_span(spans: &mut Vec<MarkdownSpan>, text: &str, style: InlineStyle) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = spans.last_mut()
+        && last.style == style
+    {
+        last.text.push_str(text);
+    } else {
+        spans.push(MarkdownSpan {
+            text: text.to_string(),
+            style,
+        });
     }
 }
 
@@ -415,15 +514,6 @@ fn push_text(lines: &mut Vec<MarkdownLine>, text: &str, style: InlineStyle, in_c
             continue;
         }
         let line = lines.last_mut().expect("line");
-        if let Some(last) = line.spans.last_mut()
-            && last.style == style
-        {
-            last.text.push_str(part);
-        } else {
-            line.spans.push(MarkdownSpan {
-                text: part.to_string(),
-                style,
-            });
-        }
+        push_span(&mut line.spans, part, style);
     }
 }
