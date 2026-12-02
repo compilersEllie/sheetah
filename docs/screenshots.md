@@ -19,9 +19,10 @@ client-side decoration layout. Colors come from the active theme
 ![GPUI notes view with the file tree and rendered Markdown](screenshots/notes-view.png)
 
 Selecting a note in the file tree renders its body as Markdown: headings scale with their
-level, GFM tables render as aligned `|` rows with a divider, fenced code blocks go monospace
-on a tinted background, strikethrough is drawn, and wiki links (`[[Note|Label]]`) render as
-styled links. The frontmatter stays in the editor buffer. The tree also carries the note
+level, GFM tables render as aligned columns honoring the `:---` / `--:` divider, fenced code
+blocks go monospace on a tinted background, strikethrough is drawn, wiki links
+(`[[Note|Label]]`) render as styled links, and image embeds keep their alt text as a distinct
+asset reference. The frontmatter stays in the editor buffer. The tree also carries the note
 `#tag` filter, the selected note's outgoing links and embeds, and its backlinks; clicking a
 link or backlink selects that note. Edit switches the pane to the raw source, and Delete asks
 for confirmation before removing the file. This image is seeded from a temporary notes
