@@ -4,13 +4,23 @@
 //! deleting, and backlink lookup live here so the GPUI shell and TUI cannot drift.
 
 use crate::error::{Result, SheetahError};
-use crate::note::{NoteId, NoteSummary};
+use crate::note::{NoteId, NoteLink, NoteSummary, ParsedNote};
 use crate::note_store::NoteStore;
 use crate::session::error_status;
 use crate::tags::parse_tag_query;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
+
+/// Which input mode a notes frontend is in. Both frontends use this instead of re-deriving mode
+/// priority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotesInputMode {
+    ConfirmDelete,
+    TagFilter,
+    Editing,
+    List,
+}
 
 /// All state a frontend needs in order to render the notes view.
 #[derive(Clone, Debug, Default)]
@@ -23,11 +33,14 @@ pub struct NotesState {
     pub draft: String,
     pub editing: bool,
     pub backlinks: Vec<NoteSummary>,
+    /// Internal links and embeds parsed from the selected note's body.
+    pub links: Vec<NoteLink>,
     /// Every tag used by a note, sorted and deduplicated.
     pub available_tags: Vec<String>,
     pub tag_filter: Option<String>,
     pub tag_filter_draft: String,
     pub tag_filter_editing: bool,
+    pub pending_delete: Option<NoteId>,
     /// User-visible command result: `loading`, `ready`, `saved`, or `error: ...`.
     pub status: String,
 }
@@ -67,6 +80,18 @@ impl NotesState {
         }
     }
 
+    pub fn input_mode(&self) -> NotesInputMode {
+        if self.pending_delete.is_some() {
+            NotesInputMode::ConfirmDelete
+        } else if self.tag_filter_editing {
+            NotesInputMode::TagFilter
+        } else if self.editing {
+            NotesInputMode::Editing
+        } else {
+            NotesInputMode::List
+        }
+    }
+
     fn replace_notes(&mut self, notes: Vec<NoteSummary>) {
         let mut tags = BTreeSet::new();
         for note in &notes {
@@ -74,6 +99,24 @@ impl NotesState {
         }
         self.available_tags = tags.into_iter().collect();
         self.notes = notes;
+    }
+
+    /// Show a freshly loaded note: selection, saved source, draft, and parsed links.
+    fn load_note(&mut self, note: &ParsedNote) {
+        self.selected = Some(note.id.clone());
+        self.source.clone_from(&note.source);
+        self.draft.clone_from(&note.source);
+        self.links = note.links.clone();
+        self.editing = false;
+    }
+
+    /// Clear the selection when the last note is gone.
+    fn clear_note(&mut self) {
+        self.selected = None;
+        self.source.clear();
+        self.draft.clear();
+        self.links.clear();
+        self.editing = false;
     }
 }
 
@@ -125,22 +168,22 @@ impl<S: NoteStore> NotesSession<S> {
             let store = store.read().await;
             let notes = store.list_notes().await?;
             let Some(first) = notes.first().map(|note| note.id.clone()) else {
-                return Ok::<_, SheetahError>((notes, None, String::new(), Vec::new()));
+                return Ok::<_, SheetahError>((notes, None, Vec::new()));
             };
             let note = store.get_note(&first).await?;
             let backlinks = store.backlinks(&first).await?;
-            Ok((notes, Some(first), note.source, backlinks))
+            Ok((notes, Some(note), backlinks))
         }
         .await;
 
         match result {
-            Ok((notes, selected, source, backlinks)) => {
+            Ok((notes, note, backlinks)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
-                    state.selected = selected;
-                    state.draft.clone_from(&source);
-                    state.source = source;
-                    state.editing = false;
+                    match &note {
+                        Some(note) => state.load_note(note),
+                        None => state.clear_note(),
+                    }
                     state.backlinks = backlinks;
                     state.tag_filter = None;
                     state.tag_filter_editing = false;
@@ -188,10 +231,7 @@ impl<S: NoteStore> NotesSession<S> {
         match result {
             Ok((note, backlinks)) => {
                 self.try_apply(expected, |state| {
-                    state.selected = Some(note.id.clone());
-                    state.source.clone_from(&note.source);
-                    state.draft.clone_from(&note.source);
-                    state.editing = false;
+                    state.load_note(&note);
                     state.backlinks = backlinks;
                     state.status = "ready".to_owned();
                 });
@@ -208,6 +248,30 @@ impl<S: NoteStore> NotesSession<S> {
     pub async fn follow_link(&self, target: &str) -> Result<()> {
         let id = NoteId::new(target)?;
         self.select_note(id).await
+    }
+
+    /// Move to the next or previous visible note, wrapping around. Note navigation is shared
+    /// domain behavior so frontends do not implement different ordering rules.
+    pub async fn select_adjacent_note(&self, direction: i32) -> Result<()> {
+        let next = {
+            let state = self.state.lock().expect("notes state lock");
+            let visible = state.visible_notes();
+            if visible.is_empty() {
+                return Ok(());
+            }
+            let current = state
+                .selected
+                .as_ref()
+                .and_then(|id| visible.iter().position(|note| &note.id == id));
+            let index = match current {
+                Some(current) => {
+                    (current as i32 + direction).rem_euclid(visible.len() as i32) as usize
+                }
+                None => 0,
+            };
+            visible[index].id.clone()
+        };
+        self.select_note(next).await
     }
 
     /// Begin editing the selected note with the saved source as the initial draft.
@@ -326,6 +390,31 @@ impl<S: NoteStore> NotesSession<S> {
         Ok(())
     }
 
+    /// Ask for confirmation before deleting the selected note.
+    pub fn request_delete(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        state.pending_delete = state.selected.clone();
+    }
+
+    pub fn cancel_delete(&self) {
+        self.state.lock().expect("notes state lock").pending_delete = None;
+    }
+
+    /// Delete the note confirmed by [`NotesSession::request_delete`].
+    pub async fn confirm_delete(&self) -> Result<()> {
+        {
+            let mut state = self.state.lock().expect("notes state lock");
+            let Some(pending) = state.pending_delete.clone() else {
+                return Ok(());
+            };
+            state.pending_delete = None;
+            if state.selected.as_ref() != Some(&pending) {
+                return Ok(());
+            }
+        }
+        self.delete_note().await
+    }
+
     /// Persist the editor draft and refresh the list title and backlinks.
     pub async fn commit_edit(&self) -> Result<()> {
         let (id, source) = {
@@ -355,9 +444,7 @@ impl<S: NoteStore> NotesSession<S> {
                         return;
                     }
                     state.replace_notes(notes);
-                    state.source.clone_from(&note.source);
-                    state.draft.clone_from(&note.source);
-                    state.editing = false;
+                    state.load_note(&note);
                     state.backlinks = backlinks;
                     state.status = "saved".to_owned();
                 });
@@ -389,10 +476,7 @@ impl<S: NoteStore> NotesSession<S> {
             Ok((note, notes, backlinks)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
-                    state.selected = Some(note.id.clone());
-                    state.source.clone_from(&note.source);
-                    state.draft.clone_from(&note.source);
-                    state.editing = false;
+                    state.load_note(&note);
                     state.backlinks = backlinks;
                     state.status = "saved".to_owned();
                 });
@@ -423,28 +507,29 @@ impl<S: NoteStore> NotesSession<S> {
             let mut store = store.write().await;
             store.remove_note(&id).await?;
             let notes = store.list_notes().await?;
-            let selected = notes.first().map(|note| note.id.clone());
-            let (source, backlinks) = match &selected {
+            let next = notes.first().map(|note| note.id.clone());
+            let (note, backlinks) = match &next {
                 Some(next) => {
                     let note = store.get_note(next).await?;
                     let backlinks = store.backlinks(next).await?;
-                    (note.source, backlinks)
+                    (Some(note), backlinks)
                 }
-                None => (String::new(), Vec::new()),
+                None => (None, Vec::new()),
             };
-            Ok::<_, SheetahError>((notes, selected, source, backlinks))
+            Ok::<_, SheetahError>((notes, note, backlinks))
         }
         .await;
 
         match result {
-            Ok((notes, selected, source, backlinks)) => {
+            Ok((notes, note, backlinks)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
-                    state.selected = selected;
-                    state.source.clone_from(&source);
-                    state.draft = source;
-                    state.editing = false;
+                    match &note {
+                        Some(note) => state.load_note(note),
+                        None => state.clear_note(),
+                    }
                     state.backlinks = backlinks;
+                    state.pending_delete = None;
                     state.status = "saved".to_owned();
                 });
                 Ok(())
@@ -488,10 +573,7 @@ impl<S: NoteStore> NotesSession<S> {
             Ok((note, notes, backlinks)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
-                    state.selected = Some(note.id.clone());
-                    state.source.clone_from(&note.source);
-                    state.draft.clone_from(&note.source);
-                    state.editing = false;
+                    state.load_note(&note);
                     state.backlinks = backlinks;
                     state.status = "saved".to_owned();
                 });
