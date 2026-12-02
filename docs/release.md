@@ -2,80 +2,103 @@
 
 Sheetah releases are cut by `.github/workflows/release.yml` using
 [cocogitto](https://github.com/cocogitto/cocogitto) (`cog`) for conventional-commit
-validation, semantic-version bumps, and changelog generation. The workspace crates
-are published to [crates.io](https://crates.io) (our main distribution mechanism) and
-pre-built binaries are attached to the GitHub Release for each mainline OS.
+validation, semantic-version bumps, and changelog generation. crates.io is our
+**main distribution mechanism**; we also upload per-OS binaries and Linux packages
+(`.deb`/`.rpm`) to the GitHub Release.
 
 ## Trigger
 
 - **Manual:** GitHub Actions -> `release` -> *Run workflow* on `main`. Pick `auto`
   (derive from conventional commits) or force `major` / `minor` / `patch`.
-- **Automatic:** every push to `main`. The pipeline's own release commit is marked
-  `[skip ci]` (see `cog.toml` `skip_ci`) so it doesn't re-trigger itself.
+- **Automatic:** every push to `main`. The pipeline's own version commit is marked
+  `[skip ci]` so it doesn't re-trigger itself.
 
-The workflow runs on `main`, which is required because `cog.toml`'s post-bump hook
-calls `cargo workspaces version --allow-branch main`.
+The workflow runs on `main` (`cargo workspaces version --allow-branch main`).
+
+## `cog.toml` (cleaner CI model)
+
+Reworked so `cog` has **no side effects**; CI drives ordering:
+
+```toml
+pre_bump_hooks = []
+post_bump_hooks = [ "git add CHANGELOG.md" ]
+```
+
+Unchanged: `from_latest_tag`, `ignore_merge_commits`, `ignore_fixup_commits`,
+`disable_changelog=false`, `generate_mono_repository_global_tag`,
+`generate_mono_repository_package_tags`, `pre = "alpha.*"`, `skip_ci = "[skip ci]"`,
+`[changelog]` (`CHANGELOG.md`, `template="remote"`, `owner`/`repository`,
+`authors`), `[commit_types]`, `[bump_profiles]`. `cargo publish` is **not** a hook;
+it happens in `publish-crates`. Local `cog bump` still works; it just won't
+version-sync Cargo.toml or push for you in CI.
 
 ## What it does
 
-1. **Verify** (`release` job, Ubuntu):
-   - `actions/checkout@v6` with `fetch-depth: 0` (cocogitto needs full history + tags).
-   - `cargo test --locked` (+ `-- --ignored`), `cargo clippy --all-features -- -D warnings`, `cargo fmt --all -- --check`, `cargo build --release --locked`.
-   - **Conventional-commit gate:** `cocogitto-action@v4 command: check args: --from-latest-tag`.
-   - Linux system packages for GPUI/WebKit are installed (see `README.md`).
-   - Installs [`cargo-workspaces`](https://crates.io/crates/cargo-workspaces) for `cog.toml`'s post-bump hook.
-2. **Cut release** (`cog bump` via `cocogitto-action@v4`):
-   - computes the next semver, regenerates `CHANGELOG.md`, runs `cog.toml`
-     pre/post bump hooks, commits `chore(version): ...`, creates + pushes a tag,
-     pushes `main`, outputs `version`.
-3. **Binaries** (`binaries` job, matrix over `ubuntu-latest` / `macos-latest` / `windows-latest`):
-   - `cargo build --release --locked`, packages `sheetah-tui` + `sheetah-gpui`
-     (`.tar.gz` on Unix, `.zip` on Windows), uploads to the GitHub Release for the tag
-     (`softprops/action-gh-release@v2`).
-4. **crates.io** (`publish-crates` job): `cargo publish --locked`, in dependency
-   order: `sheetah-model`, `sheetah-tui`, `sheetah-gpui`.
-
-## `cog.toml`
-
-Cocogitto is configured in `cog.toml`: monorepo mode
-(`generate_mono_repository_global_tag` + `generate_mono_repository_package_tags`),
-`pre = "alpha.*"`, `CHANGELOG.md`, conventional-commit links, and bump hooks. The
-existing `post_bump_hooks` run `git add CHANGELOG.md`, `cargo workspaces version`,
-and `git push`. `cargo publish` is intentionally left to the `publish-crates` job
-(the hook in `cog.toml` is commented out).
+1. **Verify** (`release`, Ubuntu): `actions/checkout@v6 fetch-depth:0`; Rust stable
+   (`clippy,rustfmt`); cache; Linux GPUI/WebKit deps (see `README.md`
+   "Linux Dependencies"); install `cargo-workspaces`;
+   **`cog check --from-latest-tag`**; `cargo test --locked` (+`-- --ignored`);
+   `cargo clippy --all-features -- -D warnings`; `cargo fmt --all --check`;
+   `cargo build --release --locked`.
+2. **Cut release**: compute `version` (`cog bump --<bump> --dry-run`); **`cog bump
+   --version <version> --skip-ci`** (regenerate `CHANGELOG.md`, `git add`, commit,
+   tag); sync Cargo.toml + internal path-dep versions (**`cargo workspaces version
+   --no-git-tag --no-git-push --no-git-commit custom <version>`**); commit
+   `chore(version): <version> [skip ci]`; `git tag -f <version>`; push `main` +
+   tag. Outputs `version`.
+3. **Binaries** (`binaries`, `ubuntu-latest`/`macos-latest`/`windows-latest`):
+   build `sheetah-tui` + `sheetah-gpui`, `.tar.gz`/`.zip`, upload to GitHub
+   Release (`softprops/action-gh-release@v2`).
+4. **Linux packages** (`linux-packages`, Ubuntu): **`cargo-deb`** ->
+   `target/debian/*.deb` (`sheetah-tui`, `sheetah-gpui`); **`cargo-generate-rpm`**
+   -> `target/generate-rpm/*.rpm` (`sheetah-tui`); upload to GitHub Release.
+   `cargo-deb`/`cargo-generate-rpm` are existing Rust tooling (installed in CI).
+   Package metadata lives in `[package.metadata.deb]` /
+   `[package.metadata.generate-rpm]`; runtime/build deps match `README.md`.
+5. **crates.io** (`publish-crates`): `cargo publish --locked`, dependency order
+   `sheetah-model` -> `sheetah-tui` -> `sheetah-gpui`, `CARGO_REGISTRY_TOKEN`.
 
 ## Conventional commits
 
 `cog check` enforces [Conventional Commits](https://www.conventionalcommits.org/).
-Use crate-scoped types per `AGENTS.md`, e.g. `feat(sheetah-model): ...`,
-`fix(sheetah-gpui): ...`, `chore: ...`. Non-conventional commits on `main` will fail
-the `release` job. Install a local hook with `cog install-hook` if you want early
-feedback (separate from `scripts/` pre-commit hooks).
+Crate-scoped types per `AGENTS.md` (`feat(sheetah-model):`, `fix(sheetah-gpui):`,
+`chore:`, ...). Non-conventional commits on `main` fail `release`. `cog install-hook`
+adds a local hook.
 
-## Required repository secrets / permissions
+## Required secrets / permissions
 
-| Secret / setting | Used for |
+| Setting | Used for |
 | --- | --- |
-| `GITHUB_TOKEN` | checkout, `cog` pushing version commit + tag, GitHub Release (needs `permissions: contents: write`, already set) |
-| `CARGO_REGISTRY_TOKEN` | `cargo publish` to crates.io (crates.io API token with publish scope) |
+| `GITHUB_TOKEN` | checkout; push version commit + tag; GitHub Release (`permissions: contents: write`) |
+| `CARGO_REGISTRY_TOKEN` | `cargo publish` to crates.io |
 
-No secret is needed for `cog check`, tests, or binary uploads.
+## Human-only setup
 
-## Human-only setup (cannot be done from the workflow)
+1. Add `CARGO_REGISTRY_TOKEN`; reserve `sheetah-model`, `sheetah-tui`,
+   `sheetah-gpui` on crates.io; confirm `gpui-fast`/`gpui-fast-platform` are
+   published. Confirm `contents: write`.
+2. crates.io rejects re-publishing a version; resume a partial publish from the
+   first crate not uploaded.
+3. `.deb`/`.rpm` + `[package.metadata.*]` are scaffolded; verify on CI
+   (`cargo deb`, `cargo generate-rpm`). `sheetah-gpui` `.deb` `depends` lists the
+   README GTK/WebKit runtime packages.
 
-1. Create a crates.io API token and add it as repo secret `CARGO_REGISTRY_TOKEN`
-   (Settings -> Secrets and variables -> Actions). Reserve the crate names
-   `sheetah-model`, `sheetah-tui`, `sheetah-gpui` on crates.io.
-2. Ensure `permissions: contents: write` is allowed for `GITHUB_TOKEN` (or a PAT/app
-   token with `contents:write` + `packages` as needed).
-3. The first `cargo publish` for `sheetah-gpui` requires `gpui-fast` /
-   `gpui-fast-platform` to be available on crates.io; confirm before relying on it.
-4. crates.io rejects re-publishing an existing version; a failed partial publish
-   must be re-run from the first crate that wasn't uploaded.
+## Linux packaging + other formats
 
-## Future distribution (not yet implemented)
+- `.deb` (Ubuntu/Debian): `cargo install cargo-deb && cargo deb -p sheetah-tui`.
+- `.rpm`: `cargo install cargo-generate-rpm && cargo generate-rpm -p sheetah-tui`.
+- **Homebrew:** `packaging/homebrew/sheetah-tui.rb` (copy to a `homebrew-tap`
+  `Formula/`; set `sha256`; `brew install`). `sheetah-tui` is on crates.io.
+- **Chef:** `packaging/chef/sheetah-tui/` cookbook installing the `.deb`.
+- **Ansible:** not yet; use the `.deb`/`.rpm` + `apt`/`dnf`.
+- **`cargo-dist`:** alternative to generate a full release workflow + packages
+  (not used; we use `cargo-deb`/`cargo-generate-rpm` + `cog`).
 
-crates.io is the primary mechanism. Planned later: `.deb`/`.rpm` packages (e.g.
-`cargo-deb`, `nfpm`) for Ubuntu/Debian, Homebrew tap, and Chef/Ansible packaging.
-The `binaries` job is structured so those formats can be added per-OS without
-changing the `release` or `publish-crates` jobs.
+## Interactive setup for human-only steps
+
+See `packaging/wizard.sh` (generated by the `wizard` skill) / run it to add the
+`CARGO_REGISTRY_TOKEN` secret via the GitHub CLI `gh`.
+
+```bash
+bash packaging/wizard.sh
+```

@@ -14,3 +14,26 @@ sheetah-model = { path = "../sheetah-model", version = "0.1.0" }
 crossterm = "0.28"
 ratatui = "0.29"
 tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread", "sync"] }
+
+# Linux packaging (cargo-deb -> .deb; cargo-generate-rpm -> .rpm).
+[package.metadata.deb]
+name = "sheetah-tui"
+section = "utils"
+priority = "optional"
+maintainer = "Ellie Pratt <ellie@skfl.tech>"
+depends = "$auto"
+assets = [
+    ["target/release/sheetah-tui", "usr/bin/", "755"],
+    ["../README.md", "usr/share/doc/sheetah-tui/README.md", "644"],
+    ["../LICENSE", "usr/share/doc/sheetah-tui/copyright", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "sheetah-tui"
+license = "MIT"
+summary = "Terminal UI for Sheetah backed by the shared sheetah-model session"
+assets = [
+    { source = "../target/release/sheetah-tui", dest = "/usr/bin/sheetah-tui", mode = "755" },
+    { source = "../README.md", dest = "/usr/share/doc/sheetah-tui/README.md", mode = "644" },
+    { source = "../LICENSE", dest = "/usr/share/doc/sheetah-tui/copyright", mode = "644" },
+]
