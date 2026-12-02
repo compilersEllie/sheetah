@@ -97,8 +97,9 @@ supported types and storage format.
 Sorting is a per-view display order: the heading shows `▲` or `▼`, rows reorder in the grid, and
 the stored row order is never rewritten, so a sorted edit still updates the original row. Two
 numeric values compare numerically; other values compare in natural order (runs of digits are
-compared as numbers, so `item2` sorts before `item10`); blanks stay at the end. Loading or
-switching tables resets the view's sort.
+compared as numbers, so `item2` sorts before `item10`); blanks stay at the end. The active view
+remembers its sort: cycling it stores the view definition immediately, loading or switching tables
+restores that table's stored view sort, and the order survives a restart.
 
 ## Scope
 
