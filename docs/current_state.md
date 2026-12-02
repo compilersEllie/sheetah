@@ -25,8 +25,9 @@ are historical/future targets; the shipped thin slice is described in
   with stubs in the test-only `MockBackend`. `session.rs` provides `SpreadsheetSession<B: Backend>`
   and `SpreadsheetState`, which own table lifecycle (select/create/rename/delete), tag
   filter/set commands, cell editing, row/column growth, display-only view sorting (ascending,
-  descending, then unsorted; numeric and natural-order comparison), save, startup seeding/active-table
-  restore, status messages, and async stale-update guards. Guards are per command kind (table/data/rename), so
+  descending, then unsorted; numeric and natural-order comparison) stored as per-table view
+  definitions in `sheetah_views`, save, startup seeding/active-table restore, status messages,
+  and async stale-update guards. Guards are per command kind (table/data/rename), so
   an edit and a rename can both complete while stale results are still discarded atomically. Backends
   live in `backends/` (`in_memory`, `sqlite`, and a planned `csv` stub). SQLite now stores cells in
   wide native typed columns and metadata in relational tables; legacy JSON-format databases are
@@ -60,9 +61,9 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 248 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 259 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags, markdown
-rendering, view sorting, and defensive no-op/error paths), 17 `sheetah-gpui` tests, and 18 `sheetah-tui` tests. The frontend
+rendering, view sorting and view-definition storage, and defensive no-op/error paths), 17 `sheetah-gpui` tests, and 18 `sheetah-tui` tests. The frontend
 tests cover key mapping, presentation helpers, titlebar/window options, fonts, and TUI rendering
 with `TestBackend`; GPUI window/render wiring remains covered by the opt-in screenshot harness.
 Coverage of `sheetah-model` is 2096/2237 lines (93.70%) with the ptrace engine and 1914/2120
