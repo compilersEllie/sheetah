@@ -7,21 +7,23 @@ from its ANSI pane capture.
 
 ## Current UI
 
-![Multi-table spreadsheet with the table sidebar](screenshots/multi-table.png)
+![Multi-table spreadsheet with the file-tree sidebar](screenshots/multi-table.png)
 
-The sidebar lists persisted tables, the grid shows the active table, and the title bar uses the
-client-side decoration layout.
+The sidebar is one file tree: the project backend on top, then every table and note as
+selectable files with icons. The grid shows the active table, and the title bar uses the
+client-side decoration layout. Colors come from the active theme
+(`assets/themes/catppuccin-mocha.json` by default).
 
 ## Notes view
 
-![GPUI notes view with note list, links, and backlinks](screenshots/notes-view.png)
+![GPUI notes view with the file tree and rendered Markdown](screenshots/notes-view.png)
 
-The Notes view reads Markdown files from the `notes/` directory next to the database. The
-sidebar shows the `#tag` filter, the note list (filtered by the active tag), the selected
-note's outgoing links and embeds, and its backlinks; clicking a link or backlink selects that
-note. The main pane shows the note source with New/Edit/Save/Delete actions, and Delete asks
-for confirmation before removing the file. This image is seeded from a temporary notes
-directory, never the runtime vault:
+Selecting a note in the file tree renders its body as Markdown — headings, lists, emphasis,
+inline code, and underlined links — while the frontmatter stays in the editor buffer. The tree
+also carries the note `#tag` filter, the selected note's outgoing links and embeds, and its
+backlinks; clicking a link or backlink selects that note. Edit switches the pane to the raw
+source, and Delete asks for confirmation before removing the file. This image is seeded from a
+temporary notes directory, never the runtime vault:
 
 ```bash
 scripts/capture-screenshot.sh notes-view.png --state notes
