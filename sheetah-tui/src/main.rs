@@ -130,7 +130,7 @@ async fn handle_key(
             }
             KeyCode::Enter => session.start_edit(),
             KeyCode::Char('e') => session.begin_column_editor(state.selected_column()),
-            KeyCode::Char('o') => session.cycle_sort(state.selected_column()),
+            KeyCode::Char('o') => session.cycle_sort(state.selected_column()).await,
             KeyCode::Char('t') => session.begin_tag_filter(),
             KeyCode::Char('n') => session.create_table().await?,
             KeyCode::Char('r') => session.begin_rename(),
