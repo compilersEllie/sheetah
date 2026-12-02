@@ -43,13 +43,14 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | Enter / Escape (in rename draft) | Commit the name / cancel without changing it. |
 | Delete | Show a confirmation bar; Confirm removes the table, Cancel dismisses it. |
 | Click a cell | Select it; discards any in-progress edit. |
-| Click a column heading | Open the column editor for that column. |
+| Click a column heading | Cycle this view's sort for that column: ascending, descending, unsorted. |
 | Enter | Start editing the selected cell (draft starts as its current value); press again to commit. |
 | Type | Append a character to the draft while editing. |
 | Backspace | Delete the last draft character while editing. |
 | Escape | Discard the draft and leave edit mode. |
 | Arrow keys | Move the selection one cell within the grid; discards any in-progress edit. |
 | `e` | Open the column editor for the selected column. |
+| `o` | Cycle this view's sort for the selected column: ascending, descending, unsorted. |
 | Enter / Escape (in column editor) | Commit the name and manual type / cancel without changing them. |
 | Up / Down (in column editor) | Move the type dropdown selection; typed characters edit the name. |
 | Add row | Append an empty row at the bottom. |
@@ -68,6 +69,7 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | `n` | Create the next free `SheetN` and switch to it. |
 | `r` | Open a rename draft for the active table. |
 | `e` | Open the column editor for the selected column (name field and keyboard type list). |
+| `o` | Cycle this view's sort for the selected column: ascending, descending, unsorted. |
 | ↑ / ↓ (in column editor) | Change the selected type in the list; typed characters edit the name. |
 | `d` | Request deletion of the active table; `y` confirms, `n` or Esc cancels. |
 | `a` | Append an empty row at the bottom. |
@@ -91,6 +93,12 @@ manual type from a dropdown. Column widths grow to fit headings and values, capp
 cannot hide the rest of the grid. A committed edit, column editor commit, add row, add column,
 create, rename, and delete also flush immediately. See [`auto_schema.md`](auto_schema.md) for the
 supported types and storage format.
+
+Sorting is a per-view display order: the heading shows `▲` or `▼`, rows reorder in the grid, and
+the stored row order is never rewritten, so a sorted edit still updates the original row. Two
+numeric values compare numerically; other values compare in natural order (runs of digits are
+compared as numbers, so `item2` sorts before `item10`); blanks stay at the end. Loading or
+switching tables resets the view's sort.
 
 ## Scope
 
