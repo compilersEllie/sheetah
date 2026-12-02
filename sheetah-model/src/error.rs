@@ -1,4 +1,5 @@
 use crate::editor::Index;
+use crate::note::NoteId;
 use crate::table::{TableId, TableName};
 use thiserror::Error;
 
@@ -35,6 +36,18 @@ pub enum SheetahError {
 
     #[error("Backend error: {0}")]
     BackendError(String),
+
+    #[error("Invalid note id: {0:?}")]
+    InvalidNoteId(String),
+
+    #[error("Note not found: {0}")]
+    NoteNotFound(NoteId),
+
+    #[error("Invalid frontmatter in note {id}: {reason}")]
+    InvalidNoteFrontmatter { id: NoteId, reason: String },
+
+    #[error("Note store error: {0}")]
+    NoteStoreError(String),
 
     #[error("Internal error: {0}")]
     InternalError(String),
