@@ -1,0 +1,91 @@
+use crate::note::{NoteId, NoteSummary};
+use crate::note_store::{FileNoteStore, InMemoryNoteStore, NoteStore};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn temp_dir(name: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    std::env::temp_dir().join(format!("sheetah-{name}-{}-{nanos}", std::process::id()))
+}
+
+#[tokio::test]
+async fn stores_and_lists_notes_by_normalized_id() {
+    let mut store = InMemoryNoteStore::new();
+    let source = "---\ntitle: Meeting Notes\n---\n\nHello.\n";
+
+    let saved = store
+        .put_note(NoteId::new("Meeting Notes").unwrap(), source.to_owned())
+        .await
+        .expect("note should be stored");
+
+    assert_eq!(saved.id.as_str(), "meeting-notes");
+    assert_eq!(
+        store.list_notes().await.unwrap(),
+        vec![NoteSummary {
+            id: saved.id.clone(),
+            title: "Meeting Notes".to_owned(),
+        }]
+    );
+
+    let loaded = store
+        .get_note(&NoteId::new("MEETING-NOTES").unwrap())
+        .await
+        .expect("note should be found");
+    assert_eq!(loaded.body, "Hello.\n");
+}
+
+#[tokio::test]
+async fn file_store_round_trips_markdown_and_backlinks() {
+    let root = temp_dir("notes");
+    let trip = NoteId::new("Trip").unwrap();
+    let packing = NoteId::new("Packing").unwrap();
+    let mut store = FileNoteStore::new(root.clone());
+
+    store
+        .put_note(
+            trip.clone(),
+            "---\ntitle: Trip\n---\n\nPacking list.\n".to_owned(),
+        )
+        .await
+        .expect("trip should be stored");
+    store
+        .put_note(
+            packing.clone(),
+            "---\ntitle: Packing\n---\n\nSee [[Trip]] and ![[map.png]].\n".to_owned(),
+        )
+        .await
+        .expect("packing should be stored");
+
+    assert!(root.join("trip.md").exists());
+    assert_eq!(
+        store.list_notes().await.unwrap(),
+        vec![
+            NoteSummary {
+                id: packing.clone(),
+                title: "Packing".to_owned(),
+            },
+            NoteSummary {
+                id: trip.clone(),
+                title: "Trip".to_owned(),
+            },
+        ]
+    );
+    assert_eq!(store.get_note(&trip).await.unwrap().body, "Packing list.\n");
+    assert_eq!(
+        store.backlinks(&trip).await.unwrap(),
+        vec![NoteSummary {
+            id: packing,
+            title: "Packing".to_owned(),
+        }]
+    );
+
+    store.remove_note(&trip).await.expect("trip should remove");
+    assert!(!root.join("trip.md").exists());
+
+    tokio::fs::remove_dir_all(root)
+        .await
+        .expect("temp directory should clean up");
+}
