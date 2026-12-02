@@ -5455,6 +5455,7 @@ dependencies = [
  "pulldown-cmark",
  "rusqlite",
  "serde",
+ "serde_json",
  "smol_str",
  "stable-hash",
  "thiserror 1.0.69",
