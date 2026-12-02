@@ -27,6 +27,7 @@ async fn stores_and_lists_notes_by_normalized_id() {
         vec![NoteSummary {
             id: saved.id.clone(),
             title: "Meeting Notes".to_owned(),
+            tags: Vec::new(),
         }]
     );
 
@@ -66,10 +67,12 @@ async fn file_store_round_trips_markdown_and_backlinks() {
             NoteSummary {
                 id: packing.clone(),
                 title: "Packing".to_owned(),
+                tags: Vec::new(),
             },
             NoteSummary {
                 id: trip.clone(),
                 title: "Trip".to_owned(),
+                tags: Vec::new(),
             },
         ]
     );
@@ -79,6 +82,7 @@ async fn file_store_round_trips_markdown_and_backlinks() {
         vec![NoteSummary {
             id: packing,
             title: "Packing".to_owned(),
+            tags: Vec::new(),
         }]
     );
 
