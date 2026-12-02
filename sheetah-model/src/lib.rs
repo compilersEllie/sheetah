@@ -16,6 +16,19 @@ pub mod markdown;
 #[cfg(test)]
 mod markdown_test;
 
+pub mod note;
+
+#[cfg(test)]
+mod note_test;
+
+#[cfg(test)]
+mod note_test_extra;
+
+pub mod note_store;
+
+#[cfg(test)]
+mod note_store_test;
+
 pub mod optic_store;
 
 #[cfg(test)]

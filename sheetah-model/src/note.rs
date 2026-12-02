@@ -1,0 +1,399 @@
+//! Markdown note parsing shared by every frontend.
+//!
+//! Notes keep their source text as the persisted value. This module extracts only the metadata
+//! needed for navigation: frontmatter, internal links, and embeds. Both wiki-style `[[Note]]`
+//! links and ordinary Markdown links/images are recognized so note files stay readable outside
+//! Sheetah.
+
+use crate::error::{Result, SheetahError};
+use crate::tags::normalize_tag;
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use serde_yaml::Value as YamlValue;
+use smol_str::SmolStr;
+use std::collections::BTreeSet;
+use std::fmt;
+
+/// A stable, filesystem-safe identity derived from a note's name.
+///
+/// Names are normalized to lowercase slugs: `Meeting Notes.md` and `meeting-notes` identify the
+/// same note. The normalization deliberately rejects path separators so a link can never escape
+/// the notes directory.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct NoteId(SmolStr);
+
+impl NoteId {
+    pub fn new(raw: impl AsRef<str>) -> Result<Self> {
+        let raw = raw.as_ref();
+        let slug =
+            normalize_note_id(raw).ok_or_else(|| SheetahError::InvalidNoteId(raw.to_owned()))?;
+        Ok(Self(SmolStr::from(slug)))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for NoteId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Normalize a note name or link target into a stable slug.
+pub fn normalize_note_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().strip_prefix("./").unwrap_or(raw.trim());
+    let without_extension = trimmed
+        .strip_suffix(".md")
+        .or_else(|| trimmed.strip_suffix(".MD"))
+        .unwrap_or(trimmed);
+    if without_extension.is_empty() {
+        return None;
+    }
+
+    let mut slug = String::with_capacity(without_extension.len());
+    let mut previous_dash = false;
+    for ch in without_extension.chars() {
+        if ch.is_whitespace() {
+            if !previous_dash && !slug.is_empty() {
+                slug.push('-');
+                previous_dash = true;
+            }
+            continue;
+        }
+        let ch = ch.to_ascii_lowercase();
+        if !(ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
+            return None;
+        }
+        previous_dash = ch == '-';
+        slug.push(ch);
+    }
+
+    if slug.is_empty() || slug.starts_with('-') || slug.ends_with('-') {
+        return None;
+    }
+    Some(slug)
+}
+
+/// Metadata parsed from a note's YAML frontmatter.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Frontmatter {
+    pub title: Option<String>,
+    pub tags: Vec<String>,
+    pub aliases: Vec<String>,
+}
+
+/// Whether an internal link points at another note or at a media asset.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkKind {
+    Note,
+    Media,
+}
+
+/// One parsed internal link or embed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NoteLink {
+    pub kind: LinkKind,
+    pub target: String,
+    pub label: Option<String>,
+    pub embed: bool,
+    pub raw: String,
+}
+
+/// Read-only view of a note source string.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedNote {
+    pub id: NoteId,
+    pub frontmatter: Frontmatter,
+    pub body: String,
+    pub links: Vec<NoteLink>,
+}
+
+/// A note as shown in navigation lists.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NoteSummary {
+    pub id: NoteId,
+    pub title: String,
+}
+
+impl ParsedNote {
+    pub fn summary(&self) -> NoteSummary {
+        NoteSummary {
+            id: self.id.clone(),
+            title: self
+                .frontmatter
+                .title
+                .clone()
+                .unwrap_or_else(|| self.id.as_str().to_owned()),
+        }
+    }
+}
+
+/// Parse a note source into the model-level navigation metadata.
+pub fn parse_note(raw_id: impl AsRef<str>, source: &str) -> Result<ParsedNote> {
+    let id = NoteId::new(raw_id)?;
+    let (yaml, body) = split_frontmatter(source);
+    let frontmatter = match yaml {
+        Some(yaml) => parse_frontmatter(yaml, &id)?,
+        None => Frontmatter::default(),
+    };
+    let links = collect_links(body);
+    Ok(ParsedNote {
+        id,
+        frontmatter,
+        body: body.to_owned(),
+        links,
+    })
+}
+
+fn split_frontmatter(source: &str) -> (Option<&str>, &str) {
+    let Some(rest) = source.strip_prefix("---\n") else {
+        return (None, source);
+    };
+
+    let mut offset = 0usize;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end_matches(['\n', '\r']).trim_end() == "---" {
+            let yaml = &rest[..offset];
+            let body = &rest[offset + line.len()..];
+            return (Some(yaml), body.trim_start_matches(['\n', '\r']));
+        }
+        offset += line.len();
+    }
+
+    (None, source)
+}
+
+fn parse_frontmatter(yaml: &str, id: &NoteId) -> Result<Frontmatter> {
+    let value: YamlValue =
+        serde_yaml::from_str(yaml).map_err(|error| SheetahError::InvalidNoteFrontmatter {
+            id: id.clone(),
+            reason: error.to_string(),
+        })?;
+    let mapping = value
+        .as_mapping()
+        .ok_or_else(|| SheetahError::InvalidNoteFrontmatter {
+            id: id.clone(),
+            reason: "expected a YAML mapping".to_owned(),
+        })?;
+
+    let title = mapping
+        .get(YamlValue::from("title"))
+        .and_then(YamlValue::as_str)
+        .map(str::to_owned);
+    let tags = unique(
+        string_list(mapping.get(YamlValue::from("tags")))
+            .into_iter()
+            .filter_map(|tag| normalize_tag(&tag)),
+    );
+    let aliases = unique(
+        string_list(mapping.get(YamlValue::from("aliases")))
+            .into_iter()
+            .map(|alias| alias.trim().to_owned())
+            .filter(|alias| !alias.is_empty()),
+    );
+
+    Ok(Frontmatter {
+        title,
+        tags,
+        aliases,
+    })
+}
+
+fn unique(values: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    values
+        .into_iter()
+        .filter(|value| seen.insert(value.clone()))
+        .collect()
+}
+
+fn string_list(value: Option<&YamlValue>) -> Vec<String> {
+    match value {
+        Some(YamlValue::String(value)) => vec![value.clone()],
+        Some(YamlValue::Sequence(values)) => values
+            .iter()
+            .filter_map(YamlValue::as_str)
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn collect_links(body: &str) -> Vec<NoteLink> {
+    let mut links = Vec::new();
+    let mut pending_markdown_link: Option<(String, String)> = None;
+    let mut in_code_block = false;
+    // pulldown-cmark splits `[[wiki]]` syntax across several text events, so accumulate
+    // neighbouring text before scanning for wiki links.
+    let mut text_buffer = String::new();
+
+    for event in Parser::new(body) {
+        match event {
+            Event::Text(text) => {
+                if let Some((_, label)) = &mut pending_markdown_link {
+                    label.push_str(&text);
+                }
+                if !in_code_block {
+                    text_buffer.push_str(&text);
+                }
+            }
+            Event::Start(Tag::CodeBlock(_)) => {
+                flush_wiki_links(&mut text_buffer, &mut links);
+                in_code_block = true;
+            }
+            Event::End(TagEnd::CodeBlock) => in_code_block = false,
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                flush_wiki_links(&mut text_buffer, &mut links);
+                if !is_external_target(&dest_url) {
+                    pending_markdown_link = Some((dest_url.into_string(), String::new()));
+                }
+            }
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                flush_wiki_links(&mut text_buffer, &mut links);
+                if let Some(link) = markdown_link(&dest_url, None, true, format("image", &dest_url))
+                {
+                    links.push(link);
+                }
+            }
+            Event::End(TagEnd::Link) => {
+                flush_wiki_links(&mut text_buffer, &mut links);
+                if let Some((destination, label)) = pending_markdown_link.take()
+                    && let Some(link) = markdown_link(
+                        &destination,
+                        Some(label),
+                        false,
+                        format("link", &destination),
+                    )
+                {
+                    links.push(link);
+                }
+            }
+            _ => flush_wiki_links(&mut text_buffer, &mut links),
+        }
+    }
+
+    flush_wiki_links(&mut text_buffer, &mut links);
+    links
+}
+
+fn flush_wiki_links(text: &mut String, links: &mut Vec<NoteLink>) {
+    if !text.is_empty() {
+        collect_wiki_links(text, links);
+        text.clear();
+    }
+}
+
+fn collect_wiki_links(text: &str, links: &mut Vec<NoteLink>) {
+    let mut rest = text;
+    while let Some(open) = rest.find("[[") {
+        let embed = open > 0 && rest[..open].ends_with('!');
+        let content_start = open + 2;
+        let Some(end) = rest[content_start..].find("]]") else {
+            break;
+        };
+        let content_end = content_start + end;
+        let inner = &rest[content_start..content_end];
+        let (target, label) = inner
+            .split_once('|')
+            .map(|(target, label)| (target, Some(label.trim())))
+            .unwrap_or((inner, None));
+        if let Some(link) = internal_link(
+            target.trim(),
+            label.map(str::to_owned),
+            embed,
+            format_raw_wiki(inner, embed),
+        ) {
+            links.push(link);
+        }
+        rest = &rest[content_end + 2..];
+    }
+}
+
+fn markdown_link(
+    destination: &str,
+    label: Option<String>,
+    embed: bool,
+    raw: String,
+) -> Option<NoteLink> {
+    if is_external_target(destination) {
+        return None;
+    }
+    internal_link(destination.trim(), label, embed, raw)
+}
+
+fn internal_link(
+    target: &str,
+    label: Option<String>,
+    embed: bool,
+    raw: String,
+) -> Option<NoteLink> {
+    if target.is_empty() || target.starts_with('#') {
+        return None;
+    }
+
+    if has_media_extension(target) {
+        let path = clean_media_path(target)?;
+        return Some(NoteLink {
+            kind: LinkKind::Media,
+            target: path,
+            label,
+            embed,
+            raw,
+        });
+    }
+
+    let id = NoteId::new(target).ok()?;
+    Some(NoteLink {
+        kind: LinkKind::Note,
+        target: id.as_str().to_owned(),
+        label,
+        embed,
+        raw,
+    })
+}
+
+fn has_media_extension(target: &str) -> bool {
+    let Some(extension) = std::path::Path::new(target)
+        .extension()
+        .and_then(|ext| ext.to_str())
+    else {
+        return false;
+    };
+    !extension.eq_ignore_ascii_case("md")
+}
+
+fn clean_media_path(target: &str) -> Option<String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.contains("://")
+        || trimmed.split(['/', '\\']).any(|part| part == "..")
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return None;
+    }
+    Some(trimmed.strip_prefix("./").unwrap_or(trimmed).to_owned())
+}
+
+fn is_external_target(target: &str) -> bool {
+    let trimmed = target.trim();
+    trimmed.is_empty()
+        || trimmed.starts_with('#')
+        || trimmed.starts_with("//")
+        || trimmed.contains("://")
+}
+
+fn format(prefix: &str, destination: &str) -> String {
+    format!("{prefix}:{destination}")
+}
+
+fn format_raw_wiki(inner: &str, embed: bool) -> String {
+    if embed {
+        format!("![[{inner}]]")
+    } else {
+        format!("[[{inner}]]")
+    }
+}
