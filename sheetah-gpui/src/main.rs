@@ -1679,6 +1679,8 @@ enum ScreenshotState {
     NotesEditing,
     NotesQuickSwitch,
     NotesSearch,
+    SortAscending,
+    SortDescending,
 }
 
 #[cfg(test)]
@@ -1689,7 +1691,10 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "notes-editing" => ScreenshotState::NotesEditing,
         "notes-quick-switch" => ScreenshotState::NotesQuickSwitch,
         "notes-search" => ScreenshotState::NotesSearch,
+        "sort" => ScreenshotState::SortAscending,
+        "sort-desc" => ScreenshotState::SortDescending,
         _ => ScreenshotState::Default,
+    }
     }
 }
 
@@ -2464,6 +2469,11 @@ mod tests {
             screenshot_state("notes-search"),
             ScreenshotState::NotesSearch
         );
+        assert_eq!(screenshot_state("sort"), ScreenshotState::SortAscending);
+        assert_eq!(
+            screenshot_state("sort-desc"),
+            ScreenshotState::SortDescending
+        );
         assert_eq!(screenshot_state("default"), ScreenshotState::Default);
         assert_eq!(screenshot_state(""), ScreenshotState::Default);
         assert_eq!(screenshot_state("bogus"), ScreenshotState::Default);
@@ -2709,6 +2719,35 @@ mod tests {
                         let _ = notes.run_search().await;
                     });
                     cx.notify();
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::SortAscending | ScreenshotState::SortDescending => {
+                let cycles = match screenshot_state(&state) {
+                    ScreenshotState::SortDescending => 2,
+                    _ => 1,
+                };
+                let spreadsheet = window.entity(&cx).expect("screenshot entity");
+                let session = spreadsheet.update(&mut cx, |this, _| this.session.clone());
+                let weak = spreadsheet.downgrade();
+                cx.update(|app| {
+                    app.spawn(async move |cx| {
+                        session.begin_column_editor(0);
+                        session.set_column_editor_name("Item");
+                        session.select_column_editor_kind(0);
+                        session.commit_column_editor().await.expect("set demo column schema");
+                        for (row, text) in ["item10", "item2", "10", "2"].into_iter().enumerate() {
+                            session.select_cell(0, row as u32);
+                            session.start_edit();
+                            session.pop_edit_char();
+                            for character in text.chars() { session.push_edit_char(character); }
+                            session.commit_edit().await.expect("commit demo cell");
+                        }
+                        for _ in 0..cycles { session.cycle_sort(0); }
+                        session.select_cell(0, 0);
+                        weak.update(cx, |_, cx| cx.notify()).ok();
+                    })
+                    .detach();
                 });
                 cx.run_until_parked();
             }

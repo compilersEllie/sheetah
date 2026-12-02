@@ -79,6 +79,19 @@ Clicking a heading opens the shared editor. It shows a compact name field and a 
 control: clicking the selected type opens a popup list of every supported kind, and Save/Cancel
 commit or discard the change.
 
+## GPUI view sorting
+
+![GPUI grid sorted ascending with the ▲ heading marker](screenshots/gpui-sort-ascending.png)
+
+Clicking the `Item` heading (or pressing `o`) cycles the view's sort: ascending, descending, then
+unsorted. The heading shows `▲`/`▼`, rows reorder for display only, and the stored row order is
+untouched. This temporary database seeds a manual text column so the demo shows both rules: `2`
+and `10` compare numerically, and `item2` sorts before `item10` in natural order.
+
+![GPUI grid sorted descending with the ▼ heading marker](screenshots/gpui-sort-descending.png)
+
+The second cycle sorts descending; blanks would still sort last in either direction.
+
 ## Terminal UI
 
 ![Sheetah TUI with the table list and edited cells](screenshots/tui.png)
@@ -105,6 +118,19 @@ Up/Down moves the selection and typed characters edit the name; Enter commits an
 The headings show kind and source, for example `Amount` / `text (manual)` and `Active` /
 `bool (manual)`. This screenshot uses a temporary database seeded by the app with two manual
 overrides applied for demonstration.
+
+## Terminal view sorting
+
+![TUI grid sorted ascending](screenshots/tui-sort.png)
+
+Pressing `o` cycles the selected column's view sort. The heading shows the direction, the rows
+reorder for display only, and the stored row order is untouched. This temporary database seeds
+the `A` column with `10`, `2`, `100`, and `33`, so the ascending shot reads `2, 10, 33, 100`
+and proves numbers are compared numerically rather than as text.
+
+![TUI grid sorted descending](screenshots/tui-sort-desc.png)
+
+Pressing `o` again sorts descending. Blanks stay last in both directions.
 
 ## Original spreadsheet MVP
 
@@ -164,6 +190,17 @@ That script seeds a fresh GPUI test database with two manual overrides, then cap
 `gpui-column-headings.png` and `gpui-column-editor.png`. It accepts an optional output directory and
 never touches the runtime database.
 
+The GPUI sort pair is regenerated with:
+
+```bash
+scripts/capture-gpui-sort-shots.sh
+```
+
+Each capture starts from a fresh seeded database; the prepared `sort`/`sort-desc` state switches
+column `A` to a manual text schema, enters `item10`, `item2`, `10`, and `2` through the real
+edit commands, and cycles the sort, producing `gpui-sort-ascending.png` and
+`gpui-sort-descending.png`.
+
 ### Regenerating the TUI screenshot
 
 From the workspace root, with `tmux`, `python3`, and Pillow installed:
@@ -186,3 +223,13 @@ scripts/capture-tui-validation-shots.sh
 That script captures the invalid draft state and the open column editor in two temporary
 databases, then seeds a third with two manual column-schema overrides for the column-heading
 screenshot. It accepts an optional output directory and never touches the runtime database.
+
+The TUI sort pair is regenerated with:
+
+```bash
+scripts/capture-tui-sort-shots.sh
+```
+
+It seeds the `A` column with `10`, `2`, `100`, and `33` in a temporary database, presses `o` for
+the ascending shot, then `o` again for the descending one. The binary is taken from
+`$CARGO_TARGET_DIR` when set, falling back to the workspace `target/` directory.
