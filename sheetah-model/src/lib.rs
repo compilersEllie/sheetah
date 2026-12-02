@@ -73,4 +73,8 @@ pub mod value;
 
 #[cfg(test)]
 mod value_test;
+pub mod view;
+
+#[cfg(test)]
+mod view_test;
 pub mod workspace;
