@@ -13,9 +13,12 @@ pre_bump_hooks = []
 post_bump_hooks = [ "git add CHANGELOG.md" ]
 ```
 `cog` has no side effects; CI drives sync + push. `cog.toml` keeps monorepo tags,
-`pre="alpha.*"`, `skip_ci="[skip ci]"`, `[changelog]`, `[commit_types]`,
-`[bump_profiles]`. `dist` reacts to the **tag** `cog bump` pushes. (Verify
-`[skip ci]` doesn't suppress `dist release.yml` `on.push.tags` on first run.)
+`pre="alpha.*"`, `[changelog]`, `[commit_types]`, `[bump_profiles]`. **No
+`[skip ci]`** (`skip_ci=""`, `release-version` is `workflow_dispatch`, version
+commit has no `[skip ci]`) so **both** `cargo-dist` `release.yml` **and**
+`release-extras.yml` fire on the pushed tag. No duplication: `release-version`
+does versioning only; `cargo-dist` does artifacts; `release-extras` does
+`.deb`/`.rpm` + crates.io (neither of which `cargo-dist` does).
 
 ## Trigger
 
