@@ -164,4 +164,75 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn dimension_remove_drops_the_order_entry_and_its_sorts() {
+        let mut dim = Dimension::default();
+        dim.add(None, 1).expect("add 1");
+        dim.add(None, 2).expect("add 2");
+        dim.add(None, 3).expect("add 3");
+        dim.add_sort(1, SortOrder::Ascending);
+        dim.add_sort(3, SortOrder::Descending);
+
+        assert!(dim.remove(2));
+        assert_eq!(dim.order(), &[1, 3]);
+        assert_eq!(dim.sort().len(), 2);
+
+        assert!(dim.remove(1));
+        assert_eq!(dim.order(), &[3]);
+        assert_eq!(dim.sort(), &[(3, SortOrder::Descending)]);
+
+        assert!(!dim.remove(99));
+        assert_eq!(dim.order(), &[3]);
+    }
+
+    #[test]
+    fn dimension_move_field_reorders_the_order_in_place() -> Result<()> {
+        let mut dim = Dimension::default();
+        for id in 1..=3 {
+            dim.add(None, id)?;
+        }
+
+        dim.move_field(0, 2)?;
+        assert_eq!(dim.order(), &[2, 3, 1]);
+
+        dim.move_field(2, 0)?;
+        assert_eq!(dim.order(), &[1, 2, 3]);
+
+        dim.move_field(1, 1)?;
+        assert_eq!(dim.order(), &[1, 2, 3]);
+
+        assert!(dim.move_field(0, 3).is_err());
+        assert!(dim.move_field(3, 0).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn shape_remove_field_drops_only_the_requested_field() -> Result<()> {
+        let mut shape = Shape::default();
+        shape.add_field(FieldInfo::new(
+            1,
+            Some("a".to_string()),
+            ValueInfo::default(),
+        ))?;
+        shape.add_field(FieldInfo::new(
+            2,
+            Some("b".to_string()),
+            ValueInfo::default(),
+        ))?;
+        shape.columns.add(None, 1)?;
+        shape.columns.add(None, 2)?;
+
+        assert!(shape.remove_field(1));
+        assert_eq!(shape.fields().len(), 1);
+        assert!(shape.field(1).is_none());
+        assert!(shape.field(2).is_some());
+        // Dimensions are untouched: removing a column's metadata is separate from
+        // removing it from the column order.
+        assert_eq!(shape.columns.order(), &[1, 2]);
+
+        assert!(!shape.remove_field(99));
+        assert_eq!(shape.fields().len(), 1);
+        Ok(())
+    }
 }
