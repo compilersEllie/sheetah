@@ -10,12 +10,22 @@ use crate::schema::{
     ColumnKind, ColumnSchema, NumberKind, SchemaSource, infer_column, is_blank, parse_for,
     parse_value,
 };
-use crate::shape::{FieldId, FieldInfo};
+use crate::shape::{FieldId, FieldInfo, SortOrder};
 use crate::table::{Table, TableId, TableName};
 use crate::tags::{TaggedItem, parse_tag_query};
 use crate::value::{Value, Values, Values2D};
+use std::cmp::Ordering;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
+
+/// The active view's display sort. It reorders rows for display only; the stored row order is
+/// never rewritten, so edits still target the original row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnSort {
+    pub column: u32,
+    pub field_id: FieldId,
+    pub order: SortOrder,
+}
 
 /// All state a frontend needs in order to render the spreadsheet and handle input.
 #[derive(Clone, Debug, Default)]
@@ -45,6 +55,10 @@ pub struct SpreadsheetState {
     pub column_names: Vec<String>,
     pub column_schemas: Vec<ColumnSchema>,
     pub column_editor: Option<ColumnEditor>,
+    /// Active display sort for this view, if any.
+    pub sort: Option<ColumnSort>,
+    /// Display row index -> stored row index in `cells`. Identity when unsorted.
+    pub row_order: Vec<u32>,
 }
 
 /// Draft state for the column-heading editor. The type index points into `ColumnKind::OPTIONS`.
@@ -81,9 +95,17 @@ impl SpreadsheetState {
 
     pub fn current_cell(&self) -> &str {
         self.cells
-            .get(self.selected.row.raw() as usize)
+            .get(self.stored_row(self.selected.row.raw()) as usize)
             .and_then(|row| row.get(self.selected.column.raw() as usize))
             .map_or("", String::as_str)
+    }
+
+    /// Map a display row index to the index of the row in `cells`.
+    pub fn stored_row(&self, display_row: u32) -> u32 {
+        self.row_order
+            .get(display_row as usize)
+            .copied()
+            .unwrap_or(display_row)
     }
 
     pub fn is_selected(&self, column: u32, row: u32) -> bool {
@@ -105,7 +127,7 @@ impl SpreadsheetState {
             self.draft.clone()
         } else {
             self.cells
-                .get(row as usize)
+                .get(self.stored_row(row) as usize)
                 .and_then(|values| values.get(column as usize))
                 .cloned()
                 .unwrap_or_default()
@@ -127,8 +149,16 @@ impl SpreadsheetState {
 
     /// Heading containing the column's name and effective type on one line.
     pub fn column_heading(&self, column: u32) -> String {
+        let marker = self
+            .sort
+            .as_ref()
+            .filter(|sort| sort.column == column)
+            .map_or("", |sort| match sort.order {
+                SortOrder::Ascending => " ▲",
+                SortOrder::Descending => " ▼",
+            });
         format!(
-            "{} · {}",
+            "{} · {}{marker}",
             self.column_name(column),
             self.column_schema(column)
                 .map_or_else(|| "no schema".to_string(), |schema| schema.compact_label())
@@ -240,6 +270,8 @@ impl<B: Backend> SpreadsheetSession<B> {
                 column_names: (0..4).map(spreadsheet_column_name).collect(),
                 column_schemas: vec![ColumnSchema::default(); 4],
                 column_editor: None,
+                sort: None,
+                row_order: (0..4).collect(),
             })),
             epochs: Arc::new(Mutex::new(Epochs::default())),
         }
@@ -365,6 +397,46 @@ impl<B: Backend> SpreadsheetSession<B> {
             column: Index::new(column),
             row: Index::new(row),
         };
+        state.editing = false;
+        state.draft.clear();
+    }
+
+    /// Cycle this view's sort for `column`: unsorted -> ascending -> descending -> unsorted.
+    /// Sorting is display-only; the stored row order and cell values are never rewritten.
+    pub fn cycle_sort(&self, column: u32) {
+        let mut state = self.state.lock().expect("session state lock");
+        if state.table_id.is_none() {
+            return;
+        }
+        let Some(field_id) = state.column_field_ids.get(column as usize).copied() else {
+            return;
+        };
+        let next = match state
+            .sort
+            .as_ref()
+            .filter(|sort| sort.column == column)
+            .map(|sort| sort.order.clone())
+        {
+            Some(SortOrder::Ascending) => Some(SortOrder::Descending),
+            Some(SortOrder::Descending) => None,
+            None => Some(SortOrder::Ascending),
+        };
+        state.sort = next.map(|order| ColumnSort {
+            column,
+            field_id,
+            order,
+        });
+
+        // Keep the selection on the same underlying row across the reorder.
+        let selected_stored = state.stored_row(state.selected.row.raw());
+        recompute_row_order(&mut state);
+        state.selected.row = Index::new(
+            state
+                .row_order
+                .iter()
+                .position(|row| *row == selected_stored)
+                .unwrap_or(0) as u32,
+        );
         state.editing = false;
         state.draft.clear();
     }
@@ -866,21 +938,27 @@ impl<B: Backend> SpreadsheetSession<B> {
     }
 
     pub async fn commit_edit(&self) -> Result<()> {
-        let (id, pos, text, schema, rows) = {
+        let (id, pos, stored_row, text, schema, rows) = {
             let state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
+            let pos = state.selected;
             (
                 id,
-                state.selected,
+                pos,
+                state.stored_row(pos.row.raw()),
                 state.draft.clone(),
-                state.column_schema(state.selected.column.raw()),
+                state.column_schema(pos.column.raw()),
                 state.cells.len() as u32,
             )
         };
         let Some(schema) = schema else {
             return Ok(());
+        };
+        let stored_pos = Pos {
+            column: pos.column,
+            row: Index::new(stored_row),
         };
         let expected = self.bump(Guard::Data);
 
@@ -892,7 +970,7 @@ impl<B: Backend> SpreadsheetSession<B> {
             guard
                 .set_data(
                     id,
-                    &pos,
+                    &stored_pos,
                     Values2D::new(Index::new(1), Index::new(1), vec![value])?,
                 )
                 .await?;
@@ -909,12 +987,17 @@ impl<B: Backend> SpreadsheetSession<B> {
                 }
                 if let Some(cell) = state
                     .cells
-                    .get_mut(pos.row.raw() as usize)
+                    .get_mut(stored_row as usize)
                     .and_then(|row| row.get_mut(pos.column.raw() as usize))
                 {
                     *cell = display;
                 }
                 state.column_schemas = schemas;
+                // The edited value may have moved the row within the active sort.
+                recompute_row_order(state);
+                if let Some(display) = state.row_order.iter().position(|row| *row == stored_row) {
+                    state.selected.row = Index::new(display as u32);
+                }
                 state.status = "saved".to_string();
                 state.editing = false;
                 state.draft.clear();
@@ -969,6 +1052,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                     return;
                 }
                 state.cells.push(vec![String::new(); columns]);
+                recompute_row_order(state);
                 state.column_schemas = schemas;
                 state.status = "saved".to_string();
             }),
@@ -1255,6 +1339,8 @@ fn apply_loaded(
     state.tables = tables;
     state.table_id = Some(loaded.id);
     state.cells = loaded.cells;
+    state.sort = None;
+    state.row_order = (0..state.cells.len() as u32).collect();
     state.next_field_id = loaded.next_field_id;
     state.column_field_ids = loaded.column_field_ids;
     state.column_names = loaded.column_names;
@@ -1274,6 +1360,110 @@ fn take_field_id(state: &mut SpreadsheetState) -> FieldId {
     let id = state.next_field_id;
     state.next_field_id += 1;
     id
+}
+
+/// Recompute the display row order from the active sort. Ties fall back to stored row order so
+/// repeated sorts are stable.
+fn recompute_row_order(state: &mut SpreadsheetState) {
+    let rows = state.cells.len();
+    let mut order: Vec<u32> = (0..rows as u32).collect();
+    if let Some(sort) = state.sort.clone() {
+        let column = sort.column as usize;
+        let descending = sort.order == SortOrder::Descending;
+        order.sort_by(|left, right| {
+            let left_value = state
+                .cells
+                .get(*left as usize)
+                .and_then(|row| row.get(column))
+                .map_or("", String::as_str);
+            let right_value = state
+                .cells
+                .get(*right as usize)
+                .and_then(|row| row.get(column))
+                .map_or("", String::as_str);
+            compare_cell_values(left_value, right_value, descending).then(left.cmp(right))
+        });
+    }
+    state.row_order = order;
+}
+
+/// Compare two displayed cell values. Blanks sort last in both directions; two numeric values
+/// compare numerically; everything else uses natural order.
+fn compare_cell_values(left: &str, right: &str, descending: bool) -> Ordering {
+    let left = left.trim();
+    let right = right.trim();
+    match (left.is_empty(), right.is_empty()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => {
+            let ordering = compare_non_blank(left, right);
+            if descending {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        }
+    }
+}
+
+fn compare_non_blank(left: &str, right: &str) -> Ordering {
+    if let (Ok(left), Ok(right)) = (left.parse::<f64>(), right.parse::<f64>())
+        && let Some(ordering) = left.partial_cmp(&right)
+    {
+        return ordering;
+    }
+    natural_cmp(left, right)
+}
+
+/// Lexicographic comparison that treats runs of digits as numbers, so `item2` sorts before
+/// `item10`.
+fn natural_cmp(left: &str, right: &str) -> Ordering {
+    let mut left = left.chars().peekable();
+    let mut right = right.chars().peekable();
+    loop {
+        match (left.peek().copied(), right.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(left_char), Some(right_char)) => {
+                if left_char.is_ascii_digit() && right_char.is_ascii_digit() {
+                    let ordering =
+                        compare_digit_runs(&take_digits(&mut left), &take_digits(&mut right));
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                } else {
+                    let ordering = left_char
+                        .to_ascii_lowercase()
+                        .cmp(&right_char.to_ascii_lowercase());
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                    left.next();
+                    right.next();
+                }
+            }
+        }
+    }
+}
+
+fn take_digits(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    let mut run = String::new();
+    while let Some(character) = chars.peek().copied() {
+        if !character.is_ascii_digit() {
+            break;
+        }
+        run.push(character);
+        chars.next();
+    }
+    run
+}
+
+fn compare_digit_runs(left: &str, right: &str) -> Ordering {
+    let left = left.trim_start_matches('0');
+    let right = right.trim_start_matches('0');
+    left.len().cmp(&right.len()).then_with(|| left.cmp(right))
 }
 
 fn clamp_axis(current: u32, delta: i32, limit: i32) -> u32 {
@@ -2965,6 +3155,197 @@ mod tests {
             .set_column_schema(99, ColumnSchema::manual(ColumnKind::Text))
             .await?;
         assert_eq!(session.state().status, "ready");
+        Ok(())
+    }
+
+    fn set_test_cells(session: &SpreadsheetSession<InMemoryBackend>, cells: Vec<Vec<&str>>) {
+        let mut state = session.state.lock().expect("session state lock");
+        let columns = cells.first().map_or(0, Vec::len);
+        state.cells = cells
+            .into_iter()
+            .map(|row| row.into_iter().map(str::to_owned).collect())
+            .collect();
+        state.column_field_ids = (1..=columns as u32).collect();
+        state.column_names = (0..columns).map(spreadsheet_column_name).collect();
+        state.column_schemas = vec![ColumnSchema::default(); columns];
+    }
+
+    #[test]
+    fn column_heading_shows_the_active_sort_direction() {
+        let mut state = SpreadsheetState {
+            column_names: vec!["Value".to_string(), "Other".to_string()],
+            column_schemas: vec![ColumnSchema::default(); 2],
+            ..SpreadsheetState::default()
+        };
+        assert_eq!(state.column_heading(0), "Value · text");
+        state.sort = Some(ColumnSort {
+            column: 0,
+            field_id: 1,
+            order: SortOrder::Ascending,
+        });
+        assert_eq!(state.column_heading(0), "Value · text ▲");
+        assert_eq!(state.column_heading(1), "Other · text");
+        state.sort = Some(ColumnSort {
+            column: 0,
+            field_id: 1,
+            order: SortOrder::Descending,
+        });
+        assert_eq!(state.column_heading(0), "Value · text ▼");
+    }
+
+    #[test]
+    fn natural_comparator_orders_numbers_and_digit_runs() {
+        assert_eq!(compare_cell_values("2", "10", false), Ordering::Less);
+        assert_eq!(
+            compare_cell_values("item2", "item10", false),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_cell_values("item10", "item2", false),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_cell_values("Item1", "item1", false),
+            Ordering::Equal
+        );
+        assert_eq!(compare_cell_values("", "a", false), Ordering::Greater);
+        assert_eq!(compare_cell_values("a", "", false), Ordering::Less);
+        // Blanks stay at the end in both directions.
+        assert_eq!(compare_cell_values("", "a", true), Ordering::Greater);
+        assert_eq!(compare_cell_values("2", "10", true), Ordering::Greater);
+    }
+
+    #[tokio::test]
+    async fn sorting_reorders_display_rows_without_touching_stored_order() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        set_test_cells(
+            &session,
+            vec![vec!["10"], vec!["2"], vec![""], vec!["item10"]],
+        );
+
+        session.cycle_sort(0);
+        let state = session.state();
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Ascending)
+        );
+        assert_eq!(state.row_order, vec![1, 0, 3, 2]);
+        assert_eq!(state.displayed_cell(0, 0), "2");
+        assert_eq!(state.displayed_cell(0, 2), "item10");
+        assert_eq!(state.displayed_cell(0, 3), "");
+        // Stored order is untouched.
+        assert_eq!(
+            state.cells,
+            vec![
+                vec!["10".to_string()],
+                vec!["2".to_string()],
+                vec!["".to_string()],
+                vec!["item10".to_string()],
+            ]
+        );
+
+        session.cycle_sort(0);
+        let state = session.state();
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Descending)
+        );
+        assert_eq!(state.row_order, vec![3, 0, 1, 2]);
+
+        session.cycle_sort(0);
+        let state = session.state();
+        assert_eq!(state.sort, None);
+        assert_eq!(state.row_order, vec![0, 1, 2, 3]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sorting_keeps_the_selected_stored_row_selected() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        set_test_cells(&session, vec![vec!["10"], vec!["2"]]);
+        session.select_cell(0, 0);
+
+        session.cycle_sort(0);
+        let state = session.state();
+        assert_eq!(state.row_order, vec![1, 0]);
+        assert_eq!(state.selected_row(), 1);
+        assert_eq!(state.current_cell(), "10");
+        assert_eq!(state.displayed_cell(0, 1), "10");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sorting_is_ignored_for_a_missing_column() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.cycle_sort(99);
+        let state = session.state();
+        assert_eq!(state.sort, None);
+        assert_eq!(state.row_order, vec![0, 1, 2, 3]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switching_tables_resets_the_view_sort() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        set_test_cells(&session, vec![vec!["b"], vec!["a"]]);
+        session.cycle_sort(0);
+        assert!(session.state().sort.is_some());
+
+        session.create_table().await?;
+        let state = session.state();
+        assert_eq!(state.sort, None);
+        assert_eq!(state.row_order.len(), state.cells.len());
+        assert_eq!(
+            state.row_order,
+            (0..state.cells.len() as u32).collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sorted_edits_are_written_to_the_stored_row() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        let values: Values = ["b", "a", "c", "d"]
+            .into_iter()
+            .map(|value| Box::new(value.to_string()) as Box<dyn Value>)
+            .collect();
+        store
+            .write()
+            .await
+            .set_data(
+                id,
+                &Pos {
+                    column: Index::new(0),
+                    row: Index::new(0),
+                },
+                Values2D::new(Index::new(1), Index::new(4), values)?,
+            )
+            .await?;
+        session.open().await?;
+
+        session.cycle_sort(0);
+        let state = session.state();
+        assert_eq!(state.row_order, vec![1, 0, 2, 3]);
+        assert_eq!(state.displayed_cell(0, 0), "a");
+
+        // Display row 0 is stored row 1; commit the edit there, not at stored row 0.
+        session.select_cell(0, 0);
+        session.start_edit();
+        session.pop_edit_char();
+        session.push_edit_char('z');
+        session.commit_edit().await?;
+
+        let snapshot = store.read().await.snapshot(&id).await?;
+        assert_eq!(snapshot[0][0], "b");
+        assert_eq!(snapshot[1][0], "z");
+
+        let state = session.state();
+        assert_eq!(state.row_order, vec![0, 2, 3, 1]);
+        assert_eq!(state.selected_row(), 3);
+        assert_eq!(state.current_cell(), "z");
+        assert_eq!(state.displayed_cell(0, 3), "z");
         Ok(())
     }
 }
