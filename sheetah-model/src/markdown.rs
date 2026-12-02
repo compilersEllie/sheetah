@@ -15,6 +15,7 @@ impl InlineStyle {
     pub const ITALIC: Self = Self(1 << 1);
     pub const CODE: Self = Self(1 << 2);
     pub const LINK: Self = Self(1 << 3);
+    pub const STRIKETHROUGH: Self = Self(1 << 4);
 
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -52,6 +53,8 @@ pub enum MarkdownLineKind {
     ListItem,
     BlockQuote,
     CodeBlock,
+    /// One row of a GFM table, rendered as `| cell | cell |` in monospace-friendly form.
+    TableRow,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -112,9 +115,13 @@ pub fn looks_like_markdown(source: &str) -> bool {
 
 /// Render Markdown source into styled lines. The renderer is intentionally conservative: it keeps
 /// source-readable prefixes for headings/lists/quotes and treats unsupported constructs as text.
+/// Wiki links (`[[Note|Label]]`) are expanded to standard links first so they render styled like
+/// any other link; GFM tables render as `| cell |` rows with a divider after the head.
 pub fn render_markdown(source: &str) -> MarkdownDocument {
+    let source = &expand_wikilinks(source);
     let mut options = Options::empty();
     options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_TABLES);
     let parser = Parser::new_ext(source, options);
 
     let mut lines = vec![MarkdownLine::default()];
@@ -123,6 +130,9 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
     let mut _pending_list_prefix: Option<String> = None;
     let mut blockquote_depth = 0usize;
     let mut in_code_block = false;
+    let mut in_table_head = false;
+    let mut table_columns = 0usize;
+    let mut cell_index = 0usize;
 
     for event in parser {
         match event {
@@ -161,7 +171,32 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 }
                 Tag::Emphasis => style.insert(InlineStyle::ITALIC),
                 Tag::Strong => style.insert(InlineStyle::BOLD),
+                Tag::Strikethrough => style.insert(InlineStyle::STRIKETHROUGH),
                 Tag::Link { .. } => style.insert(InlineStyle::LINK),
+                Tag::Table(_) => {
+                    start_block(&mut lines);
+                }
+                Tag::TableHead => {
+                    in_table_head = true;
+                    start_block(&mut lines);
+                    let line = lines.last_mut().expect("line");
+                    line.kind = MarkdownLineKind::TableRow;
+                    line.spans.push(MarkdownSpan::plain("| "));
+                    cell_index = 0;
+                }
+                Tag::TableRow => {
+                    start_block(&mut lines);
+                    let line = lines.last_mut().expect("line");
+                    line.kind = MarkdownLineKind::TableRow;
+                    line.spans.push(MarkdownSpan::plain("| "));
+                    cell_index = 0;
+                }
+                Tag::TableCell => {
+                    if cell_index > 0 {
+                        let line = lines.last_mut().expect("line");
+                        line.spans.push(MarkdownSpan::plain(" | "));
+                    }
+                }
                 Tag::CodeBlock(_) => {
                     start_block(&mut lines);
                     let line = lines.last_mut().expect("line");
@@ -183,7 +218,35 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 TagEnd::Item => {}
                 TagEnd::Emphasis => style.remove(InlineStyle::ITALIC),
                 TagEnd::Strong => style.remove(InlineStyle::BOLD),
+                TagEnd::Strikethrough => style.remove(InlineStyle::STRIKETHROUGH),
                 TagEnd::Link => style.remove(InlineStyle::LINK),
+                TagEnd::TableCell => {
+                    cell_index += 1;
+                    if in_table_head {
+                        table_columns = table_columns.max(cell_index);
+                    }
+                }
+                TagEnd::TableHead => {
+                    in_table_head = false;
+                    let line = lines.last_mut().expect("line");
+                    line.spans.push(MarkdownSpan::plain(" |"));
+                    let mut divider = String::from("|");
+                    for _ in 0..table_columns.max(1) {
+                        divider.push_str(" --- |");
+                    }
+                    lines.push(MarkdownLine {
+                        kind: MarkdownLineKind::TableRow,
+                        prefix: String::new(),
+                        spans: vec![MarkdownSpan::plain(divider)],
+                    });
+                }
+                TagEnd::TableRow => {
+                    let line = lines.last_mut().expect("line");
+                    line.spans.push(MarkdownSpan::plain(" |"));
+                }
+                TagEnd::Table => {
+                    push_blank_line(&mut lines);
+                }
                 TagEnd::CodeBlock => {
                     in_code_block = false;
                     push_blank_line(&mut lines);
@@ -228,6 +291,69 @@ fn heading_level(level: HeadingLevel) -> u8 {
         HeadingLevel::H5 => 5,
         HeadingLevel::H6 => 6,
     }
+}
+
+/// Expand `[[Target|Label]]`, `[[Target]]`, and `![[asset.png]]` wiki links into standard Markdown
+/// links so the parser styles them like any other link. Fenced code blocks keep their raw text.
+fn expand_wikilinks(source: &str) -> String {
+    if !source.contains("[[") {
+        return source.to_owned();
+    }
+    let mut expanded = String::with_capacity(source.len());
+    let mut in_fence = false;
+    for line in source.split('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            expanded.push_str(line);
+        } else if in_fence {
+            expanded.push_str(line);
+        } else {
+            expanded.push_str(&expand_line_wikilinks(line));
+        }
+        expanded.push('\n');
+    }
+    expanded.pop();
+    expanded
+}
+
+fn expand_line_wikilinks(line: &str) -> String {
+    let mut expanded = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find("[[") {
+        let before = &rest[..open];
+        let embed = before.ends_with('!');
+        expanded.push_str(if embed {
+            &before[..before.len() - 1]
+        } else {
+            before
+        });
+        let content_start = open + 2;
+        let Some(end) = rest[content_start..].find("]]") else {
+            break;
+        };
+        let content_end = content_start + end;
+        let inner = &rest[content_start..content_end];
+        let (target, label) = inner
+            .split_once('|')
+            .map(|(target, label)| (target, Some(label.trim())))
+            .unwrap_or((inner, None));
+        let target = target.trim();
+        let label = label.unwrap_or(target);
+        if target.is_empty() || label.is_empty() {
+            expanded.push_str(&rest[open..content_end + 2]);
+            rest = &rest[content_end + 2..];
+            continue;
+        }
+        if embed {
+            expanded.push_str(&format!("![{label}](<{target}>)"));
+        } else {
+            expanded.push_str(&format!("[{label}](<{target}>)"));
+        }
+        rest = &rest[content_end + 2..];
+    }
+    expanded.push_str(rest);
+    expanded
 }
 
 fn ensure_line(lines: &mut Vec<MarkdownLine>) {

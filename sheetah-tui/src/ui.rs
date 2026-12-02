@@ -229,6 +229,7 @@ fn markdown_prefix_style(kind: MarkdownLineKind, base: Style) -> Style {
         MarkdownLineKind::ListItem => style.fg(Color::Yellow),
         MarkdownLineKind::BlockQuote => style.fg(Color::Green),
         MarkdownLineKind::CodeBlock => style.fg(Color::Magenta),
+        MarkdownLineKind::TableRow => style.fg(Color::Blue),
         MarkdownLineKind::Paragraph => style,
     }
 }
