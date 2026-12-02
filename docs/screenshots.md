@@ -12,6 +12,21 @@ from its ANSI pane capture.
 The sidebar lists persisted tables, the grid shows the active table, and the title bar uses the
 client-side decoration layout.
 
+## Notes view
+
+![GPUI notes view with note list, links, and backlinks](screenshots/notes-view.png)
+
+The Notes view reads Markdown files from the `notes/` directory next to the database. The
+sidebar shows the `#tag` filter, the note list (filtered by the active tag), the selected
+note's outgoing links and embeds, and its backlinks; clicking a link or backlink selects that
+note. The main pane shows the note source with New/Edit/Save/Delete actions, and Delete asks
+for confirmation before removing the file. This image is seeded from a temporary notes
+directory, never the runtime vault:
+
+```bash
+scripts/capture-screenshot.sh notes-view.png --state notes
+```
+
 ## GPUI column headings and editor
 
 ![GPUI column headings with schema](screenshots/gpui-column-headings.png)
@@ -75,11 +90,13 @@ scripts/capture-screenshot.sh multi-table.png
 
 That writes `docs/screenshots/multi-table.png`. With no arguments it writes
 `docs/screenshots/sheetah.png`; an optional second argument changes the output directory. Pass
-`--keep-db` to preserve an existing database and `--state editor` to render the prepared column
-editor state:
+`--keep-db` to preserve an existing database and `--state` to render a prepared UI state:
+`editor` opens the column editor, and `notes` switches to the notes view with a seeded
+temporary vault:
 
 ```bash
 scripts/capture-screenshot.sh custom.png /tmp/screenshots --keep-db --state editor
+scripts/capture-screenshot.sh notes-view.png --state notes
 ```
 
 `--keep-db` preserves the cargo-test DB at `sheetah-gpui/sheetah.sqlite`, not the runtime DB at
