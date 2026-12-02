@@ -16,6 +16,7 @@ use gpui::{
 use gpui_platform::application;
 use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
+use sheetah_model::cursor::{selection_range, CursorMovement};
 use sheetah_model::markdown::{render_markdown, InlineStyle, MarkdownLineKind};
 use sheetah_model::note::{LinkKind, NoteId, NoteLink, NoteSummary};
 use sheetah_model::note_store::FileNoteStore;
@@ -159,7 +160,7 @@ enum NotesKeyAction {
     CancelDelete,
     CommitEdit,
     CancelEdit,
-    PopEditChar,
+    Backspace,
     InsertEdit(String),
     StartEdit,
     NewNote,
@@ -167,17 +168,38 @@ enum NotesKeyAction {
     CancelTagFilter,
     PopTagFilterChar,
     InsertTagFilter(String),
+    /// One cursor movement; the flag extends the selection instead of moving it.
+    MoveCursor(CursorMovement, bool),
+    SelectAll,
+    Undo,
+    Redo,
+    Paste,
     MoveNoteSelection(i32),
 }
 
 fn notes_key_action(
     state: &NotesState,
     blocked: bool,
+    ctrl: bool,
+    shift: bool,
     key: &str,
     key_char: Option<&str>,
 ) -> NotesKeyAction {
     if blocked {
         return NotesKeyAction::Ignore;
+    }
+    // Ctrl shortcuts work in every notes mode; Ctrl+S saves from wherever you are.
+    if ctrl {
+        let editing = state.input_mode() == NotesInputMode::Editing;
+        return match (editing, key) {
+            (_, "s") => NotesKeyAction::CommitEdit,
+            (true, "v") => NotesKeyAction::Paste,
+            (true, "a") => NotesKeyAction::SelectAll,
+            (true, "z") if shift => NotesKeyAction::Redo,
+            (true, "z") => NotesKeyAction::Undo,
+            (true, "y") => NotesKeyAction::Redo,
+            _ => NotesKeyAction::Ignore,
+        };
     }
     let typed = typed_text(key, key_char);
     match state.input_mode() {
@@ -193,10 +215,15 @@ fn notes_key_action(
             _ => NotesKeyAction::InsertTagFilter(typed),
         },
         NotesInputMode::Editing => match key {
-            "enter" => NotesKeyAction::CommitEdit,
+            "enter" => NotesKeyAction::InsertEdit("\n".to_owned()),
             "escape" => NotesKeyAction::CancelEdit,
-            "backspace" => NotesKeyAction::PopEditChar,
-            "up" | "down" | "left" | "right" => NotesKeyAction::Notify,
+            "backspace" => NotesKeyAction::Backspace,
+            "up" => NotesKeyAction::MoveCursor(CursorMovement::Up, shift),
+            "down" => NotesKeyAction::MoveCursor(CursorMovement::Down, shift),
+            "left" => NotesKeyAction::MoveCursor(CursorMovement::Left, shift),
+            "right" => NotesKeyAction::MoveCursor(CursorMovement::Right, shift),
+            "home" => NotesKeyAction::MoveCursor(CursorMovement::LineStart, shift),
+            "end" => NotesKeyAction::MoveCursor(CursorMovement::LineEnd, shift),
             _ => NotesKeyAction::InsertEdit(typed),
         },
         NotesInputMode::List => match key {
@@ -234,6 +261,9 @@ fn next_note_name(notes: &[NoteSummary]) -> String {
 
 fn notes_status_line(state: &NotesState) -> String {
     let mut line = format!("{} — {}", state.title(), state.status);
+    if state.is_dirty() {
+        line.push_str(" — edited");
+    }
     if let Some(tag) = &state.tag_filter {
         line.push_str(&format!(" — #{tag}"));
     }
@@ -428,8 +458,18 @@ impl SheetahApp {
         let key_char = event.keystroke.key_char.as_deref();
         match self.view {
             AppView::Notes => {
+                // Notes owns its modifier policy: Ctrl runs shortcuts (S/V/A/Z/Y), Shift
+                // extends selections, and only Alt/Platform/Function stay blocked.
+                let notes_blocked = modifiers.alt || modifiers.platform || modifiers.function;
                 let state = self.notes.state();
-                match notes_key_action(&state, blocked, key, key_char) {
+                match notes_key_action(
+                    &state,
+                    notes_blocked,
+                    modifiers.control,
+                    modifiers.shift,
+                    key,
+                    key_char,
+                ) {
                     NotesKeyAction::Ignore => return,
                     NotesKeyAction::Notify => {}
                     NotesKeyAction::ConfirmDelete => {
@@ -442,12 +482,8 @@ impl SheetahApp {
                         return;
                     }
                     NotesKeyAction::CancelEdit => self.notes.cancel_edit(),
-                    NotesKeyAction::PopEditChar => self.notes.pop_edit_char(),
-                    NotesKeyAction::InsertEdit(text) => {
-                        for character in text.chars() {
-                            self.notes.push_edit_char(character);
-                        }
-                    }
+                    NotesKeyAction::Backspace => self.notes.backspace(),
+                    NotesKeyAction::InsertEdit(text) => self.notes.insert_text(&text),
                     NotesKeyAction::StartEdit => self.notes.start_edit(),
                     NotesKeyAction::NewNote => {
                         self.create_note(cx);
@@ -462,6 +498,23 @@ impl SheetahApp {
                     NotesKeyAction::InsertTagFilter(text) => {
                         for character in text.chars() {
                             self.notes.push_tag_filter_char(character);
+                        }
+                    }
+                    NotesKeyAction::MoveCursor(movement, extend) => {
+                        self.notes.move_cursor(movement, extend)
+                    }
+                    NotesKeyAction::SelectAll => self.notes.select_all(),
+                    NotesKeyAction::Undo => {
+                        self.notes.undo();
+                    }
+                    NotesKeyAction::Redo => {
+                        self.notes.redo();
+                    }
+                    NotesKeyAction::Paste => {
+                        if let Some(item) = cx.read_from_clipboard() {
+                            if let Some(text) = item.text() {
+                                self.notes.insert_text(&text);
+                            }
                         }
                     }
                     NotesKeyAction::MoveNoteSelection(direction) => {
@@ -1189,7 +1242,11 @@ impl SheetahApp {
                     .text_sm()
                     .child(notes_status_line(state)),
             )
-            .child(note_body_element(state, &theme));
+            .child(if state.editing {
+                self.editor_pane(state, &theme, cx)
+            } else {
+                note_body_element(state, &theme)
+            });
         if state.pending_delete.is_some() {
             main = main.child(
                 div()
@@ -1219,6 +1276,60 @@ impl SheetahApp {
             );
         }
         main
+    }
+
+    /// The editing pane: one clickable line per draft row, with the selection highlighted and a
+    /// block cursor on the character at the cursor. Clicks move the cursor to the clicked line.
+    fn editor_pane(
+        &self,
+        state: &NotesState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let selection = state
+            .selection_anchor
+            .map(|anchor| selection_range(&state.draft, anchor, state.cursor));
+        let cursor = state.cursor;
+        let mut char_offset = 0usize;
+        let mut lines = Vec::new();
+        for (line_index, line) in state.draft.split('\n').enumerate() {
+            let line_start = char_offset;
+            char_offset += line.chars().count() + 1;
+            let index = line_index;
+            let cursor_column = (cursor.line == line_index).then_some(cursor.column);
+            let mut element = div()
+                .id(format!("editor-line-{index}"))
+                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.notes.cursor_to_line(index);
+                    cx.notify();
+                }))
+                .child(
+                    StyledText::new(line.to_owned()).with_highlights(editor_line_highlights(
+                        line,
+                        line_start,
+                        selection.clone(),
+                        cursor_column,
+                        theme,
+                    )),
+                );
+            if line.is_empty() {
+                element = element.h(px(22.));
+            }
+            lines.push(element);
+        }
+        div()
+            .id("note-editor")
+            .flex_1()
+            .mx_4()
+            .mb_4()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.editor_background)
+            .flex()
+            .flex_col()
+            .children(lines)
     }
 }
 
@@ -1369,6 +1480,7 @@ enum ScreenshotState {
     Default,
     Editor,
     Notes,
+    NotesEditing,
 }
 
 #[cfg(test)]
@@ -1376,6 +1488,7 @@ fn screenshot_state(value: &str) -> ScreenshotState {
     match value {
         "editor" => ScreenshotState::Editor,
         "notes" => ScreenshotState::Notes,
+        "notes-editing" => ScreenshotState::NotesEditing,
         _ => ScreenshotState::Default,
     }
 }
@@ -1441,22 +1554,11 @@ fn field_label(theme: &Theme, label: &'static str) -> impl IntoElement {
         .child(label)
 }
 
-/// The selected note's source: the draft while editing, otherwise the saved text, one line per
-/// child so long notes stay readable.
-/// The selected note's document: the editable source while editing, otherwise the body rendered
-/// as Markdown. Frontmatter stays in the editor buffer but is not part of the rendered page.
+/// The selected note's document in view mode: the body rendered as Markdown. Frontmatter stays
+/// in the editor buffer and is not part of the rendered page; the editing pane is
+/// [`SheetahApp::editor_pane`].
 fn note_body_element(state: &NotesState, theme: &Theme) -> Stateful<Div> {
-    let body = if state.editing {
-        let text = state.displayed_source();
-        let lines: Vec<_> = if text.is_empty() {
-            vec![div().child("Empty note")]
-        } else {
-            text.lines()
-                .map(|line| div().child(line.to_owned()))
-                .collect()
-        };
-        div().flex().flex_col().children(lines)
-    } else if state.body.trim().is_empty() {
+    let body = if state.body.trim().is_empty() {
         div().child("Empty note")
     } else {
         rendered_markdown(&state.body, theme)
@@ -1472,6 +1574,59 @@ fn note_body_element(state: &NotesState, theme: &Theme) -> Stateful<Div> {
         .border_color(theme.border)
         .bg(theme.editor_background)
         .child(body)
+}
+
+/// Byte-indexed text highlights for one editor line: a background over the selection's slice of
+/// the line, plus an inverted block cursor on the character at the cursor column.
+fn editor_line_highlights(
+    line: &str,
+    line_char_start: usize,
+    selection: Option<std::ops::Range<usize>>,
+    cursor_column: Option<usize>,
+    theme: &Theme,
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let mut highlights = Vec::new();
+    let line_length = line.chars().count();
+
+    if let Some(range) = selection {
+        // Clamp the document-wide range to this line's window before dividing out the line
+        // start, so lines entirely before or after the selection stay plain.
+        let start = range.start.max(line_char_start);
+        let end = range.end.min(line_char_start + line_length);
+        if start < end {
+            highlights.push((
+                byte_offset(line, start - line_char_start)
+                    ..byte_offset(line, end - line_char_start),
+                HighlightStyle {
+                    background_color: Some(theme.selected),
+                    ..HighlightStyle::default()
+                },
+            ));
+        }
+    }
+
+    if let Some(column) = cursor_column {
+        let column = column.min(line_length);
+        if column < line_length {
+            highlights.push((
+                byte_offset(line, column)..byte_offset(line, column + 1),
+                HighlightStyle {
+                    color: Some(theme.background),
+                    background_color: Some(theme.foreground),
+                    ..HighlightStyle::default()
+                },
+            ));
+        }
+    }
+
+    highlights
+}
+
+/// The byte offset of a character index within `text`.
+fn byte_offset(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map_or(text.len(), |(byte, _)| byte)
 }
 
 /// A muted tree section header with its icon.
@@ -2096,6 +2251,10 @@ mod tests {
     fn screenshot_state_selects_each_prepared_view() {
         assert_eq!(screenshot_state("editor"), ScreenshotState::Editor);
         assert_eq!(screenshot_state("notes"), ScreenshotState::Notes);
+        assert_eq!(
+            screenshot_state("notes-editing"),
+            ScreenshotState::NotesEditing
+        );
         assert_eq!(screenshot_state("default"), ScreenshotState::Default);
         assert_eq!(screenshot_state(""), ScreenshotState::Default);
         assert_eq!(screenshot_state("bogus"), ScreenshotState::Default);
@@ -2214,7 +2373,11 @@ mod tests {
         let state =
             std::env::var("SHEETAH_SCREENSHOT_STATE").unwrap_or_else(|_| "default".to_string());
         let prepared = screenshot_state(&state);
-        let notes_root = (prepared == ScreenshotState::Notes).then(seed_notes_screenshot_dir);
+        let notes_root = matches!(
+            prepared,
+            ScreenshotState::Notes | ScreenshotState::NotesEditing
+        )
+        .then(seed_notes_screenshot_dir);
 
         let mut cx = gpui::HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
@@ -2266,6 +2429,30 @@ mod tests {
                 });
                 cx.run_until_parked();
             }
+            ScreenshotState::NotesEditing => {
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.view = AppView::Notes;
+                    let notes = this.notes.clone();
+                    this.spawn_notes_work(cx, async move {
+                        let _ = notes.select_note(NoteId::new("Spring Trip").unwrap()).await;
+                    });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                // Open the editor, type a sentence, and select its last word so the capture
+                // shows the block cursor, the selection background, and the "edited" status.
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, _cx| {
+                    this.notes.start_edit();
+                    this.notes.cursor_to_line(6); // the blank line under the heading
+                    this.notes.insert_text("double-check the tent seams ");
+                    for _ in 0..5 {
+                        this.notes.move_cursor(CursorMovement::Left, true);
+                    }
+                });
+                cx.run_until_parked();
+            }
             ScreenshotState::Default => {}
         }
         cx.update(|app| app.refresh_windows());
@@ -2300,86 +2487,168 @@ mod tests {
     fn notes_key_action_maps_list_editing_and_confirmation_keys() {
         let state = notes_state();
         assert_eq!(
-            notes_key_action(&state, true, "y", None),
+            notes_key_action(&state, true, false, false, "y", None),
             NotesKeyAction::Ignore
         );
         assert_eq!(
-            notes_key_action(&state, false, "enter", None),
+            notes_key_action(&state, false, false, false, "enter", None),
             NotesKeyAction::StartEdit
         );
         assert_eq!(
-            notes_key_action(&state, false, "n", None),
+            notes_key_action(&state, false, false, false, "n", None),
             NotesKeyAction::NewNote
         );
         assert_eq!(
-            notes_key_action(&state, false, "up", None),
+            notes_key_action(&state, false, false, false, "up", None),
             NotesKeyAction::MoveNoteSelection(-1)
         );
         assert_eq!(
-            notes_key_action(&state, false, "down", None),
+            notes_key_action(&state, false, false, false, "down", None),
             NotesKeyAction::MoveNoteSelection(1)
         );
         assert_eq!(
-            notes_key_action(&state, false, "x", None),
+            notes_key_action(&state, false, false, false, "x", None),
             NotesKeyAction::Notify
         );
 
         let mut state = notes_state();
         state.editing = true;
         assert_eq!(
-            notes_key_action(&state, false, "enter", None),
-            NotesKeyAction::CommitEdit
+            notes_key_action(&state, false, false, false, "enter", None),
+            NotesKeyAction::InsertEdit("\n".to_string())
         );
         assert_eq!(
-            notes_key_action(&state, false, "escape", None),
+            notes_key_action(&state, false, false, false, "escape", None),
             NotesKeyAction::CancelEdit
         );
         assert_eq!(
-            notes_key_action(&state, false, "backspace", None),
-            NotesKeyAction::PopEditChar
+            notes_key_action(&state, false, false, false, "backspace", None),
+            NotesKeyAction::Backspace
         );
         assert_eq!(
-            notes_key_action(&state, false, "7", None),
+            notes_key_action(&state, false, false, false, "left", None),
+            NotesKeyAction::MoveCursor(CursorMovement::Left, false)
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, true, "right", None),
+            NotesKeyAction::MoveCursor(CursorMovement::Right, true)
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "home", None),
+            NotesKeyAction::MoveCursor(CursorMovement::LineStart, false)
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "end", None),
+            NotesKeyAction::MoveCursor(CursorMovement::LineEnd, false)
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "7", None),
             NotesKeyAction::InsertEdit("7".to_string())
         );
 
         let mut state = notes_state();
         state.tag_filter_editing = true;
         assert_eq!(
-            notes_key_action(&state, false, "enter", None),
+            notes_key_action(&state, false, false, false, "enter", None),
             NotesKeyAction::ApplyTagFilter
         );
         assert_eq!(
-            notes_key_action(&state, false, "escape", None),
+            notes_key_action(&state, false, false, false, "escape", None),
             NotesKeyAction::CancelTagFilter
         );
         assert_eq!(
-            notes_key_action(&state, false, "backspace", None),
+            notes_key_action(&state, false, false, false, "backspace", None),
             NotesKeyAction::PopTagFilterChar
         );
         assert_eq!(
-            notes_key_action(&state, false, "t", Some("t")),
+            notes_key_action(&state, false, false, false, "t", Some("t")),
             NotesKeyAction::InsertTagFilter("t".to_string())
         );
 
         let mut state = notes_state();
         state.pending_delete = state.selected.clone();
         assert_eq!(
-            notes_key_action(&state, false, "y", None),
+            notes_key_action(&state, false, false, false, "y", None),
             NotesKeyAction::ConfirmDelete
         );
         assert_eq!(
-            notes_key_action(&state, false, "enter", None),
+            notes_key_action(&state, false, false, false, "enter", None),
             NotesKeyAction::ConfirmDelete
         );
         assert_eq!(
-            notes_key_action(&state, false, "n", None),
+            notes_key_action(&state, false, false, false, "n", None),
             NotesKeyAction::CancelDelete
         );
         assert_eq!(
-            notes_key_action(&state, false, "x", None),
+            notes_key_action(&state, false, false, false, "x", None),
             NotesKeyAction::Ignore
         );
+    }
+
+    #[test]
+    fn notes_key_action_maps_editor_shortcuts() {
+        // Ctrl+S saves from wherever you are in the notes view.
+        let list = notes_state();
+        assert_eq!(
+            notes_key_action(&list, false, true, false, "s", None),
+            NotesKeyAction::CommitEdit
+        );
+
+        let mut editing = notes_state();
+        editing.editing = true;
+        assert_eq!(
+            notes_key_action(&editing, false, true, false, "s", None),
+            NotesKeyAction::CommitEdit
+        );
+        assert_eq!(
+            notes_key_action(&editing, false, true, false, "v", None),
+            NotesKeyAction::Paste
+        );
+        assert_eq!(
+            notes_key_action(&editing, false, true, false, "a", None),
+            NotesKeyAction::SelectAll
+        );
+        assert_eq!(
+            notes_key_action(&editing, false, true, false, "z", None),
+            NotesKeyAction::Undo
+        );
+        assert_eq!(
+            notes_key_action(&editing, false, true, true, "z", None),
+            NotesKeyAction::Redo
+        );
+        assert_eq!(
+            notes_key_action(&editing, false, true, false, "y", None),
+            NotesKeyAction::Redo
+        );
+        // Shortcuts outside the editor are ignored, and unknown combos never type.
+        assert_eq!(
+            notes_key_action(&list, false, true, false, "v", None),
+            NotesKeyAction::Ignore
+        );
+        assert_eq!(
+            notes_key_action(&editing, false, true, false, "q", None),
+            NotesKeyAction::Ignore
+        );
+    }
+
+    #[test]
+    fn editor_line_highlights_mark_selection_and_block_cursor() {
+        let theme = Theme::default_theme();
+        // Selection 1..4 over "héllo", cursor on the first character.
+        let highlights = editor_line_highlights("héllo", 10, Some(11..14), Some(0), &theme);
+        // Selection over characters 1..4 → bytes 1..5 (the two-byte é sits inside).
+        assert_eq!(highlights[0].0, 1..5);
+        assert_eq!(highlights[0].1.background_color, Some(theme.selected));
+        // Block cursor over character 0 → byte 0..1.
+        assert_eq!(highlights[1].0, 0..1);
+        assert_eq!(highlights[1].1.color, Some(theme.background));
+
+        // The cursor past the line end disappears; other lines have no highlights.
+        assert!(editor_line_highlights("hi", 0, None, Some(9), &theme).is_empty());
+        assert!(editor_line_highlights("hi", 0, None, None, &theme).is_empty());
+        // Lines entirely before a later selection stay plain (document offsets 20..23).
+        assert!(editor_line_highlights("hi", 0, Some(20..23), Some(1), &theme).len() == 1);
+        assert!(editor_line_highlights("hi", 0, Some(20..23), None, &theme).is_empty());
     }
 
     #[test]
@@ -2403,6 +2672,12 @@ mod tests {
     fn notes_presentation_helpers_render_the_shared_state() {
         let state = notes_state();
         assert_eq!(notes_status_line(&state), "Trip — ready");
+
+        let mut dirty = notes_state();
+        dirty.editing = true;
+        dirty.draft = "changed".to_string();
+        assert!(dirty.is_dirty());
+        assert_eq!(notes_status_line(&dirty), "Trip — ready — edited");
 
         let mut filtered = notes_state();
         filtered.tag_filter = Some("travel".to_string());
