@@ -1,0 +1,427 @@
+//! Shared notes session used by every frontend.
+//!
+//! Frontends own input mapping and rendering only. Opening notes, selecting, editing, saving,
+//! deleting, and backlink lookup live here so the GPUI shell and TUI cannot drift.
+
+use crate::error::{Result, SheetahError};
+use crate::note::{NoteId, NoteSummary};
+use crate::note_store::NoteStore;
+use crate::session::error_status;
+use std::sync::{Arc, Mutex};
+use tokio::sync::RwLock;
+
+/// All state a frontend needs in order to render the notes view.
+#[derive(Clone, Debug, Default)]
+pub struct NotesState {
+    pub notes: Vec<NoteSummary>,
+    pub selected: Option<NoteId>,
+    /// Last saved source of the selected note.
+    pub source: String,
+    /// In-progress editor buffer; equals `source` when not editing.
+    pub draft: String,
+    pub editing: bool,
+    pub backlinks: Vec<NoteSummary>,
+    /// User-visible command result: `loading`, `ready`, `saved`, or `error: ...`.
+    pub status: String,
+}
+
+impl NotesState {
+    /// The text a frontend should display: the draft while editing, otherwise the saved source.
+    pub fn displayed_source(&self) -> &str {
+        if self.editing {
+            &self.draft
+        } else {
+            &self.source
+        }
+    }
+
+    pub fn title(&self) -> &str {
+        self.selected
+            .as_ref()
+            .and_then(|id| {
+                self.notes
+                    .iter()
+                    .find(|note| &note.id == id)
+                    .map(|note| note.title.as_str())
+            })
+            .unwrap_or("Untitled")
+    }
+}
+
+/// A cloneable handle to one notes session. State is shared so async commands can run while the
+/// UI keeps rendering the latest snapshot.
+pub struct NotesSession<S: NoteStore> {
+    store: Arc<RwLock<S>>,
+    state: Arc<Mutex<NotesState>>,
+    version: Arc<Mutex<u64>>,
+}
+
+impl<S: NoteStore> Clone for NotesSession<S> {
+    fn clone(&self) -> Self {
+        Self {
+            store: Arc::clone(&self.store),
+            state: Arc::clone(&self.state),
+            version: Arc::clone(&self.version),
+        }
+    }
+}
+
+impl<S: NoteStore> NotesSession<S> {
+    /// Construct a session before the store is read. Frontends can render the loading state
+    /// immediately and call [`NotesSession::open`] from an async task.
+    pub fn new(store: Arc<RwLock<S>>) -> Self {
+        Self {
+            store,
+            state: Arc::new(Mutex::new(NotesState {
+                status: "loading".to_owned(),
+                ..NotesState::default()
+            })),
+            version: Arc::new(Mutex::new(0)),
+        }
+    }
+
+    /// Convenience constructor that also loads the note list.
+    pub async fn opened(store: Arc<RwLock<S>>) -> Result<Self> {
+        let session = Self::new(store);
+        session.open().await?;
+        Ok(session)
+    }
+
+    /// Load the note list and select the first note, if any.
+    pub async fn open(&self) -> Result<()> {
+        let expected = self.bump();
+        let store = Arc::clone(&self.store);
+
+        let result = async move {
+            let store = store.read().await;
+            let notes = store.list_notes().await?;
+            let Some(first) = notes.first().map(|note| note.id.clone()) else {
+                return Ok::<_, SheetahError>((notes, None, String::new(), Vec::new()));
+            };
+            let note = store.get_note(&first).await?;
+            let backlinks = store.backlinks(&first).await?;
+            Ok((notes, Some(first), note.source, backlinks))
+        }
+        .await;
+
+        match result {
+            Ok((notes, selected, source, backlinks)) => {
+                self.try_apply(expected, |state| {
+                    state.notes = notes;
+                    state.selected = selected;
+                    state.draft.clone_from(&source);
+                    state.source = source;
+                    state.editing = false;
+                    state.backlinks = backlinks;
+                    state.status = "ready".to_owned();
+                });
+                Ok(())
+            }
+            Err(error) => {
+                self.apply_error(expected, &error);
+                Err(error)
+            }
+        }
+    }
+
+    /// Take a snapshot of the state for rendering or input handling.
+    pub fn state(&self) -> NotesState {
+        self.state.lock().expect("notes state lock").clone()
+    }
+
+    /// Load one note and its backlinks, replacing the current selection.
+    pub async fn select_note(&self, id: NoteId) -> Result<()> {
+        if self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .selected
+            .as_ref()
+            == Some(&id)
+        {
+            return Ok(());
+        }
+        let expected = self.bump();
+        let store = Arc::clone(&self.store);
+        let selected = id.clone();
+
+        let result = async move {
+            let store = store.read().await;
+            let note = store.get_note(&selected).await?;
+            let backlinks = store.backlinks(&selected).await?;
+            Ok::<_, SheetahError>((note, backlinks))
+        }
+        .await;
+
+        match result {
+            Ok((note, backlinks)) => {
+                self.try_apply(expected, |state| {
+                    state.selected = Some(note.id.clone());
+                    state.source.clone_from(&note.source);
+                    state.draft.clone_from(&note.source);
+                    state.editing = false;
+                    state.backlinks = backlinks;
+                    state.status = "ready".to_owned();
+                });
+                Ok(())
+            }
+            Err(error) => {
+                self.apply_error(expected, &error);
+                Err(error)
+            }
+        }
+    }
+
+    /// Follow an internal link target such as `Trip` or `Trip.md`.
+    pub async fn follow_link(&self, target: &str) -> Result<()> {
+        let id = NoteId::new(target)?;
+        self.select_note(id).await
+    }
+
+    /// Begin editing the selected note with the saved source as the initial draft.
+    pub fn start_edit(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        if state.selected.is_none() {
+            return;
+        }
+        state.editing = true;
+        state.draft = state.source.clone();
+        if state.status.starts_with("error:") {
+            state.status = "ready".to_owned();
+        }
+    }
+
+    /// Replace the whole editor draft, used by single-line widgets and paste handlers.
+    pub fn set_draft(&self, text: impl Into<String>) {
+        let mut state = self.state.lock().expect("notes state lock");
+        state.editing = true;
+        state.draft = text.into();
+    }
+
+    pub fn push_edit_char(&self, character: char) {
+        self.state
+            .lock()
+            .expect("notes state lock")
+            .draft
+            .push(character);
+    }
+
+    pub fn pop_edit_char(&self) {
+        self.state.lock().expect("notes state lock").draft.pop();
+    }
+
+    /// Discard the draft and invalidate any in-flight save.
+    pub fn cancel_edit(&self) {
+        if !self.state.lock().expect("notes state lock").editing {
+            return;
+        }
+        self.bump();
+        let mut state = self.state.lock().expect("notes state lock");
+        state.editing = false;
+        state.draft = state.source.clone();
+        if state.status.starts_with("error:") {
+            state.status = "ready".to_owned();
+        }
+    }
+
+    /// Persist the editor draft and refresh the list title and backlinks.
+    pub async fn commit_edit(&self) -> Result<()> {
+        let (id, source) = {
+            let state = self.state.lock().expect("notes state lock");
+            let Some(id) = state.selected.clone() else {
+                return Ok(());
+            };
+            (id, state.draft.clone())
+        };
+        let expected = self.bump();
+        let store = Arc::clone(&self.store);
+        let note_id = id.clone();
+
+        let result = async move {
+            let mut store = store.write().await;
+            let note = store.put_note(note_id.clone(), source).await?;
+            let notes = store.list_notes().await?;
+            let backlinks = store.backlinks(&note_id).await?;
+            Ok::<_, SheetahError>((note, notes, backlinks))
+        }
+        .await;
+
+        match result {
+            Ok((note, notes, backlinks)) => {
+                self.try_apply(expected, |state| {
+                    if state.selected.as_ref() != Some(&id) {
+                        return;
+                    }
+                    state.notes = notes;
+                    state.source.clone_from(&note.source);
+                    state.draft.clone_from(&note.source);
+                    state.editing = false;
+                    state.backlinks = backlinks;
+                    state.status = "saved".to_owned();
+                });
+                Ok(())
+            }
+            Err(error) => {
+                self.apply_error(expected, &error);
+                Err(error)
+            }
+        }
+    }
+
+    /// Create a note and select it. Existing notes with the same id are replaced.
+    pub async fn create_note(&self, id: NoteId, source: impl Into<String>) -> Result<()> {
+        let source = source.into();
+        let expected = self.bump();
+        let store = Arc::clone(&self.store);
+
+        let result = async move {
+            let mut store = store.write().await;
+            let note = store.put_note(id, source).await?;
+            let notes = store.list_notes().await?;
+            let backlinks = store.backlinks(&note.id).await?;
+            Ok::<_, SheetahError>((note, notes, backlinks))
+        }
+        .await;
+
+        match result {
+            Ok((note, notes, backlinks)) => {
+                self.try_apply(expected, |state| {
+                    state.notes = notes;
+                    state.selected = Some(note.id.clone());
+                    state.source.clone_from(&note.source);
+                    state.draft.clone_from(&note.source);
+                    state.editing = false;
+                    state.backlinks = backlinks;
+                    state.status = "saved".to_owned();
+                });
+                Ok(())
+            }
+            Err(error) => {
+                self.apply_error(expected, &error);
+                Err(error)
+            }
+        }
+    }
+
+    /// Delete the selected note and select the next one in list order.
+    pub async fn delete_note(&self) -> Result<()> {
+        let Some(id) = self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .selected
+            .clone()
+        else {
+            return Ok(());
+        };
+        let expected = self.bump();
+        let store = Arc::clone(&self.store);
+
+        let result = async move {
+            let mut store = store.write().await;
+            store.remove_note(&id).await?;
+            let notes = store.list_notes().await?;
+            let selected = notes.first().map(|note| note.id.clone());
+            let (source, backlinks) = match &selected {
+                Some(next) => {
+                    let note = store.get_note(next).await?;
+                    let backlinks = store.backlinks(next).await?;
+                    (note.source, backlinks)
+                }
+                None => (String::new(), Vec::new()),
+            };
+            Ok::<_, SheetahError>((notes, selected, source, backlinks))
+        }
+        .await;
+
+        match result {
+            Ok((notes, selected, source, backlinks)) => {
+                self.try_apply(expected, |state| {
+                    state.notes = notes;
+                    state.selected = selected;
+                    state.source.clone_from(&source);
+                    state.draft = source;
+                    state.editing = false;
+                    state.backlinks = backlinks;
+                    state.status = "saved".to_owned();
+                });
+                Ok(())
+            }
+            Err(error) => {
+                self.apply_error(expected, &error);
+                Err(error)
+            }
+        }
+    }
+
+    /// Rename the selected note, keeping its source and selection on the new id.
+    pub async fn rename_note(&self, id: NoteId) -> Result<()> {
+        let Some(old_id) = self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .selected
+            .clone()
+        else {
+            return Ok(());
+        };
+        if old_id == id {
+            return Ok(());
+        }
+        let expected = self.bump();
+        let store = Arc::clone(&self.store);
+
+        let result = async move {
+            let mut store = store.write().await;
+            let note = store.get_note(&old_id).await?;
+            let renamed = store.put_note(id, note.source).await?;
+            store.remove_note(&old_id).await?;
+            let notes = store.list_notes().await?;
+            let backlinks = store.backlinks(&renamed.id).await?;
+            Ok::<_, SheetahError>((renamed, notes, backlinks))
+        }
+        .await;
+
+        match result {
+            Ok((note, notes, backlinks)) => {
+                self.try_apply(expected, |state| {
+                    state.notes = notes;
+                    state.selected = Some(note.id.clone());
+                    state.source.clone_from(&note.source);
+                    state.draft.clone_from(&note.source);
+                    state.editing = false;
+                    state.backlinks = backlinks;
+                    state.status = "saved".to_owned();
+                });
+                Ok(())
+            }
+            Err(error) => {
+                self.apply_error(expected, &error);
+                Err(error)
+            }
+        }
+    }
+
+    /// Advance the session version and return the value a completion must still see to apply.
+    fn bump(&self) -> u64 {
+        let mut version = self.version.lock().expect("notes version lock");
+        *version += 1;
+        *version
+    }
+
+    /// Check the captured version and mutate the state atomically. Holding the version lock across
+    /// the state write prevents a newer command from bumping the version in between.
+    fn try_apply(&self, expected: u64, apply: impl FnOnce(&mut NotesState)) {
+        let version = self.version.lock().expect("notes version lock");
+        if *version != expected {
+            return;
+        }
+        let mut state = self.state.lock().expect("notes state lock");
+        apply(&mut state);
+    }
+
+    fn apply_error(&self, expected: u64, error: &SheetahError) {
+        let status = error_status(error);
+        self.try_apply(expected, |state| state.status = status);
+    }
+}
