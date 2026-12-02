@@ -6,6 +6,7 @@ edition = "2024"
 description = "Terminal UI for Sheetah backed by the shared sheetah-model session"
 license = "MIT"
 repository = "https://github.com/compilersEllie/sheetah"
+homepage = "https://github.com/compilersEllie/sheetah"
 keywords = ["tui", "spreadsheet", "database", "ratatui"]
 categories = ["command-line-interface", "text-editors"]
 
