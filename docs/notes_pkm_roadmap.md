@@ -30,11 +30,12 @@ Links must never silently break or dead-end. All model-level, TDD through the se
 The current editor is a char-by-char draft buffer. Make it an editor, with state owned by the
 session so the TUI can share it later.
 
-- [ ] Cursor (line/column) with arrow navigation, Home/End, click-to-position.
-- [ ] Selection (shift+arrows, select-all) and delete-selection.
-- [ ] Paste into the draft.
-- [ ] Undo/redo stack per note edit session.
-- [ ] Ctrl+S saves; the status line reflects dirty/saved state.
+- [x] Cursor (line/column) with arrow navigation, Home/End, and click-to-position — clicks are
+      line-granular; character-level hit testing is future polish.
+- [x] Selection (shift+arrows, select-all) and delete-selection.
+- [x] Paste into the draft.
+- [x] Undo/redo stack per note edit session.
+- [x] Ctrl+S saves; the status line reflects dirty/saved state.
 
 ## Slice C — Find and navigate (`feat/notes-search`)
 
