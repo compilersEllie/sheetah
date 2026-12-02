@@ -5451,6 +5451,8 @@ dependencies = [
  "gpui-fast",
  "gpui-fast-platform",
  "image",
+ "serde",
+ "serde_json",
  "sheetah-model",
  "tokio",
 ]

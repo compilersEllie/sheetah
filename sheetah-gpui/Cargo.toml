@@ -6,6 +6,8 @@ edition = "2021"
 [dependencies]
 gpui = { package = "gpui-fast", version = "0.1.0" }
 gpui_platform = { package = "gpui-fast-platform", version = "0.1.0", features = ["wayland"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 sheetah-model = { path = "../sheetah-model" }
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "sync"] }
 
