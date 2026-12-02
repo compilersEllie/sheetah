@@ -3,6 +3,9 @@
 //! Frontends own input mapping and rendering only. Opening notes, selecting, editing, saving,
 //! deleting, and backlink lookup live here so the GPUI shell and TUI cannot drift.
 
+use crate::cursor::{
+    Cursor, CursorMovement, char_offset, clamp_cursor, cursor_for_char_offset, selection_range,
+};
 use crate::error::{Result, SheetahError};
 use crate::note::{NoteId, NoteLink, NoteSummary, ParsedNote, retitle_source, rewrite_note_links};
 use crate::note_store::NoteStore;
@@ -43,11 +46,30 @@ pub struct NotesState {
     pub tag_filter_draft: String,
     pub tag_filter_editing: bool,
     pub pending_delete: Option<NoteId>,
+    /// Editing cursor: line and character column within the draft.
+    pub cursor: Cursor,
+    /// Selection anchor; the selection runs from here to [`NotesState::cursor`].
+    pub selection_anchor: Option<Cursor>,
     /// User-visible command result: `loading`, `ready`, `saved`, or `error: ...`.
     pub status: String,
 }
 
 impl NotesState {
+    /// True while an edit session has changes the note does not yet have on disk.
+    pub fn is_dirty(&self) -> bool {
+        self.editing && self.draft != self.source
+    }
+
+    /// The ordered character range of the current selection, empty when nothing is selected.
+    fn selected_range(&self) -> std::ops::Range<usize> {
+        match self.selection_anchor {
+            Some(anchor) => selection_range(&self.draft, anchor, self.cursor),
+            None => {
+                let offset = char_offset(&self.draft, self.cursor);
+                offset..offset
+            }
+        }
+    }
     /// The text a frontend should display: the draft while editing, otherwise the saved source.
     pub fn displayed_source(&self) -> &str {
         if self.editing {
@@ -130,6 +152,49 @@ pub struct NotesSession<S: NoteStore> {
     store: Arc<RwLock<S>>,
     state: Arc<Mutex<NotesState>>,
     version: Arc<Mutex<u64>>,
+    undo_stack: Arc<Mutex<Vec<EditorSnapshot>>>,
+    redo_stack: Arc<Mutex<Vec<EditorSnapshot>>>,
+}
+
+/// One restorable point of an edit session.
+#[derive(Clone)]
+struct EditorSnapshot {
+    draft: String,
+    cursor: Cursor,
+    selection_anchor: Option<Cursor>,
+}
+
+impl EditorSnapshot {
+    fn of(state: &NotesState) -> Self {
+        Self {
+            draft: state.draft.clone(),
+            cursor: state.cursor,
+            selection_anchor: state.selection_anchor,
+        }
+    }
+
+    fn apply(&self, state: &mut NotesState) {
+        state.draft = self.draft.clone();
+        state.cursor = self.cursor;
+        state.selection_anchor = self.selection_anchor;
+    }
+}
+
+/// Undo history per edit session, bounded so long typing sessions cannot grow without limit.
+const HISTORY_LIMIT: usize = 100;
+
+fn push_undo(
+    undo: &Mutex<Vec<EditorSnapshot>>,
+    redo: &Mutex<Vec<EditorSnapshot>>,
+    snapshot: EditorSnapshot,
+) {
+    let mut undo = undo.lock().expect("undo lock");
+    undo.push(snapshot);
+    if undo.len() > HISTORY_LIMIT {
+        undo.remove(0);
+    }
+    drop(undo);
+    redo.lock().expect("redo lock").clear();
 }
 
 impl<S: NoteStore> Clone for NotesSession<S> {
@@ -138,6 +203,8 @@ impl<S: NoteStore> Clone for NotesSession<S> {
             store: Arc::clone(&self.store),
             state: Arc::clone(&self.state),
             version: Arc::clone(&self.version),
+            undo_stack: Arc::clone(&self.undo_stack),
+            redo_stack: Arc::clone(&self.redo_stack),
         }
     }
 }
@@ -153,6 +220,8 @@ impl<S: NoteStore> NotesSession<S> {
                 ..NotesState::default()
             })),
             version: Arc::new(Mutex::new(0)),
+            undo_stack: Arc::new(Mutex::new(Vec::new())),
+            redo_stack: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -303,28 +372,129 @@ impl<S: NoteStore> NotesSession<S> {
         }
         state.editing = true;
         state.draft = state.source.clone();
+        state.cursor = Cursor::default();
+        state.selection_anchor = None;
         if state.status.starts_with("error:") {
             state.status = "ready".to_owned();
         }
+        self.clear_history();
     }
 
-    /// Replace the whole editor draft, used by single-line widgets and paste handlers.
+    /// Replace the whole editor draft, used by single-line widgets. The cursor moves to the end.
     pub fn set_draft(&self, text: impl Into<String>) {
         let mut state = self.state.lock().expect("notes state lock");
+        let text = text.into();
+        state.cursor = cursor_for_char_offset(&text, usize::MAX);
+        state.selection_anchor = None;
         state.editing = true;
-        state.draft = text.into();
+        state.draft = text;
     }
 
-    pub fn push_edit_char(&self, character: char) {
-        self.state
-            .lock()
-            .expect("notes state lock")
-            .draft
-            .push(character);
+    /// Insert text at the cursor, replacing any selection. The cursor lands after the insert, so
+    /// pasting multi-line text works like every editor.
+    pub fn insert_text(&self, text: &str) {
+        let mut state = self.state.lock().expect("notes state lock");
+        if !state.editing {
+            return;
+        }
+        let snapshot = EditorSnapshot::of(&state);
+        let range = state.selected_range();
+        let mut draft: Vec<char> = state.draft.chars().collect();
+        draft.splice(range.clone(), text.chars());
+        state.draft = draft.into_iter().collect();
+        state.cursor = cursor_for_char_offset(&state.draft, range.start + text.chars().count());
+        state.selection_anchor = None;
+        push_undo(&self.undo_stack, &self.redo_stack, snapshot);
     }
 
-    pub fn pop_edit_char(&self) {
-        self.state.lock().expect("notes state lock").draft.pop();
+    /// Delete the selection, or the character before the cursor when nothing is selected. At
+    /// column zero this joins the previous line.
+    pub fn backspace(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        if !state.editing {
+            return;
+        }
+        let snapshot = EditorSnapshot::of(&state);
+        let range = state.selected_range();
+        let range = if range.is_empty() {
+            let offset = char_offset(&state.draft, state.cursor);
+            if offset == 0 {
+                return;
+            }
+            offset - 1..offset
+        } else {
+            range
+        };
+        let mut draft: Vec<char> = state.draft.chars().collect();
+        draft.drain(range.clone());
+        state.draft = draft.into_iter().collect();
+        state.cursor = cursor_for_char_offset(&state.draft, range.start);
+        state.selection_anchor = None;
+        push_undo(&self.undo_stack, &self.redo_stack, snapshot);
+    }
+
+    /// Move the cursor; `extend` turns the movement into a selection edit, anchored where it
+    /// started.
+    pub fn move_cursor(&self, movement: CursorMovement, extend: bool) {
+        let mut state = self.state.lock().expect("notes state lock");
+        let origin = state.cursor;
+        state.cursor = crate::cursor::move_cursor(&state.draft, state.cursor, movement);
+        state.selection_anchor = if extend {
+            state.selection_anchor.or(Some(origin))
+        } else {
+            None
+        };
+    }
+
+    /// Select the whole draft.
+    pub fn select_all(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        state.selection_anchor = Some(Cursor::default());
+        state.cursor = cursor_for_char_offset(&state.draft, usize::MAX);
+    }
+
+    /// Place the cursor on a line, keeping the column where the line allows it. Line clicks use
+    /// this; a plain click also clears the selection.
+    pub fn cursor_to_line(&self, line: usize) {
+        let mut state = self.state.lock().expect("notes state lock");
+        state.cursor = clamp_cursor(
+            &state.draft,
+            Cursor {
+                line,
+                column: state.cursor.column,
+            },
+        );
+        state.selection_anchor = None;
+    }
+
+    /// Step back through this edit session's history. Returns whether anything changed.
+    pub fn undo(&self) -> bool {
+        let mut state = self.state.lock().expect("notes state lock");
+        if !state.editing {
+            return false;
+        }
+        let Some(previous) = self.undo_stack.lock().expect("undo lock").pop() else {
+            return false;
+        };
+        let current = EditorSnapshot::of(&state);
+        previous.apply(&mut state);
+        self.redo_stack.lock().expect("redo lock").push(current);
+        true
+    }
+
+    /// Step forward through this edit session's history. Returns whether anything changed.
+    pub fn redo(&self) -> bool {
+        let mut state = self.state.lock().expect("notes state lock");
+        if !state.editing {
+            return false;
+        }
+        let Some(next) = self.redo_stack.lock().expect("redo lock").pop() else {
+            return false;
+        };
+        let current = EditorSnapshot::of(&state);
+        next.apply(&mut state);
+        self.undo_stack.lock().expect("undo lock").push(current);
+        true
     }
 
     /// Discard the draft and invalidate any in-flight save.
@@ -336,9 +506,17 @@ impl<S: NoteStore> NotesSession<S> {
         let mut state = self.state.lock().expect("notes state lock");
         state.editing = false;
         state.draft = state.source.clone();
+        state.cursor = Cursor::default();
+        state.selection_anchor = None;
         if state.status.starts_with("error:") {
             state.status = "ready".to_owned();
         }
+        self.clear_history();
+    }
+
+    fn clear_history(&self) {
+        self.undo_stack.lock().expect("undo lock").clear();
+        self.redo_stack.lock().expect("redo lock").clear();
     }
 
     /// Open the tag search input, seeding it with the active filter.
