@@ -251,7 +251,7 @@ fn markdown_span_style(style: InlineStyle, base: Style) -> Style {
 }
 
 pub fn help_line() -> &'static str {
-    "↑↓←→ move  Enter edit  e column  n new  r rename  d delete  a row  c col  s save  [ ] switch  q quit"
+    "↑↓←→ move  Enter edit  e column  o sort  n new  r rename  d delete  a row  c col  s save  [ ] switch  q quit"
 }
 
 /// The column-heading editor is a name text field plus a keyboard-driven type dropdown.
@@ -404,7 +404,8 @@ mod tests {
     fn help_line_documents_every_command() {
         let help = help_line();
         for key in [
-            "move", "edit", "column", "new", "rename", "delete", "row", "col", "save", "quit",
+            "move", "edit", "column", "sort", "new", "rename", "delete", "row", "col", "save",
+            "quit",
         ] {
             assert!(help.contains(key), "missing {key} in help line");
         }
