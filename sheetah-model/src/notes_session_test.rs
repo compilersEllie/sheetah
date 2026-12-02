@@ -1,7 +1,7 @@
 use crate::error::Result;
-use crate::note::{NoteId, NoteSummary, ParsedNote};
+use crate::note::{LinkKind, NoteId, NoteSummary, ParsedNote};
 use crate::note_store::{InMemoryNoteStore, NoteStore};
-use crate::notes_session::NotesSession;
+use crate::notes_session::{NotesInputMode, NotesSession};
 use async_trait::async_trait;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -427,4 +427,167 @@ async fn creating_note_refreshes_available_tags() {
         .expect("note should be created");
 
     assert_eq!(session.state().available_tags, vec!["food".to_owned()]);
+}
+
+#[tokio::test]
+async fn exposes_parsed_links_of_selected_note() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    store
+        .write()
+        .await
+        .put_note(
+            NoteId::new("Packing").unwrap(),
+            "---\ntitle: Packing\n---\n\nSee [[Trip|the trip]] and ![[map.png]].\n".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    let state = session.state();
+
+    assert_eq!(state.links.len(), 2);
+    assert_eq!(state.links[0].kind, LinkKind::Note);
+    assert_eq!(state.links[0].target, "trip");
+    assert_eq!(state.links[0].label.as_deref(), Some("the trip"));
+    assert!(!state.links[0].embed);
+    assert_eq!(state.links[1].kind, LinkKind::Media);
+    assert_eq!(state.links[1].target, "map.png");
+    assert!(state.links[1].embed);
+}
+
+#[tokio::test]
+async fn input_mode_reflects_pending_delete_tag_filter_and_editing() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    assert_eq!(session.state().input_mode(), NotesInputMode::List);
+
+    session.begin_tag_filter();
+    assert_eq!(session.state().input_mode(), NotesInputMode::TagFilter);
+    session.cancel_tag_filter();
+
+    session.start_edit();
+    assert_eq!(session.state().input_mode(), NotesInputMode::Editing);
+    session.cancel_edit();
+
+    session.request_delete();
+    assert_eq!(session.state().input_mode(), NotesInputMode::ConfirmDelete);
+    session.cancel_delete();
+    assert_eq!(session.state().input_mode(), NotesInputMode::List);
+}
+
+#[tokio::test]
+async fn delete_requires_confirmation_and_cancels_cleanly() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    let packing = NoteId::new("Packing").unwrap();
+
+    session.request_delete();
+    assert_eq!(session.state().pending_delete, Some(packing.clone()));
+
+    session.cancel_delete();
+    assert_eq!(session.state().pending_delete, None);
+    assert!(store.read().await.get_note(&packing).await.is_ok());
+
+    session.request_delete();
+    session.confirm_delete().await.expect("delete confirms");
+    let state = session.state();
+    assert_eq!(state.pending_delete, None);
+    assert_eq!(state.selected, Some(NoteId::new("Trip").unwrap()));
+    assert!(
+        store
+            .read()
+            .await
+            .get_note(&NoteId::new("Packing").unwrap())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn moves_selection_through_visible_notes_wrapping_around() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    {
+        let mut notes = store.write().await;
+        for (name, tags) in [
+            ("Alpha", "topic-a"),
+            ("Beta", "topic-a"),
+            ("Gamma", "topic-b"),
+        ] {
+            notes
+                .put_note(
+                    NoteId::new(name).unwrap(),
+                    format!("---\ntitle: {name}\ntags: [{tags}]\n---\n\nBody.\n"),
+                )
+                .await
+                .unwrap();
+        }
+    }
+
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    assert_eq!(
+        session.state().selected,
+        Some(NoteId::new("Alpha").unwrap())
+    );
+
+    session.select_adjacent_note(1).await.expect("moves down");
+    assert_eq!(session.state().selected, Some(NoteId::new("Beta").unwrap()));
+
+    session.select_adjacent_note(1).await.expect("moves down");
+    assert_eq!(
+        session.state().selected,
+        Some(NoteId::new("Gamma").unwrap())
+    );
+
+    session
+        .select_adjacent_note(1)
+        .await
+        .expect("wraps to the first note");
+    assert_eq!(
+        session.state().selected,
+        Some(NoteId::new("Alpha").unwrap())
+    );
+
+    session
+        .select_adjacent_note(-1)
+        .await
+        .expect("wraps backwards");
+    assert_eq!(
+        session.state().selected,
+        Some(NoteId::new("Gamma").unwrap())
+    );
+
+    session.set_tag_filter_draft("#topic-a");
+    session.apply_tag_filter().await.expect("filter applies");
+    session
+        .select_adjacent_note(1)
+        .await
+        .expect("out-of-filter selection moves to the first visible note");
+    assert_eq!(
+        session.state().selected,
+        Some(NoteId::new("Alpha").unwrap())
+    );
+
+    session
+        .select_adjacent_note(1)
+        .await
+        .expect("moves within filtered notes");
+    assert_eq!(session.state().selected, Some(NoteId::new("Beta").unwrap()));
+
+    session
+        .select_adjacent_note(1)
+        .await
+        .expect("wraps within filtered notes");
+    assert_eq!(
+        session.state().selected,
+        Some(NoteId::new("Alpha").unwrap())
+    );
 }
