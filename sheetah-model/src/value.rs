@@ -544,6 +544,84 @@ impl Values2D {
         Ok(())
     }
 
+    /// Remove the row at `row_index`, shifting every later row up.
+    pub fn remove_row(&mut self, row_index: Index) -> Result<()> {
+        let cols = self.columns().raw() as usize;
+        let old_rows = self.rows().raw() as usize;
+        let target_row = row_index.raw() as usize;
+        if target_row >= old_rows {
+            return Err(SheetahError::InternalError(format!(
+                "Row index {} out of range 0..{}",
+                target_row, old_rows
+            )));
+        }
+
+        let mut new_values = Vec::with_capacity(cols * (old_rows - 1));
+        let old_values = std::mem::take(&mut self.values);
+        for (row, value) in old_values.into_iter().enumerate() {
+            if row / cols != target_row {
+                new_values.push(value);
+            }
+        }
+        self.values = new_values;
+        Ok(())
+    }
+
+    /// Remove the column at `column_index`, shifting every later column left.
+    pub fn remove_column(&mut self, column_index: Index) -> Result<()> {
+        let rows = self.rows().raw() as usize;
+        let cols = self.columns().raw() as usize;
+        let target_col = column_index.raw() as usize;
+        if target_col >= cols {
+            return Err(SheetahError::InternalError(format!(
+                "Column index {} out of range 0..{}",
+                target_col, cols
+            )));
+        }
+
+        let mut new_values = Vec::with_capacity(rows * (cols - 1));
+        let old_values = std::mem::take(&mut self.values);
+        for (column, value) in old_values.into_iter().enumerate() {
+            if column % cols != target_col {
+                new_values.push(value);
+            }
+        }
+        self.values = new_values;
+        self.columns = Index::new((cols - 1) as u32);
+        Ok(())
+    }
+
+    /// Move the column at `from` to `to`, shifting the columns in between. Field data travels
+    /// with the position so the grid stays aligned with the stored column order.
+    pub fn move_column(&mut self, from: Index, to: Index) -> Result<()> {
+        let cols = self.columns().raw() as usize;
+        let from_index = from.raw() as usize;
+        let to_index = to.raw() as usize;
+        if from_index >= cols || to_index >= cols {
+            return Err(SheetahError::InternalError(format!(
+                "Column index {} or {} out of range 0..{}",
+                from_index, to_index, cols
+            )));
+        }
+        if from_index == to_index {
+            return Ok(());
+        }
+
+        let mut new_values = Vec::with_capacity(self.values.len());
+        let old_values = std::mem::take(&mut self.values);
+        let mut row: Vec<Box<dyn Value>> = Vec::with_capacity(cols);
+        for value in old_values {
+            row.push(value);
+            if row.len() == cols {
+                let moved = row.remove(from_index);
+                row.insert(to_index, moved);
+                new_values.append(&mut row);
+            }
+        }
+        self.values = new_values;
+        Ok(())
+    }
+
     #[inline]
     pub fn pos(&self, index: Index) -> Result<Pos> {
         if index.raw() as usize >= self.len() {

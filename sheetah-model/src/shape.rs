@@ -81,6 +81,14 @@ impl Shape {
             None => self.fields.push(info),
         }
     }
+
+    /// Remove a field's metadata. Dimensions are untouched: removing a field from an order is a
+    /// separate decision. Returns whether the field existed.
+    pub fn remove_field(&mut self, id: FieldId) -> bool {
+        let before = self.fields.len();
+        self.fields.retain(|field| *field.id() != id);
+        before != self.fields.len()
+    }
     // TODO(feat): Calculate the remainder, fields and their types, after taking out columns and rows, for each cell. #2
 }
 
@@ -122,6 +130,34 @@ impl Dimension {
         } else {
             self.order.push(id);
         }
+        Ok(())
+    }
+
+    /// Remove a field from this dimension, together with any sort entries for it. Returns
+    /// whether the field was part of the order.
+    pub fn remove(&mut self, id: FieldId) -> bool {
+        let before = self.order.len();
+        self.order.retain(|existing| *existing != id);
+        self.sort.retain(|(existing, _)| *existing != id);
+        before != self.order.len()
+    }
+
+    /// Move the field at `from` to `to`, shifting the fields in between. Storage ids are never
+    /// rekeyed: only the position changes.
+    pub fn move_field(&mut self, from: usize, to: usize) -> Result<()> {
+        if from >= self.order.len() || to >= self.order.len() {
+            return Err(SheetahError::InternalError(format!(
+                "Field position {} or {} out of range 0..{}",
+                from,
+                to,
+                self.order.len()
+            )));
+        }
+        if from == to {
+            return Ok(());
+        }
+        let id = self.order.remove(from);
+        self.order.insert(to, id);
         Ok(())
     }
 
