@@ -683,8 +683,12 @@ impl SheetahApp {
     }
 
     fn cycle_sort(&mut self, column: u32, cx: &mut Context<Self>) {
-        self.session.cycle_sort(column);
-        cx.notify();
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            session.cycle_sort(column).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
     }
 
     fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
@@ -2740,10 +2744,18 @@ mod tests {
                             session.select_cell(0, row as u32);
                             session.start_edit();
                             session.pop_edit_char();
-                            for character in text.chars() { session.push_edit_char(character); }
-                            session.commit_edit().await.expect("commit demo cell");
+                            for character in text.chars() {
+                                session.push_edit_char(character);
+                            }
+                            session
+                                .commit_edit()
+                                .await
+                                .expect("commit demo cell for screenshot");
                         }
-                        for _ in 0..cycles { session.cycle_sort(0); }
+                        for _ in 0..cycles {
+                            session.cycle_sort(0).await;
+                        }
+                        }
                         session.select_cell(0, 0);
                         weak.update(cx, |_, cx| cx.notify()).ok();
                     })
