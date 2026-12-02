@@ -4,7 +4,7 @@
 //! adapter applies the same frontmatter and link rules.
 
 use crate::error::{Result, SheetahError};
-use crate::note::{LinkKind, NoteId, NoteSummary, ParsedNote, parse_note};
+use crate::note::{LinkKind, NoteId, NoteSummary, ParsedNote, normalize_note_id, parse_note};
 use async_trait::async_trait;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -17,6 +17,9 @@ pub trait NoteStore: Debug + Send + Sync {
     async fn put_note(&mut self, id: NoteId, source: String) -> Result<ParsedNote>;
     async fn remove_note(&mut self, id: &NoteId) -> Result<()>;
     async fn backlinks(&self, id: &NoteId) -> Result<Vec<NoteSummary>>;
+    /// Resolve a normalized link target to the note it points at, matching note ids and
+    /// frontmatter aliases.
+    async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>>;
 }
 
 /// Volatile note store used by tests and previews.
@@ -62,14 +65,28 @@ impl NoteStore for InMemoryNoteStore {
     }
 
     async fn backlinks(&self, id: &NoteId) -> Result<Vec<NoteSummary>> {
+        let names = match self.notes.get(id) {
+            Some(source) => note_names(&parse_note(id.as_str(), source)?),
+            None => vec![id.as_str().to_owned()],
+        };
         let mut backlinks = Vec::new();
         for (source_id, source) in &self.notes {
             let note = parse_note(source_id.as_str(), source)?;
-            if is_backlink(&note, id) {
+            if is_backlink(&note, &names) {
                 backlinks.push(note.summary());
             }
         }
         Ok(backlinks)
+    }
+
+    async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
+        for (source_id, source) in &self.notes {
+            let note = parse_note(source_id.as_str(), source)?;
+            if note_names(&note).iter().any(|name| name == target) {
+                return Ok(Some(note.id.clone()));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -168,22 +185,46 @@ impl NoteStore for FileNoteStore {
     }
 
     async fn backlinks(&self, id: &NoteId) -> Result<Vec<NoteSummary>> {
-        let mut backlinks: Vec<_> = self
-            .all_notes()
-            .await?
+        let all = self.all_notes().await?;
+        let names = all
             .iter()
-            .filter(|note| is_backlink(note, id))
+            .find(|note| &note.id == id)
+            .map(note_names)
+            .unwrap_or_else(|| vec![id.as_str().to_owned()]);
+        let mut backlinks: Vec<_> = all
+            .iter()
+            .filter(|note| is_backlink(note, &names))
             .map(ParsedNote::summary)
             .collect();
         backlinks.sort_by(|left, right| left.id.cmp(&right.id));
         Ok(backlinks)
     }
+
+    async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
+        Ok(self
+            .all_notes()
+            .await?
+            .iter()
+            .find(|note| note_names(note).iter().any(|name| name == target))
+            .map(|note| note.id.clone()))
+    }
 }
 
-fn is_backlink(note: &ParsedNote, id: &NoteId) -> bool {
+/// Every normalized name a note answers to: its id plus each normalized frontmatter alias.
+fn note_names(note: &ParsedNote) -> Vec<String> {
+    let mut names = vec![note.id.as_str().to_owned()];
+    for alias in &note.frontmatter.aliases {
+        if let Some(slug) = normalize_note_id(alias) {
+            names.push(slug);
+        }
+    }
+    names
+}
+
+fn is_backlink(note: &ParsedNote, names: &[String]) -> bool {
     note.links
         .iter()
-        .any(|link| link.kind == LinkKind::Note && link.target == id.as_str())
+        .any(|link| link.kind == LinkKind::Note && names.contains(&link.target))
 }
 
 fn store_error(error: impl std::fmt::Display) -> SheetahError {

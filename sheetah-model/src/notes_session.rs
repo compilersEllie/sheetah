@@ -4,7 +4,7 @@
 //! deleting, and backlink lookup live here so the GPUI shell and TUI cannot drift.
 
 use crate::error::{Result, SheetahError};
-use crate::note::{NoteId, NoteLink, NoteSummary, ParsedNote};
+use crate::note::{NoteId, NoteLink, NoteSummary, ParsedNote, retitle_source, rewrite_note_links};
 use crate::note_store::NoteStore;
 use crate::session::error_status;
 use crate::tags::parse_tag_query;
@@ -248,10 +248,27 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
-    /// Follow an internal link target such as `Trip` or `Trip.md`.
+    /// Follow an internal link target such as `Trip` or `Trip.md`. Frontmatter aliases resolve
+    /// to their note; a target no note answers to creates a new note titled after the link.
     pub async fn follow_link(&self, target: &str) -> Result<()> {
         let id = NoteId::new(target)?;
-        self.select_note(id).await
+        let store = Arc::clone(&self.store);
+        let wanted = id.clone();
+
+        let resolved = async move {
+            let store = store.read().await;
+            store.resolve_link(wanted.as_str()).await
+        }
+        .await?;
+
+        match resolved {
+            Some(resolved) => self.select_note(resolved).await,
+            None => {
+                let title = link_display_name(target);
+                self.create_note(id, format!("---\ntitle: {title}\n---\n\n"))
+                    .await
+            }
+        }
     }
 
     /// Move to the next or previous visible note, wrapping around. Note navigation is shared
@@ -545,8 +562,10 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
-    /// Rename the selected note, keeping its source and selection on the new id.
-    pub async fn rename_note(&self, id: NoteId) -> Result<()> {
+    /// Rename the selected note to `name`: the note's own frontmatter title becomes the new
+    /// name, and every other note's links to it are rewritten, so nothing dangles.
+    pub async fn rename_note(&self, name: &str) -> Result<()> {
+        let new_id = NoteId::new(name)?;
         let Some(old_id) = self
             .state
             .lock()
@@ -556,7 +575,7 @@ impl<S: NoteStore> NotesSession<S> {
         else {
             return Ok(());
         };
-        if old_id == id {
+        if old_id == new_id {
             return Ok(());
         }
         let expected = self.bump();
@@ -565,7 +584,20 @@ impl<S: NoteStore> NotesSession<S> {
         let result = async move {
             let mut store = store.write().await;
             let note = store.get_note(&old_id).await?;
-            let renamed = store.put_note(id, note.source).await?;
+            let renamed = store
+                .put_note(new_id.clone(), retitle_source(&note.source, name))
+                .await?;
+            // Rewrite inbound links in every other note so `[[Old]]` never dangles.
+            for summary in store.list_notes().await? {
+                if summary.id == old_id || summary.id == renamed.id {
+                    continue;
+                }
+                let other = store.get_note(&summary.id).await?;
+                let rewritten = rewrite_note_links(&other.source, old_id.as_str(), name);
+                if rewritten != other.source {
+                    store.put_note(summary.id.clone(), rewritten).await?;
+                }
+            }
             store.remove_note(&old_id).await?;
             let notes = store.list_notes().await?;
             let backlinks = store.backlinks(&renamed.id).await?;
@@ -616,4 +648,14 @@ impl<S: NoteStore> NotesSession<S> {
 
 fn draft_for(tag: Option<&str>) -> String {
     tag.map_or_else(String::new, |tag| format!("#{tag}"))
+}
+
+/// The human title for a note created from a link: the typed target without `./` or `.md`.
+fn link_display_name(target: &str) -> String {
+    let trimmed = target.trim().strip_prefix("./").unwrap_or(target.trim());
+    trimmed
+        .strip_suffix(".md")
+        .or_else(|| trimmed.strip_suffix(".MD"))
+        .unwrap_or(trimmed)
+        .to_owned()
 }

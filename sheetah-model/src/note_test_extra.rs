@@ -1,4 +1,4 @@
-use crate::note::{LinkKind, NoteId, parse_note};
+use crate::note::{LinkKind, NoteId, parse_note, retitle_source, rewrite_note_links};
 
 #[test]
 fn ignores_external_links_and_code_examples() {
@@ -45,4 +45,55 @@ fn note_ids_are_normalized_and_reject_paths() {
     assert!(NoteId::new("../escape").is_err());
     assert!(NoteId::new("nested/note").is_err());
     assert!(NoteId::new("").is_err());
+}
+
+#[test]
+fn rewrite_note_links_updates_every_link_form() {
+    let source = "See [[Trip]], [[trip.md]], [[Trip|the trip]], ![[Trip]] and [budget](Trip.md).\n";
+    let rewritten = rewrite_note_links(source, "trip", "Journey");
+    assert_eq!(
+        rewritten,
+        "See [[Journey]], [[Journey.md]], [[Journey|the trip]], ![[Journey]] and [budget](Journey.md).\n"
+    );
+}
+
+#[test]
+fn rewrite_note_links_leaves_other_targets_and_code_fences_alone() {
+    let source = "\
+[[Trip Report]] is a different note.
+`[[Trip]]` stays inline.
+```text
+[[Trip]]
+```
+";
+    let rewritten = rewrite_note_links(source, "trip", "Journey");
+    assert_eq!(
+        rewritten,
+        "\
+[[Trip Report]] is a different note.
+`[[Journey]]` stays inline.
+```text
+[[Trip]]
+```
+"
+    );
+}
+
+#[test]
+fn retitle_source_updates_the_frontmatter_title() {
+    assert_eq!(
+        retitle_source(
+            "---\ntitle: Trip\ntags: [travel]\n---\n\nBody.\n",
+            "Journey"
+        ),
+        "---\ntitle: Journey\ntags: [travel]\n---\n\nBody.\n"
+    );
+    assert_eq!(
+        retitle_source("---\ntags: [travel]\n---\n\nBody.\n", "Journey"),
+        "---\ntitle: Journey\ntags: [travel]\n---\n\nBody.\n"
+    );
+    assert_eq!(
+        retitle_source("Just a body.\n", "Journey"),
+        "---\ntitle: Journey\n---\n\nJust a body.\n"
+    );
 }
