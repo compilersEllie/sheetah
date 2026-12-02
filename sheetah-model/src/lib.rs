@@ -29,6 +29,11 @@ pub mod note_store;
 #[cfg(test)]
 mod note_store_test;
 
+pub mod notes_session;
+
+#[cfg(test)]
+mod notes_session_test;
+
 pub mod optic_store;
 
 #[cfg(test)]

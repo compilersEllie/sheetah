@@ -105,6 +105,7 @@ pub struct NoteLink {
 pub struct ParsedNote {
     pub id: NoteId,
     pub frontmatter: Frontmatter,
+    pub source: String,
     pub body: String,
     pub links: Vec<NoteLink>,
 }
@@ -141,6 +142,7 @@ pub fn parse_note(raw_id: impl AsRef<str>, source: &str) -> Result<ParsedNote> {
     Ok(ParsedNote {
         id,
         frontmatter,
+        source: source.to_owned(),
         body: body.to_owned(),
         links,
     })
