@@ -1,4 +1,4 @@
-use crate::markdown::{InlineStyle, MarkdownLineKind, render_markdown};
+use crate::markdown::{InlineStyle, MarkdownLine, MarkdownLineKind, render_markdown};
 
 #[test]
 fn renders_basic_inline_markdown() {
@@ -62,21 +62,20 @@ fn renders_tables_as_rows_and_dividers() {
 | Stove | 1 |
 ";
     let doc = render_markdown(source);
-    let text = doc.plain_text();
-    assert!(text.contains("| Name | Qty |"), "head row renders: {text}");
-    assert!(text.contains("| --- | --- |"), "divider renders: {text}");
-    assert!(text.contains("| Tent | 2 |"), "body row renders: {text}");
-    assert!(
-        doc.lines
-            .iter()
-            .any(|line| line.kind == MarkdownLineKind::TableRow)
-    );
-    assert!(
-        doc.lines
-            .iter()
-            .filter(|line| line.kind == MarkdownLineKind::TableRow)
-            .count()
-            >= 3
+    let rows: Vec<String> = doc
+        .lines
+        .iter()
+        .filter(|line| line.kind == MarkdownLineKind::TableRow)
+        .map(MarkdownLine::plain_text)
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            "| Name  | Qty |".to_owned(),
+            "| ----- | --- |".to_owned(),
+            "| Tent  | 2   |".to_owned(),
+            "| Stove | 1   |".to_owned(),
+        ]
     );
 }
 
@@ -107,4 +106,54 @@ fn wikilinks_stay_raw_inside_code_blocks() {
         .find(|line| line.kind == MarkdownLineKind::CodeBlock)
         .expect("code block line");
     assert_eq!(code.plain_text(), "[[not a link]]");
+}
+
+#[test]
+fn aligns_table_columns_from_the_divider() {
+    let source = "\
+| Item | Qty |
+| :-- | --: |
+| Tent | 2 |
+| Stove | 10 |
+";
+    let doc = render_markdown(source);
+    let rows: Vec<String> = doc
+        .lines
+        .iter()
+        .filter(|line| line.kind == MarkdownLineKind::TableRow)
+        .map(MarkdownLine::plain_text)
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            "| Item  | Qty |".to_owned(),
+            "| :---- | --: |".to_owned(),
+            "| Tent  |   2 |".to_owned(),
+            "| Stove |  10 |".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn renders_images_as_marked_spans() {
+    let doc = render_markdown("Packed ![a map](assets/map.png) and ![[map.png]].");
+    assert_eq!(doc.plain_text(), "Packed a map and map.png.");
+    assert!(
+        doc.lines[0]
+            .spans
+            .iter()
+            .any(|span| span.text == "a map" && span.style.contains(InlineStyle::IMAGE))
+    );
+    assert!(
+        doc.lines[0]
+            .spans
+            .iter()
+            .any(|span| span.text == "map.png" && span.style.contains(InlineStyle::IMAGE))
+    );
+    assert!(
+        doc.lines[0]
+            .spans
+            .iter()
+            .all(|span| !span.style.contains(InlineStyle::LINK))
+    );
 }
