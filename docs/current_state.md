@@ -28,8 +28,9 @@ are historical/future targets; the shipped thin slice is described in
   active-table, tag, and snapshot support are implemented by `InMemoryBackend` and `SqliteBackend`,
   with stubs in the test-only `MockBackend`. `session.rs` provides `SpreadsheetSession<B: Backend>`
   and `SpreadsheetState`, which own table lifecycle (select/create/rename/delete), tag
-  filter/set commands, cell editing, row/column growth, save, startup seeding/active-table restore,
-  status messages, and async stale-update guards. Guards are per command kind (table/data/rename), so
+  filter/set commands, cell editing, row/column growth, display-only view sorting (ascending,
+  descending, then unsorted; numeric and natural-order comparison), save, startup seeding/active-table
+  restore, status messages, and async stale-update guards. Guards are per command kind (table/data/rename), so
   an edit and a rename can both complete while stale results are still discarded atomically. Backends
   live in `backends/` (`in_memory`, `sqlite`, and a planned `csv` stub). SQLite now stores cells in
   wide native typed columns and metadata in relational tables; legacy JSON-format databases are
@@ -65,12 +66,8 @@ cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 
 The suite currently has 303 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
-markdown rendering, note parsing/store/session, fuzzy quick-switch ranking, full-text body search,
+markdown rendering, view sorting, note parsing/store/session, fuzzy quick-switch ranking, full-text body search,
 and defensive no-op/error paths), 32 `sheetah-gpui` tests, and 18 `sheetah-tui` tests. The frontend
-tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
-titlebar/window options, fonts, and TUI rendering with `TestBackend`; GPUI window/render wiring
-remains covered by the opt-in screenshot harness. The coverage figures below predate the notes and
-search work; regenerate rather than quoting them as current.
 Coverage of `sheetah-model` is 2096/2237 lines (93.70%) with the ptrace engine and 1914/2120
 lines (90.28%) with the documented LLVM engine. Frontend ptrace coverage is
 `sheetah-gpui/src/main.rs` 109/507 (21.50%) plus `fonts.rs` 1/1, and `sheetah-tui/src/main.rs`
