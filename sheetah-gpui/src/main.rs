@@ -13,14 +13,32 @@ use gpui_platform::application;
 use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
 use sheetah_model::markdown::{render_markdown, InlineStyle};
+use sheetah_model::note::{LinkKind, NoteId, NoteLink, NoteSummary};
+use sheetah_model::note_store::FileNoteStore;
+use sheetah_model::notes_session::{NotesInputMode, NotesSession, NotesState};
 use sheetah_model::schema::ColumnKind;
 use sheetah_model::session::{ColumnEditor, InputMode, SpreadsheetSession, SpreadsheetState};
 use sheetah_model::table::TableId;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-struct Spreadsheet {
+/// Which top-level view the window shows. Both views share the window chrome and focus handling.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AppView {
+    Tables,
+    Notes,
+}
+
+struct SheetahApp {
     session: SpreadsheetSession<SqliteBackend>,
+    notes: NotesSession<FileNoteStore>,
+    view: AppView,
+    /// Notes storage uses `tokio::fs`, which needs a real Tokio reactor; GPUI's executor is not
+    /// one. Session futures run on this runtime and only the completion wakes GPUI.
+    tokio: Arc<tokio::runtime::Runtime>,
     titlebar_drag_armed: bool,
     column_dropdown_open: bool,
     focus_handle: FocusHandle,
@@ -125,13 +143,127 @@ fn key_action(
     }
 }
 
-impl Spreadsheet {
+/// A key press in the notes view reduced to the session command it means. Same purity contract as
+/// [`KeyAction`]: the GPUI event handler stays a thin dispatcher and every mode is testable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NotesKeyAction {
+    /// No state change and no repaint.
+    Ignore,
+    /// A state change that still needs the generic repaint at the end of `handle_key`.
+    Notify,
+    ConfirmDelete,
+    CancelDelete,
+    CommitEdit,
+    CancelEdit,
+    PopEditChar,
+    InsertEdit(String),
+    StartEdit,
+    NewNote,
+    ApplyTagFilter,
+    CancelTagFilter,
+    PopTagFilterChar,
+    InsertTagFilter(String),
+    MoveNoteSelection(i32),
+}
+
+fn notes_key_action(
+    state: &NotesState,
+    blocked: bool,
+    key: &str,
+    key_char: Option<&str>,
+) -> NotesKeyAction {
+    if blocked {
+        return NotesKeyAction::Ignore;
+    }
+    let typed = typed_text(key, key_char);
+    match state.input_mode() {
+        NotesInputMode::ConfirmDelete => match key {
+            "y" | "enter" => NotesKeyAction::ConfirmDelete,
+            "n" | "escape" => NotesKeyAction::CancelDelete,
+            _ => NotesKeyAction::Ignore,
+        },
+        NotesInputMode::TagFilter => match key {
+            "enter" => NotesKeyAction::ApplyTagFilter,
+            "escape" => NotesKeyAction::CancelTagFilter,
+            "backspace" => NotesKeyAction::PopTagFilterChar,
+            _ => NotesKeyAction::InsertTagFilter(typed),
+        },
+        NotesInputMode::Editing => match key {
+            "enter" => NotesKeyAction::CommitEdit,
+            "escape" => NotesKeyAction::CancelEdit,
+            "backspace" => NotesKeyAction::PopEditChar,
+            "up" | "down" | "left" | "right" => NotesKeyAction::Notify,
+            _ => NotesKeyAction::InsertEdit(typed),
+        },
+        NotesInputMode::List => match key {
+            "enter" => NotesKeyAction::StartEdit,
+            "n" => NotesKeyAction::NewNote,
+            "escape" => NotesKeyAction::CancelEdit,
+            "up" => NotesKeyAction::MoveNoteSelection(-1),
+            "down" => NotesKeyAction::MoveNoteSelection(1),
+            _ => NotesKeyAction::Notify,
+        },
+    }
+}
+
+/// Name for the next note created from the UI, avoiding ids that already exist.
+fn next_note_name(notes: &[NoteSummary]) -> String {
+    let taken: BTreeSet<String> = notes
+        .iter()
+        .map(|note| note.id.as_str().to_owned())
+        .collect();
+    let mut index = 1u32;
+    loop {
+        let name = if index == 1 {
+            "Note".to_owned()
+        } else {
+            format!("Note {index}")
+        };
+        if let Ok(id) = NoteId::new(&name) {
+            if !taken.contains(id.as_str()) {
+                return name;
+            }
+        }
+        index += 1;
+    }
+}
+
+fn notes_status_line(state: &NotesState) -> String {
+    let mut line = format!("{} — {}", state.title(), state.status);
+    if let Some(tag) = &state.tag_filter {
+        line.push_str(&format!(" — #{tag}"));
+    }
+    line
+}
+
+/// Sidebar text for one parsed link: the label when present, otherwise the target, with `!`
+/// marking embeds.
+fn note_link_label(link: &NoteLink) -> String {
+    let text = link.label.clone().unwrap_or_else(|| link.target.clone());
+    if link.embed {
+        format!("! {text}")
+    } else {
+        text
+    }
+}
+
+impl SheetahApp {
     fn new(cx: &mut Context<Self>) -> Self {
+        Self::with_notes_root(PathBuf::from("notes"), cx)
+    }
+
+    /// Construct the app with an explicit notes directory so the screenshot harness can seed a
+    /// temporary vault instead of touching the runtime one.
+    fn with_notes_root(notes_root: PathBuf, cx: &mut Context<Self>) -> Self {
         let backend = Arc::new(RwLock::new(SqliteBackend::new(
             BackendOptions::local_sqlite(),
         )));
+        let notes_store = Arc::new(RwLock::new(FileNoteStore::new(notes_root)));
         let this = Self {
             session: SpreadsheetSession::new(backend),
+            notes: NotesSession::new(notes_store),
+            view: AppView::Tables,
+            tokio: Arc::new(tokio::runtime::Runtime::new().expect("start tokio runtime")),
             titlebar_drag_armed: false,
             column_dropdown_open: false,
             focus_handle: cx.focus_handle(),
@@ -142,11 +274,95 @@ impl Spreadsheet {
             this.update(cx, |_, cx| cx.notify()).ok();
         })
         .detach();
+        let notes = this.notes.clone();
+        this.spawn_notes_work(cx, async move {
+            let _ = notes.open().await;
+        });
         this
     }
 
     fn state(&self) -> SpreadsheetState {
         self.session.state()
+    }
+
+    /// Run a notes session command on the Tokio runtime, then repaint once it completes.
+    fn spawn_notes_work(
+        &self,
+        cx: &mut Context<Self>,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let handle = self.tokio.handle().clone();
+        cx.spawn(async move |this, cx| {
+            let _ = handle.spawn(work).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    fn set_view(&mut self, view: AppView, cx: &mut Context<Self>) {
+        self.view = view;
+        cx.notify();
+    }
+
+    fn select_note(&mut self, id: NoteId, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.select_note(id).await;
+        });
+    }
+
+    fn move_note_selection(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.select_adjacent_note(direction).await;
+        });
+    }
+
+    fn follow_note_link(&mut self, target: String, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.follow_link(&target).await;
+        });
+    }
+
+    fn create_note(&mut self, cx: &mut Context<Self>) {
+        let name = next_note_name(&self.notes.state().notes);
+        let Ok(id) = NoteId::new(&name) else {
+            return;
+        };
+        let source = format!("---\ntitle: {name}\n---\n\n");
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.create_note(id, source).await;
+        });
+    }
+
+    fn save_note(&mut self, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.commit_edit().await;
+        });
+    }
+
+    fn confirm_note_delete(&mut self, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.confirm_delete().await;
+        });
+    }
+
+    fn apply_note_tag_filter(&mut self, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.apply_tag_filter().await;
+        });
+    }
+
+    fn clear_note_tag_filter(&mut self, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.clear_tag_filter().await;
+        });
     }
 
     fn select_table(&mut self, id: TableId, cx: &mut Context<Self>) {
@@ -207,70 +423,117 @@ impl Spreadsheet {
         let modifiers = event.keystroke.modifiers;
         let blocked =
             modifiers.control || modifiers.alt || modifiers.platform || modifiers.function;
-        let state = self.state();
-        match key_action(
-            &state,
-            blocked,
-            event.keystroke.key.as_str(),
-            event.keystroke.key_char.as_deref(),
-        ) {
-            KeyAction::Ignore => return,
-            KeyAction::Notify => {}
-            KeyAction::ConfirmDelete => {
-                self.confirm_delete(cx);
-                return;
-            }
-            KeyAction::CancelDelete => self.session.cancel_delete(),
-            KeyAction::CommitColumnEditor => {
-                self.commit_column_editor(cx);
-                return;
-            }
-            KeyAction::CancelColumnEditor => self.cancel_column_editor(cx),
-            KeyAction::PopColumnEditorChar => self.session.pop_column_editor_char(),
-            KeyAction::CycleColumnEditor(direction) => {
-                self.session.cycle_column_editor_kind(direction)
-            }
-            KeyAction::InsertColumnEditor(text) => {
-                for character in text.chars() {
-                    self.session.push_column_editor_char(character);
+        let key = event.keystroke.key.as_str();
+        let key_char = event.keystroke.key_char.as_deref();
+        match self.view {
+            AppView::Notes => {
+                let state = self.notes.state();
+                match notes_key_action(&state, blocked, key, key_char) {
+                    NotesKeyAction::Ignore => return,
+                    NotesKeyAction::Notify => {}
+                    NotesKeyAction::ConfirmDelete => {
+                        self.confirm_note_delete(cx);
+                        return;
+                    }
+                    NotesKeyAction::CancelDelete => self.notes.cancel_delete(),
+                    NotesKeyAction::CommitEdit => {
+                        self.save_note(cx);
+                        return;
+                    }
+                    NotesKeyAction::CancelEdit => self.notes.cancel_edit(),
+                    NotesKeyAction::PopEditChar => self.notes.pop_edit_char(),
+                    NotesKeyAction::InsertEdit(text) => {
+                        for character in text.chars() {
+                            self.notes.push_edit_char(character);
+                        }
+                    }
+                    NotesKeyAction::StartEdit => self.notes.start_edit(),
+                    NotesKeyAction::NewNote => {
+                        self.create_note(cx);
+                        return;
+                    }
+                    NotesKeyAction::ApplyTagFilter => {
+                        self.apply_note_tag_filter(cx);
+                        return;
+                    }
+                    NotesKeyAction::CancelTagFilter => self.notes.cancel_tag_filter(),
+                    NotesKeyAction::PopTagFilterChar => self.notes.pop_tag_filter_char(),
+                    NotesKeyAction::InsertTagFilter(text) => {
+                        for character in text.chars() {
+                            self.notes.push_tag_filter_char(character);
+                        }
+                    }
+                    NotesKeyAction::MoveNoteSelection(direction) => {
+                        self.move_note_selection(direction, cx)
+                    }
                 }
             }
-            KeyAction::CommitRename => {
-                self.commit_rename(cx);
-                return;
-            }
-            KeyAction::CancelRename => self.session.cancel_rename(),
-            KeyAction::PopRenameChar => self.session.pop_rename_char(),
-            KeyAction::InsertRename(text) => {
-                for character in text.chars() {
-                    self.session.push_rename_char(character);
+            AppView::Tables => {
+                let state = self.state();
+                match key_action(&state, blocked, key, key_char) {
+                    KeyAction::Ignore => return,
+                    KeyAction::Notify => {}
+                    KeyAction::ConfirmDelete => {
+                        self.confirm_delete(cx);
+                        return;
+                    }
+                    KeyAction::CancelDelete => self.session.cancel_delete(),
+                    KeyAction::CommitColumnEditor => {
+                        self.commit_column_editor(cx);
+                        return;
+                    }
+                    KeyAction::CancelColumnEditor => self.cancel_column_editor(cx),
+                    KeyAction::PopColumnEditorChar => self.session.pop_column_editor_char(),
+                    KeyAction::CycleColumnEditor(direction) => {
+                        self.session.cycle_column_editor_kind(direction)
+                    }
+                    KeyAction::InsertColumnEditor(text) => {
+                        for character in text.chars() {
+                            self.session.push_column_editor_char(character);
+                        }
+                    }
+                    KeyAction::CommitRename => {
+                        self.commit_rename(cx);
+                        return;
+                    }
+                    KeyAction::CancelRename => self.session.cancel_rename(),
+                    KeyAction::PopRenameChar => self.session.pop_rename_char(),
+                    KeyAction::InsertRename(text) => {
+                        for character in text.chars() {
+                            self.session.push_rename_char(character);
+                        }
+                    }
+                    KeyAction::CommitEdit => {
+                        self.commit_edit(cx);
+                        return;
+                    }
+                    KeyAction::CancelEdit => self.session.cancel_edit(),
+                    KeyAction::PopEditChar => self.session.pop_edit_char(),
+                    KeyAction::InsertEdit(text) => {
+                        for character in text.chars() {
+                            self.session.push_edit_char(character);
+                        }
+                    }
+                    KeyAction::StartEdit => self.session.start_edit(),
+                    KeyAction::BeginColumnEditor => {
+                        self.begin_column_editor(state.selected_column(), cx)
+                    }
+                    KeyAction::ApplyTagFilter => {
+                        self.apply_tag_filter(cx);
+                        return;
+                    }
+                    KeyAction::CancelTagFilter => self.session.cancel_tag_filter(),
+                    KeyAction::PopTagFilterChar => self.session.pop_tag_filter_char(),
+                    KeyAction::InsertTagFilter(text) => {
+                        for character in text.chars() {
+                            self.session.push_tag_filter_char(character);
+                        }
+                    }
+                    KeyAction::MoveSelection(columns, rows) => {
+                        self.session.move_selection(columns, rows)
+                    }
                 }
             }
-            KeyAction::CommitEdit => {
-                self.commit_edit(cx);
-                return;
-            }
-            KeyAction::CancelEdit => self.session.cancel_edit(),
-            KeyAction::PopEditChar => self.session.pop_edit_char(),
-            KeyAction::InsertEdit(text) => {
-                for character in text.chars() {
-                    self.session.push_edit_char(character);
-                }
-            }
-            KeyAction::StartEdit => self.session.start_edit(),
-            KeyAction::BeginColumnEditor => self.begin_column_editor(state.selected_column(), cx),
-            KeyAction::ApplyTagFilter => {
-                self.apply_tag_filter(cx);
-                return;
-            }
-            KeyAction::CancelTagFilter => self.session.cancel_tag_filter(),
-            KeyAction::PopTagFilterChar => self.session.pop_tag_filter_char(),
-            KeyAction::InsertTagFilter(text) => {
-                for character in text.chars() {
-                    self.session.push_tag_filter_char(character);
-                }
-            }
-            KeyAction::MoveSelection(columns, rows) => self.session.move_selection(columns, rows),
         }
         cx.notify();
     }
@@ -346,68 +609,91 @@ impl Spreadsheet {
     }
 }
 
-impl Focusable for Spreadsheet {
+impl Focusable for SheetahApp {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
 }
 
-impl Render for Spreadsheet {
+impl Render for SheetahApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.state();
-        let column_count = state.cells.first().map_or(0, Vec::len);
-        let mut columns: Vec<Stateful<Div>> = Vec::new();
-        for column in 0..column_count {
-            let column = column as u32;
-            let width = px(grid_column_width_px(&state, column));
-            let mut header = div()
-                .id(format!("column-{column}"))
-                .w(width)
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .bg(rgb(0x45475a))
-                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                    this.begin_column_editor(column, cx);
-                }))
-                .child(div().text_sm().child(state.column_heading(column)));
-            if state.selected_column() == column {
-                header = header.bg(rgb(0x585b70));
-            }
+        let spreadsheet = self.session.state();
+        let notes = self.notes.state();
 
-            let mut column_element = div()
-                .id(format!("grid-column-{column}"))
-                .w(width)
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(header);
-            for row in 0..state.cells.len() {
-                let row = row as u32;
-                let selected = state.is_selected(column, row);
-                let text = state.displayed_cell(column, row);
-                let listener = cx.listener(move |this: &mut Self, _, _, cx| {
-                    this.session.select_cell(column, row);
-                    cx.notify();
-                });
-
-                let mut cell = div()
-                    .id(format!("cell-{column}-{row}"))
-                    .on_click(listener)
-                    .w(width)
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(rgb(0x313244))
-                    .child(markdown_cell_text(&state, column, &text));
-                if selected {
-                    cell = cell.bg(rgb(0x585b70));
-                }
-                column_element = column_element.child(cell);
-            }
-            columns.push(column_element);
+        let mut root = div()
+            .id("sheetah")
+            .key_context("Sheetah")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key))
+            .flex()
+            .flex_col()
+            .size_full()
+            .text_color(rgb(0xcdd6f4));
+        if uses_custom_titlebar(window) {
+            root = root.child(titlebar(window, cx));
         }
+        let content = match self.view {
+            AppView::Tables => self.tables_view(&spreadsheet, cx),
+            AppView::Notes => self.notes_view(&notes, cx),
+        };
+        root.bg(rgb(0x1e1e2e)).child(content)
+    }
+}
 
+impl SheetahApp {
+    /// Top-level navigation between the spreadsheet and notes views.
+    fn view_nav(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("view-nav")
+            .flex()
+            .gap_2()
+            .p_3()
+            .pb_0()
+            .child(nav_button(
+                "Tables",
+                self.view == AppView::Tables,
+                cx.listener(|this: &mut Self, _, _, cx| this.set_view(AppView::Tables, cx)),
+            ))
+            .child(nav_button(
+                "Notes",
+                self.view == AppView::Notes,
+                cx.listener(|this: &mut Self, _, _, cx| this.set_view(AppView::Notes, cx)),
+            ))
+    }
+
+    fn tables_view(&self, state: &SpreadsheetState, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("tables-view")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .child(self.view_nav(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .child(self.tables_sidebar(state, cx))
+                    .child(self.tables_main(state, cx)),
+            )
+    }
+
+    fn notes_view(&self, state: &NotesState, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("notes-view")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .child(self.view_nav(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .child(self.notes_sidebar(state, cx))
+                    .child(self.notes_main(state, cx)),
+            )
+    }
+
+    fn tables_sidebar(&self, state: &SpreadsheetState, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut table_list = div()
             .id("tables")
             .w(px(220.))
@@ -518,7 +804,65 @@ impl Render for Spreadsheet {
             );
         }
 
+        table_list
+    }
+
+    fn tables_main(&self, state: &SpreadsheetState, cx: &mut Context<Self>) -> Stateful<Div> {
+        let column_count = state.cells.first().map_or(0, Vec::len);
+        let mut columns: Vec<Stateful<Div>> = Vec::new();
+        for column in 0..column_count {
+            let column = column as u32;
+            let width = px(grid_column_width_px(state, column));
+            let mut header = div()
+                .id(format!("column-{column}"))
+                .w(width)
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .bg(rgb(0x45475a))
+                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.begin_column_editor(column, cx);
+                }))
+                .child(div().text_sm().child(state.column_heading(column)));
+            if state.selected_column() == column {
+                header = header.bg(rgb(0x585b70));
+            }
+
+            let mut column_element = div()
+                .id(format!("grid-column-{column}"))
+                .w(width)
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(header);
+            for row in 0..state.cells.len() {
+                let row = row as u32;
+                let selected = state.is_selected(column, row);
+                let text = state.displayed_cell(column, row);
+                let listener = cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.session.select_cell(column, row);
+                    cx.notify();
+                });
+
+                let mut cell = div()
+                    .id(format!("cell-{column}-{row}"))
+                    .on_click(listener)
+                    .w(width)
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(0x313244))
+                    .child(markdown_cell_text(state, column, &text));
+                if selected {
+                    cell = cell.bg(rgb(0x585b70));
+                }
+                column_element = column_element.child(cell);
+            }
+            columns.push(column_element);
+        }
+
         let mut main = div()
+            .id("tables-main")
             .flex_1()
             .flex()
             .flex_col()
@@ -532,7 +876,7 @@ impl Render for Spreadsheet {
                     .child(button("Add column", cx.listener(Self::add_column)))
                     .child(button("Save", cx.listener(Self::save))),
             )
-            .child(div().px_4().py_1().text_sm().child(status_line(&state)))
+            .child(div().px_4().py_1().text_sm().child(status_line(state)))
             .child(
                 div()
                     .flex_1()
@@ -557,11 +901,7 @@ impl Render for Spreadsheet {
                 .border_1()
                 .border_color(rgb(0x45475a))
                 .bg(rgb(0x181825))
-                .child(
-                    div()
-                        .text_sm()
-                        .child(column_editor_heading(&state, &editor)),
-                )
+                .child(div().text_sm().child(column_editor_heading(state, &editor)))
                 .child(
                     div()
                         .flex()
@@ -670,7 +1010,7 @@ impl Render for Spreadsheet {
             main = main.child(panel);
         }
         if state.pending_delete.is_some() {
-            let name = pending_delete_name(&state);
+            let name = pending_delete_name(state);
             main = main.child(
                 div()
                     .mx_4()
@@ -690,20 +1030,188 @@ impl Render for Spreadsheet {
             );
         }
 
-        let mut root = div()
-            .id("spreadsheet")
-            .key_context("Spreadsheet")
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::handle_key))
+        main
+    }
+
+    fn notes_sidebar(&self, state: &NotesState, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mut sidebar =
+            div()
+                .id("notes-sidebar")
+                .w(px(220.))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .bg(rgb(0x11111b))
+                .child(div().text_sm().child("Notes"))
+                .child(
+                    div()
+                        .id("note-tag-filter")
+                        .on_click(cx.listener(move |this: &mut Self, _, _, _cx| {
+                            this.notes.begin_tag_filter()
+                        }))
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(if state.tag_filter_editing {
+                            rgb(0x45475a)
+                        } else {
+                            rgb(0x313244)
+                        })
+                        .child(if state.tag_filter_draft.is_empty() {
+                            "Search tags...".to_string()
+                        } else {
+                            state.tag_filter_draft.clone()
+                        }),
+                );
+        if state.tag_filter.is_some() {
+            sidebar = sidebar.child(button(
+                "Clear filter",
+                cx.listener(|this: &mut Self, _, _, cx| this.clear_note_tag_filter(cx)),
+            ));
+        }
+        for note in state.visible_notes() {
+            let id = note.id.clone();
+            let selected = state.selected.as_ref() == Some(&note.id);
+            let mut item = div()
+                .id(format!("note-{}", note.id))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.select_note(id.clone(), cx);
+                }))
+                .child(note.title.clone());
+            item = if selected {
+                item.bg(rgb(0x585b70))
+            } else {
+                item.bg(rgb(0x313244))
+                    .hover(|style| style.bg(rgb(0x45475a)))
+            };
+            sidebar = sidebar.child(item);
+        }
+        sidebar = sidebar.child(button(
+            "New note",
+            cx.listener(|this: &mut Self, _, _, cx| this.create_note(cx)),
+        ));
+        if !state.links.is_empty() {
+            sidebar = sidebar.child(div().text_sm().child("Links"));
+            for link in &state.links {
+                let mut item = div()
+                    .id(format!("note-link-{}", link.target))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .child(note_link_label(link));
+                if link.kind == LinkKind::Note {
+                    let target = link.target.clone();
+                    item = item
+                        .bg(rgb(0x313244))
+                        .hover(|style| style.bg(rgb(0x45475a)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            this.follow_note_link(target.clone(), cx);
+                        }));
+                } else {
+                    item = item.bg(rgb(0x1e1e2e));
+                }
+                sidebar = sidebar.child(item);
+            }
+        }
+        if !state.backlinks.is_empty() {
+            sidebar = sidebar.child(div().text_sm().child("Backlinks"));
+            for backlink in &state.backlinks {
+                let id = backlink.id.clone();
+                sidebar = sidebar.child(
+                    div()
+                        .id(format!("note-backlink-{}", backlink.id))
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgb(0x313244))
+                        .hover(|style| style.bg(rgb(0x45475a)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            this.select_note(id.clone(), cx);
+                        }))
+                        .child(backlink.title.clone()),
+                );
+            }
+        }
+        sidebar
+    }
+
+    fn notes_main(&self, state: &NotesState, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mut main = div()
+            .id("notes-main")
+            .flex_1()
             .flex()
             .flex_col()
-            .size_full()
-            .text_color(rgb(0xcdd6f4));
-        if uses_custom_titlebar(window) {
-            root = root.child(titlebar(window, cx));
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .p_4()
+                    .pb_0()
+                    .child(button(
+                        "New note",
+                        cx.listener(|this: &mut Self, _, _, cx| this.create_note(cx)),
+                    ))
+                    .child(button(
+                        "Edit",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.notes.start_edit();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(button(
+                        "Save",
+                        cx.listener(|this: &mut Self, _, _, cx| this.save_note(cx)),
+                    ))
+                    .child(button(
+                        "Delete",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.notes.request_delete();
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .px_4()
+                    .py_1()
+                    .text_sm()
+                    .child(notes_status_line(state)),
+            )
+            .child(note_source_text(state));
+        if state.pending_delete.is_some() {
+            main = main.child(
+                div()
+                    .id("note-delete-confirm")
+                    .mx_4()
+                    .mb_2()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .rounded_md()
+                    .bg(rgb(0x6b1e2a))
+                    .p_3()
+                    .child(format!("Delete '{}'?", state.title()))
+                    .child(button(
+                        "Confirm",
+                        cx.listener(|this: &mut Self, _, _, cx| this.confirm_note_delete(cx)),
+                    ))
+                    .child(button(
+                        "Cancel",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.notes.cancel_delete();
+                            cx.notify();
+                        }),
+                    )),
+            );
         }
-        root.bg(rgb(0x1e1e2e))
-            .child(div().flex().flex_1().child(table_list).child(main))
+        main
     }
 }
 
@@ -794,15 +1302,37 @@ fn pending_delete_name(state: &SpreadsheetState) -> String {
 enum ScreenshotState {
     Default,
     Editor,
+    Notes,
 }
 
 #[cfg(test)]
 fn screenshot_state(value: &str) -> ScreenshotState {
-    if value == "editor" {
-        ScreenshotState::Editor
-    } else {
-        ScreenshotState::Default
+    match value {
+        "editor" => ScreenshotState::Editor,
+        "notes" => ScreenshotState::Notes,
+        _ => ScreenshotState::Default,
     }
+}
+
+/// Seed a throwaway notes directory for the notes screenshot: two tagged notes that link to each
+/// other so the sidebar shows the list, links, and backlinks at once.
+#[cfg(test)]
+fn seed_notes_screenshot_dir() -> PathBuf {
+    let root =
+        std::env::temp_dir().join(format!("sheetah-notes-screenshot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create notes screenshot directory");
+    std::fs::write(
+        root.join("spring-trip.md"),
+        "---\ntitle: Spring Trip\ntags: [travel, photo]\n---\n\nPacking list. See [[Packing|the full list]] and ![[map.png]].\n",
+    )
+    .expect("seed spring trip note");
+    std::fs::write(
+        root.join("packing.md"),
+        "---\ntitle: Packing\ntags: [travel]\n---\n\nSee [[Spring Trip]] for the itinerary.\n",
+    )
+    .expect("seed packing note");
+    root
 }
 
 fn app_window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
@@ -842,6 +1372,53 @@ fn field_label(label: &'static str) -> impl IntoElement {
         .text_sm()
         .text_color(rgb(0x9399b2))
         .child(label)
+}
+
+/// Top-level view switcher entry: the active view is highlighted, the other offers a hover state.
+fn nav_button(
+    label: &'static str,
+    active: bool,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let mut item = div()
+        .id(label)
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .cursor_pointer()
+        .on_click(listener)
+        .child(label);
+    item = if active {
+        item.bg(rgb(0x585b70))
+    } else {
+        item.bg(rgb(0x313244))
+            .hover(|style| style.bg(rgb(0x45475a)))
+    };
+    item
+}
+
+/// The selected note's source: the draft while editing, otherwise the saved text, one line per
+/// child so long notes stay readable.
+fn note_source_text(state: &NotesState) -> Stateful<Div> {
+    let text = state.displayed_source();
+    let lines: Vec<_> = if text.is_empty() {
+        vec![div().child("Empty note")]
+    } else {
+        text.lines()
+            .map(|line| div().child(line.to_owned()))
+            .collect()
+    };
+    div()
+        .id("note-source")
+        .flex_1()
+        .mx_4()
+        .mb_4()
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(0x45475a))
+        .bg(rgb(0x181825))
+        .children(lines)
 }
 
 fn column_type_dropdown_label(editor: &ColumnEditor, open: bool) -> String {
@@ -935,7 +1512,7 @@ fn window_is_expanded(window: &Window) -> bool {
     expanded_from(window.is_maximized(), window.window_decorations())
 }
 
-fn titlebar(window: &mut Window, cx: &mut Context<Spreadsheet>) -> impl IntoElement {
+fn titlebar(window: &mut Window, cx: &mut Context<SheetahApp>) -> impl IntoElement {
     let controls = window.window_controls();
     let layout = cx.button_layout().unwrap_or_else(default_button_layout);
     let resizable = window.is_resizable();
@@ -956,12 +1533,12 @@ fn titlebar(window: &mut Window, cx: &mut Context<Spreadsheet>) -> impl IntoElem
         drag_area = drag_area
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this: &mut Spreadsheet, _event: &MouseDownEvent, _, _| {
+                cx.listener(|this: &mut SheetahApp, _event: &MouseDownEvent, _, _| {
                     this.titlebar_drag_armed = true;
                 }),
             )
             .on_mouse_move(cx.listener(
-                |this: &mut Spreadsheet, _event: &MouseMoveEvent, window: &mut Window, _| {
+                |this: &mut SheetahApp, _event: &MouseMoveEvent, window: &mut Window, _| {
                     if this.titlebar_drag_armed {
                         this.titlebar_drag_armed = false;
                         window.start_window_move();
@@ -970,18 +1547,18 @@ fn titlebar(window: &mut Window, cx: &mut Context<Spreadsheet>) -> impl IntoElem
             ))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this: &mut Spreadsheet, _event: &MouseUpEvent, _, _| {
+                cx.listener(|this: &mut SheetahApp, _event: &MouseUpEvent, _, _| {
                     this.titlebar_drag_armed = false;
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this: &mut Spreadsheet, _event: &MouseUpEvent, _, _| {
+                cx.listener(|this: &mut SheetahApp, _event: &MouseUpEvent, _, _| {
                     this.titlebar_drag_armed = false;
                 }),
             )
             .on_click(cx.listener(
-                |_: &mut Spreadsheet, event: &ClickEvent, window: &mut Window, _| {
+                |_: &mut SheetahApp, event: &ClickEvent, window: &mut Window, _| {
                     if event.click_count() != 2 {
                         return;
                     }
@@ -1029,7 +1606,7 @@ fn titlebar_buttons(
     resizable: bool,
     minimizable: bool,
     expanded: bool,
-    cx: &Context<Spreadsheet>,
+    cx: &Context<SheetahApp>,
 ) -> Vec<Stateful<Div>> {
     buttons
         .iter()
@@ -1104,7 +1681,7 @@ fn run_app() {
 
         let bounds = Bounds::centered(None, size(px(720.), px(480.)), cx);
         cx.open_window(app_window_options(bounds), |window, cx| {
-            let spreadsheet = cx.new(Spreadsheet::new);
+            let spreadsheet = cx.new(SheetahApp::new);
             let entity_id = spreadsheet.entity_id();
             window
                 .observe_button_layout_changed(move |_, cx| cx.notify(entity_id))
@@ -1448,8 +2025,9 @@ mod tests {
     }
 
     #[test]
-    fn screenshot_state_only_selects_the_editor_for_the_editor_value() {
+    fn screenshot_state_selects_each_prepared_view() {
         assert_eq!(screenshot_state("editor"), ScreenshotState::Editor);
+        assert_eq!(screenshot_state("notes"), ScreenshotState::Notes);
         assert_eq!(screenshot_state("default"), ScreenshotState::Default);
         assert_eq!(screenshot_state(""), ScreenshotState::Default);
         assert_eq!(screenshot_state("bogus"), ScreenshotState::Default);
@@ -1536,6 +2114,9 @@ mod tests {
     fn pure_element_builders_can_be_constructed_without_a_window() {
         let _ = button("Save", |_, _, _| {}).into_element();
         let _ = field_label("Name").into_element();
+        let _ = nav_button("Tables", true, |_, _, _| {}).into_element();
+        let _ = nav_button("Notes", false, |_, _, _| {}).into_element();
+        let _ = note_source_text(&notes_state()).into_element();
     }
 
     #[test]
@@ -1558,6 +2139,8 @@ mod tests {
             std::env::var("SHEETAH_SCREENSHOT_NAME").unwrap_or_else(|_| "sheetah.png".to_string());
         let state =
             std::env::var("SHEETAH_SCREENSHOT_STATE").unwrap_or_else(|_| "default".to_string());
+        let prepared = screenshot_state(&state);
+        let notes_root = (prepared == ScreenshotState::Notes).then(seed_notes_screenshot_dir);
 
         let mut cx = gpui::HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
@@ -1572,21 +2155,41 @@ mod tests {
         };
         let window = cx
             .update(|app| {
-                app.open_window(app_window_options(bounds), |_, cx| cx.new(Spreadsheet::new))
+                app.open_window(app_window_options(bounds), |_, cx| {
+                    cx.new(|cx| match &notes_root {
+                        Some(root) => SheetahApp::with_notes_root(root.clone(), cx),
+                        None => SheetahApp::new(cx),
+                    })
+                })
             })
             .expect("open screenshot window");
 
         cx.run_until_parked();
-        if screenshot_state(&state) == ScreenshotState::Editor {
-            let spreadsheet = window.entity(&cx).expect("screenshot entity");
-            spreadsheet.update(&mut cx, |this, cx| {
-                this.begin_column_editor(0, cx);
-                this.session.set_column_editor_name("Amount");
-                this.session.select_column_editor_kind(0);
-                this.column_dropdown_open = true;
-                cx.notify();
-            });
-            cx.run_until_parked();
+        match prepared {
+            ScreenshotState::Editor => {
+                let spreadsheet = window.entity(&cx).expect("screenshot entity");
+                spreadsheet.update(&mut cx, |this, cx| {
+                    this.begin_column_editor(0, cx);
+                    this.session.set_column_editor_name("Amount");
+                    this.session.select_column_editor_kind(0);
+                    this.column_dropdown_open = true;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::Notes => {
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.view = AppView::Notes;
+                    let notes = this.notes.clone();
+                    this.spawn_notes_work(cx, async move {
+                        let _ = notes.select_note(NoteId::new("Spring Trip").unwrap()).await;
+                    });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::Default => {}
         }
         cx.update(|app| app.refresh_windows());
         cx.run_until_parked();
@@ -1597,5 +2200,154 @@ mod tests {
         screenshot
             .save(std::path::Path::new(&directory).join(name))
             .expect("save screenshot");
+
+        if let Some(root) = notes_root {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+    fn notes_state() -> NotesState {
+        NotesState {
+            notes: vec![NoteSummary {
+                id: NoteId::new("Trip").unwrap(),
+                title: "Trip".to_string(),
+                tags: vec!["travel".to_string()],
+            }],
+            selected: Some(NoteId::new("Trip").unwrap()),
+            source: "---\ntitle: Trip\n---\n\nBody.\n".to_string(),
+            status: "ready".to_string(),
+            ..NotesState::default()
+        }
+    }
+
+    #[test]
+    fn notes_key_action_maps_list_editing_and_confirmation_keys() {
+        let state = notes_state();
+        assert_eq!(
+            notes_key_action(&state, true, "y", None),
+            NotesKeyAction::Ignore
+        );
+        assert_eq!(
+            notes_key_action(&state, false, "enter", None),
+            NotesKeyAction::StartEdit
+        );
+        assert_eq!(
+            notes_key_action(&state, false, "n", None),
+            NotesKeyAction::NewNote
+        );
+        assert_eq!(
+            notes_key_action(&state, false, "up", None),
+            NotesKeyAction::MoveNoteSelection(-1)
+        );
+        assert_eq!(
+            notes_key_action(&state, false, "down", None),
+            NotesKeyAction::MoveNoteSelection(1)
+        );
+        assert_eq!(
+            notes_key_action(&state, false, "x", None),
+            NotesKeyAction::Notify
+        );
+
+        let mut state = notes_state();
+        state.editing = true;
+        assert_eq!(
+            notes_key_action(&state, false, "enter", None),
+            NotesKeyAction::CommitEdit
+        );
+        assert_eq!(
+            notes_key_action(&state, false, "escape", None),
+            NotesKeyAction::CancelEdit
+        );
+        assert_eq!(
+            notes_key_action(&state, false, "backspace", None),
+            NotesKeyAction::PopEditChar
+        );
+        assert_eq!(
+            notes_key_action(&state, false, "7", None),
+            NotesKeyAction::InsertEdit("7".to_string())
+        );
+
+        let mut state = notes_state();
+        state.tag_filter_editing = true;
+        assert_eq!(
+            notes_key_action(&state, false, "enter", None),
+            NotesKeyAction::ApplyTagFilter
+        );
+        assert_eq!(
+            notes_key_action(&state, false, "escape", None),
+            NotesKeyAction::CancelTagFilter
+        );
+        assert_eq!(
+            notes_key_action(&state, false, "backspace", None),
+            NotesKeyAction::PopTagFilterChar
+        );
+        assert_eq!(
+            notes_key_action(&state, false, "t", Some("t")),
+            NotesKeyAction::InsertTagFilter("t".to_string())
+        );
+
+        let mut state = notes_state();
+        state.pending_delete = state.selected.clone();
+        assert_eq!(
+            notes_key_action(&state, false, "y", None),
+            NotesKeyAction::ConfirmDelete
+        );
+        assert_eq!(
+            notes_key_action(&state, false, "enter", None),
+            NotesKeyAction::ConfirmDelete
+        );
+        assert_eq!(
+            notes_key_action(&state, false, "n", None),
+            NotesKeyAction::CancelDelete
+        );
+        assert_eq!(
+            notes_key_action(&state, false, "x", None),
+            NotesKeyAction::Ignore
+        );
+    }
+
+    #[test]
+    fn next_note_name_avoids_existing_ids() {
+        assert_eq!(next_note_name(&[]), "Note");
+        let first = NoteSummary {
+            id: NoteId::new("Note").unwrap(),
+            title: "Note".to_string(),
+            tags: Vec::new(),
+        };
+        assert_eq!(next_note_name(std::slice::from_ref(&first)), "Note 2");
+        let second = NoteSummary {
+            id: NoteId::new("Note 2").unwrap(),
+            title: "Note 2".to_string(),
+            tags: Vec::new(),
+        };
+        assert_eq!(next_note_name(&[first, second]), "Note 3");
+    }
+
+    #[test]
+    fn notes_presentation_helpers_render_the_shared_state() {
+        let state = notes_state();
+        assert_eq!(notes_status_line(&state), "Trip — ready");
+
+        let mut filtered = notes_state();
+        filtered.tag_filter = Some("travel".to_string());
+        filtered.status = "saved".to_string();
+        assert_eq!(notes_status_line(&filtered), "Trip — saved — #travel");
+
+        let link = NoteLink {
+            kind: LinkKind::Note,
+            target: "trip".to_string(),
+            label: Some("the trip".to_string()),
+            embed: false,
+            raw: "[[Trip|the trip]]".to_string(),
+        };
+        assert_eq!(note_link_label(&link), "the trip");
+
+        let embed = NoteLink {
+            kind: LinkKind::Media,
+            target: "map.png".to_string(),
+            label: None,
+            embed: true,
+            raw: "![[map.png]]".to_string(),
+        };
+        assert_eq!(note_link_label(&embed), "! map.png");
     }
 }
