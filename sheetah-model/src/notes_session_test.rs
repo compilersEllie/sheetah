@@ -591,3 +591,28 @@ async fn moves_selection_through_visible_notes_wrapping_around() {
         Some(NoteId::new("Alpha").unwrap())
     );
 }
+
+#[tokio::test]
+async fn exposes_rendered_body_without_frontmatter() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    store
+        .write()
+        .await
+        .put_note(
+            NoteId::new("Trip").unwrap(),
+            "---\ntitle: Trip\n---\n\nSee **the falls**.\n".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    let state = session.state();
+
+    assert_eq!(
+        state.source,
+        "---\ntitle: Trip\n---\n\nSee **the falls**.\n"
+    );
+    assert_eq!(state.body, "See **the falls**.\n");
+}

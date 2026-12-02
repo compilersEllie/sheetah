@@ -29,6 +29,8 @@ pub struct NotesState {
     pub selected: Option<NoteId>,
     /// Last saved source of the selected note.
     pub source: String,
+    /// Rendered-document text of the selected note, excluding frontmatter.
+    pub body: String,
     /// In-progress editor buffer; equals `source` when not editing.
     pub draft: String,
     pub editing: bool,
@@ -101,10 +103,11 @@ impl NotesState {
         self.notes = notes;
     }
 
-    /// Show a freshly loaded note: selection, saved source, draft, and parsed links.
+    /// Show a freshly loaded note: selection, saved source, draft, body, and parsed links.
     fn load_note(&mut self, note: &ParsedNote) {
         self.selected = Some(note.id.clone());
         self.source.clone_from(&note.source);
+        self.body.clone_from(&note.body);
         self.draft.clone_from(&note.source);
         self.links = note.links.clone();
         self.editing = false;
@@ -114,6 +117,7 @@ impl NotesState {
     fn clear_note(&mut self) {
         self.selected = None;
         self.source.clear();
+        self.body.clear();
         self.draft.clear();
         self.links.clear();
         self.editing = false;
