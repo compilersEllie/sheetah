@@ -17,12 +17,12 @@ user-visible change ships regenerated `docs/screenshots/` images with updated ca
 
 Links must never silently break or dead-end. All model-level, TDD through the session seam.
 
-- [ ] Aliases resolve: `[[Trip]]` navigates to a note whose frontmatter declares
+- [x] Aliases resolve: `[[Trip]]` navigates to a note whose frontmatter declares
       `aliases: [Trip]`, and backlinks match through aliases as well as ids.
-- [ ] Renaming rewrites inbound links: renaming a note updates `[[Old]]`, `[[Old|Label]]`,
+- [x] Renaming rewrites inbound links: renaming a note updates `[[Old]]`, `[[Old|Label]]`,
       `![[Old]]`, and `[label](Old.md)` in every other note; code fences stay untouched;
       backlinks survive the rename.
-- [ ] Unresolved links create notes: following `[[Doesn't Exist Yet]]` creates that note with a
+- [x] Unresolved links create notes: following `[[Doesn't Exist Yet]]` creates that note with a
       title (frontmatter) and selects it, instead of surfacing an error.
 
 ## Slice B — Real editor (`feat/notes-editor`)
