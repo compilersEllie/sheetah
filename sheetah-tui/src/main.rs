@@ -130,6 +130,7 @@ async fn handle_key(
             }
             KeyCode::Enter => session.start_edit(),
             KeyCode::Char('e') => session.begin_column_editor(state.selected_column()),
+            KeyCode::Char('o') => session.cycle_sort(state.selected_column()),
             KeyCode::Char('t') => session.begin_tag_filter(),
             KeyCode::Char('n') => session.create_table().await?,
             KeyCode::Char('r') => session.begin_rename(),
@@ -147,6 +148,7 @@ async fn handle_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sheetah_model::shape::SortOrder;
     use std::{
         error::Error,
         path::PathBuf,
@@ -212,6 +214,19 @@ mod tests {
         assert!(session.state().column_editor.is_some());
         assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
         assert!(session.state().column_editor.is_none());
+
+        assert!(!handle_key(&session, key(KeyCode::Char('o'))).await?);
+        assert_eq!(
+            session.state().sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Ascending)
+        );
+        assert!(!handle_key(&session, key(KeyCode::Char('o'))).await?);
+        assert_eq!(
+            session.state().sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Descending)
+        );
+        assert!(!handle_key(&session, key(KeyCode::Char('o'))).await?);
+        assert!(session.state().sort.is_none());
 
         assert!(!handle_key(&session, key(KeyCode::Char('r'))).await?);
         assert!(session.state().renaming);
