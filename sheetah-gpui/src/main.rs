@@ -51,6 +51,7 @@ enum KeyAction {
     InsertEdit(String),
     StartEdit,
     BeginColumnEditor,
+    CycleSort,
     ApplyTagFilter,
     CancelTagFilter,
     PopTagFilterChar,
@@ -114,6 +115,7 @@ fn key_action(
             match key {
                 "enter" => KeyAction::StartEdit,
                 "e" => KeyAction::BeginColumnEditor,
+                "o" => KeyAction::CycleSort,
                 "escape" => KeyAction::CancelEdit,
                 "up" => KeyAction::MoveSelection(0, -1),
                 "down" => KeyAction::MoveSelection(0, 1),
@@ -259,6 +261,7 @@ impl Spreadsheet {
             }
             KeyAction::StartEdit => self.session.start_edit(),
             KeyAction::BeginColumnEditor => self.begin_column_editor(state.selected_column(), cx),
+            KeyAction::CycleSort => self.cycle_sort(state.selected_column(), cx),
             KeyAction::ApplyTagFilter => {
                 self.apply_tag_filter(cx);
                 return;
@@ -287,6 +290,11 @@ impl Spreadsheet {
     fn begin_column_editor(&mut self, column: u32, cx: &mut Context<Self>) {
         self.column_dropdown_open = false;
         self.session.begin_column_editor(column);
+        cx.notify();
+    }
+
+    fn cycle_sort(&mut self, column: u32, cx: &mut Context<Self>) {
+        self.session.cycle_sort(column);
         cx.notify();
     }
 
@@ -368,7 +376,7 @@ impl Render for Spreadsheet {
                 .rounded_sm()
                 .bg(rgb(0x45475a))
                 .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                    this.begin_column_editor(column, cx);
+                    this.cycle_sort(column, cx);
                 }))
                 .child(div().text_sm().child(state.column_heading(column)));
             if state.selected_column() == column {
@@ -1402,6 +1410,7 @@ mod tests {
             key_action(&state, false, "e", None),
             KeyAction::BeginColumnEditor
         );
+        assert_eq!(key_action(&state, false, "o", None), KeyAction::CycleSort);
         assert_eq!(
             key_action(&state, false, "escape", None),
             KeyAction::CancelEdit
