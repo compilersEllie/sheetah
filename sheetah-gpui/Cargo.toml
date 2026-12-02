@@ -2,13 +2,18 @@
 name = "sheetah-gpui"
 version = "0.1.0"
 edition = "2021"
+description = "GPUI desktop shell for Sheetah backed by the shared sheetah-model session"
+license = "MIT"
+repository = "https://github.com/compilersEllie/sheetah"
+keywords = ["gpui", "spreadsheet", "database", "desktop"]
+categories = ["gui", "database"]
 
 [dependencies]
 gpui = { package = "gpui-fast", version = "0.1.0" }
 gpui_platform = { package = "gpui-fast-platform", version = "0.1.0", features = ["wayland"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-sheetah-model = { path = "../sheetah-model" }
+sheetah-model = { path = "../sheetah-model", version = "0.1.0" }
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "sync"] }
 
 [dev-dependencies]
