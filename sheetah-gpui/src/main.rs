@@ -294,8 +294,12 @@ impl Spreadsheet {
     }
 
     fn cycle_sort(&mut self, column: u32, cx: &mut Context<Self>) {
-        self.session.cycle_sort(column);
-        cx.notify();
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            session.cycle_sort(column).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
     }
 
     fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
@@ -1640,7 +1644,7 @@ mod tests {
                                 .expect("commit demo cell for screenshot");
                         }
                         for _ in 0..cycles {
-                            session.cycle_sort(0);
+                            session.cycle_sort(0).await;
                         }
                         session.select_cell(0, 0);
                         // The session commands above mutate shared state without going through
