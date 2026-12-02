@@ -69,6 +69,8 @@ The suite currently has 303 `sheetah-model` tests (including schema inference/pa
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
 markdown rendering, view sorting and view-definition storage, note parsing/store/session, fuzzy quick-switch ranking, full-text body search,
 and defensive no-op/error paths), 32 `sheetah-gpui` tests, and 18 `sheetah-tui` tests. The frontend
+tests cover key mapping, presentation helpers, titlebar/window options, fonts, and TUI rendering
+with `TestBackend`; GPUI window/render wiring remains covered by the opt-in screenshot harness.
 Coverage of `sheetah-model` is 2096/2237 lines (93.70%) with the ptrace engine and 1914/2120
 lines (90.28%) with the documented LLVM engine. Frontend ptrace coverage is
 `sheetah-gpui/src/main.rs` 109/507 (21.50%) plus `fonts.rs` 1/1, and `sheetah-tui/src/main.rs`
