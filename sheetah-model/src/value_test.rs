@@ -410,6 +410,110 @@ mod tests {
         Ok(())
     }
 
+    fn text_grid(values: &[&str], columns: u32, rows: u32) -> Result<Values2D> {
+        let values: Values = values
+            .iter()
+            .map(|value| Box::new(value.to_string()) as Box<dyn Value>)
+            .collect();
+        Values2D::new(Index::new(columns), Index::new(rows), values)
+    }
+
+    fn cell_text(grid: &Values2D, column: u32, row: u32) -> String {
+        grid.get(Index::new(column), Index::new(row))
+            .expect("in-range cell")
+            .to_text()
+    }
+
+    #[test]
+    fn test_values2d_remove_row() -> Result<()> {
+        let mut grid = text_grid(&["a", "b", "c", "d"], 2, 2)?;
+
+        grid.remove_row(Index::new(1))?;
+        assert_eq!(grid.rows(), Index::new(1));
+        assert_eq!(grid.columns(), Index::new(2));
+        assert_eq!(cell_text(&grid, 0, 0), "a");
+        assert_eq!(cell_text(&grid, 1, 0), "b");
+
+        grid.remove_row(Index::new(0))?;
+        assert_eq!(grid.rows(), Index::new(0));
+        assert_eq!(grid.columns(), Index::new(2));
+        assert!(grid.is_empty());
+
+        assert!(grid.remove_row(Index::new(0)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_values2d_remove_row_out_of_range() -> Result<()> {
+        let mut grid = text_grid(&["a", "b", "c", "d"], 2, 2)?;
+        assert!(grid.remove_row(Index::new(2)).is_err());
+        assert_eq!(grid.rows(), Index::new(2));
+        assert_eq!(grid.len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn test_values2d_remove_column() -> Result<()> {
+        let mut grid = text_grid(&["a", "b", "c", "d", "e", "f"], 3, 2)?;
+
+        grid.remove_column(Index::new(1))?;
+        assert_eq!(grid.columns(), Index::new(2));
+        assert_eq!(grid.rows(), Index::new(2));
+        assert_eq!(cell_text(&grid, 0, 0), "a");
+        assert_eq!(cell_text(&grid, 1, 0), "c");
+        assert_eq!(cell_text(&grid, 0, 1), "d");
+        assert_eq!(cell_text(&grid, 1, 1), "f");
+
+        // Removing the last column leaves an unshaped grid, mirroring `Values2D::new`.
+        grid.remove_column(Index::new(1))?;
+        grid.remove_column(Index::new(0))?;
+        assert_eq!(grid.columns(), Index::new(0));
+        assert!(grid.is_empty());
+
+        assert!(grid.remove_column(Index::new(0)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_values2d_remove_column_out_of_range() -> Result<()> {
+        let mut grid = text_grid(&["a", "b", "c", "d"], 2, 2)?;
+        assert!(grid.remove_column(Index::new(2)).is_err());
+        assert_eq!(grid.columns(), Index::new(2));
+        assert_eq!(grid.len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn test_values2d_move_column() -> Result<()> {
+        let mut grid = text_grid(&["a", "b", "c", "d", "e", "f"], 3, 2)?;
+
+        grid.move_column(Index::new(0), Index::new(2))?;
+        assert_eq!(grid.columns(), Index::new(3));
+        assert_eq!(grid.rows(), Index::new(2));
+        assert_eq!(cell_text(&grid, 0, 0), "b");
+        assert_eq!(cell_text(&grid, 1, 0), "c");
+        assert_eq!(cell_text(&grid, 2, 0), "a");
+        assert_eq!(cell_text(&grid, 0, 1), "e");
+        assert_eq!(cell_text(&grid, 1, 1), "f");
+        assert_eq!(cell_text(&grid, 2, 1), "d");
+
+        grid.move_column(Index::new(2), Index::new(0))?;
+        assert_eq!(cell_text(&grid, 0, 0), "a");
+        assert_eq!(cell_text(&grid, 1, 0), "b");
+        assert_eq!(cell_text(&grid, 2, 0), "c");
+
+        grid.move_column(Index::new(1), Index::new(1))?;
+        assert_eq!(cell_text(&grid, 0, 0), "a");
+        assert_eq!(cell_text(&grid, 1, 0), "b");
+        assert_eq!(cell_text(&grid, 2, 0), "c");
+
+        assert!(grid.move_column(Index::new(3), Index::new(0)).is_err());
+        assert!(grid.move_column(Index::new(0), Index::new(3)).is_err());
+        assert_eq!(grid.columns(), Index::new(3));
+        assert_eq!(grid.len(), 6);
+        Ok(())
+    }
+
     #[test]
     fn test_values2dref_validation_and_pos() -> Result<()> {
         let val1 = 1i32;
