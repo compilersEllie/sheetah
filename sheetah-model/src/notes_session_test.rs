@@ -1,3 +1,4 @@
+use crate::cursor::{Cursor, CursorMovement};
 use crate::error::Result;
 use crate::note::{LinkKind, NoteId, NoteSummary, ParsedNote};
 use crate::note_store::{InMemoryNoteStore, NoteStore};
@@ -784,4 +785,159 @@ async fn renaming_rewrites_inbound_links_and_title() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn editing_starts_with_a_clean_cursor_and_clears_history() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.start_edit();
+    assert_eq!(session.state().cursor, Cursor::default());
+    assert_eq!(session.state().selection_anchor, None);
+
+    session.insert_text("Hello");
+    session.undo();
+    session.start_edit();
+    // A fresh edit session discards the previous undo history.
+    session.redo();
+    assert_eq!(
+        session.state().draft,
+        "---\ntitle: Packing\n---\n\nSee [[Trip]].\n"
+    );
+}
+
+#[tokio::test]
+async fn typed_text_advances_the_cursor_and_undoes_and_redoes() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.start_edit();
+    session.move_cursor(CursorMovement::DocumentEnd, false);
+    session.insert_text("\nline two");
+    let state = session.state();
+    // The document end sits on the empty line after the trailing newline, so the insert opens a
+    // blank line before its text — exactly what an editor does there.
+    assert_eq!(
+        state.draft,
+        "---\ntitle: Packing\n---\n\nSee [[Trip]].\n\nline two"
+    );
+    assert_eq!(state.cursor, Cursor { line: 6, column: 8 });
+    assert!(state.is_dirty());
+
+    session.undo();
+    assert_eq!(
+        session.state().draft,
+        "---\ntitle: Packing\n---\n\nSee [[Trip]].\n"
+    );
+    session.undo();
+    // The empty history is a no-op.
+    session.undo();
+
+    session.redo();
+    assert_eq!(
+        session.state().draft,
+        "---\ntitle: Packing\n---\n\nSee [[Trip]].\n\nline two"
+    );
+    assert_eq!(session.state().cursor, Cursor { line: 6, column: 8 });
+}
+
+#[tokio::test]
+async fn backspace_joins_lines_at_column_zero() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.start_edit();
+    session.set_draft("ab\ncd");
+    session.move_cursor(CursorMovement::Right, false); // (0, 1)
+    session.move_cursor(CursorMovement::Down, false); // (1, 0)... after clamping to column 1
+    session.move_cursor(CursorMovement::LineStart, false);
+    session.backspace();
+
+    let state = session.state();
+    assert_eq!(state.draft, "abcd");
+    assert_eq!(state.cursor, Cursor { line: 0, column: 2 });
+}
+
+#[tokio::test]
+async fn selection_extends_with_movement_and_backspace_deletes_it() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.start_edit();
+    session.set_draft("hello world");
+    session.move_cursor(CursorMovement::LineEnd, false);
+    for _ in 0..5 {
+        session.move_cursor(CursorMovement::Left, true);
+    }
+    assert_eq!(
+        session.state().selection_anchor,
+        Some(Cursor {
+            line: 0,
+            column: 11
+        })
+    );
+
+    session.backspace();
+    let state = session.state();
+    assert_eq!(state.draft, "hello ");
+    assert_eq!(state.cursor, Cursor { line: 0, column: 6 });
+    assert_eq!(state.selection_anchor, None);
+
+    session.undo();
+    assert_eq!(session.state().draft, "hello world");
+}
+
+#[tokio::test]
+async fn select_all_then_typing_replaces_the_note() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.start_edit();
+    session.select_all();
+    assert_eq!(session.state().selection_anchor, Some(Cursor::default()));
+
+    session.insert_text("replaced");
+    assert_eq!(session.state().draft, "replaced");
+}
+
+#[tokio::test]
+async fn clicking_a_line_moves_the_cursor_and_clears_selection() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.start_edit();
+    session.select_all();
+    session.cursor_to_line(3);
+
+    let state = session.state();
+    assert_eq!(state.cursor.line, 3);
+    assert_eq!(state.selection_anchor, None);
+}
+
+#[tokio::test]
+async fn pasting_multiline_text_lands_after_itself() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.start_edit();
+    session.set_draft("");
+    session.insert_text("one\ntwo");
+    let state = session.state();
+    assert_eq!(state.draft, "one\ntwo");
+    assert_eq!(state.cursor, Cursor { line: 1, column: 3 });
 }

@@ -1,5 +1,10 @@
 pub mod backend;
 pub mod backends;
+pub mod cursor;
+
+#[cfg(test)]
+mod cursor_test;
+
 pub mod editor;
 pub mod error;
 
