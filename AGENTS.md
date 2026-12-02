@@ -62,6 +62,7 @@ CI additionally installs GTK/WebKit development packages for the gpui shell.
 - `README.md` — goals, functional and non-functional requirements, Linux dependencies.
 - `docs/implementation_plan_v1.0.md` — implementation plan, domain sketch, phases, MVPs, open questions.
 - `docs/ui_plan_v1.0.md` — Wayfinder UI/DSL spec (navigation hierarchy, `#tag` system, chart DSL, editing rules).
+- `docs/notes_pkm_roadmap.md` — Notes MVP → PKM slices A–E, each slice one stacked branch + PR.
 
 ## Current state
 
