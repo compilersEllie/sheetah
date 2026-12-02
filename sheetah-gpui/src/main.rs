@@ -1,10 +1,14 @@
 #![cfg_attr(target_family = "wasm", no_main)]
 
 mod fonts;
+mod icons;
+mod theme;
 
+use crate::icons::{icon, Assets, IconName};
+use crate::theme::{ActiveTheme, Theme};
 use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, ClickEvent, Context, Decorations, Div,
-    FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
+    div, prelude::*, px, size, App, Bounds, ClickEvent, Context, Decorations, Div, FocusHandle,
+    Focusable, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Render, Stateful, StyledText, TitlebarOptions, Window,
     WindowBounds, WindowButton, WindowButtonLayout, WindowControlArea, WindowControls,
     WindowDecorations, WindowOptions, MAX_BUTTONS_PER_SIDE,
@@ -301,12 +305,8 @@ impl SheetahApp {
         .detach();
     }
 
-    fn set_view(&mut self, view: AppView, cx: &mut Context<Self>) {
-        self.view = view;
-        cx.notify();
-    }
-
     fn select_note(&mut self, id: NoteId, cx: &mut Context<Self>) {
+        self.view = AppView::Notes;
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes.select_note(id).await;
@@ -368,6 +368,7 @@ impl SheetahApp {
     }
 
     fn select_table(&mut self, id: TableId, cx: &mut Context<Self>) {
+        self.view = AppView::Tables;
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             let _ = session.select_table(id).await;
@@ -631,6 +632,7 @@ impl Render for SheetahApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let spreadsheet = self.session.state();
         let notes = self.notes.state();
+        let theme = cx.theme().clone();
 
         let mut root = div()
             .id("sheetah")
@@ -640,88 +642,46 @@ impl Render for SheetahApp {
             .flex()
             .flex_col()
             .size_full()
-            .text_color(rgb(0xcdd6f4));
+            .text_color(theme.foreground);
         if uses_custom_titlebar(window) {
             root = root.child(titlebar(window, cx));
         }
-        let content = match self.view {
-            AppView::Tables => self.tables_view(&spreadsheet, cx),
-            AppView::Notes => self.notes_view(&notes, cx),
+        let sidebar = self.sidebar(&spreadsheet, &notes, cx);
+        let main = match self.view {
+            AppView::Tables => self.tables_main(&spreadsheet, cx),
+            AppView::Notes => self.notes_main(&notes, cx),
         };
-        root.bg(rgb(0x1e1e2e)).child(content)
+        root.bg(theme.background)
+            .child(div().flex().flex_1().child(sidebar).child(main))
     }
 }
 
 impl SheetahApp {
-    /// Top-level navigation between the spreadsheet and notes views.
-    fn view_nav(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id("view-nav")
-            .flex()
-            .gap_2()
-            .p_3()
-            .pb_0()
-            .child(nav_button(
-                "Tables",
-                self.view == AppView::Tables,
-                cx.listener(|this: &mut Self, _, _, cx| this.set_view(AppView::Tables, cx)),
-            ))
-            .child(nav_button(
-                "Notes",
-                self.view == AppView::Notes,
-                cx.listener(|this: &mut Self, _, _, cx| this.set_view(AppView::Notes, cx)),
-            ))
-    }
-
-    fn tables_view(&self, state: &SpreadsheetState, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id("tables-view")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .child(self.view_nav(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .child(self.tables_sidebar(state, cx))
-                    .child(self.tables_main(state, cx)),
-            )
-    }
-
-    fn notes_view(&self, state: &NotesState, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id("notes-view")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .child(self.view_nav(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .child(self.notes_sidebar(state, cx))
-                    .child(self.notes_main(state, cx)),
-            )
-    }
-
-    fn tables_sidebar(&self, state: &SpreadsheetState, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut table_list = div()
-            .id("tables")
+    /// The file tree: the project backend on top, then every table and note as selectable
+    /// files, with the selected note's links and backlinks underneath.
+    fn sidebar(
+        &self,
+        state: &SpreadsheetState,
+        notes: &NotesState,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme().clone();
+        let mut tree = div()
+            .id("file-tree")
             .w(px(220.))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .gap_2()
             .p_3()
-            .bg(rgb(0x11111b))
+            .bg(theme.panel_background)
             .child(div().text_sm().child("Project"))
             .child(
                 div()
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .bg(rgb(0x1e1e2e))
+                    .bg(theme.background)
                     .child("Local"),
             )
             .children(state.backends.iter().map(|backend| {
@@ -732,51 +692,70 @@ impl SheetahApp {
                     .rounded_sm()
                     .child(format!("{} ({})", backend.name, backend.kind));
                 item = if selected {
-                    item.bg(rgb(0x45475a))
+                    item.bg(theme.surface_hover)
                 } else {
-                    item.bg(rgb(0x313244))
+                    item.bg(theme.surface)
                 };
                 item
             }))
-            .child(div().text_sm().child("Tables"))
+            .child(div().text_sm().child("Files"))
+            .child(section_label(&theme, IconName::Table, "Tables"))
+            .child(
+                div()
+                    .id("tag-filter")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .on_click(cx.listener(move |this: &mut Self, _, _, _cx| {
+                        this.session.begin_tag_filter()
+                    }))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(if state.tag_filter_editing {
+                        theme.surface_hover
+                    } else {
+                        theme.surface
+                    })
+                    .child(icon(IconName::Search, theme.muted_foreground, 12.0))
+                    .child(if state.tag_filter_draft.is_empty() {
+                        "Search table tags...".to_string()
+                    } else {
+                        state.tag_filter_draft.clone()
+                    }),
+            )
             .children(state.tables.iter().map(|table| {
                 let id = table.id;
                 let selected = Some(id) == state.table_id;
                 let mut item = div()
                     .id(format!("table-{}", id.raw()))
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                         this.select_table(id, cx);
                     }))
+                    .child(icon(
+                        IconName::Table,
+                        if selected {
+                            theme.foreground
+                        } else {
+                            theme.muted_foreground
+                        },
+                        14.0,
+                    ))
                     .child(table.name.clone());
                 item = if selected {
-                    item.bg(rgb(0x585b70))
+                    item.bg(theme.selected)
                 } else {
-                    item.bg(rgb(0x313244))
-                        .hover(|style| style.bg(rgb(0x45475a)))
+                    item.bg(theme.surface)
+                        .hover(|style| style.bg(theme.surface_hover))
                 };
                 item
             }))
-            .child(
-                div()
-                    .id("tag-filter")
-                    .on_click(cx.listener(move |this, _, _, _cx| this.session.begin_tag_filter()))
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(if state.tag_filter_editing {
-                        rgb(0x45475a)
-                    } else {
-                        rgb(0x313244)
-                    })
-                    .child(if state.tag_filter_draft.is_empty() {
-                        "Search tags...".to_string()
-                    } else {
-                        state.tag_filter_draft.clone()
-                    }),
-            )
             .children(
                 (!state.tag_results.is_empty() || state.tag_filter.is_some())
                     .then(|| div().text_sm().child("Tag results")),
@@ -788,16 +767,19 @@ impl SheetahApp {
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .bg(rgb(0x313244))
-                    .hover(|style| style.bg(rgb(0x45475a)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_table(id, cx)))
+                    .bg(theme.surface)
+                    .hover(|style| style.bg(theme.surface_hover))
+                    .on_click(
+                        cx.listener(move |this: &mut Self, _, _, cx| this.select_table(id, cx)),
+                    )
                     .child(format!("# {}", table.name))
             }))
-            .child(button("New table", cx.listener(Self::create_table)));
+            .child(button(&theme, "New table", cx.listener(Self::create_table)));
         if state.table_id.is_some() {
-            table_list = table_list
-                .child(button("Rename", cx.listener(Self::begin_rename)))
+            tree = tree
+                .child(button(&theme, "Rename", cx.listener(Self::begin_rename)))
                 .child(button(
+                    &theme,
                     "Delete",
                     cx.listener(|this: &mut Self, _, _, cx| {
                         this.request_delete(cx);
@@ -805,21 +787,145 @@ impl SheetahApp {
                 ));
         }
         if state.renaming {
-            table_list = table_list.child(
+            tree = tree.child(
                 div()
                     .id("rename-draft")
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .bg(rgb(0x313244))
+                    .bg(theme.surface)
                     .child(state.rename_draft.clone()),
             );
         }
 
-        table_list
+        tree =
+            tree.child(section_label(&theme, IconName::Note, "Notes"))
+                .child(
+                    div()
+                        .id("note-tag-filter")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .on_click(cx.listener(move |this: &mut Self, _, _, _cx| {
+                            this.notes.begin_tag_filter()
+                        }))
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(if notes.tag_filter_editing {
+                            theme.surface_hover
+                        } else {
+                            theme.surface
+                        })
+                        .child(icon(IconName::Search, theme.muted_foreground, 12.0))
+                        .child(if notes.tag_filter_draft.is_empty() {
+                            "Search note tags...".to_string()
+                        } else {
+                            notes.tag_filter_draft.clone()
+                        }),
+                );
+        if notes.tag_filter.is_some() {
+            tree = tree.child(button(
+                &theme,
+                "Clear filter",
+                cx.listener(|this: &mut Self, _, _, cx| this.clear_note_tag_filter(cx)),
+            ));
+        }
+        for note in notes.visible_notes() {
+            let id = note.id.clone();
+            let selected = notes.selected.as_ref() == Some(&note.id);
+            let mut item = div()
+                .id(format!("note-{}", note.id))
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.select_note(id.clone(), cx);
+                }))
+                .child(icon(
+                    IconName::Note,
+                    if selected {
+                        theme.foreground
+                    } else {
+                        theme.muted_foreground
+                    },
+                    14.0,
+                ))
+                .child(note.title.clone());
+            item = if selected {
+                item.bg(theme.selected)
+            } else {
+                item.bg(theme.surface)
+                    .hover(|style| style.bg(theme.surface_hover))
+            };
+            tree = tree.child(item);
+        }
+        tree = tree.child(button(
+            &theme,
+            "New note",
+            cx.listener(|this: &mut Self, _, _, cx| this.create_note(cx)),
+        ));
+
+        if !notes.links.is_empty() {
+            tree = tree.child(div().text_sm().child("Links"));
+            for link in &notes.links {
+                let mut item = div()
+                    .id(format!("note-link-{}", link.target))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .child(icon(IconName::Link, theme.muted_foreground, 12.0))
+                    .child(note_link_label(link));
+                if link.kind == LinkKind::Note {
+                    let target = link.target.clone();
+                    item = item
+                        .bg(theme.surface)
+                        .hover(|style| style.bg(theme.surface_hover))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            this.follow_note_link(target.clone(), cx);
+                        }));
+                } else {
+                    item = item.bg(theme.background);
+                }
+                tree = tree.child(item);
+            }
+        }
+        if !notes.backlinks.is_empty() {
+            tree = tree.child(div().text_sm().child("Backlinks"));
+            for backlink in &notes.backlinks {
+                let id = backlink.id.clone();
+                tree = tree.child(
+                    div()
+                        .id(format!("note-backlink-{}", backlink.id))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(theme.surface)
+                        .hover(|style| style.bg(theme.surface_hover))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            this.select_note(id.clone(), cx);
+                        }))
+                        .child(icon(IconName::Backlink, theme.muted_foreground, 12.0))
+                        .child(backlink.title.clone()),
+                );
+            }
+        }
+        tree
     }
 
     fn tables_main(&self, state: &SpreadsheetState, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme().clone();
         let column_count = state.cells.first().map_or(0, Vec::len);
         let mut columns: Vec<Stateful<Div>> = Vec::new();
         for column in 0..column_count {
@@ -831,13 +937,13 @@ impl SheetahApp {
                 .px_2()
                 .py_1()
                 .rounded_sm()
-                .bg(rgb(0x45475a))
+                .bg(theme.surface_hover)
                 .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                     this.cycle_sort(column, cx);
                 }))
                 .child(div().text_sm().child(state.column_heading(column)));
             if state.selected_column() == column {
-                header = header.bg(rgb(0x585b70));
+                header = header.bg(theme.selected);
             }
 
             let mut column_element = div()
@@ -863,10 +969,10 @@ impl SheetahApp {
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .bg(rgb(0x313244))
-                    .child(markdown_cell_text(state, column, &text));
+                    .bg(theme.surface)
+                    .child(markdown_cell_text(state, column, &text, &theme));
                 if selected {
-                    cell = cell.bg(rgb(0x585b70));
+                    cell = cell.bg(theme.selected);
                 }
                 column_element = column_element.child(cell);
             }
@@ -884,9 +990,9 @@ impl SheetahApp {
                     .gap_2()
                     .p_4()
                     .pb_0()
-                    .child(button("Add row", cx.listener(Self::add_row)))
-                    .child(button("Add column", cx.listener(Self::add_column)))
-                    .child(button("Save", cx.listener(Self::save))),
+                    .child(button(&theme, "Add row", cx.listener(Self::add_row)))
+                    .child(button(&theme, "Add column", cx.listener(Self::add_column)))
+                    .child(button(&theme, "Save", cx.listener(Self::save))),
             )
             .child(div().px_4().py_1().text_sm().child(status_line(state)))
             .child(
@@ -911,15 +1017,15 @@ impl SheetahApp {
                 .gap_2()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(0x45475a))
-                .bg(rgb(0x181825))
+                .border_color(theme.border)
+                .bg(theme.editor_background)
                 .child(div().text_sm().child(column_editor_heading(state, &editor)))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(field_label("Name"))
+                        .child(field_label(&theme, "Name"))
                         .child(
                             div()
                                 .id("column-name-field")
@@ -927,9 +1033,9 @@ impl SheetahApp {
                                 .px_3()
                                 .py_1()
                                 .rounded_sm()
-                                .bg(rgb(0x313244))
+                                .bg(theme.surface)
                                 .border_1()
-                                .border_color(rgb(0x585b70))
+                                .border_color(theme.selected)
                                 .child(editor.name.clone()),
                         ),
                 )
@@ -938,7 +1044,7 @@ impl SheetahApp {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(field_label("Type"))
+                        .child(field_label(&theme, "Type"))
                         .child(
                             div()
                                 .id("column-type-dropdown")
@@ -946,9 +1052,9 @@ impl SheetahApp {
                                 .px_3()
                                 .py_1()
                                 .rounded_sm()
-                                .bg(rgb(0x313244))
+                                .bg(theme.surface)
                                 .border_1()
-                                .border_color(rgb(0x585b70))
+                                .border_color(theme.selected)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this: &mut Self, _, _, cx| {
                                     this.column_dropdown_open = !this.column_dropdown_open;
@@ -963,10 +1069,12 @@ impl SheetahApp {
                         .justify_end()
                         .gap_2()
                         .child(button(
+                            &theme,
                             "Save",
                             cx.listener(|this: &mut Self, _, _, cx| this.commit_column_editor(cx)),
                         ))
                         .child(button(
+                            &theme,
                             "Cancel",
                             cx.listener(|this: &mut Self, _, _, cx| {
                                 this.cancel_column_editor(cx);
@@ -985,8 +1093,8 @@ impl SheetahApp {
                         .p_1()
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(0x585b70))
-                        .bg(rgb(0x313244))
+                        .border_color(theme.selected)
+                        .bg(theme.surface)
                         .children(ColumnKind::OPTIONS.iter().copied().enumerate().map(
                             |(index, kind)| {
                                 let selected = index == editor.kind_index;
@@ -1010,9 +1118,9 @@ impl SheetahApp {
                                         kind.label()
                                     });
                                 if selected {
-                                    option = option.bg(rgb(0x585b70));
+                                    option = option.bg(theme.selected);
                                 } else {
-                                    option = option.hover(|style| style.bg(rgb(0x45475a)));
+                                    option = option.hover(|style| style.bg(theme.surface_hover));
                                 }
                                 option
                             },
@@ -1031,130 +1139,23 @@ impl SheetahApp {
                     .gap_2()
                     .items_center()
                     .rounded_md()
-                    .bg(rgb(0x6b1e2a))
+                    .bg(theme.danger_background)
                     .p_3()
                     .child(format!("Delete '{name}'?"))
                     .child(button(
+                        &theme,
                         "Confirm",
                         cx.listener(|this: &mut Self, _, _, cx| this.confirm_delete(cx)),
                     ))
-                    .child(button("Cancel", cx.listener(Self::cancel_delete))),
+                    .child(button(&theme, "Cancel", cx.listener(Self::cancel_delete))),
             );
         }
 
         main
     }
 
-    fn notes_sidebar(&self, state: &NotesState, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut sidebar =
-            div()
-                .id("notes-sidebar")
-                .w(px(220.))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_3()
-                .bg(rgb(0x11111b))
-                .child(div().text_sm().child("Notes"))
-                .child(
-                    div()
-                        .id("note-tag-filter")
-                        .on_click(cx.listener(move |this: &mut Self, _, _, _cx| {
-                            this.notes.begin_tag_filter()
-                        }))
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(if state.tag_filter_editing {
-                            rgb(0x45475a)
-                        } else {
-                            rgb(0x313244)
-                        })
-                        .child(if state.tag_filter_draft.is_empty() {
-                            "Search tags...".to_string()
-                        } else {
-                            state.tag_filter_draft.clone()
-                        }),
-                );
-        if state.tag_filter.is_some() {
-            sidebar = sidebar.child(button(
-                "Clear filter",
-                cx.listener(|this: &mut Self, _, _, cx| this.clear_note_tag_filter(cx)),
-            ));
-        }
-        for note in state.visible_notes() {
-            let id = note.id.clone();
-            let selected = state.selected.as_ref() == Some(&note.id);
-            let mut item = div()
-                .id(format!("note-{}", note.id))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                    this.select_note(id.clone(), cx);
-                }))
-                .child(note.title.clone());
-            item = if selected {
-                item.bg(rgb(0x585b70))
-            } else {
-                item.bg(rgb(0x313244))
-                    .hover(|style| style.bg(rgb(0x45475a)))
-            };
-            sidebar = sidebar.child(item);
-        }
-        sidebar = sidebar.child(button(
-            "New note",
-            cx.listener(|this: &mut Self, _, _, cx| this.create_note(cx)),
-        ));
-        if !state.links.is_empty() {
-            sidebar = sidebar.child(div().text_sm().child("Links"));
-            for link in &state.links {
-                let mut item = div()
-                    .id(format!("note-link-{}", link.target))
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .child(note_link_label(link));
-                if link.kind == LinkKind::Note {
-                    let target = link.target.clone();
-                    item = item
-                        .bg(rgb(0x313244))
-                        .hover(|style| style.bg(rgb(0x45475a)))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                            this.follow_note_link(target.clone(), cx);
-                        }));
-                } else {
-                    item = item.bg(rgb(0x1e1e2e));
-                }
-                sidebar = sidebar.child(item);
-            }
-        }
-        if !state.backlinks.is_empty() {
-            sidebar = sidebar.child(div().text_sm().child("Backlinks"));
-            for backlink in &state.backlinks {
-                let id = backlink.id.clone();
-                sidebar = sidebar.child(
-                    div()
-                        .id(format!("note-backlink-{}", backlink.id))
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(rgb(0x313244))
-                        .hover(|style| style.bg(rgb(0x45475a)))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                            this.select_note(id.clone(), cx);
-                        }))
-                        .child(backlink.title.clone()),
-                );
-            }
-        }
-        sidebar
-    }
-
     fn notes_main(&self, state: &NotesState, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme().clone();
         let mut main = div()
             .id("notes-main")
             .flex_1()
@@ -1167,10 +1168,12 @@ impl SheetahApp {
                     .p_4()
                     .pb_0()
                     .child(button(
+                        &theme,
                         "New note",
                         cx.listener(|this: &mut Self, _, _, cx| this.create_note(cx)),
                     ))
                     .child(button(
+                        &theme,
                         "Edit",
                         cx.listener(|this: &mut Self, _, _, cx| {
                             this.notes.start_edit();
@@ -1178,10 +1181,12 @@ impl SheetahApp {
                         }),
                     ))
                     .child(button(
+                        &theme,
                         "Save",
                         cx.listener(|this: &mut Self, _, _, cx| this.save_note(cx)),
                     ))
                     .child(button(
+                        &theme,
                         "Delete",
                         cx.listener(|this: &mut Self, _, _, cx| {
                             this.notes.request_delete();
@@ -1196,7 +1201,7 @@ impl SheetahApp {
                     .text_sm()
                     .child(notes_status_line(state)),
             )
-            .child(note_source_text(state));
+            .child(note_body_element(state, &theme));
         if state.pending_delete.is_some() {
             main = main.child(
                 div()
@@ -1207,14 +1212,16 @@ impl SheetahApp {
                     .gap_2()
                     .items_center()
                     .rounded_md()
-                    .bg(rgb(0x6b1e2a))
+                    .bg(theme.danger_background)
                     .p_3()
                     .child(format!("Delete '{}'?", state.title()))
                     .child(button(
+                        &theme,
                         "Confirm",
                         cx.listener(|this: &mut Self, _, _, cx| this.confirm_note_delete(cx)),
                     ))
                     .child(button(
+                        &theme,
                         "Cancel",
                         cx.listener(|this: &mut Self, _, _, cx| {
                             this.notes.cancel_delete();
@@ -1239,13 +1246,23 @@ fn status_line(state: &SpreadsheetState) -> String {
     line
 }
 
-fn markdown_cell_text(state: &SpreadsheetState, column: u32, text: &str) -> impl IntoElement {
+fn markdown_cell_text(
+    state: &SpreadsheetState,
+    column: u32,
+    text: &str,
+    theme: &Theme,
+) -> impl IntoElement {
     let Some(schema) = state.column_schema(column) else {
         return div().child(text.to_string()).into_any_element();
     };
     if schema.kind != ColumnKind::Text || !sheetah_model::markdown::looks_like_markdown(text) {
         return div().child(text.to_string()).into_any_element();
     }
+    rendered_markdown(text, theme).into_any_element()
+}
+
+/// Render Markdown source as styled lines with the theme's code and link colors.
+fn rendered_markdown(text: &str, theme: &Theme) -> Div {
     let document = render_markdown(text);
     let mut lines = Vec::new();
     for line in document.lines {
@@ -1275,12 +1292,12 @@ fn markdown_cell_text(state: &SpreadsheetState, column: u32, text: &str) -> impl
                 style.font_style = Some(gpui::FontStyle::Italic);
             }
             if span.style.contains(InlineStyle::CODE) {
-                style.background_color = Some(gpui::hsla(0.0, 0.0, 1.0, 0.08));
+                style.background_color = Some(theme.code_background);
             }
             if span.style.contains(InlineStyle::LINK) {
                 style.underline = Some(gpui::UnderlineStyle {
                     thickness: px(1.0),
-                    color: Some(gpui::hsla(210.0 / 360.0, 0.8, 0.6, 1.0)),
+                    color: Some(theme.link),
                     wavy: false,
                 });
             }
@@ -1290,7 +1307,7 @@ fn markdown_cell_text(state: &SpreadsheetState, column: u32, text: &str) -> impl
         }
         lines.push(div().child(StyledText::new(full).with_highlights(highlights)));
     }
-    div().flex().flex_col().children(lines).into_any_element()
+    div().flex().flex_col().children(lines)
 }
 
 fn column_editor_heading(state: &SpreadsheetState, editor: &ColumnEditor) -> String {
@@ -1340,7 +1357,7 @@ fn seed_notes_screenshot_dir() -> PathBuf {
     std::fs::create_dir_all(&root).expect("create notes screenshot directory");
     std::fs::write(
         root.join("spring-trip.md"),
-        "---\ntitle: Spring Trip\ntags: [travel, photo]\n---\n\nPacking list. See [[Packing|the full list]] and ![[map.png]].\n",
+        "---\ntitle: Spring Trip\ntags: [travel, photo]\n---\n\n# Spring Trip\n\nPacking for the falls. See [Packing](Packing.md) for the full list.\n\n## Checklist\n\n- Tent and sleeping bag\n- Camera *and* a spare battery\n- Printed `map.png` as backup\n",
     )
     .expect("seed spring trip note");
     std::fs::write(
@@ -1366,6 +1383,7 @@ fn app_window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
 }
 
 fn button(
+    theme: &Theme,
     label: impl Into<String>,
     listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -1375,66 +1393,64 @@ fn button(
         .px_3()
         .py_1()
         .rounded_md()
-        .bg(rgb(0x313244))
-        .hover(|style| style.bg(rgb(0x45475a)))
+        .bg(theme.surface)
+        .hover(|style| style.bg(theme.surface_hover))
         .cursor_pointer()
         .on_click(listener)
         .child(label)
 }
 
-fn field_label(label: &'static str) -> impl IntoElement {
+fn field_label(theme: &Theme, label: &'static str) -> impl IntoElement {
     div()
         .w(px(48.))
         .text_sm()
-        .text_color(rgb(0x9399b2))
+        .text_color(theme.muted_foreground)
         .child(label)
-}
-
-/// Top-level view switcher entry: the active view is highlighted, the other offers a hover state.
-fn nav_button(
-    label: &'static str,
-    active: bool,
-    listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let mut item = div()
-        .id(label)
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .cursor_pointer()
-        .on_click(listener)
-        .child(label);
-    item = if active {
-        item.bg(rgb(0x585b70))
-    } else {
-        item.bg(rgb(0x313244))
-            .hover(|style| style.bg(rgb(0x45475a)))
-    };
-    item
 }
 
 /// The selected note's source: the draft while editing, otherwise the saved text, one line per
 /// child so long notes stay readable.
-fn note_source_text(state: &NotesState) -> Stateful<Div> {
-    let text = state.displayed_source();
-    let lines: Vec<_> = if text.is_empty() {
-        vec![div().child("Empty note")]
+/// The selected note's document: the editable source while editing, otherwise the body rendered
+/// as Markdown. Frontmatter stays in the editor buffer but is not part of the rendered page.
+fn note_body_element(state: &NotesState, theme: &Theme) -> Stateful<Div> {
+    let body = if state.editing {
+        let text = state.displayed_source();
+        let lines: Vec<_> = if text.is_empty() {
+            vec![div().child("Empty note")]
+        } else {
+            text.lines()
+                .map(|line| div().child(line.to_owned()))
+                .collect()
+        };
+        div().flex().flex_col().children(lines)
+    } else if state.body.trim().is_empty() {
+        div().child("Empty note")
     } else {
-        text.lines()
-            .map(|line| div().child(line.to_owned()))
-            .collect()
+        rendered_markdown(&state.body, theme)
     };
     div()
-        .id("note-source")
+        .id("note-body")
         .flex_1()
         .mx_4()
         .mb_4()
         .p_3()
         .rounded_md()
         .border_1()
-        .border_color(rgb(0x45475a))
-        .bg(rgb(0x181825))
-        .children(lines)
+        .border_color(theme.border)
+        .bg(theme.editor_background)
+        .child(body)
+}
+
+/// A muted tree section header with its icon.
+fn section_label(theme: &Theme, name: IconName, label: &'static str) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_sm()
+        .text_color(theme.muted_foreground)
+        .child(icon(name, theme.muted_foreground, 12.0))
+        .child(label)
 }
 
 fn column_type_dropdown_label(editor: &ColumnEditor, open: bool) -> String {
@@ -1529,6 +1545,7 @@ fn window_is_expanded(window: &Window) -> bool {
 }
 
 fn titlebar(window: &mut Window, cx: &mut Context<SheetahApp>) -> impl IntoElement {
+    let theme = cx.theme().clone();
     let controls = window.window_controls();
     let layout = cx.button_layout().unwrap_or_else(default_button_layout);
     let resizable = window.is_resizable();
@@ -1593,7 +1610,7 @@ fn titlebar(window: &mut Window, cx: &mut Context<SheetahApp>) -> impl IntoEleme
         .flex()
         .flex_shrink_0()
         .items_center()
-        .bg(rgb(0x181825))
+        .bg(theme.editor_background)
         .child(div().flex().h_full().children(titlebar_buttons(
             &layout.left,
             "left",
@@ -1624,6 +1641,7 @@ fn titlebar_buttons(
     expanded: bool,
     cx: &Context<SheetahApp>,
 ) -> Vec<Stateful<Div>> {
+    let theme = cx.theme().clone();
     buttons
         .iter()
         .flatten()
@@ -1631,9 +1649,9 @@ fn titlebar_buttons(
         .filter(|button| button_supported(*button, controls, resizable, minimizable))
         .map(|button| {
             let hover_color = if button == WindowButton::Close {
-                rgb(0xe81123)
+                theme.danger
             } else {
-                rgb(0x313244)
+                theme.surface
             };
             let mut element = div()
                 .id(format!("titlebar-{side}-{}", button.id()))
@@ -1690,7 +1708,8 @@ fn button_glyph(button: WindowButton, expanded: bool) -> &'static str {
 }
 
 fn run_app() {
-    application().run(|cx| {
+    application().with_assets(Assets).run(|cx| {
+        theme::init(cx);
         if !fonts::load_fonts(&*cx) {
             return;
         }
@@ -2134,11 +2153,13 @@ mod tests {
 
     #[test]
     fn pure_element_builders_can_be_constructed_without_a_window() {
-        let _ = button("Save", |_, _, _| {}).into_element();
-        let _ = field_label("Name").into_element();
-        let _ = nav_button("Tables", true, |_, _, _| {}).into_element();
-        let _ = nav_button("Notes", false, |_, _, _| {}).into_element();
-        let _ = note_source_text(&notes_state()).into_element();
+        let theme = Theme::default_theme();
+        let _ = button(&theme, "Save", |_, _, _| {}).into_element();
+        let _ = field_label(&theme, "Name").into_element();
+        let _ = section_label(&theme, IconName::Table, "Tables");
+        let _ = rendered_markdown("# Heading\n\n**bold** and `code`", &theme);
+        let _ = note_body_element(&notes_state(), &theme).into_element();
+        let _ = icon(IconName::Note, theme.foreground, 16.0);
     }
 
     #[test]
@@ -2166,10 +2187,13 @@ mod tests {
 
         let mut cx = gpui::HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
-            Arc::new(()),
+            Arc::new(Assets),
             gpui_platform::current_headless_renderer,
         );
-        assert!(cx.update(|app| fonts::load_fonts(app)));
+        assert!(cx.update(|app| {
+            theme::init(app);
+            fonts::load_fonts(app)
+        }));
 
         let bounds = Bounds {
             origin: gpui::point(px(0.), px(0.)),
