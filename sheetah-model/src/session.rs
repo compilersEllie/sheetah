@@ -55,6 +55,9 @@ pub struct SpreadsheetState {
     pub column_names: Vec<String>,
     pub column_schemas: Vec<ColumnSchema>,
     pub column_editor: Option<ColumnEditor>,
+    /// Stored view definitions for the active table, ordered by (ordinal, id). The first entry is
+    /// the active view; it starts as an implicit per-table view until something is stored.
+    pub views: Vec<crate::view::ViewDefinition>,
     /// Active display sort for this view, if any.
     pub sort: Option<ColumnSort>,
     /// Display row index -> stored row index in `cells`. Identity when unsorted.
@@ -202,6 +205,9 @@ pub struct LoadedTable {
     pub column_field_ids: Vec<FieldId>,
     pub column_names: Vec<String>,
     pub column_schemas: Vec<ColumnSchema>,
+    /// Stored views for the table, ordered by (ordinal, id). Never empty: an implicit view is
+    /// synthesized when nothing has been stored yet.
+    pub views: Vec<crate::view::ViewDefinition>,
 }
 
 /// Independent guards for the kinds of async work a frontend can start. A table-changing command
@@ -270,6 +276,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                 column_names: (0..4).map(spreadsheet_column_name).collect(),
                 column_schemas: vec![ColumnSchema::default(); 4],
                 column_editor: None,
+                views: Vec::new(),
                 sort: None,
                 row_order: (0..4).collect(),
             })),
@@ -401,44 +408,77 @@ impl<B: Backend> SpreadsheetSession<B> {
         state.draft.clear();
     }
 
-    /// Cycle this view's sort for `column`: unsorted -> ascending -> descending -> unsorted.
-    /// Sorting is display-only; the stored row order and cell values are never rewritten.
-    pub fn cycle_sort(&self, column: u32) {
-        let mut state = self.state.lock().expect("session state lock");
-        if state.table_id.is_none() {
-            return;
-        }
-        let Some(field_id) = state.column_field_ids.get(column as usize).copied() else {
-            return;
-        };
-        let next = match state
-            .sort
-            .as_ref()
-            .filter(|sort| sort.column == column)
-            .map(|sort| sort.order.clone())
-        {
-            Some(SortOrder::Ascending) => Some(SortOrder::Descending),
-            Some(SortOrder::Descending) => None,
-            None => Some(SortOrder::Ascending),
-        };
-        state.sort = next.map(|order| ColumnSort {
-            column,
-            field_id,
-            order,
-        });
+    /// Cycle this view's sort for `column`: unsorted -> ascending -> descending -> unsorted, then
+    /// store the active view's updated spec so the order survives a reload. Sorting stays
+    /// display-only: the stored row order and cell values are never rewritten.
+    pub async fn cycle_sort(&self, column: u32) {
+        let view = {
+            let mut state = self.state.lock().expect("session state lock");
+            if state.table_id.is_none() {
+                return;
+            }
+            let Some(field_id) = state.column_field_ids.get(column as usize).copied() else {
+                return;
+            };
+            let next = match state
+                .sort
+                .as_ref()
+                .filter(|sort| sort.column == column)
+                .map(|sort| sort.order.clone())
+            {
+                Some(SortOrder::Ascending) => Some(SortOrder::Descending),
+                Some(SortOrder::Descending) => None,
+                None => Some(SortOrder::Ascending),
+            };
+            state.sort = next.map(|order| ColumnSort {
+                column,
+                field_id,
+                order,
+            });
 
-        // Keep the selection on the same underlying row across the reorder.
-        let selected_stored = state.stored_row(state.selected.row.raw());
-        recompute_row_order(&mut state);
-        state.selected.row = Index::new(
-            state
-                .row_order
-                .iter()
-                .position(|row| *row == selected_stored)
-                .unwrap_or(0) as u32,
-        );
-        state.editing = false;
-        state.draft.clear();
+            // Keep the selection on the same underlying row across the reorder.
+            let selected_stored = state.stored_row(state.selected.row.raw());
+            recompute_row_order(&mut state);
+            state.selected.row = Index::new(
+                state
+                    .row_order
+                    .iter()
+                    .position(|row| *row == selected_stored)
+                    .unwrap_or(0) as u32,
+            );
+            state.editing = false;
+            state.draft.clear();
+
+            // Mirror the change into the active view's stored spec.
+            let sorts = state
+                .sort
+                .as_ref()
+                .map(|sort| vec![(sort.field_id, sort.order.clone())])
+                .unwrap_or_default();
+            match state.views.first_mut() {
+                Some(view) => view.spec.sorts = sorts,
+                None => {
+                    let id = state.table_id.expect("active table id");
+                    let mut implicit = crate::view::ViewDefinition::implicit(id);
+                    implicit.spec.sorts = sorts;
+                    state.views.push(implicit);
+                }
+            }
+            state.views[0].clone()
+        };
+
+        // Persist the updated definition; the display state is already applied above.
+        let result = async {
+            let mut guard = self.backend.write().await;
+            guard.set_view(&view).await?;
+            guard.flush().await?;
+            Ok::<_, SheetahError>(())
+        }
+        .await;
+        match result {
+            Ok(()) => self.set_status("saved"),
+            Err(error) => self.set_status(error_status(&error)),
+        }
     }
 
     /// Move to the next or previous table, wrapping around. Table navigation is shared domain
@@ -1283,6 +1323,10 @@ async fn load_table<B: Backend>(backend: &B, id: TableId) -> Result<LoadedTable>
         .unwrap_or(0)
         .saturating_add(1);
     let (column_field_ids, column_names, column_schemas) = column_metadata(table);
+    let mut views = backend.list_views(id).await?;
+    if views.is_empty() {
+        views.push(crate::view::ViewDefinition::implicit(id));
+    }
     Ok(LoadedTable {
         id,
         cells,
@@ -1290,6 +1334,7 @@ async fn load_table<B: Backend>(backend: &B, id: TableId) -> Result<LoadedTable>
         column_field_ids,
         column_names,
         column_schemas,
+        views,
     })
 }
 
@@ -1339,8 +1384,10 @@ fn apply_loaded(
     state.tables = tables;
     state.table_id = Some(loaded.id);
     state.cells = loaded.cells;
-    state.sort = None;
+    state.views = loaded.views;
+    state.sort = restored_sort(&state.views, &state.column_field_ids);
     state.row_order = (0..state.cells.len() as u32).collect();
+    recompute_row_order(state);
     state.next_field_id = loaded.next_field_id;
     state.column_field_ids = loaded.column_field_ids;
     state.column_names = loaded.column_names;
@@ -1360,6 +1407,22 @@ fn take_field_id(state: &mut SpreadsheetState) -> FieldId {
     let id = state.next_field_id;
     state.next_field_id += 1;
     id
+}
+
+/// The active view's first sort key, mapped back to a column. A stored key for a field the table
+/// no longer has is ignored: restoring a view must never fail a load.
+fn restored_sort(
+    views: &[crate::view::ViewDefinition],
+    column_field_ids: &[FieldId],
+) -> Option<ColumnSort> {
+    let view = views.first()?;
+    let (field_id, order) = view.spec.sorts.first()?.clone();
+    let column = column_field_ids.iter().position(|id| *id == field_id)? as u32;
+    Some(ColumnSort {
+        column,
+        field_id,
+        order,
+    })
 }
 
 /// Recompute the display row order from the active sort. Ties fall back to stored row order so
@@ -1692,6 +1755,7 @@ mod tests {
     use crate::backends::in_memory::InMemoryBackend;
     use crate::backends::sqlite::SqliteBackend;
     use crate::schema::{ColumnKind, ColumnSchema, NumberKind};
+    use crate::view::{ViewDefinition, ViewSpec};
     use std::path::PathBuf;
 
     fn backend() -> Arc<RwLock<InMemoryBackend>> {
@@ -3223,7 +3287,7 @@ mod tests {
             vec![vec!["10"], vec!["2"], vec![""], vec!["item10"]],
         );
 
-        session.cycle_sort(0);
+        session.cycle_sort(0).await;
         let state = session.state();
         assert_eq!(
             state.sort.as_ref().map(|sort| sort.order.clone()),
@@ -3244,7 +3308,7 @@ mod tests {
             ]
         );
 
-        session.cycle_sort(0);
+        session.cycle_sort(0).await;
         let state = session.state();
         assert_eq!(
             state.sort.as_ref().map(|sort| sort.order.clone()),
@@ -3252,7 +3316,7 @@ mod tests {
         );
         assert_eq!(state.row_order, vec![3, 0, 1, 2]);
 
-        session.cycle_sort(0);
+        session.cycle_sort(0).await;
         let state = session.state();
         assert_eq!(state.sort, None);
         assert_eq!(state.row_order, vec![0, 1, 2, 3]);
@@ -3265,7 +3329,7 @@ mod tests {
         set_test_cells(&session, vec![vec!["10"], vec!["2"]]);
         session.select_cell(0, 0);
 
-        session.cycle_sort(0);
+        session.cycle_sort(0).await;
         let state = session.state();
         assert_eq!(state.row_order, vec![1, 0]);
         assert_eq!(state.selected_row(), 1);
@@ -3277,7 +3341,7 @@ mod tests {
     #[tokio::test]
     async fn sorting_is_ignored_for_a_missing_column() -> Result<()> {
         let session = SpreadsheetSession::opened(backend()).await?;
-        session.cycle_sort(99);
+        session.cycle_sort(99).await;
         let state = session.state();
         assert_eq!(state.sort, None);
         assert_eq!(state.row_order, vec![0, 1, 2, 3]);
@@ -3285,12 +3349,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switching_tables_resets_the_view_sort() -> Result<()> {
-        let session = SpreadsheetSession::opened(backend()).await?;
-        set_test_cells(&session, vec![vec!["b"], vec!["a"]]);
-        session.cycle_sort(0);
-        assert!(session.state().sort.is_some());
+    async fn switching_tables_restores_each_tables_stored_view_sort() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let first = session.state().table_id.expect("opened table");
+        let values: Values = ["b", "a", "c", "d"]
+            .into_iter()
+            .map(|value| Box::new(value.to_string()) as Box<dyn Value>)
+            .collect();
+        store
+            .write()
+            .await
+            .set_data(
+                first,
+                &Pos {
+                    column: Index::new(0),
+                    row: Index::new(0),
+                },
+                Values2D::new(Index::new(1), Index::new(4), values)?,
+            )
+            .await?;
+        session.open().await?;
 
+        session.cycle_sort(0).await;
+        assert_eq!(session.state().row_order, vec![1, 0, 2, 3]);
+
+        // A freshly created table has no stored views, so it starts unsorted.
         session.create_table().await?;
         let state = session.state();
         assert_eq!(state.sort, None);
@@ -3299,6 +3383,17 @@ mod tests {
             state.row_order,
             (0..state.cells.len() as u32).collect::<Vec<_>>()
         );
+
+        // Switching back loads the first table's stored view sort.
+        session.select_table(first).await?;
+        let state = session.state();
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Ascending)
+        );
+        assert_eq!(state.row_order, vec![1, 0, 2, 3]);
+        assert_eq!(state.displayed_cell(0, 0), "a");
+        assert_eq!(state.column_heading(0), "A · text ▲");
         Ok(())
     }
 
@@ -3325,7 +3420,7 @@ mod tests {
             .await?;
         session.open().await?;
 
-        session.cycle_sort(0);
+        session.cycle_sort(0).await;
         let state = session.state();
         assert_eq!(state.row_order, vec![1, 0, 2, 3]);
         assert_eq!(state.displayed_cell(0, 0), "a");
@@ -3347,5 +3442,167 @@ mod tests {
         assert_eq!(state.current_cell(), "z");
         assert_eq!(state.displayed_cell(0, 3), "z");
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn cycling_a_sort_persists_the_active_view_definition() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        set_test_cells(&session, vec![vec!["10"], vec!["2"]]);
+        let id = session.state().table_id.expect("opened table");
+
+        session.cycle_sort(0).await;
+        let state = session.state();
+        let view = state.views.first().expect("active view");
+        assert_eq!(view.spec.sorts, vec![(1, SortOrder::Ascending)]);
+        assert_eq!(state.status, "saved");
+
+        let stored = store.read().await.list_views(id).await?;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].spec.sorts, vec![(1, SortOrder::Ascending)]);
+
+        // Cycling back to unsorted clears the stored sorts instead of resurrecting the old
+        // order on the next load.
+        session.cycle_sort(0).await;
+        session.cycle_sort(0).await;
+        let stored = store.read().await.list_views(id).await?;
+        assert_eq!(stored.len(), 1);
+        assert!(stored[0].spec.sorts.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn view_sorts_survive_a_full_restart() -> Result<()> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "sheetah-view-restart-{}-{unique}.sqlite",
+            std::process::id()
+        ));
+        let options = BackendOptions {
+            name: "view-restart".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let session =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
+                .await?;
+        session.start_edit();
+        session.set_edit_draft("2");
+        session.commit_edit().await?;
+        session.select_cell(0, 1);
+        session.start_edit();
+        session.set_edit_draft("10");
+        session.commit_edit().await?;
+
+        session.cycle_sort(0).await;
+        let state = session.state();
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Ascending)
+        );
+        // The seeded cells are "0"; ascending order is 0, 0, 2, 10.
+        assert_eq!(state.row_order, vec![2, 3, 0, 1]);
+
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        let state = reopened.state();
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Ascending)
+        );
+        assert_eq!(state.row_order, vec![2, 3, 0, 1]);
+        // An unnamed column round-trips as "unnamed"; the restored marker is what matters.
+        assert!(state.column_heading(0).ends_with("▲"));
+        let view = state.views.first().expect("restored view");
+        assert_eq!(view.spec.sorts, vec![(1, SortOrder::Ascending)]);
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_stored_sort_for_a_missing_column_is_ignored_on_load() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        let mut view = ViewDefinition::implicit(id);
+        view.spec.sorts = vec![(99, SortOrder::Ascending)];
+        store.write().await.set_view(&view).await?;
+
+        session.open().await?;
+        let state = session.state();
+        assert_eq!(state.sort, None);
+        assert_eq!(state.row_order, vec![0, 1, 2, 3]);
+        // The definition is still listed untouched; only the restored sort is skipped.
+        let loaded = state.views.first().expect("stored view");
+        assert_eq!(loaded.spec.sorts, vec![(99, SortOrder::Ascending)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn removing_a_table_drops_its_stored_views() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        session.create_table().await?;
+        let removed = session.state().table_id.expect("created table");
+        session.cycle_sort(0).await;
+        assert_eq!(store.read().await.list_views(removed).await?.len(), 1);
+
+        {
+            let mut state = session.state.lock().expect("session state lock");
+            state.pending_delete = Some(removed);
+        }
+        session.confirm_delete().await?;
+
+        assert!(store.read().await.list_views(removed).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stored_views_keep_their_identity_and_order() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        let mut first = ViewDefinition::implicit(id);
+        first.name = "first".to_string();
+        first.ordinal = 1;
+        first.spec.sorts = vec![(1, SortOrder::Ascending)];
+        let mut second = ViewDefinition::implicit(id);
+        second.id = crate::view::ViewId::new(2);
+        second.name = "second".to_string();
+        second.ordinal = 0;
+        store.write().await.set_view(&first).await?;
+        store.write().await.set_view(&second).await?;
+
+        let views = store.read().await.list_views(id).await?;
+        assert_eq!(
+            views
+                .iter()
+                .map(|view| view.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["second", "first"]
+        );
+
+        // Upserting by identity replaces instead of duplicating.
+        first.spec.sorts = vec![(2, SortOrder::Descending)];
+        store.write().await.set_view(&first).await?;
+        let views = store.read().await.list_views(id).await?;
+        assert_eq!(views.len(), 2);
+        assert_eq!(views[1].spec.sorts, vec![(2, SortOrder::Descending)]);
+
+        // Other tables are unaffected.
+        session.create_table().await?;
+        let other = session.state().table_id.expect("created table");
+        assert!(store.read().await.list_views(other).await?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn an_implicit_view_spec_stores_no_sorts_by_default() {
+        let view = ViewDefinition::implicit(TableId::new(1));
+        assert_eq!(view.spec, ViewSpec::default());
+        assert!(serde_json::to_string(&view.spec).is_ok());
     }
 }
