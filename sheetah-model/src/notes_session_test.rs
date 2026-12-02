@@ -41,10 +41,12 @@ async fn opens_list_and_loads_first_note() {
             NoteSummary {
                 id: NoteId::new("Packing").unwrap(),
                 title: "Packing".to_owned(),
+                tags: Vec::new(),
             },
             NoteSummary {
                 id: NoteId::new("Trip").unwrap(),
                 title: "Trip".to_owned(),
+                tags: Vec::new(),
             },
         ]
     );
@@ -74,6 +76,7 @@ async fn selects_note_and_refreshes_backlinks() {
         vec![NoteSummary {
             id: NoteId::new("Packing").unwrap(),
             title: "Packing".to_owned(),
+            tags: Vec::new(),
         }]
     );
     assert_eq!(state.status, "ready");
@@ -120,10 +123,12 @@ async fn saves_draft_and_refreshes_title() {
             NoteSummary {
                 id: NoteId::new("Packing").unwrap(),
                 title: "Packing List".to_owned(),
+                tags: Vec::new(),
             },
             NoteSummary {
                 id: NoteId::new("Trip").unwrap(),
                 title: "Trip".to_owned(),
+                tags: Vec::new(),
             },
         ]
     );
@@ -325,4 +330,101 @@ async fn stale_selection_does_not_override_newer_selection() {
     let state = session.state();
     assert_eq!(state.selected, Some(NoteId::new("Packing").unwrap()));
     assert_eq!(state.source, PACKING);
+}
+
+#[tokio::test]
+async fn filters_notes_by_frontmatter_tags() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    {
+        let mut notes = store.write().await;
+        notes
+            .put_note(
+                NoteId::new("Trip").unwrap(),
+                "---\ntitle: Trip\ntags: [travel, photo]\n---\n\nPacking list.\n".to_owned(),
+            )
+            .await
+            .unwrap();
+        notes
+            .put_note(
+                NoteId::new("Packing").unwrap(),
+                "---\ntitle: Packing\ntags: [travel]\n---\n\nSee [[Trip]].\n".to_owned(),
+            )
+            .await
+            .unwrap();
+        notes
+            .put_note(
+                NoteId::new("Recipe").unwrap(),
+                "---\ntitle: Recipe\ntags: [food]\n---\n\nSoup.\n".to_owned(),
+            )
+            .await
+            .unwrap();
+    }
+
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    assert_eq!(
+        session.state().available_tags,
+        vec!["food".to_owned(), "photo".to_owned(), "travel".to_owned()]
+    );
+
+    session.begin_tag_filter();
+    session.set_tag_filter_draft("#travel");
+    session.apply_tag_filter().await.expect("filter applies");
+
+    let state = session.state();
+    assert_eq!(state.tag_filter.as_deref(), Some("travel"));
+    assert_eq!(
+        state
+            .visible_notes()
+            .iter()
+            .map(|note| note.id.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        vec!["packing".to_owned(), "trip".to_owned()]
+    );
+
+    session.begin_tag_filter();
+    session.set_tag_filter_draft("#photo");
+    session.apply_tag_filter().await.expect("filter applies");
+    assert_eq!(session.state().visible_notes().len(), 1);
+
+    session.clear_tag_filter().await.expect("filter clears");
+    assert_eq!(session.state().visible_notes().len(), 3);
+}
+
+#[tokio::test]
+async fn invalid_tag_filter_keeps_existing_filter() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.begin_tag_filter();
+    session.push_tag_filter_char('x');
+    session
+        .apply_tag_filter()
+        .await
+        .expect("query handles error");
+
+    let state = session.state();
+    assert_eq!(state.tag_filter, None);
+    assert!(state.status.starts_with("error:"));
+}
+
+#[tokio::test]
+async fn creating_note_refreshes_available_tags() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session
+        .create_note(
+            NoteId::new("Recipe").unwrap(),
+            "---\ntitle: Recipe\ntags: [food]\n---\n\nSoup.\n",
+        )
+        .await
+        .expect("note should be created");
+
+    assert_eq!(session.state().available_tags, vec!["food".to_owned()]);
 }

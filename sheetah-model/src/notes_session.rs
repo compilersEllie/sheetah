@@ -7,6 +7,8 @@ use crate::error::{Result, SheetahError};
 use crate::note::{NoteId, NoteSummary};
 use crate::note_store::NoteStore;
 use crate::session::error_status;
+use crate::tags::parse_tag_query;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
 
@@ -21,6 +23,11 @@ pub struct NotesState {
     pub draft: String,
     pub editing: bool,
     pub backlinks: Vec<NoteSummary>,
+    /// Every tag used by a note, sorted and deduplicated.
+    pub available_tags: Vec<String>,
+    pub tag_filter: Option<String>,
+    pub tag_filter_draft: String,
+    pub tag_filter_editing: bool,
     /// User-visible command result: `loading`, `ready`, `saved`, or `error: ...`.
     pub status: String,
 }
@@ -45,6 +52,28 @@ impl NotesState {
                     .map(|note| note.title.as_str())
             })
             .unwrap_or("Untitled")
+    }
+
+    /// Notes matching the active tag filter, in list order.
+    pub fn visible_notes(&self) -> Vec<NoteSummary> {
+        match &self.tag_filter {
+            Some(tag) => self
+                .notes
+                .iter()
+                .filter(|note| note.tags.iter().any(|candidate| candidate == tag))
+                .cloned()
+                .collect(),
+            None => self.notes.clone(),
+        }
+    }
+
+    fn replace_notes(&mut self, notes: Vec<NoteSummary>) {
+        let mut tags = BTreeSet::new();
+        for note in &notes {
+            tags.extend(note.tags.iter().cloned());
+        }
+        self.available_tags = tags.into_iter().collect();
+        self.notes = notes;
     }
 }
 
@@ -107,12 +136,15 @@ impl<S: NoteStore> NotesSession<S> {
         match result {
             Ok((notes, selected, source, backlinks)) => {
                 self.try_apply(expected, |state| {
-                    state.notes = notes;
+                    state.replace_notes(notes);
                     state.selected = selected;
                     state.draft.clone_from(&source);
                     state.source = source;
                     state.editing = false;
                     state.backlinks = backlinks;
+                    state.tag_filter = None;
+                    state.tag_filter_editing = false;
+                    state.tag_filter_draft.clear();
                     state.status = "ready".to_owned();
                 });
                 Ok(())
@@ -224,6 +256,76 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
+    /// Open the tag search input, seeding it with the active filter.
+    pub fn begin_tag_filter(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        state.tag_filter_editing = true;
+        state.tag_filter_draft = draft_for(state.tag_filter.as_deref());
+        if state.status.starts_with("error:") {
+            state.status = "ready".to_owned();
+        }
+    }
+
+    pub fn push_tag_filter_char(&self, character: char) {
+        let mut state = self.state.lock().expect("notes state lock");
+        state.tag_filter_editing = true;
+        state.tag_filter_draft.push(character);
+    }
+
+    /// Replace the whole tag query, used by single-line widgets and paste handlers.
+    pub fn set_tag_filter_draft(&self, text: impl Into<String>) {
+        let mut state = self.state.lock().expect("notes state lock");
+        state.tag_filter_editing = true;
+        state.tag_filter_draft = text.into();
+    }
+
+    pub fn pop_tag_filter_char(&self) {
+        self.state
+            .lock()
+            .expect("notes state lock")
+            .tag_filter_draft
+            .pop();
+    }
+
+    pub fn cancel_tag_filter(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        state.tag_filter_editing = false;
+        state.tag_filter_draft = draft_for(state.tag_filter.as_deref());
+        if state.status.starts_with("error:") {
+            state.status = "ready".to_owned();
+        }
+    }
+
+    /// Apply the typed `#tag` query to the visible note list.
+    pub async fn apply_tag_filter(&self) -> Result<()> {
+        let draft = self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .tag_filter_draft
+            .clone();
+        let Some(tag) = parse_tag_query(&draft) else {
+            self.state.lock().expect("notes state lock").status =
+                "error: enter a tag like #travel".to_owned();
+            return Ok(());
+        };
+        let mut state = self.state.lock().expect("notes state lock");
+        state.tag_filter_draft = format!("#{tag}");
+        state.tag_filter = Some(tag);
+        state.tag_filter_editing = false;
+        state.status = "ready".to_owned();
+        Ok(())
+    }
+
+    pub async fn clear_tag_filter(&self) -> Result<()> {
+        let mut state = self.state.lock().expect("notes state lock");
+        state.tag_filter = None;
+        state.tag_filter_editing = false;
+        state.tag_filter_draft.clear();
+        state.status = "ready".to_owned();
+        Ok(())
+    }
+
     /// Persist the editor draft and refresh the list title and backlinks.
     pub async fn commit_edit(&self) -> Result<()> {
         let (id, source) = {
@@ -252,7 +354,7 @@ impl<S: NoteStore> NotesSession<S> {
                     if state.selected.as_ref() != Some(&id) {
                         return;
                     }
-                    state.notes = notes;
+                    state.replace_notes(notes);
                     state.source.clone_from(&note.source);
                     state.draft.clone_from(&note.source);
                     state.editing = false;
@@ -286,7 +388,7 @@ impl<S: NoteStore> NotesSession<S> {
         match result {
             Ok((note, notes, backlinks)) => {
                 self.try_apply(expected, |state| {
-                    state.notes = notes;
+                    state.replace_notes(notes);
                     state.selected = Some(note.id.clone());
                     state.source.clone_from(&note.source);
                     state.draft.clone_from(&note.source);
@@ -337,7 +439,7 @@ impl<S: NoteStore> NotesSession<S> {
         match result {
             Ok((notes, selected, source, backlinks)) => {
                 self.try_apply(expected, |state| {
-                    state.notes = notes;
+                    state.replace_notes(notes);
                     state.selected = selected;
                     state.source.clone_from(&source);
                     state.draft = source;
@@ -385,7 +487,7 @@ impl<S: NoteStore> NotesSession<S> {
         match result {
             Ok((note, notes, backlinks)) => {
                 self.try_apply(expected, |state| {
-                    state.notes = notes;
+                    state.replace_notes(notes);
                     state.selected = Some(note.id.clone());
                     state.source.clone_from(&note.source);
                     state.draft.clone_from(&note.source);
@@ -424,4 +526,8 @@ impl<S: NoteStore> NotesSession<S> {
         let status = error_status(error);
         self.try_apply(expected, |state| state.status = status);
     }
+}
+
+fn draft_for(tag: Option<&str>) -> String {
+    tag.map_or_else(String::new, |tag| format!("#{tag}"))
 }
