@@ -40,19 +40,27 @@ table picks the stored active id if it still exists, otherwise the first remaini
 ## Storage
 
 `sheetah.sqlite` stores table metadata relationally in `sheetah_tables`, `sheetah_fields`,
-`sheetah_dimensions`, `sheetah_sorts`, `sheetah_dependencies`, and `sheetah_derivations`. Each
-spreadsheet table has its own `table_<id>` data table with natively typed `col_<field_id>` columns;
-the active selection and storage format version live in `meta`. See
-[`auto_schema.md`](auto_schema.md) for the column-affiliation rules. Legacy JSON-format databases
+`sheetah_dimensions`, `sheetah_sorts`, `sheetah_dependencies`, `sheetah_derivations`, and
+`sheetah_views`; the active selection and storage format version live in `meta`. Each
+spreadsheet table has its own `table_<id>` data table with natively typed `col_<field_id>` columns.
+See [`auto_schema.md`](auto_schema.md) for the column-affiliation rules. Legacy JSON-format databases
 are not migrated: `setup` returns `SheetahError::LegacySqliteFormat` and asks for a fresh database.
 On launch, the app restores the active id if the table still exists, otherwise the first listed
 table, and seeds `Sheet1` if no tables are stored. Switching, creating, deleting, and startup
 persist the active id.
 
 In `sheetah-model`, the `Backend` trait exposes `list_tables`, `rename_table`, `remove_table`,
-`set_column_schema`, `active_table`, `set_active_table`, `snapshot`, `get_data`, and `set_data`;
-these make the shared session possible for any backend. `InMemoryBackend` and `SqliteBackend`
-implement them (the test `MockBackend` has stubs). The list is sorted by display name and then id.
+`set_column_schema`, `active_table`, `set_active_table`, `snapshot`, `get_data`, `set_data`,
+`list_views`, and `set_view`; these make the shared session possible for any backend.
+`InMemoryBackend` and `SqliteBackend` implement them (the test `MockBackend` inherits default
+no-op implementations for views and tags). The list is sorted by display name and then id.
+
+View definitions live in `sheetah_views` as one row per view: a stored `view_id` (never
+recomputed from content, like the persisted table ids), the base `table_id`, a display name and
+ordinal, and a `definition` column holding the serialized `ViewSpec` (today the sort key list;
+filters, derivations, and chart DSL fragments follow the same pattern). Loading a table restores
+its stored views and the active view's sort; a table with nothing stored yet falls back to an
+implicit per-table view, and the first stored change upserts it.
 
 ## Identity rules
 
