@@ -802,14 +802,17 @@ fn pending_delete_name(state: &SpreadsheetState) -> String {
 enum ScreenshotState {
     Default,
     Editor,
+    SortAscending,
+    SortDescending,
 }
 
 #[cfg(test)]
 fn screenshot_state(value: &str) -> ScreenshotState {
-    if value == "editor" {
-        ScreenshotState::Editor
-    } else {
-        ScreenshotState::Default
+    match value {
+        "editor" => ScreenshotState::Editor,
+        "sort" => ScreenshotState::SortAscending,
+        "sort-desc" => ScreenshotState::SortDescending,
+        _ => ScreenshotState::Default,
     }
 }
 
@@ -1457,8 +1460,13 @@ mod tests {
     }
 
     #[test]
-    fn screenshot_state_only_selects_the_editor_for_the_editor_value() {
+    fn screenshot_state_maps_each_prepared_state() {
         assert_eq!(screenshot_state("editor"), ScreenshotState::Editor);
+        assert_eq!(screenshot_state("sort"), ScreenshotState::SortAscending);
+        assert_eq!(
+            screenshot_state("sort-desc"),
+            ScreenshotState::SortDescending
+        );
         assert_eq!(screenshot_state("default"), ScreenshotState::Default);
         assert_eq!(screenshot_state(""), ScreenshotState::Default);
         assert_eq!(screenshot_state("bogus"), ScreenshotState::Default);
@@ -1586,16 +1594,64 @@ mod tests {
             .expect("open screenshot window");
 
         cx.run_until_parked();
-        if screenshot_state(&state) == ScreenshotState::Editor {
-            let spreadsheet = window.entity(&cx).expect("screenshot entity");
-            spreadsheet.update(&mut cx, |this, cx| {
-                this.begin_column_editor(0, cx);
-                this.session.set_column_editor_name("Amount");
-                this.session.select_column_editor_kind(0);
-                this.column_dropdown_open = true;
-                cx.notify();
-            });
-            cx.run_until_parked();
+        match screenshot_state(&state) {
+            ScreenshotState::Editor => {
+                let spreadsheet = window.entity(&cx).expect("screenshot entity");
+                spreadsheet.update(&mut cx, |this, cx| {
+                    this.begin_column_editor(0, cx);
+                    this.session.set_column_editor_name("Amount");
+                    this.session.select_column_editor_kind(0);
+                    this.column_dropdown_open = true;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::SortAscending | ScreenshotState::SortDescending => {
+                let cycles = match screenshot_state(&state) {
+                    ScreenshotState::SortDescending => 2,
+                    _ => 1,
+                };
+                let spreadsheet = window.entity(&cx).expect("screenshot entity");
+                let session = spreadsheet.update(&mut cx, |this, _| this.session.clone());
+                let weak = spreadsheet.downgrade();
+                cx.update(|app| {
+                    app.spawn(async move |cx| {
+                        // The seeded columns infer an integer schema from their "0" cells, so
+                        // make column 0 a manual text column before entering mixed demo values.
+                        session.begin_column_editor(0);
+                        session.set_column_editor_name("Item");
+                        session.select_column_editor_kind(0);
+                        session
+                            .commit_column_editor()
+                            .await
+                            .expect("set demo column schema for screenshot");
+                        // Seed the demo column through the real command flow, then sort it.
+                        for (row, text) in ["item10", "item2", "10", "2"].into_iter().enumerate() {
+                            session.select_cell(0, row as u32);
+                            session.start_edit();
+                            // The draft starts from the stored "0", so clear it before typing.
+                            session.pop_edit_char();
+                            for character in text.chars() {
+                                session.push_edit_char(character);
+                            }
+                            session
+                                .commit_edit()
+                                .await
+                                .expect("commit demo cell for screenshot");
+                        }
+                        for _ in 0..cycles {
+                            session.cycle_sort(0);
+                        }
+                        session.select_cell(0, 0);
+                        // The session commands above mutate shared state without going through
+                        // this entity, so mark it dirty like the app's own handlers do.
+                        weak.update(cx, |_, cx| cx.notify()).ok();
+                    })
+                    .detach();
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::Default => {}
         }
         cx.update(|app| app.refresh_windows());
         cx.run_until_parked();
