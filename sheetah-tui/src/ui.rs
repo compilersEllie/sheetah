@@ -248,6 +248,11 @@ fn markdown_span_style(style: InlineStyle, base: Style) -> Style {
     if style.contains(InlineStyle::LINK) {
         out = out.fg(Color::Blue).add_modifier(Modifier::UNDERLINED);
     }
+    if style.contains(InlineStyle::IMAGE) {
+        out = out
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::ITALIC | Modifier::UNDERLINED);
+    }
     out
 }
 

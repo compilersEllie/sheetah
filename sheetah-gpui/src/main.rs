@@ -1303,6 +1303,15 @@ fn rendered_markdown(text: &str, theme: &Theme) -> Div {
                     wavy: false,
                 });
             }
+            if span.style.contains(InlineStyle::IMAGE) {
+                style.color = Some(theme.muted_foreground);
+                style.font_style = Some(gpui::FontStyle::Italic);
+                style.underline = Some(gpui::UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(theme.link),
+                    wavy: false,
+                });
+            }
             if style != HighlightStyle::default() {
                 highlights.push((start..end, style));
             }
@@ -1397,7 +1406,7 @@ fn seed_notes_screenshot_dir() -> PathBuf {
     std::fs::create_dir_all(&root).expect("create notes screenshot directory");
     std::fs::write(
         root.join("spring-trip.md"),
-        "---\ntitle: Spring Trip\ntags: [travel, photo]\n---\n\n# Spring Trip\n\nPacking for the falls. See [[Packing|the full list]]; the ~~old plan~~ is cancelled.\n\n## Checklist\n\n- Tent and sleeping bag\n- Camera *and* a spare battery\n\n## Gear\n\n| Item | Qty |\n| --- | --- |\n| Tent | 2 |\n| Stove | 1 |\n\n```text\nroute: falls -> basecamp\n```\n",
+        "---\ntitle: Spring Trip\ntags: [travel, photo]\n---\n\n# Spring Trip\n\nPacking for the falls. See [[Packing|the full list]]; the ~~old plan~~ is cancelled.\n\n## Checklist\n\n- Tent and sleeping bag\n- Camera *and* a spare battery\n\n## Gear\n\n| Item | Qty |\n| :--- | --: |\n| Tent | 2 |\n| Stove | 10 |\n\nPacked ![[map.png]] for the trail.\n\n```text\nroute: falls -> basecamp\n```\n",
     )
     .expect("seed spring trip note");
     std::fs::write(
