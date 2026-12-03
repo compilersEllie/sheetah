@@ -44,6 +44,10 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | Rename | Open an inline draft of the active table's name. |
 | Enter / Escape (in rename draft) | Commit the name / cancel without changing it. |
 | Delete | Show a confirmation bar; Confirm removes the table, Cancel dismisses it. |
+| Click a view beneath the active table | Switch to that view: its sort is restored, the row order is recomputed, and it becomes the table's active view. |
+| New view | Create the next free `ViewN` on the active table and switch to it. |
+| Rename view | Open an inline draft of the active view's name; the rename-draft keys commit or cancel it. |
+| Delete view | Delete the active view. The last remaining view is refused with an error status; deleting the active view falls back to the first listed remaining view. |
 | Click a cell | Select it; discards any in-progress edit. |
 | Click a column heading | Cycle this view's sort for that column: ascending, descending, unsorted. |
 | Click `⊂` beside a heading | Open a filter draft for that column. |
@@ -89,6 +93,7 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | `c` | Append an empty column at the right. |
 | `s` | Flush the backend to disk. |
 | `[` / `]` | Switch to the previous / next table, wrapping around the list. |
+| `v` | Switch to the next view of the active table, wrapping around the list. |
 | `q` | Quit. |
 
 See [`screenshots.md`](screenshots.md) for a captured TUI session showing two tables and edited
@@ -159,6 +164,13 @@ the rest. Formula cells persist as their text (no schema change) and recalculate
 and they never contribute to column-kind inference, so a formula cannot flip a numeric column to
 text. Stored `=`-leading text that does not parse — written by an older build — reloads as
 ordinary text, never as a broken formula.
+
+A table can hold several named views, the navigation level below tables
+(Project → Backend → Table → Views). Each view keeps its own sort, the active view is persisted
+per table, and switching views restores that view's sort and row order while keeping the
+selection on the same underlying row. The status line shows the active view's name (`Sheetah —
+Budget — Q3 Summary — ready`), and view management follows the table patterns: `create_view`,
+a rename draft, `delete_view` (refusing the last remaining view), and `select_view`.
 
 ## Scope
 

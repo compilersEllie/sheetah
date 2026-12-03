@@ -47,20 +47,29 @@ See [`auto_schema.md`](auto_schema.md) for the column-affiliation rules. Legacy 
 are not migrated: `setup` returns `SheetahError::LegacySqliteFormat` and asks for a fresh database.
 On launch, the app restores the active id if the table still exists, otherwise the first listed
 table, and seeds `Sheet1` if no tables are stored. Switching, creating, deleting, and startup
-persist the active id.
+persist the active id. Each table also remembers its active view as one `active_view_<id>` key
+per table id; restoring a table selects its stored active view, and switching, creating, or
+deleting views persists that selection the same way.
 
 In `sheetah-model`, the `Backend` trait exposes `list_tables`, `rename_table`, `remove_table`,
 `set_column_schema`, `active_table`, `set_active_table`, `snapshot`, `get_data`, `set_data`,
-`list_views`, and `set_view`; these make the shared session possible for any backend.
-`InMemoryBackend` and `SqliteBackend` implement them (the test `MockBackend` inherits default
-no-op implementations for views and tags). The list is sorted by display name and then id.
+`list_views`, `set_view`, `remove_view`, `active_view`, and `set_active_view`; these make the
+shared session possible for any backend. `InMemoryBackend` and `SqliteBackend` implement them
+(the test `MockBackend` inherits default no-op implementations for views and tags). The list is
+sorted by display name and then id.
 
 View definitions live in `sheetah_views` as one row per view: a stored `view_id` (never
 recomputed from content, like the persisted table ids), the base `table_id`, a display name and
-ordinal, and a `definition` column holding the serialized `ViewSpec` (today the sort key list;
-filters, derivations, and chart DSL fragments follow the same pattern). Loading a table restores
-its stored views and the active view's sort; a table with nothing stored yet falls back to an
-implicit per-table view, and the first stored change upserts it.
+ordinal, and a `definition` column holding the serialized `ViewSpec` (today the sort keys and
+row filters; derivations and chart DSL fragments follow the same pattern). Loading a table restores
+its stored views, the per-table active view, and that view's sort; a table with nothing stored
+yet falls back to an implicit per-table view, and the first stored change upserts it. The
+session manages views with the same command patterns as tables: `create_view(name)` stores the
+next free view and switches to it (materialising the implicit view first), `commit_view_rename`
+drives a rename draft, `delete_view(id)` removes a stored row, and `select_view(id)` loads that
+view's spec — restoring its sort and recomputing the row order. Deleting the last remaining view
+is refused; deleting the active view falls back to the first listed remaining view, the same
+fallback a load uses for a stale stored id.
 
 ## Identity rules
 
