@@ -1045,6 +1045,18 @@ impl Backend for SqliteBackend {
             .await
     }
 
+    async fn remove_row(&mut self, table: TableId, row_index: Index) -> Result<()> {
+        self.memory.remove_row(table, row_index).await
+    }
+
+    async fn remove_column(&mut self, table: TableId, field_id: FieldId) -> Result<()> {
+        self.memory.remove_column(table, field_id).await
+    }
+
+    async fn move_column(&mut self, table: TableId, from: Index, to: Index) -> Result<()> {
+        self.memory.move_column(table, from, to).await
+    }
+
     async fn setup(&mut self) -> Result<()> {
         let path = database_path(&self.options.relative_path);
         if let Some(parent) = path.parent() {

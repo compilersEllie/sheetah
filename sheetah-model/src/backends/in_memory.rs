@@ -514,6 +514,151 @@ impl Backend for InMemoryBackend {
         Ok(())
     }
 
+    async fn remove_row(&mut self, table: TableId, row_index: Index) -> Result<()> {
+        // Validate against both the grid and the row order before mutating either, so a failure
+        // cannot leave the grid shifted without its dimension entry.
+        let table_info = self
+            .tables
+            .get(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        let row_field = table_info
+            .shape
+            .rows
+            .order()
+            .get(row_index.raw() as usize)
+            .copied();
+        let data = self.table_data.get(&table).ok_or_else(|| {
+            SheetahError::BackendError(format!("Could not get table data for table {table:?}"))
+        })?;
+        let row_field = match row_field {
+            Some(field_id) if row_index.raw() < data.rows().raw() => field_id,
+            _ => {
+                return Err(SheetahError::InternalError(format!(
+                    "Row index {} out of range 0..{}",
+                    row_index.raw(),
+                    data.rows().raw()
+                )));
+            }
+        };
+        let columns = data.columns().raw();
+
+        let table_data = self
+            .table_data
+            .get_mut(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        table_data.remove_row(row_index)?;
+        let table_info = self
+            .tables
+            .get_mut(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        table_info.shape.rows.remove(row_field);
+        // Fewer values can change what a column infers, so refresh every column schema.
+        let touched: Vec<(u32, FieldId)> = (0..columns)
+            .filter_map(|column| {
+                table_info
+                    .shape
+                    .columns
+                    .order()
+                    .get(column as usize)
+                    .copied()
+                    .map(|field_id| (column, field_id))
+            })
+            .collect();
+        for (column, field_id) in touched {
+            self.refresh_column_schema(table, field_id, column)?;
+        }
+        Ok(())
+    }
+
+    async fn remove_column(&mut self, table: TableId, field_id: FieldId) -> Result<()> {
+        // Resolve the field's grid position before touching anything, so a missing field cannot
+        // leave a half-removed column behind.
+        let table_info = self
+            .tables
+            .get(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        let position = table_info
+            .shape
+            .columns
+            .order()
+            .iter()
+            .position(|existing| *existing == field_id);
+        let data = self.table_data.get(&table).ok_or_else(|| {
+            SheetahError::BackendError(format!("Could not get table data for table {table:?}"))
+        })?;
+        let position = match position {
+            Some(position) if position < data.columns().raw() as usize => position,
+            Some(position) => {
+                return Err(SheetahError::InternalError(format!(
+                    "Column for field {field_id} at position {position} is outside the stored grid of table {table:?}"
+                )));
+            }
+            None => {
+                return Err(SheetahError::BackendError(format!(
+                    "Field {field_id} not found in the column order of table {table:?}"
+                )));
+            }
+        };
+
+        let table_data = self
+            .table_data
+            .get_mut(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        table_data.remove_column(Index::new(position as u32))?;
+        let table_info = self
+            .tables
+            .get_mut(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        // Dimension removal also drops the column's sort entries; field metadata removal is a
+        // separate decision, so both are explicit here.
+        table_info.shape.columns.remove(field_id);
+        table_info.shape.remove_field(field_id);
+        // Stored view entries referencing the removed field are dropped, never an error: loading
+        // a view must not fail because one of its fields is gone.
+        for view in &mut self.views {
+            if view.table_id == table {
+                view.spec
+                    .sorts
+                    .retain(|(existing, _)| *existing != field_id);
+            }
+        }
+        Ok(())
+    }
+
+    async fn move_column(&mut self, table: TableId, from: Index, to: Index) -> Result<()> {
+        let table_info = self
+            .tables
+            .get(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        let len = table_info.shape.columns.order().len();
+        let data = self.table_data.get(&table).ok_or_else(|| {
+            SheetahError::BackendError(format!("Could not get table data for table {table:?}"))
+        })?;
+        let data_columns = data.columns().raw() as usize;
+        if from.raw() as usize >= len || to.raw() as usize >= len || len != data_columns {
+            return Err(SheetahError::InternalError(format!(
+                "Column position {} or {} out of range 0..{len}",
+                from.raw(),
+                to.raw()
+            )));
+        }
+
+        // The grid and the column order move together so cell data stays with its field.
+        let table_data = self
+            .table_data
+            .get_mut(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        table_data.move_column(from, to)?;
+        let table_info = self
+            .tables
+            .get_mut(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        table_info
+            .shape
+            .columns
+            .move_field(from.raw() as usize, to.raw() as usize)
+    }
+
     async fn set_column_schema(
         &mut self,
         table: TableId,
@@ -597,6 +742,7 @@ mod tests {
     use super::*;
     use crate::backend::TableSummary;
     use crate::editor::Rect;
+    use crate::schema::ColumnKind;
     use crate::shape::SortOrder;
     use crate::table::TableName;
     use crate::view::{Predicate, ViewFilter};
@@ -1146,6 +1292,193 @@ mod tests {
         let row: Values = vec![Box::new(1i32)];
         let result = backend.add_row(table_id, 1, Index::new(0), row).await;
         assert!(result.is_err());
+        Ok(())
+    }
+
+    fn shaped_table(columns: &[FieldId], rows: &[FieldId]) -> Result<Table> {
+        let mut table = Table::named(TableName {
+            name: Some("Sheet1".to_string()),
+            clash: 0,
+        });
+        for field_id in columns.iter().chain(rows) {
+            if table.shape.field(*field_id).is_none() {
+                table
+                    .shape
+                    .add_field(FieldInfo::new(*field_id, None, ValueInfo::default()))?;
+            }
+        }
+        for field_id in columns {
+            table.shape.columns.add(None, *field_id)?;
+        }
+        for row_id in rows {
+            table.shape.rows.add(None, *row_id)?;
+        }
+        Ok(table)
+    }
+
+    fn column_text(backend: &InMemoryBackend, id: TableId, column: u32, row: u32) -> String {
+        backend
+            .table_data()
+            .get(&id)
+            .expect("table data")
+            .get(Index::new(column), Index::new(row))
+            .expect("in-range cell")
+            .to_text()
+    }
+
+    #[tokio::test]
+    async fn remove_row_shifts_the_grid_and_the_row_order() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(1);
+        backend
+            .insert(id, shaped_table(&[1, 2], &[11, 12, 13])?)
+            .await?;
+        backend
+            .set_data(
+                id,
+                &Pos {
+                    column: Index::new(0),
+                    row: Index::new(0),
+                },
+                Values2D::new(
+                    Index::new(1),
+                    Index::new(3),
+                    vec![
+                        Box::new("x".to_string()),
+                        Box::new("y".to_string()),
+                        Box::new("z".to_string()),
+                    ],
+                )?,
+            )
+            .await?;
+
+        backend.remove_row(id, Index::new(1)).await?;
+
+        let data = backend.table_data().get(&id).expect("table data");
+        assert_eq!(data.rows(), Index::new(2));
+        assert_eq!(column_text(&backend, id, 0, 0), "x");
+        assert_eq!(column_text(&backend, id, 0, 1), "z");
+        assert_eq!(
+            backend.get(&id).await?.shape.rows.order().to_vec(),
+            vec![11, 13]
+        );
+
+        assert!(backend.remove_row(id, Index::new(5)).await.is_err());
+        assert!(
+            backend
+                .remove_row(TableId::new(99), Index::new(0))
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remove_column_drops_the_field_metadata_and_grid_column() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(1);
+        backend
+            .insert(id, shaped_table(&[1, 2, 3], &[7, 8])?)
+            .await?;
+        backend
+            .set_column_schema(id, 2, ColumnSchema::manual(ColumnKind::Text))
+            .await?;
+        backend.rename_field(id, 2, "Keep".to_string()).await?;
+        for (column, values) in [
+            (0u32, vec!["a".to_string(), "b".to_string()]),
+            (1u32, vec!["c".to_string(), "d".to_string()]),
+            (2u32, vec!["e".to_string(), "f".to_string()]),
+        ] {
+            let values: Values = values
+                .into_iter()
+                .map(|value| Box::new(value) as Box<dyn Value>)
+                .collect();
+            backend
+                .set_data(
+                    id,
+                    &Pos {
+                        column: Index::new(column),
+                        row: Index::new(0),
+                    },
+                    Values2D::new(Index::new(1), Index::new(2), values)?,
+                )
+                .await?;
+        }
+
+        backend.remove_column(id, 2).await?;
+
+        let data = backend.table_data().get(&id).expect("table data");
+        assert_eq!(data.columns(), Index::new(2));
+        assert_eq!(column_text(&backend, id, 0, 0), "a");
+        assert_eq!(column_text(&backend, id, 1, 0), "e");
+        assert_eq!(column_text(&backend, id, 0, 1), "b");
+        assert_eq!(column_text(&backend, id, 1, 1), "f");
+
+        let table = backend.get(&id).await?;
+        assert_eq!(table.shape.columns.order().to_vec(), vec![1, 3]);
+        assert!(table.shape.field(2).is_none());
+        assert!(table.shape.field(1).is_some());
+        assert_eq!(table.shape.field(3).expect("kept field").name(), "unnamed");
+        // Row order is untouched: removing a column never rekeys row ids.
+        assert_eq!(table.shape.rows.order().to_vec(), vec![7, 8]);
+
+        assert!(backend.remove_column(id, 2).await.is_err());
+        assert!(backend.remove_column(TableId::new(99), 1).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn move_column_reorders_the_grid_and_the_stored_order() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(1);
+        backend
+            .insert(id, shaped_table(&[1, 2, 3], &[7, 8])?)
+            .await?;
+        let values: Values = ["a", "b", "c", "d", "e", "f"]
+            .into_iter()
+            .map(|value| Box::new(value.to_string()) as Box<dyn Value>)
+            .collect();
+        backend
+            .set_data(
+                id,
+                &Pos {
+                    column: Index::new(0),
+                    row: Index::new(0),
+                },
+                Values2D::new(Index::new(3), Index::new(2), values)?,
+            )
+            .await?;
+
+        backend
+            .move_column(id, Index::new(0), Index::new(2))
+            .await?;
+
+        assert_eq!(
+            column_text(&backend, id, 0, 0),
+            "b",
+            "columns after the moved one shift left"
+        );
+        assert_eq!(column_text(&backend, id, 1, 0), "c");
+        assert_eq!(column_text(&backend, id, 2, 0), "a");
+        assert_eq!(column_text(&backend, id, 0, 1), "e");
+        assert_eq!(column_text(&backend, id, 2, 1), "d");
+        assert_eq!(
+            backend.get(&id).await?.shape.columns.order().to_vec(),
+            vec![2, 3, 1]
+        );
+
+        assert!(
+            backend
+                .move_column(id, Index::new(0), Index::new(3))
+                .await
+                .is_err()
+        );
+        assert!(
+            backend
+                .move_column(TableId::new(99), Index::new(0), Index::new(1))
+                .await
+                .is_err()
+        );
         Ok(())
     }
 
