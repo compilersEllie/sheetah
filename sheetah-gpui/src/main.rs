@@ -14,7 +14,9 @@ use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
 use sheetah_model::markdown::{render_markdown, InlineStyle};
 use sheetah_model::schema::ColumnKind;
-use sheetah_model::session::{ColumnEditor, InputMode, SpreadsheetSession, SpreadsheetState};
+use sheetah_model::session::{
+    ColumnEditor, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
+};
 use sheetah_model::table::TableId;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -45,6 +47,12 @@ enum KeyAction {
     CancelRename,
     PopRenameChar,
     InsertRename(String),
+    BeginImportCsv,
+    BeginExportCsv,
+    CommitPathPrompt,
+    CancelPathPrompt,
+    PopPathChar,
+    InsertPath(String),
     CommitEdit,
     CancelEdit,
     PopEditChar,
@@ -98,6 +106,12 @@ fn key_action(
             "backspace" => KeyAction::PopRenameChar,
             _ => KeyAction::InsertRename(typed),
         },
+        InputMode::PathPrompt => match key {
+            "enter" => KeyAction::CommitPathPrompt,
+            "escape" => KeyAction::CancelPathPrompt,
+            "backspace" => KeyAction::PopPathChar,
+            _ => KeyAction::InsertPath(typed),
+        },
         InputMode::Editing => match key {
             "enter" => KeyAction::CommitEdit,
             "escape" => KeyAction::CancelEdit,
@@ -132,6 +146,8 @@ fn key_action(
                 "e" => KeyAction::BeginColumnEditor,
                 "o" => KeyAction::CycleSort,
                 "/" => KeyAction::BeginFilter,
+                "i" => KeyAction::BeginImportCsv,
+                "w" => KeyAction::BeginExportCsv,
                 "escape" => KeyAction::CancelEdit,
                 "up" => KeyAction::MoveSelection(0, -1),
                 "down" => KeyAction::MoveSelection(0, 1),
@@ -202,6 +218,25 @@ impl Spreadsheet {
         .detach();
     }
 
+    fn begin_import_csv(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.session.begin_import_csv();
+        cx.notify();
+    }
+
+    fn begin_export_csv(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.session.begin_export_csv();
+        cx.notify();
+    }
+
+    fn commit_path_prompt(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.commit_path_prompt().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
     fn request_delete(&mut self, cx: &mut Context<Self>) {
         self.session.request_delete();
         cx.notify();
@@ -262,6 +297,19 @@ impl Spreadsheet {
             KeyAction::InsertRename(text) => {
                 for character in text.chars() {
                     self.session.push_rename_char(character);
+                }
+            }
+            KeyAction::BeginImportCsv => self.session.begin_import_csv(),
+            KeyAction::BeginExportCsv => self.session.begin_export_csv(),
+            KeyAction::CommitPathPrompt => {
+                self.commit_path_prompt(cx);
+                return;
+            }
+            KeyAction::CancelPathPrompt => self.session.cancel_path_prompt(),
+            KeyAction::PopPathChar => self.session.pop_path_char(),
+            KeyAction::InsertPath(text) => {
+                for character in text.chars() {
+                    self.session.push_path_char(character);
                 }
             }
             KeyAction::CommitEdit => {
@@ -577,6 +625,8 @@ impl Render for Spreadsheet {
         if state.table_id.is_some() {
             table_list = table_list
                 .child(button("Rename", cx.listener(Self::begin_rename)))
+                .child(button("Import CSV", cx.listener(Self::begin_import_csv)))
+                .child(button("Export CSV", cx.listener(Self::begin_export_csv)))
                 .child(button(
                     "Delete",
                     cx.listener(|this: &mut Self, _, _, cx| {
@@ -593,6 +643,17 @@ impl Render for Spreadsheet {
                     .rounded_sm()
                     .bg(rgb(0x313244))
                     .child(state.rename_draft.clone()),
+            );
+        }
+        if state.path_prompt.is_some() {
+            table_list = table_list.child(
+                div()
+                    .id("path-draft")
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(0x313244))
+                    .child(path_prompt_label(&state)),
             );
         }
 
@@ -879,6 +940,15 @@ fn pending_delete_name(state: &SpreadsheetState) -> String {
         .find(|table| table.id == id)
         .map_or("this table", |table| table.name.as_str())
         .to_string()
+}
+
+/// The label shown while a CSV path prompt is open: the operation and the typed draft.
+fn path_prompt_label(state: &SpreadsheetState) -> String {
+    match state.path_prompt {
+        Some(PathPrompt::ImportCsv) => format!("Import CSV from: {}", state.path_draft),
+        Some(PathPrompt::ExportCsv) => format!("Export CSV to: {}", state.path_draft),
+        None => String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -1461,6 +1531,37 @@ mod tests {
     }
 
     #[test]
+    fn key_action_maps_path_prompt_keys() {
+        let mut state = state();
+        state.path_prompt = Some(PathPrompt::ImportCsv);
+
+        assert_eq!(
+            key_action(&state, false, "enter", None),
+            KeyAction::CommitPathPrompt
+        );
+        assert_eq!(
+            key_action(&state, false, "escape", None),
+            KeyAction::CancelPathPrompt
+        );
+        assert_eq!(
+            key_action(&state, false, "backspace", None),
+            KeyAction::PopPathChar
+        );
+        assert_eq!(
+            key_action(&state, false, "x", Some("ab")),
+            KeyAction::InsertPath("ab".to_string())
+        );
+
+        state.path_prompt = Some(PathPrompt::ExportCsv);
+        assert_eq!(
+            key_action(&state, false, "enter", None),
+            KeyAction::CommitPathPrompt
+        );
+        // Blocked modifiers never reach the prompt.
+        assert_eq!(key_action(&state, true, "enter", None), KeyAction::Ignore);
+    }
+
+    #[test]
     fn key_action_maps_edit_keys() {
         let mut state = state();
         state.editing = true;
@@ -1500,6 +1601,14 @@ mod tests {
         );
         assert_eq!(key_action(&state, false, "o", None), KeyAction::CycleSort);
         assert_eq!(key_action(&state, false, "/", None), KeyAction::BeginFilter);
+        assert_eq!(
+            key_action(&state, false, "i", None),
+            KeyAction::BeginImportCsv
+        );
+        assert_eq!(
+            key_action(&state, false, "w", None),
+            KeyAction::BeginExportCsv
+        );
         assert_eq!(
             key_action(&state, false, "escape", None),
             KeyAction::CancelEdit
@@ -1575,6 +1684,13 @@ mod tests {
         state.filter_draft = None;
 
         assert_eq!(pending_delete_name(&state), "");
+        assert_eq!(path_prompt_label(&state), "");
+        state.path_prompt = Some(PathPrompt::ImportCsv);
+        state.path_draft = "leads.csv".to_string();
+        assert_eq!(path_prompt_label(&state), "Import CSV from: leads.csv");
+        state.path_prompt = Some(PathPrompt::ExportCsv);
+        assert_eq!(path_prompt_label(&state), "Export CSV to: leads.csv");
+        state.path_prompt = None;
         state.pending_delete = Some(TableId::new(1));
         assert_eq!(pending_delete_name(&state), "Sheet1");
         state.pending_delete = Some(TableId::new(999));
