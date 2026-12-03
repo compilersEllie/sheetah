@@ -68,8 +68,9 @@ fn needs_quotes(field: &str) -> bool {
     field.contains(',') || field.contains('"') || field.contains('\r') || field.contains('\n')
 }
 
-/// CSV failures carry a human-readable message, surfaced as `error: CSV error: ...`.
-fn csv_error(message: impl Into<String>) -> SheetahError {
+/// CSV failures carry a human-readable message, surfaced as `error: CSV error: ...`. The session
+/// shares this constructor so every CSV failure reports through the same variant.
+pub(crate) fn csv_error(message: impl Into<String>) -> SheetahError {
     SheetahError::Csv(message.into())
 }
 

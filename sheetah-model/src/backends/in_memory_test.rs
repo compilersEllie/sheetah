@@ -349,7 +349,7 @@ mod tests {
         };
         let mut backend = InMemoryBackend::new(options);
         let table_id = TableId::new(1);
-        let table = crate::session::new_table("Sheet1")?;
+        let table = crate::session::new_table("Sheet1", 4, 4)?;
         let field_id = table.shape.columns.order()[0];
         backend.insert(table_id, table).await?;
 
