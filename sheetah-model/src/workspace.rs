@@ -371,6 +371,18 @@ mod tests {
             Ok(())
         }
 
+        async fn remove_row(&mut self, _table: TableId, _row_index: Index) -> Result<()> {
+            Ok(())
+        }
+
+        async fn remove_column(&mut self, _table: TableId, _field_id: FieldId) -> Result<()> {
+            Ok(())
+        }
+
+        async fn move_column(&mut self, _table: TableId, _from: Index, _to: Index) -> Result<()> {
+            Ok(())
+        }
+
         async fn setup(&mut self) -> Result<()> {
             self.flags.setup.store(true, Ordering::SeqCst);
             if self.fail_setup {
