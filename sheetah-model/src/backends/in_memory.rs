@@ -7,7 +7,7 @@ use crate::table::{Table, TableId, TableName};
 use crate::tags::{TagSummary, TaggedItem, normalize_tag};
 use crate::value::ValueInfo;
 use crate::value::{Value, Values, Values2D, Values2DRef};
-use crate::view::ViewDefinition;
+use crate::view::{ViewDefinition, ViewId};
 use async_trait::async_trait;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Debug;
@@ -24,6 +24,8 @@ pub struct InMemoryBackend {
     tags: HashMap<TaggedItem, BTreeSet<String>>,
     views: Vec<ViewDefinition>,
     active_table: Option<TableId>,
+    /// Active view per table, mirroring the persistent per-table meta rows of other backends.
+    active_views: HashMap<TableId, ViewId>,
 }
 
 impl InMemoryBackend {
@@ -35,6 +37,7 @@ impl InMemoryBackend {
             tags: HashMap::new(),
             views: Vec::new(),
             active_table: None,
+            active_views: HashMap::new(),
         }
     }
 
@@ -142,6 +145,7 @@ inventory::submit!(BackendKind {
             tags: HashMap::new(),
             views: Vec::new(),
             active_table: None,
+            active_views: HashMap::new(),
         }))
     },
 });
@@ -268,6 +272,28 @@ impl Backend for InMemoryBackend {
         Ok(())
     }
 
+    async fn remove_view(&mut self, table_id: TableId, view_id: ViewId) -> Result<()> {
+        self.views
+            .retain(|view| !(view.table_id == table_id && view.id == view_id));
+        Ok(())
+    }
+
+    async fn active_view(&self, table_id: TableId) -> Result<Option<ViewId>> {
+        Ok(self.active_views.get(&table_id).copied())
+    }
+
+    async fn set_active_view(&mut self, table_id: TableId, view_id: Option<ViewId>) -> Result<()> {
+        match view_id {
+            Some(view_id) => {
+                self.active_views.insert(table_id, view_id);
+            }
+            None => {
+                self.active_views.remove(&table_id);
+            }
+        }
+        Ok(())
+    }
+
     async fn rename_table(&mut self, table_id: TableId, name: String) -> Result<()> {
         TableName::validate(&name)?;
         let existing = self
@@ -301,6 +327,7 @@ impl Backend for InMemoryBackend {
         self.table_data.remove(&table_id);
         self.tags.remove(&TaggedItem::Table(table_id));
         self.views.retain(|view| view.table_id != table_id);
+        self.active_views.remove(&table_id);
         if self.active_table == Some(table_id) {
             self.active_table = None;
         }
@@ -555,6 +582,7 @@ impl Backend for InMemoryBackend {
 
     async fn destroy(&mut self) -> Result<()> {
         self.active_table = None;
+        self.active_views.clear();
         self.tags.clear();
         Ok(())
     }
@@ -868,6 +896,58 @@ mod tests {
         assert_eq!(backend.list_views(other_id).await?.len(), 1);
         backend.remove_table(other_id).await?;
         assert!(backend.list_views(other_id).await?.is_empty());
+        assert_eq!(backend.list_views(table_id).await?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn active_view_round_trips_per_table_and_follows_removal() -> Result<()> {
+        let mut backend = setup_backend();
+        let first = TableId::new(1);
+        backend.insert(first, Table::unnamed()).await?;
+        let second = TableId::new(2);
+        backend.insert(second, Table::unnamed()).await?;
+
+        assert_eq!(backend.active_view(first).await?, None);
+        backend.set_active_view(first, Some(ViewId::new(4))).await?;
+        backend
+            .set_active_view(second, Some(ViewId::new(7)))
+            .await?;
+        assert_eq!(backend.active_view(first).await?, Some(ViewId::new(4)));
+        assert_eq!(backend.active_view(second).await?, Some(ViewId::new(7)));
+
+        backend.set_active_view(first, None).await?;
+        assert_eq!(backend.active_view(first).await?, None);
+
+        // Removing a table drops its stored active view; other tables keep theirs.
+        backend.remove_table(second).await?;
+        assert_eq!(backend.active_view(second).await?, None);
+        assert_eq!(backend.active_view(first).await?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn removing_a_view_keeps_its_siblings() -> Result<()> {
+        let mut backend = setup_backend();
+        let table_id = TableId::new(1);
+        backend.insert(table_id, Table::unnamed()).await?;
+
+        let mut first = ViewDefinition::implicit(table_id);
+        first.name = "first".to_string();
+        let mut second = ViewDefinition::implicit(table_id);
+        second.id = ViewId::new(2);
+        second.name = "second".to_string();
+        second.ordinal = 1;
+        backend.set_view(&first).await?;
+        backend.set_view(&second).await?;
+
+        backend.remove_view(table_id, first.id).await?;
+        let views = backend.list_views(table_id).await?;
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].name, "second");
+
+        // Removing a missing view is a no-op.
+        backend.remove_view(table_id, first.id).await?;
         assert_eq!(backend.list_views(table_id).await?.len(), 1);
         Ok(())
     }

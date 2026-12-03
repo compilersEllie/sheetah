@@ -6,7 +6,7 @@ use crate::schema::{ColumnKind, ColumnSchema, SchemaSource, is_blank, parse_for}
 use crate::shape::{Dimension, FieldId, FieldInfo, SortOrder};
 use crate::table::{Table, TableId, TableName};
 use crate::value::{Value, ValueInfo, Values, Values2D, Values2DRef};
-use crate::view::{ViewDefinition, ViewSpec};
+use crate::view::{ViewDefinition, ViewId, ViewSpec};
 use async_trait::async_trait;
 use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
 use std::any::Any;
@@ -88,7 +88,13 @@ CREATE TABLE IF NOT EXISTS meta (
 ";
 
 const ACTIVE_TABLE_KEY: &str = "active_table";
+/// Per-table active view rows in `meta`, mirroring `active_table`: one key per stored table id.
+const ACTIVE_VIEW_KEY_PREFIX: &str = "active_view_";
 const FORMAT_KEY: &str = "schema_format";
+
+fn active_view_key(table_id: TableId) -> String {
+    format!("{ACTIVE_VIEW_KEY_PREFIX}{}", table_id.raw())
+}
 
 fn table_id_bytes(id: TableId) -> [u8; 16] {
     id.raw().to_be_bytes()
@@ -742,6 +748,66 @@ impl SqliteBackend {
         self.memory.set_active_table(table_id).await?;
         Ok(())
     }
+
+    pub async fn active_view(&self, table_id: TableId) -> Result<Option<ViewId>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
+        let sqlite = connection
+            .as_ref()
+            .ok_or_else(|| backend_error("read active view", "backend is not set up"))?;
+        let value: Option<String> = sqlite
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?",
+                params![active_view_key(table_id)],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| backend_error("read active view", error))?;
+        // A malformed row falls back to the first listed view instead of failing the load:
+        // restoring a view must never fail, like a stored sort for a missing column.
+        Ok(value.and_then(|value| value.parse().ok()).map(ViewId::new))
+    }
+
+    pub async fn set_active_view(
+        &mut self,
+        table_id: TableId,
+        view_id: Option<ViewId>,
+    ) -> Result<()> {
+        {
+            let mut connection = self
+                .connection
+                .lock()
+                .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
+            let sqlite = connection
+                .as_mut()
+                .ok_or_else(|| backend_error("store active view", "backend is not set up"))?;
+            match view_id {
+                Some(view_id) => {
+                    sqlite
+                        .execute(
+                            "INSERT INTO meta (key, value) VALUES (?, ?)
+                             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                            params![active_view_key(table_id), view_id.raw().to_string()],
+                        )
+                        .map_err(|error| backend_error("store active view", error))?;
+                }
+                None => {
+                    sqlite
+                        .execute(
+                            "DELETE FROM meta WHERE key = ?",
+                            params![active_view_key(table_id)],
+                        )
+                        .map_err(|error| backend_error("clear active view", error))?;
+                }
+            }
+        }
+        // Keep the in-memory mirror in sync with the persistent meta row so both backends behave
+        // identically for callers that inspect their cached state.
+        self.memory.set_active_view(table_id, view_id).await?;
+        Ok(())
+    }
 }
 
 inventory::submit!(BackendKind {
@@ -781,6 +847,22 @@ impl Backend for SqliteBackend {
     }
 
     async fn remove_table(&mut self, table_id: TableId) -> Result<()> {
+        {
+            let mut connection = self
+                .connection
+                .lock()
+                .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
+            let sqlite = connection
+                .as_mut()
+                .ok_or_else(|| backend_error("clear active view", "backend is not set up"))?;
+            // Drop the removed table's active-view row so a later id reuse cannot inherit it.
+            sqlite
+                .execute(
+                    "DELETE FROM meta WHERE key = ?",
+                    params![active_view_key(table_id)],
+                )
+                .map_err(|error| backend_error("clear active view", error))?;
+        }
         self.memory.remove_table(table_id).await
     }
 
@@ -808,6 +890,10 @@ impl Backend for SqliteBackend {
         self.memory.set_view(view).await
     }
 
+    async fn remove_view(&mut self, table_id: TableId, view_id: ViewId) -> Result<()> {
+        self.memory.remove_view(table_id, view_id).await
+    }
+
     async fn set_column_schema(
         &mut self,
         table: TableId,
@@ -832,6 +918,14 @@ impl Backend for SqliteBackend {
 
     async fn set_active_table(&mut self, table_id: Option<TableId>) -> Result<()> {
         SqliteBackend::set_active_table(self, table_id).await
+    }
+
+    async fn active_view(&self, table_id: TableId) -> Result<Option<ViewId>> {
+        SqliteBackend::active_view(self, table_id).await
+    }
+
+    async fn set_active_view(&mut self, table_id: TableId, view_id: Option<ViewId>) -> Result<()> {
+        SqliteBackend::set_active_view(self, table_id, view_id).await
     }
 
     async fn snapshot(&self, table_id: &TableId) -> Result<Vec<Vec<String>>> {
@@ -1515,6 +1609,150 @@ mod tests {
         cleared.setup().await?;
         assert_eq!(cleared.active_table().await?, None);
         cleared.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_persists_active_view_selection() -> Result<()> {
+        let path = test_path("active-view");
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        let table = sheet("Sheet1")?;
+        let id = table.id();
+        backend.insert(id, table).await?;
+        backend.flush().await?;
+        assert_eq!(backend.active_view(id).await?, None);
+
+        backend.set_active_view(id, Some(ViewId::new(3))).await?;
+        drop(backend);
+
+        let mut reloaded = SqliteBackend::new(options(&path));
+        reloaded.setup().await?;
+        assert_eq!(reloaded.active_view(id).await?, Some(ViewId::new(3)));
+
+        // A second table's row is independent.
+        let other = sheet("Sheet2")?;
+        let other_id = other.id();
+        reloaded.insert(other_id, other).await?;
+        reloaded
+            .set_active_view(other_id, Some(ViewId::new(5)))
+            .await?;
+        assert_eq!(reloaded.active_view(id).await?, Some(ViewId::new(3)));
+        assert_eq!(reloaded.active_view(other_id).await?, Some(ViewId::new(5)));
+
+        reloaded.set_active_view(id, None).await?;
+        drop(reloaded);
+
+        let mut cleared = SqliteBackend::new(options(&path));
+        cleared.setup().await?;
+        assert_eq!(cleared.active_view(id).await?, None);
+        assert_eq!(cleared.active_view(other_id).await?, Some(ViewId::new(5)));
+        cleared.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_drops_a_removed_tables_active_view_row() -> Result<()> {
+        let path = test_path("active-view-remove");
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        let table = sheet("Sheet1")?;
+        let id = table.id();
+        backend.insert(id, table).await?;
+        backend.flush().await?;
+        backend.set_active_view(id, Some(ViewId::new(1))).await?;
+
+        backend.remove_table(id).await?;
+        drop(backend);
+
+        // The meta row is gone immediately, without an intervening flush.
+        let mut reloaded = SqliteBackend::new(options(&path));
+        reloaded.setup().await?;
+        assert_eq!(reloaded.active_view(id).await?, None);
+        reloaded.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_active_view_tolerates_a_malformed_meta_row() -> Result<()> {
+        let path = test_path("active-view-malformed");
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        {
+            let connection = backend.connection.lock().expect("sqlite connection lock");
+            let sqlite = connection.as_ref().expect("open sqlite connection");
+            sqlite
+                .execute(
+                    "INSERT INTO meta (key, value) VALUES (?, ?)",
+                    params![active_view_key(TableId::new(1)), "not-a-view-id"],
+                )
+                .expect("insert malformed active view id");
+        }
+
+        // Restoring a view must never fail a load, like a stored sort for a missing column:
+        // the row is ignored and the caller falls back to the first listed view.
+        assert_eq!(backend.active_view(TableId::new(1)).await?, None);
+        backend.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn active_view_before_setup_returns_backend_error() {
+        let mut backend = SqliteBackend::new(options(&test_path("active-view-before-setup")));
+
+        assert!(matches!(
+            backend.active_view(TableId::new(1)).await,
+            Err(SheetahError::BackendError(_))
+        ));
+        assert!(matches!(
+            backend
+                .set_active_view(TableId::new(1), Some(ViewId::new(1)))
+                .await,
+            Err(SheetahError::BackendError(_))
+        ));
+        assert!(matches!(
+            backend.set_active_view(TableId::new(1), None).await,
+            Err(SheetahError::BackendError(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_flushes_removed_views() -> Result<()> {
+        let path = test_path("view-remove");
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        let table = sheet("Sheet1")?;
+        let id = table.id();
+        backend.insert(id, table).await?;
+
+        let mut first = ViewDefinition::implicit(id);
+        first.name = "first".to_string();
+        let mut second = ViewDefinition::implicit(id);
+        second.id = ViewId::new(2);
+        second.name = "second".to_string();
+        second.ordinal = 1;
+        backend.set_view(&first).await?;
+        backend.set_view(&second).await?;
+        backend.flush().await?;
+
+        backend.remove_view(id, first.id).await?;
+        backend.flush().await?;
+        drop(backend);
+
+        let mut reloaded = SqliteBackend::new(options(&path));
+        reloaded.setup().await?;
+        let views = reloaded.list_views(id).await?;
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].name, "second");
+        reloaded.destroy().await?;
         Ok(())
     }
 
