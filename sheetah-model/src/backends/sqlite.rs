@@ -208,6 +208,11 @@ fn sql_value(value: &dyn Value, kind: ColumnKind) -> Result<rusqlite::types::Val
     if is_blank(value) {
         return Ok(rusqlite::types::Value::Null);
     }
+    // Formula cells persist their text, not the cached result: the session recalculates the cache
+    // on load, and the text keeps the formula queryable in the wide column.
+    if let Some(formula) = as_any(value).downcast_ref::<crate::value::FormulaValue>() {
+        return Ok(rusqlite::types::Value::Text(formula.text.clone()));
+    }
     // Canonicalize through the effective column schema before binding, so a schema change or a
     // widening inference cannot leave a value whose concrete Rust type disagrees with the column.
     let typed = parse_for(kind, &value.to_text())?;
@@ -318,6 +323,14 @@ fn value_from_sql(
         ValueRef::Text(text) | ValueRef::Blob(text) => {
             let text = std::str::from_utf8(text)
                 .map_err(|error| backend_error("read native text", error))?;
+            // Stored formula text (any leading-`=` cell the app can produce) reloads as a formula
+            // cell with an empty cache; the session recalculates it right after loading.
+            if crate::formula::is_stored_formula(text) {
+                return Ok(Box::new(crate::value::FormulaValue {
+                    text: text.to_string(),
+                    cached: None,
+                }));
+            }
             parse_for(kind, text)
         }
     }
