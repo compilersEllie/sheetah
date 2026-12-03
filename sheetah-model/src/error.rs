@@ -20,6 +20,9 @@ pub enum SheetahError {
     #[error("Invalid {kind} value: {value:?}")]
     InvalidCellValue { kind: String, value: String },
 
+    #[error("{0}")]
+    FormulaError(String),
+
     #[error("SQLite database uses the legacy JSON format; recreate the database")]
     LegacySqliteFormat,
     #[error("Dimension mismatch: expected {expected}, found {found}")]

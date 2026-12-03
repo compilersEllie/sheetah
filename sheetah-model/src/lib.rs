@@ -29,6 +29,11 @@ mod frontend_test;
 #[cfg(test)]
 mod editor_test;
 
+mod formula;
+
+#[cfg(test)]
+mod formula_test;
+
 mod optic;
 
 #[cfg(test)]
