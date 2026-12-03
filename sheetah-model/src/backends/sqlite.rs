@@ -1197,6 +1197,7 @@ mod tests {
     use crate::shape::FieldInfo;
     use crate::table::TableName;
     use crate::value::{Blank, ValueInfo};
+    use crate::view::{Predicate, ViewFilter};
     use chrono::NaiveDate;
 
     fn options(path: &Path) -> BackendOptions {
@@ -1571,10 +1572,16 @@ mod tests {
         view.name = "sorted".to_string();
         view.ordinal = 3;
         view.spec.sorts = vec![(1, SortOrder::Ascending)];
+        view.spec.filters = vec![ViewFilter {
+            field: 1,
+            predicate: Predicate::Equals("done".to_string()),
+        }];
         backend.set_view(&view).await?;
-        // Storing an empty sort list must clear the definition, not resurrect the old order.
+        // Storing an empty sort and filter list must clear the definition, not resurrect the
+        // old order on the next load.
         let mut cleared = view.clone();
         cleared.spec.sorts = Vec::new();
+        cleared.spec.filters = Vec::new();
         backend.set_view(&cleared).await?;
         backend.flush().await?;
 
@@ -1585,10 +1592,15 @@ mod tests {
         assert_eq!(views[0].name, "sorted");
         assert_eq!(views[0].ordinal, 3);
         assert!(views[0].spec.sorts.is_empty());
+        assert!(views[0].spec.filters.is_empty());
 
         // An upsert keeps a single row with the newest definition.
         let mut updated = view;
         updated.spec.sorts = vec![(2, SortOrder::Descending)];
+        updated.spec.filters = vec![ViewFilter {
+            field: 2,
+            predicate: Predicate::NonBlank,
+        }];
         reloaded.set_view(&updated).await?;
         reloaded.flush().await?;
         let mut reopened = SqliteBackend::new(options(&path));
@@ -1596,6 +1608,13 @@ mod tests {
         let views = reopened.list_views(id).await?;
         assert_eq!(views.len(), 1);
         assert_eq!(views[0].spec.sorts, vec![(2, SortOrder::Descending)]);
+        assert_eq!(
+            views[0].spec.filters,
+            vec![ViewFilter {
+                field: 2,
+                predicate: Predicate::NonBlank,
+            }]
+        );
 
         reloaded.destroy().await?;
         Ok(())
