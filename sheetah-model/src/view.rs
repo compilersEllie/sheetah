@@ -9,9 +9,19 @@ use crate::shape::{FieldId, SortOrder};
 use crate::table::TableId;
 
 /// Stored identity of a view. Like `TableId`, this is a stored key: it is assigned once and must
-/// never be recomputed from content.
+/// never be recomputed from content. The default id matches the implicit per-table view's id.
 #[derive(
-    Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, serde::Serialize, serde::Deserialize,
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    PartialEq,
+    Ord,
+    PartialOrd,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
 )]
 pub struct ViewId {
     id: u32,

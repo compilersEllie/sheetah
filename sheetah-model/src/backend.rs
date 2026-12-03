@@ -5,7 +5,7 @@ use crate::shape::FieldId;
 use crate::table::{Table, TableId};
 use crate::tags::{TagSummary, TaggedItem};
 use crate::value::{Value, Values, Values2D, Values2DRef};
-use crate::view::ViewDefinition;
+use crate::view::{ViewDefinition, ViewId};
 use async_trait::async_trait;
 use std::fmt::Debug;
 use std::path::PathBuf;
@@ -168,6 +168,27 @@ pub trait Backend: Debug + Send + Sync {
 
     /// Upsert one view definition for its base table.
     async fn set_view(&mut self, _view: &ViewDefinition) -> Result<()> {
+        Ok(())
+    }
+
+    /// Remove one stored view definition for its base table. Backends that do not persist views
+    /// accept this as a no-op.
+    async fn remove_view(&mut self, _table_id: TableId, _view_id: ViewId) -> Result<()> {
+        Ok(())
+    }
+
+    /// Return a table's active view id, if the backend tracks one. Callers fall back to the first
+    /// listed view when this is `None`.
+    async fn active_view(&self, _table_id: TableId) -> Result<Option<ViewId>> {
+        Ok(None)
+    }
+
+    /// Persist a table's active view id, mirroring [`Backend::set_active_table`].
+    async fn set_active_view(
+        &mut self,
+        _table_id: TableId,
+        _view_id: Option<ViewId>,
+    ) -> Result<()> {
         Ok(())
     }
 
