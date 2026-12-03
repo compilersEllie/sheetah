@@ -411,6 +411,27 @@ mod tests {
             Ok(())
         }
 
+        async fn remove_row<'a>(&'a mut self, _table: TableId, _row_index: Index) -> Result<()> {
+            Ok(())
+        }
+
+        async fn remove_column<'a>(
+            &'a mut self,
+            _table: TableId,
+            _field_id: FieldId,
+        ) -> Result<()> {
+            Ok(())
+        }
+
+        async fn move_column<'a>(
+            &'a mut self,
+            _table: TableId,
+            _from: Index,
+            _to: Index,
+        ) -> Result<()> {
+            Ok(())
+        }
+
         async fn setup(&mut self) -> Result<()> {
             Ok(())
         }
