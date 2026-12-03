@@ -112,6 +112,13 @@ async fn handle_key(
             KeyCode::Char(character) => session.push_edit_char(character),
             _ => {}
         },
+        InputMode::Grid if state.filter_draft.is_some() => match code {
+            KeyCode::Enter => session.apply_filter().await?,
+            KeyCode::Esc => session.cancel_filter(),
+            KeyCode::Backspace => session.pop_filter_char(),
+            KeyCode::Char(character) => session.push_filter_char(character),
+            _ => {}
+        },
         InputMode::Grid if state.tag_filter_editing => match code {
             KeyCode::Enter => session.apply_tag_filter().await?,
             KeyCode::Esc => session.cancel_tag_filter(),
@@ -131,6 +138,7 @@ async fn handle_key(
             KeyCode::Enter => session.start_edit(),
             KeyCode::Char('e') => session.begin_column_editor(state.selected_column()),
             KeyCode::Char('o') => session.cycle_sort(state.selected_column()).await,
+            KeyCode::Char('/') => session.begin_filter(state.selected_column()),
             KeyCode::Char('t') => session.begin_tag_filter(),
             KeyCode::Char('n') => session.create_table().await?,
             KeyCode::Char('r') => session.begin_rename(),
@@ -249,6 +257,49 @@ mod tests {
         assert_eq!(session.state().status, "saved");
         assert!(!handle_key(&session, key(KeyCode::Char('?'))).await?);
         assert!(handle_key(&session, key(KeyCode::Char('q'))).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn filter_keys_open_type_apply_and_clear() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+
+        // '/' opens a filter draft for the selected column.
+        assert!(!handle_key(&session, key(KeyCode::Char('/'))).await?);
+        let draft = session.state().filter_draft.expect("filter draft");
+        assert_eq!(draft.column, session.state().selected_column());
+        assert_eq!(draft.text, "");
+
+        // Typed characters and backspace edit the draft.
+        assert!(!handle_key(&session, key(KeyCode::Char('9'))).await?);
+        assert_eq!(session.state().filter_draft.expect("draft").text, "9");
+        assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
+        assert_eq!(session.state().filter_draft.expect("draft").text, "");
+
+        // Enter applies: every seeded cell is "0", so "9" hides every row.
+        assert!(!handle_key(&session, key(KeyCode::Char('9'))).await?);
+        assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
+        let state = session.state();
+        assert!(state.filter_draft.is_none());
+        assert_eq!(state.filters.len(), 1);
+        assert!(state.row_order.is_empty());
+
+        // '/' again seeds the draft with the current filter; emptying it and applying clears.
+        assert!(!handle_key(&session, key(KeyCode::Char('/'))).await?);
+        assert_eq!(session.state().filter_draft.expect("draft").text, "9");
+        assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
+        assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
+        let state = session.state();
+        assert!(state.filters.is_empty());
+        assert_eq!(state.row_order.len(), state.cells.len());
+
+        // Escape cancels without changing the filter.
+        assert!(!handle_key(&session, key(KeyCode::Char('/'))).await?);
+        assert!(!handle_key(&session, key(KeyCode::Char('7'))).await?);
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        let state = session.state();
+        assert!(state.filter_draft.is_none());
+        assert!(state.filters.is_empty());
         Ok(())
     }
 
