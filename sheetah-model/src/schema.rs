@@ -304,6 +304,13 @@ pub fn is_blank(value: &dyn Value) -> bool {
     downcast::<Blank>(value).is_some()
 }
 
+/// True for a cell that calculates its display from a formula. Formula cells are derived data:
+/// they never contribute to column inference (their cached result is already validated under
+/// the column kind when it is committed), so a formula cannot flip a numeric column to text.
+pub fn is_formula(value: &dyn Value) -> bool {
+    downcast::<crate::value::FormulaValue>(value).is_some()
+}
+
 fn integer_bounds(kind: NumberKind) -> (i128, i128) {
     match kind {
         NumberKind::I8 => (i8::MIN as i128, i8::MAX as i128),
@@ -316,6 +323,8 @@ fn integer_bounds(kind: NumberKind) -> (i128, i128) {
 
 /// Infer a kind that represents every non-blank value in a column. Numeric inference never
 /// narrows below the concrete integer type already stored, preserving native SQLite values.
+/// Formula cells are skipped like blanks: their cached result is validated under the column
+/// kind when committed, so inference reflects the column's input cells only.
 pub fn infer_column(values: &[&dyn Value]) -> ColumnKind {
     let mut integers = Vec::new();
     let mut reals = Vec::new();
@@ -325,7 +334,7 @@ pub fn infer_column(values: &[&dyn Value]) -> ColumnKind {
     let mut has_text = false;
 
     for value in values {
-        if is_blank(*value) {
+        if is_blank(*value) || is_formula(*value) {
             continue;
         }
         if let Some(number) = integer(*value) {
