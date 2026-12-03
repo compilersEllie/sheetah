@@ -567,6 +567,7 @@ mod tests {
     use crate::editor::Rect;
     use crate::shape::SortOrder;
     use crate::table::TableName;
+    use crate::view::{Predicate, ViewFilter};
     use std::path::PathBuf;
 
     fn setup_backend() -> InMemoryBackend {
@@ -834,15 +835,31 @@ mod tests {
         let mut view = ViewDefinition::implicit(table_id);
         view.name = "first".to_string();
         view.spec.sorts = vec![(1, SortOrder::Ascending)];
+        view.spec.filters = vec![ViewFilter {
+            field: 1,
+            predicate: Predicate::NonBlank,
+        }];
         backend.set_view(&view).await?;
 
-        // Upserting by identity replaces rather than duplicating.
-        view.spec.sorts = vec![(2, SortOrder::Descending)];
-        backend.set_view(&view).await?;
         let views = backend.list_views(table_id).await?;
         assert_eq!(views.len(), 1);
         assert_eq!(views[0].name, "first");
+        assert_eq!(
+            views[0].spec.filters,
+            vec![ViewFilter {
+                field: 1,
+                predicate: Predicate::NonBlank,
+            }]
+        );
+
+        // Upserting by identity replaces rather than duplicating.
+        view.spec.sorts = vec![(2, SortOrder::Descending)];
+        view.spec.filters = Vec::new();
+        backend.set_view(&view).await?;
+        let views = backend.list_views(table_id).await?;
+        assert_eq!(views.len(), 1);
         assert_eq!(views[0].spec.sorts, vec![(2, SortOrder::Descending)]);
+        assert!(views[0].spec.filters.is_empty());
 
         // Views are isolated per table and dropped with their table.
         let mut other = ViewDefinition::implicit(other_id);
