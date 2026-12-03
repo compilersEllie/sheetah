@@ -122,8 +122,10 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
             cell.style(Style::default().fg(Color::Cyan))
         }
     }));
-    let rows = state.cells.iter().enumerate().map(|(row, values)| {
-        Row::new(values.iter().enumerate().map(|(column, _)| {
+    // `row_order` is the list of visible rows after sorts and filters, so hidden rows are never
+    // rendered; `displayed_cell` maps each display row back to its stored row.
+    let rows = (0..state.row_order.len()).map(|row| {
+        Row::new((0..columns).map(|column| {
             let text = state.displayed_cell(column as u32, row as u32);
             let selected = state.is_selected(column as u32, row as u32);
             let cell_style = if selected {
@@ -182,6 +184,13 @@ pub fn status_line(state: &SpreadsheetState) -> String {
     let mut line = format!("Sheetah — {} — {}", state.active_table_name(), state.status);
     if let Some(tag) = &state.tag_filter {
         line.push_str(&format!(" — #{}", tag));
+    }
+    if let Some(draft) = &state.filter_draft {
+        line.push_str(&format!(
+            " — filter {}: {}",
+            state.column_name(draft.column),
+            draft.text
+        ));
     }
     line
 }
@@ -251,7 +260,7 @@ fn markdown_span_style(style: InlineStyle, base: Style) -> Style {
 }
 
 pub fn help_line() -> &'static str {
-    "↑↓←→ move  Enter edit  e column  o sort  n new  r rename  d delete  a row  c col  s save  [ ] switch  q quit"
+    "↑↓←→ move  Enter edit  e column  o sort  / filter  n new  r rename  d delete  a row  c col  s save  [ ] switch  q quit"
 }
 
 /// The column-heading editor is a name text field plus a keyboard-driven type dropdown.
@@ -319,8 +328,9 @@ mod tests {
         backend::TableSummary,
         editor::{Index, Pos},
         schema::{ColumnKind, ColumnSchema},
-        session::ColumnEditor,
+        session::{ColumnEditor, ColumnFilter, ColumnFilterDraft},
         table::TableId,
+        view::Predicate,
     };
 
     fn state() -> SpreadsheetState {
@@ -350,6 +360,7 @@ mod tests {
                 ColumnSchema::manual(ColumnKind::Text),
             ],
             column_editor: None,
+            row_order: vec![0],
             ..SpreadsheetState::default()
         }
     }
@@ -369,6 +380,38 @@ mod tests {
     #[test]
     fn status_line_shows_active_table_and_status() {
         assert_eq!(status_line(&state()), "Sheetah — Budget — ready");
+    }
+
+    #[test]
+    fn status_line_shows_the_filter_draft_while_typing() {
+        let mut state = state();
+        state.filter_draft = Some(ColumnFilterDraft {
+            column: 1,
+            text: "ell".to_string(),
+        });
+        assert_eq!(
+            status_line(&state),
+            "Sheetah — Budget — ready — filter Note: ell"
+        );
+    }
+
+    #[test]
+    fn draw_hides_rows_filtered_out_of_the_view() {
+        let mut state = state();
+        state.cells = vec![
+            vec!["secret".to_string(), "hidden note".to_string()],
+            vec!["ok".to_string(), "shown note".to_string()],
+        ];
+        state.row_order = vec![1];
+        state.filters = vec![ColumnFilter {
+            column: 0,
+            field_id: 1,
+            predicate: Predicate::Contains("ok".to_string()),
+        }];
+        let screen = render_text(&state, 80, 24);
+        assert!(screen.contains("shown note"));
+        assert!(!screen.contains("secret"));
+        assert!(state.column_heading(0).contains("⊂"));
     }
 
     #[test]
@@ -404,8 +447,8 @@ mod tests {
     fn help_line_documents_every_command() {
         let help = help_line();
         for key in [
-            "move", "edit", "column", "sort", "new", "rename", "delete", "row", "col", "save",
-            "quit",
+            "move", "edit", "column", "sort", "filter", "new", "rename", "delete", "row", "col",
+            "save", "quit",
         ] {
             assert!(help.contains(key), "missing {key} in help line");
         }
