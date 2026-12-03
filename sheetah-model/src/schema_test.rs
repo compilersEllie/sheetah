@@ -84,6 +84,35 @@ fn infer_column_ignores_blank_values_and_keeps_concrete_width() {
 }
 
 #[test]
+fn infer_column_treats_formula_cells_as_derived_data() {
+    use crate::value::FormulaValue;
+
+    // A numeric column stays numeric even when it holds formula cells.
+    let values: Vec<Box<dyn Value>> = vec![
+        Box::new(1i32),
+        Box::new(FormulaValue {
+            text: "=A1*2".to_string(),
+            cached: Some(Box::new(2i32)),
+        }),
+        Box::new(3i32),
+    ];
+    assert_eq!(
+        infer_column(&borrow(&values)),
+        ColumnKind::Number(NumberKind::I32)
+    );
+
+    // A column of only formulas infers like an empty one.
+    let formulas: Vec<Box<dyn Value>> = vec![
+        Box::new(FormulaValue {
+            text: "=1+2".to_string(),
+            cached: Some(Box::new(3i32)),
+        }),
+        Box::new(Blank),
+    ];
+    assert_eq!(infer_column(&borrow(&formulas)), ColumnKind::Text);
+}
+
+#[test]
 fn parse_for_uses_the_requested_number_width() {
     let small = parse_for(ColumnKind::Number(NumberKind::I8), "127").expect("i8 value");
     assert_eq!(small.name(), "integer (i8)");
