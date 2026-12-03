@@ -44,6 +44,10 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | Delete | Show a confirmation bar; Confirm removes the table, Cancel dismisses it. |
 | Click a cell | Select it; discards any in-progress edit. |
 | Click a column heading | Cycle this view's sort for that column: ascending, descending, unsorted. |
+| Click `⊂` beside a heading | Open a filter draft for that column. |
+| `/` | Open a filter draft for the selected column. |
+| Type / Backspace (in filter draft) | Append to / delete from the draft text. |
+| Enter / Escape (in filter draft) | Apply the filter / cancel without changing it; an empty draft clears the column's filter. |
 | Enter | Start editing the selected cell (draft starts as its current value); press again to commit. |
 | Type | Append a character to the draft while editing. |
 | Backspace | Delete the last draft character while editing. |
@@ -70,6 +74,7 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | `r` | Open a rename draft for the active table. |
 | `e` | Open the column editor for the selected column (name field and keyboard type list). |
 | `o` | Cycle this view's sort for the selected column: ascending, descending, unsorted. |
+| `/` | Open a filter draft for the selected column; Enter applies, Esc cancels, and an empty draft clears the column's filter. |
 | ↑ / ↓ (in column editor) | Change the selected type in the list; typed characters edit the name. |
 | `d` | Request deletion of the active table; `y` confirms, `n` or Esc cancels. |
 | `a` | Append an empty row at the bottom. |
@@ -94,12 +99,17 @@ cannot hide the rest of the grid. A committed edit, column editor commit, add ro
 create, rename, and delete also flush immediately. See [`auto_schema.md`](auto_schema.md) for the
 supported types and storage format.
 
-Sorting is a per-view display order: the heading shows `▲` or `▼`, rows reorder in the grid, and
-the stored row order is never rewritten, so a sorted edit still updates the original row. Two
-numeric values compare numerically; other values compare in natural order (runs of digits are
-compared as numbers, so `item2` sorts before `item10`); blanks stay at the end. The active view
-remembers its sort: cycling it stores the view definition immediately, loading or switching tables
-restores that table's stored view sort, and the order survives a restart.
+Sorting and filtering are per-view display state: the heading shows `▲` or `▼` for the active
+sort and `⊂` when the column's filter hides rows. Rows are ordered by the sort and then reduced
+to the ones that pass every filter, and the stored row order is never rewritten, so a sorted or
+filtered edit still updates the original row. Two numeric values compare numerically; other
+values compare in natural order (runs of digits are compared as numbers, so `item2` sorts before
+`item10`); blanks stay at the end. A filter draft is plain text for a case-insensitive substring
+match, `=text` for a trimmed case-insensitive exact match, or `*` for non-blank cells; each
+column carries at most one filter, and applying an empty draft clears it. The active view
+remembers its sort and filters: changing either stores the view definition immediately, loading
+or switching tables restores that table's stored view, and both survive a restart; a stored sort
+or filter whose field is gone is ignored on load.
 
 ## Scope
 
@@ -129,6 +139,7 @@ restores that table's stored view sort, and the order survives a restart.
 - CSV import/export and Postgres persistence (backend stubs only).
 - Recomputing `TableId` after schema growth or rename; the stored identifier is preserved.
 - Rich text, cell formatting, undo/redo, deleting or resizing rows/columns.
+- Numeric comparison filter predicates, filter DSL parsing, per-cell conditional formats.
 
 ## Validation
 
@@ -149,5 +160,5 @@ decisions, window options, element builders, and fonts; the `sheetah-tui` suite 
 and rendering with `TestBackend` (status, headings, widths, editor lines, help, and delete prompt).
 Screenshot capture is opt-in via `SHEETAH_SCREENSHOT_DIR` and documented in
 [`screenshots.md`](screenshots.md). The pty smoke test renders the table list, grid, and status and
-quits on `q`. Current counts are 230 model, 17 GPUI, and 18 TUI tests; they change as tests are
+quits on `q`. Current counts are 276 model, 18 GPUI, and 21 TUI tests; they change as tests are
 added, so verify with `cargo test --locked -- --list` if needed.
