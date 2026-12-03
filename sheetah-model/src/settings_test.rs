@@ -295,6 +295,19 @@ fn key_chords_parse_display_and_match() {
 }
 
 #[test]
+fn plain_chords_keep_letter_case() {
+    // Unmodified character chords are case-sensitive (`x` deletes a row, `X` asks to delete
+    // a column); explicit shift modifiers still fold case as before.
+    assert!(KeyChord::plain("X").matches("X", false, false, false));
+    assert!(!KeyChord::plain("X").matches("x", false, false, false));
+    assert!(KeyChord::plain("x").matches("x", false, false, false));
+    assert!(!KeyChord::plain("x").matches("X", false, false, false));
+    let shifted: KeyChord = "ctrl+shift+S".parse().expect("chord parses");
+    assert!(shifted.matches("S", true, true, false));
+    assert!(shifted.matches("s", true, true, false));
+}
+
+#[test]
 fn key_chords_reject_malformed_input() {
     for input in ["", "ctrl+", "+s", "ctrl+ctrl+s", "hyper+s"] {
         assert!(input.parse::<KeyChord>().is_err(), "'{input}' should fail");

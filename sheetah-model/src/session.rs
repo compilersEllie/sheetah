@@ -3118,6 +3118,23 @@ impl SpreadsheetSession {
             Command::SelectAdjacentView(direction) => {
                 self.select_adjacent_view(direction).await;
             }
+            Command::DeleteRow => self.delete_row().await?,
+            Command::InsertRowAt => self.insert_row_at().await?,
+            Command::InsertColumnAt => self.insert_column_at().await?,
+            Command::RequestDeleteColumn => self.request_delete_column(),
+            Command::MoveColumn(delta) => {
+                let (from, columns) = {
+                    let state = self.state.lock().expect("session state lock");
+                    (
+                        state.selected_column(),
+                        state.cells.first().map_or(0, Vec::len) as i32,
+                    )
+                };
+                let to = from as i32 + delta;
+                if (0..columns).contains(&to) {
+                    self.move_column(from, to as u32).await?;
+                }
+            }
             Command::StartEdit => self.start_edit(),
             Command::BeginColumnEditor => {
                 let column = self
