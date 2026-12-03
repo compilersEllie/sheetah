@@ -228,7 +228,12 @@ fn shrink_column_widths(mut widths: Vec<u16>, minimum: u16, mut excess: u16) -> 
 }
 
 pub fn status_line(state: &SpreadsheetState) -> String {
-    let mut line = format!("Sheetah — {} — {}", state.active_table_name(), state.status);
+    let mut line = format!(
+        "Sheetah — {} — {} — {}",
+        state.active_table_name(),
+        state.active_view_name(),
+        state.status
+    );
     if let Some(tag) = &state.tag_filter {
         line.push_str(&format!(" — #{}", tag));
     }
@@ -329,7 +334,7 @@ fn markdown_span_style(style: InlineStyle, base: Style) -> Style {
 }
 
 pub fn help_line() -> &'static str {
-    "↑↓←→ move  Enter edit  e column  o sort  / filter  : commands  n new  r rename  i import  w export  d delete  a row  c col  s save  [ ] switch  Tab pane  q quit"
+    "↑↓←→ move  Enter edit  e column  o sort  / filter  : commands  n new  r rename  i import  w export  d delete  a row  c col  s save  [ ] switch  Tab pane  v view  q quit"
 }
 
 /// The line shown while a CSV path prompt is open: the operation, the typed draft, and how to
@@ -940,6 +945,7 @@ mod tests {
         frontend::{ColumnKind, ColumnSchema},
         frontend::{Frontmatter, NoteId, NoteSummary, NoteUid},
         frontend::{Index, Pos},
+        frontend::{ViewDefinition, ViewId, ViewSpec},
     };
 
     fn state() -> SpreadsheetState {
@@ -955,6 +961,14 @@ mod tests {
                 },
             ],
             table_id: Some(TableId::new(1)),
+            views: vec![ViewDefinition {
+                id: ViewId::new(0),
+                table_id: TableId::new(1),
+                name: "Q3 Summary".to_string(),
+                ordinal: 0,
+                spec: ViewSpec::default(),
+            }],
+            active_view: ViewId::new(0),
             cells: vec![vec!["0".to_string(), "hello".to_string()]],
             selected: Pos {
                 column: Index::new(0),
@@ -1010,8 +1024,15 @@ mod tests {
     }
 
     #[test]
-    fn status_line_shows_active_table_and_status() {
-        assert_eq!(status_line(&state()), "Sheetah — Budget — ready");
+    fn status_line_shows_active_table_view_and_status() {
+        assert_eq!(
+            status_line(&state()),
+            "Sheetah — Budget — Q3 Summary — ready"
+        );
+
+        let mut state = state();
+        state.views.clear();
+        assert_eq!(status_line(&state), "Sheetah — Budget — default — ready");
     }
 
     #[test]
@@ -1023,7 +1044,7 @@ mod tests {
         });
         assert_eq!(
             status_line(&state),
-            "Sheetah — Budget — ready — filter Note: ell"
+            "Sheetah — Budget — Q3 Summary — ready — filter Note: ell"
         );
     }
 
@@ -1118,7 +1139,7 @@ mod tests {
         let help = help_line();
         for key in [
             "move", "edit", "column", "sort", "filter", "commands", "new", "rename", "import",
-            "export", "delete", "row", "col", "save", "switch", "quit",
+            "export", "delete", "row", "col", "save", "switch", "view", "quit",
         ] {
             assert!(help.contains(key), "missing {key} in help line");
         }
