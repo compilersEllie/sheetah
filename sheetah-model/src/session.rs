@@ -80,6 +80,10 @@ pub struct SpreadsheetState {
     /// Open multi-step command flow, if any: Enter answers the current step,
     /// Escape abandons the flow.
     pub command_step: Option<crate::command::CommandStep>,
+    /// Column awaiting a delete confirmation, identified by its stored field id. Column deletion
+    /// destroys the field, its schema, and every cell in it, so it reuses the pending-delete
+    /// confirmation pattern; only one confirmation can be pending at a time.
+    pub pending_column_delete: Option<FieldId>,
     /// User-visible command result: `loading`, `ready`, `saved`, or `error: ...`. Frontends render
     /// this instead of interpreting command `Result`s.
     pub status: String,
@@ -172,6 +176,7 @@ pub enum InputMode {
     ConfirmDelete,
     CommandPalette,
     CommandStep,
+    ConfirmColumnDelete,
     ColumnEditor,
     Renaming,
     PathPrompt,
@@ -325,6 +330,8 @@ impl SpreadsheetState {
             InputMode::CommandPalette
         } else if self.command_step.is_some() {
             InputMode::CommandStep
+        } else if self.pending_column_delete.is_some() {
+            InputMode::ConfirmColumnDelete
         } else if self.column_editor.is_some() {
             InputMode::ColumnEditor
         } else if self.renaming {
@@ -436,6 +443,7 @@ impl SpreadsheetSession {
                 pending_delete: None,
                 command_palette: None,
                 command_step: None,
+                pending_column_delete: None,
                 status: "loading".to_string(),
                 available_tags: Vec::new(),
                 selected_table_tags: Vec::new(),
@@ -1527,6 +1535,7 @@ impl SpreadsheetSession {
                 return;
             }
             state.pending_delete = None;
+            state.pending_column_delete = None;
             state.editing = false;
             state.draft.clear();
             state.renaming = false;
@@ -1727,6 +1736,7 @@ impl SpreadsheetSession {
     pub fn request_delete(&self) {
         let mut state = self.state.lock().expect("session state lock");
         state.pending_delete = state.table_id;
+        state.pending_column_delete = None;
     }
 
     pub fn cancel_delete(&self) {
@@ -1967,20 +1977,42 @@ impl SpreadsheetSession {
         Ok(())
     }
 
+    /// Append an empty row at the bottom of the active table.
     pub async fn add_row(&self) -> Result<()> {
-        let (id, field_id, row_index, columns) = {
+        let row_index = {
+            let state = self.state.lock().expect("session state lock");
+            if state.table_id.is_none() {
+                return Ok(());
+            }
+            state.cells.len() as u32
+        };
+        self.grow_row(row_index).await
+    }
+
+    /// Insert an empty row at the selected display position, shifting the selected row and every
+    /// stored row after it down. The selection keeps its display position, which now shows the new
+    /// row; under an active sort the new row still finds its own display place.
+    pub async fn insert_row_at(&self) -> Result<()> {
+        let row_index = {
+            let state = self.state.lock().expect("session state lock");
+            if state.table_id.is_none() {
+                return Ok(());
+            }
+            state.stored_row(state.selected.row.raw())
+        };
+        self.grow_row(row_index).await
+    }
+
+    /// Shared append/insert row path: the backend row lands at stored position `row_index` and the
+    /// display state follows.
+    async fn grow_row(&self, row_index: u32) -> Result<()> {
+        let (id, field_id, columns) = {
             let mut state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
-            let row_index = state.cells.len() as u32;
             let field_id = take_field_id(&mut state);
-            (
-                id,
-                field_id,
-                row_index,
-                state.cells.first().map_or(0, Vec::len),
-            )
+            (id, field_id, state.cells.first().map_or(0, Vec::len))
         };
         let expected = self.bump(Guard::Data);
         let row: Values = (0..columns)
@@ -2006,7 +2038,8 @@ impl SpreadsheetSession {
                 if state.table_id != Some(id) {
                     return;
                 }
-                state.cells.push(vec![String::new(); columns]);
+                let target = (row_index as usize).min(state.cells.len());
+                state.cells.insert(target, vec![String::new(); columns]);
                 state.cells_version += 1;
                 apply_recalculation(state, &report);
                 recompute_row_order(state);
@@ -2021,15 +2054,91 @@ impl SpreadsheetSession {
         Ok(())
     }
 
+    /// Delete the row at the selected display position. Every stored row after it shifts up, the
+    /// display order is recomputed so an active sort still tracks the same content, and the
+    /// selection clamps to the smaller grid. Rows delete directly: only column deletion is
+    /// destructive enough to need a confirmation.
+    pub async fn delete_row(&self) -> Result<()> {
+        let (id, stored_row) = {
+            let state = self.state.lock().expect("session state lock");
+            let Some(id) = state.table_id else {
+                return Ok(());
+            };
+            if state.cells.is_empty() {
+                return Ok(());
+            }
+            (id, state.stored_row(state.selected.row.raw()))
+        };
+        let expected = self.bump(Guard::Data);
+        self.set_status("loading");
+
+        let result = async {
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
+            guard.remove_row(id, Index::new(stored_row)).await?;
+            guard.flush().await?;
+            let schemas = current_column_schemas(&*guard, id).await?;
+            Ok::<_, SheetahError>(schemas)
+        }
+        .await;
+
+        match result {
+            Ok(schemas) => self.try_apply(Guard::Data, expected, |state| {
+                if state.table_id != Some(id) {
+                    return;
+                }
+                if (stored_row as usize) < state.cells.len() {
+                    state.cells.remove(stored_row as usize);
+                }
+                recompute_row_order(state);
+                let rows = state.cells.len() as u32;
+                state.selected.row =
+                    Index::new(state.selected.row.raw().min(rows.saturating_sub(1)));
+                state.column_schemas = schemas;
+                state.status = "saved".to_string();
+            }),
+            Err(error) => self.apply_error(Guard::Data, expected, error),
+        }
+        Ok(())
+    }
+
+    /// Append an empty column at the right edge of the active table.
     pub async fn add_column(&self) -> Result<()> {
-        let (id, field_id, column_index, rows) = {
+        let column_index = {
+            let state = self.state.lock().expect("session state lock");
+            if state.table_id.is_none() {
+                return Ok(());
+            }
+            state.cells.first().map_or(0, Vec::len) as u32
+        };
+        self.grow_column(column_index).await
+    }
+
+    /// Insert an empty column at the selected display column, shifting the selected column and
+    /// every column after it right. The selection keeps its position, which now shows the new
+    /// column.
+    pub async fn insert_column_at(&self) -> Result<()> {
+        let column_index = {
+            let state = self.state.lock().expect("session state lock");
+            if state.table_id.is_none() {
+                return Ok(());
+            }
+            state.selected.column.raw()
+        };
+        self.grow_column(column_index).await
+    }
+
+    /// Shared append/insert column path: the backend column lands at position `column_index` and
+    /// the display state follows. Column metadata is re-read from the backend so unnamed columns
+    /// keep positional spreadsheet labels, exactly as a reload would assign them.
+    async fn grow_column(&self, column_index: u32) -> Result<()> {
+        let (id, field_id, rows) = {
             let mut state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
-            let column_index = state.cells.first().map_or(0, Vec::len) as u32;
             let field_id = take_field_id(&mut state);
-            (id, field_id, column_index, state.cells.len())
+            (id, field_id, state.cells.len())
         };
         let expected = self.bump(Guard::Data);
         let column: Values = (0..rows)
@@ -2043,27 +2152,195 @@ impl SpreadsheetSession {
                 .add_column(id, field_id, Index::new(column_index), column)
                 .await?;
             guard.flush().await?;
-            let schemas = current_column_schemas(&*guard, id).await?;
-            Ok::<_, SheetahError>(schemas)
+            let metadata = column_metadata(guard.get(&id).await?);
+            Ok::<_, SheetahError>(metadata)
         }
         .await;
 
         match result {
-            Ok(schemas) => self.try_apply(Guard::Data, expected, |state| {
+            Ok((field_ids, names, schemas)) => self.try_apply(Guard::Data, expected, |state| {
                 if state.table_id != Some(id) {
                     return;
                 }
+                let target = (column_index as usize).min(state.cells.first().map_or(0, Vec::len));
                 for cells in &mut state.cells {
-                    cells.push(String::new());
+                    cells.insert(target, String::new());
                 }
                 state.cells_version += 1;
-                state.column_field_ids.push(field_id);
-                state
-                    .column_names
-                    .push(spreadsheet_column_name(state.column_names.len()));
+                state.column_field_ids = field_ids;
+                state.column_names = names;
                 state.column_schemas = schemas;
+                remap_sort_column(state);
                 state.status = "saved".to_string();
             }),
+            Err(error) => self.apply_error(Guard::Data, expected, error),
+        }
+        Ok(())
+    }
+
+    /// Request confirmation to delete the selected column. Until the request is confirmed or
+    /// cancelled, the shared input mode is `ConfirmColumnDelete` and every frontend routes its
+    /// confirm/cancel keys to [`Self::confirm_delete_column`] / [`Self::cancel_delete_column`].
+    pub fn request_delete_column(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        state.pending_delete = None;
+        if let Some(field_id) = state
+            .column_field_ids
+            .get(state.selected.column.raw() as usize)
+            .copied()
+        {
+            state.pending_column_delete = Some(field_id);
+        }
+    }
+
+    pub fn cancel_delete_column(&self) {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .pending_column_delete = None;
+    }
+
+    /// Delete the confirmed column: its grid column, field metadata and schema, dimension entry,
+    /// and any stored view sort entries referencing it. A field the state no longer knows about
+    /// (for example after a switch to another table) is silently dismissed.
+    pub async fn confirm_delete_column(&self) -> Result<()> {
+        let (id, field_id, position) = {
+            let mut state = self.state.lock().expect("session state lock");
+            let Some(id) = state.table_id else {
+                return Ok(());
+            };
+            let Some(field_id) = state.pending_column_delete else {
+                return Ok(());
+            };
+            state.pending_column_delete = None;
+            let position = state
+                .column_field_ids
+                .iter()
+                .position(|existing| *existing == field_id)
+                .map(|position| position as u32);
+            (id, field_id, position)
+        };
+        let expected = self.bump(Guard::Data);
+        let Some(position) = position else {
+            return Ok(());
+        };
+        self.set_status("loading");
+
+        let result = async {
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
+            guard.remove_column(id, field_id).await?;
+            guard.flush().await?;
+            let metadata = column_metadata(guard.get(&id).await?);
+            let views = guard.list_views(id).await?;
+            Ok::<_, SheetahError>((metadata, views))
+        }
+        .await;
+
+        match result {
+            Ok(((field_ids, names, schemas), views)) => {
+                self.try_apply(Guard::Data, expected, |state| {
+                    if state.table_id != Some(id) {
+                        return;
+                    }
+                    let target = (position as usize).min(
+                        state
+                            .cells
+                            .first()
+                            .map_or(0, |cells| cells.len().saturating_sub(1)),
+                    );
+                    for cells in &mut state.cells {
+                        if target < cells.len() {
+                            cells.remove(target);
+                        }
+                    }
+                    state.column_field_ids = field_ids;
+                    state.column_names = names;
+                    state.column_schemas = schemas;
+                    // The backend already dropped the field's stored view entries; the display
+                    // sort and filters are restored from the refreshed views like a load would.
+                    state.views = views;
+                    state.sort = state
+                        .active_view_definition()
+                        .and_then(|view| restored_sort(view, &state.column_field_ids));
+                    state.filters = state
+                        .active_view_definition()
+                        .map(|view| restored_filters(view, &state.column_field_ids))
+                        .unwrap_or_default();
+                    recompute_row_order(state);
+                    let columns = state.cells.first().map_or(0, Vec::len) as u32;
+                    state.selected.column =
+                        Index::new(state.selected.column.raw().min(columns.saturating_sub(1)));
+                    state.status = "saved".to_string();
+                })
+            }
+            Err(error) => self.apply_error(Guard::Data, expected, error),
+        }
+        Ok(())
+    }
+
+    /// Move the column at display position `from` to `to`, shifting the columns in between. Cell
+    /// data travels with the column and stored field ids are never rekeyed; the display sort keeps
+    /// tracking the same field at its new position, and the selection follows the moved column.
+    pub async fn move_column(&self, from: u32, to: u32) -> Result<()> {
+        let id = {
+            let state = self.state.lock().expect("session state lock");
+            let Some(id) = state.table_id else {
+                return Ok(());
+            };
+            id
+        };
+        let expected = self.bump(Guard::Data);
+        self.set_status("loading");
+
+        let result = async {
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
+            guard
+                .move_column(id, Index::new(from), Index::new(to))
+                .await?;
+            guard.flush().await?;
+            let metadata = column_metadata(guard.get(&id).await?);
+            Ok::<_, SheetahError>(metadata)
+        }
+        .await;
+
+        match result {
+            Ok((field_ids, names, schemas)) => {
+                self.try_apply(Guard::Data, expected, |state| {
+                    if state.table_id != Some(id) {
+                        return;
+                    }
+                    let columns = state.cells.first().map_or(0, Vec::len);
+                    let source = (from as usize).min(columns);
+                    let target = (to as usize).min(columns.saturating_sub(1));
+                    for cells in &mut state.cells {
+                        if source < cells.len() && target < cells.len() {
+                            let moved = cells.remove(source);
+                            cells.insert(target, moved);
+                        }
+                    }
+                    state.column_field_ids = field_ids;
+                    state.column_names = names;
+                    state.column_schemas = schemas;
+                    remap_sort_column(state);
+                    // The selection follows the moved column, or shifts with the columns it
+                    // crossed.
+                    let selected = state.selected.column.raw();
+                    let (source, target) = (source as u32, target as u32);
+                    let moved_to = if selected == source {
+                        target
+                    } else if source < selected && selected <= target {
+                        selected - 1
+                    } else if target <= selected && selected < source {
+                        selected + 1
+                    } else {
+                        selected
+                    };
+                    state.selected.column = Index::new(moved_to);
+                    state.status = "saved".to_string();
+                })
+            }
             Err(error) => self.apply_error(Guard::Data, expected, error),
         }
         Ok(())
@@ -2812,6 +3089,7 @@ impl SpreadsheetSession {
                 InputMode::ColumnEditor => self.commit_column_editor().await?,
                 InputMode::Renaming => self.commit_rename().await?,
                 InputMode::RenamingView => self.commit_view_rename().await?,
+                InputMode::ConfirmColumnDelete => self.confirm_delete_column().await?,
                 InputMode::PathPrompt => self.commit_path_prompt().await?,
                 InputMode::Editing => self.commit_edit().await?,
                 InputMode::Grid if filter_open => self.apply_filter().await?,
@@ -2825,6 +3103,7 @@ impl SpreadsheetSession {
                 InputMode::ColumnEditor => self.cancel_column_editor(),
                 InputMode::Renaming => self.cancel_rename(),
                 InputMode::RenamingView => self.cancel_view_rename(),
+                InputMode::ConfirmColumnDelete => self.cancel_delete_column(),
                 InputMode::PathPrompt => self.cancel_path_prompt(),
                 InputMode::Editing => self.cancel_edit(),
                 InputMode::Grid if filter_open => self.cancel_filter(),
@@ -3078,6 +3357,7 @@ fn apply_loaded(
     state.renaming_view = false;
     state.pending_delete = None;
     state.command_palette = None;
+    state.pending_column_delete = None;
     state.selected_table_tags.clear();
     state.status = status.to_string();
 }
@@ -3124,6 +3404,8 @@ fn restored_sort(
     })
 }
 
+/// Recompute the display row order from the active sort. Ties fall back to stored row order so
+/// repeated sorts are stable.
 /// The active view's row filters, mapped back to columns. A filter for a field the table no longer
 /// has is ignored: restoring a view must never fail a load. When a stored spec carries several
 /// filters for one field, the last one wins.
@@ -3214,6 +3496,20 @@ fn mirror_view_filters(state: &mut SpreadsheetState) -> Option<crate::view::View
 /// Recompute the display row order from the active sort and filters: rows are sorted first, then
 /// reduced to the ones that pass every filter, so `row_order` is the list of visible rows. Ties
 /// fall back to stored row order so repeated sorts are stable.
+/// Refresh the display sort after the column set or order changed: the sort keeps tracking the
+/// same field at its new position, and disappears if the field is gone.
+fn remap_sort_column(state: &mut SpreadsheetState) {
+    state.sort = state.sort.take().and_then(|sort| {
+        let column = state
+            .column_field_ids
+            .iter()
+            .position(|id| *id == sort.field_id)? as u32;
+        Some(ColumnSort { column, ..sort })
+    });
+}
+
+/// Recompute the display row order from the active sort. Ties fall back to stored row order so
+/// repeated sorts are stable.
 fn recompute_row_order(state: &mut SpreadsheetState) {
     let rows = state.cells.len();
     let mut order: Vec<u32> = (0..rows as u32).collect();
@@ -3900,6 +4196,62 @@ mod tests {
         Ok(())
     }
 
+    /// Overwrite one column's stored values with display texts, then reload the session state so
+    /// the grid under test shows them.
+    async fn seed_column_texts<B: Backend + ?Sized>(
+        backend: &Arc<RwLock<B>>,
+        session: &SpreadsheetSession,
+        column: u32,
+        texts: &[&str],
+    ) -> Result<()> {
+        let id = session.state().table_id.expect("opened table");
+        let values: Values = texts
+            .iter()
+            .map(|text| Box::new(text.to_string()) as Box<dyn Value>)
+            .collect();
+        backend
+            .write()
+            .await
+            .set_data(
+                id,
+                &Pos {
+                    column: Index::new(column),
+                    row: Index::new(0),
+                },
+                Values2D::new(Index::new(1), Index::new(texts.len() as u32), values)?,
+            )
+            .await?;
+        session.open().await?;
+        Ok(())
+    }
+
+    /// Type four texts into column 0 through the real edit flow, so restart tests exercise the
+    /// same path as a user.
+    async fn type_column_texts(
+        session: &SpreadsheetSession,
+        texts: [&str; 4],
+    ) -> Result<()> {
+        for (row, text) in texts.into_iter().enumerate() {
+            session.select_cell(0, row as u32);
+            session.start_edit();
+            session.set_edit_draft(text);
+            session.commit_edit().await?;
+        }
+        Ok(())
+    }
+
+    /// A unique temporary SQLite path, mirroring the existing persistence tests.
+    fn sqlite_path(prefix: &str) -> std::path::PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "sheetah-{prefix}-{}-{unique}.sqlite",
+            std::process::id()
+        ))
+    }
+
     fn set_active_table(session: &SpreadsheetSession, id: Option<TableId>) {
         session.state.lock().expect("session state lock").table_id = id;
     }
@@ -4175,6 +4527,9 @@ mod tests {
         state.pending_delete = None;
         assert_eq!(state.input_mode(), InputMode::CommandPalette);
         state.command_palette = None;
+        state.pending_column_delete = Some(1);
+        assert_eq!(state.input_mode(), InputMode::ConfirmColumnDelete);
+        state.pending_column_delete = None;
         assert_eq!(state.input_mode(), InputMode::ColumnEditor);
         state.column_editor = None;
         assert_eq!(state.input_mode(), InputMode::Renaming);
@@ -4185,6 +4540,17 @@ mod tests {
         assert_eq!(state.input_mode(), InputMode::Editing);
         state.editing = false;
         assert_eq!(state.input_mode(), InputMode::Grid);
+    }
+
+    #[test]
+    fn confirmations_replace_each_other_instead_of_stacking() {
+        let mut state = SpreadsheetState::default();
+        assert_eq!(state.input_mode(), InputMode::Grid);
+
+        state.pending_column_delete = Some(2);
+        assert_eq!(state.input_mode(), InputMode::ConfirmColumnDelete);
+        state.pending_delete = Some(TableId::new(1));
+        assert_eq!(state.input_mode(), InputMode::ConfirmDelete);
     }
 
     #[test]
@@ -7281,6 +7647,502 @@ mod tests {
         assert_eq!(state.cells[0][0], "=1+");
         assert!(state.formulas.is_empty());
         assert_eq!(state.status, "ready");
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn delete_row_shifts_stored_rows_while_the_sort_tracks_content() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        seed_column_texts(&store, &session, 0, &["3", "1", "2"]).await?;
+        let id = session.state().table_id.expect("opened table");
+
+        session.cycle_sort(0).await;
+        // Ascending display order: row 3 ("0"), row 1 ("1"), row 2 ("2"), row 0 ("3").
+        assert_eq!(session.state().row_order, vec![3, 1, 2, 0]);
+
+        session.select_cell(0, 1);
+        session.delete_row().await?;
+
+        let state = session.state();
+        assert_eq!(state.status, "saved");
+        assert_eq!(state.cells.len(), 3);
+        // Stored rows shifted up; the deleted content is gone.
+        assert_eq!(state.cells[0][0], "3");
+        assert_eq!(state.cells[1][0], "2");
+        assert_eq!(state.cells[2][0], "0");
+        // The active sort still tracks the same content at its display positions.
+        assert_eq!(state.sort.as_ref().map(|sort| sort.column), Some(0));
+        assert_eq!(state.row_order, vec![2, 1, 0]);
+        assert_eq!(state.stored_row(0), 2);
+        assert_eq!(state.displayed_cell(0, 0), "0");
+        assert_eq!(state.displayed_cell(0, 1), "2");
+        // The selection keeps its display position, clamped to the smaller grid.
+        assert_eq!(state.selected_row(), 1);
+
+        // Row identity: the deleted row's stored id is gone, the others are untouched.
+        let guard = store.read().await;
+        let table = guard.get(&id).await?;
+        assert_eq!(table.shape.rows.order(), &[1, 3, 4]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn delete_row_clamps_the_selection_and_drains_gracefully() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+
+        session.select_cell(0, 3);
+        session.delete_row().await?;
+        let state = session.state();
+        assert_eq!(state.cells.len(), 3);
+        assert_eq!(state.selected_row(), 2);
+
+        for _ in 0..4 {
+            session.delete_row().await?;
+        }
+        let state = session.state();
+        assert!(state.cells.is_empty());
+        assert_eq!(state.selected_row(), 0);
+        assert_eq!(state.status, "saved");
+
+        // Deleting from an empty grid is a no-op, not an error.
+        session.delete_row().await?;
+        let state = session.state();
+        assert!(state.cells.is_empty());
+        assert_eq!(state.status, "saved");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn requesting_and_cancelling_a_column_delete_changes_nothing() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.request_delete();
+        assert_eq!(session.state().input_mode(), InputMode::ConfirmDelete);
+
+        session.select_cell(1, 0);
+        session.request_delete_column();
+
+        // One confirmation at a time: the column request replaces the table request.
+        let state = session.state();
+        assert_eq!(state.pending_delete, None);
+        assert_eq!(state.pending_column_delete, Some(2));
+        assert_eq!(state.input_mode(), InputMode::ConfirmColumnDelete);
+        assert_eq!(state.cells.len(), 4);
+        assert_eq!(state.column_field_ids, vec![1, 2, 3, 4]);
+
+        session.cancel_delete_column();
+        let state = session.state();
+        assert_eq!(state.pending_column_delete, None);
+        assert_eq!(state.input_mode(), InputMode::Grid);
+        assert_eq!(state.cells.len(), 4);
+        assert_eq!(state.column_names.len(), 4);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn confirming_a_column_delete_removes_the_field_and_its_view_sorts() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+
+        // Sort column 1 so the stored view and the display sort reference its field.
+        session.cycle_sort(1).await;
+        assert_eq!(
+            session.state().views[0].spec.sorts,
+            vec![(2, SortOrder::Ascending)]
+        );
+
+        session.select_cell(1, 0);
+        session.request_delete_column();
+        session.confirm_delete_column().await?;
+
+        let state = session.state();
+        assert_eq!(state.status, "saved");
+        assert_eq!(state.pending_column_delete, None);
+        // The heading, schema, and cells for the column are gone.
+        assert!(state.cells.iter().all(|cells| cells.len() == 3));
+        assert_eq!(state.column_field_ids, vec![1, 3, 4]);
+        // Unnamed columns keep positional labels, so the survivors relabel exactly as a reload
+        // would.
+        assert_eq!(state.column_names, vec!["A", "B", "C"]);
+        // The deleted field's id is not reused for later growth.
+        assert_eq!(state.next_field_id, 5);
+        // The display sort and the stored view no longer reference the removed field.
+        assert_eq!(state.sort, None);
+        assert!(state.views[0].spec.sorts.is_empty());
+        // The selection clamps to the remaining columns.
+        assert_eq!(state.selected_column(), 1);
+
+        let guard = store.read().await;
+        let table = guard.get(&id).await?;
+        assert_eq!(table.shape.columns.order(), &[1, 3, 4]);
+        assert!(table.shape.field(2).is_none());
+        assert!(
+            store
+                .read()
+                .await
+                .list_views(id)
+                .await?
+                .first()
+                .expect("implicit view")
+                .spec
+                .sorts
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn insert_row_at_inserts_at_the_selection_in_stored_order() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        seed_column_texts(&store, &session, 0, &["10", "20", "30", "40"]).await?;
+        let id = session.state().table_id.expect("opened table");
+
+        session.select_cell(0, 1);
+        session.insert_row_at().await?;
+
+        let state = session.state();
+        assert_eq!(state.status, "saved");
+        assert_eq!(state.cells.len(), 5);
+        assert_eq!(state.cells[1][0], "");
+        assert_eq!(state.cells[2][0], "20");
+        // The selection keeps its display position, which now shows the new blank row.
+        assert_eq!(state.selected_row(), 1);
+        assert_eq!(state.displayed_cell(0, 1), "");
+        assert_eq!(state.row_order, vec![0, 1, 2, 3, 4]);
+
+        // The new row id was inserted at the stored position, not appended.
+        let guard = store.read().await;
+        let table = guard.get(&id).await?;
+        assert_eq!(table.shape.rows.order(), &[1, 5, 2, 3, 4]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn insert_row_at_under_a_sort_targets_the_selected_stored_row() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        seed_column_texts(&store, &session, 0, &["10", "20", "30", "40"]).await?;
+
+        session.cycle_sort(0).await;
+        session.cycle_sort(0).await;
+        // Descending display order: 40, 30, 20, 10 over stored rows [3, 2, 1, 0].
+        assert_eq!(session.state().row_order, vec![3, 2, 1, 0]);
+
+        session.select_cell(0, 2);
+        session.insert_row_at().await?;
+
+        let state = session.state();
+        // The blank row landed at the selected stored position, shifting that content down.
+        assert_eq!(state.cells[1][0], "");
+        assert_eq!(state.cells[2][0], "20");
+        // Blanks sort last, so every other display position still shows the same content.
+        assert_eq!(state.row_order, vec![4, 3, 2, 0, 1]);
+        assert_eq!(state.displayed_cell(0, 0), "40");
+        assert_eq!(state.displayed_cell(0, 2), "20");
+        assert_eq!(state.displayed_cell(0, 4), "");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn insert_column_at_shifts_columns_and_the_display_sort() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+
+        // Sort column 0 so the display sort must follow the field to its new position.
+        session.cycle_sort(0).await;
+        assert_eq!(
+            session
+                .state()
+                .sort
+                .as_ref()
+                .expect("sort on column 0")
+                .column,
+            0
+        );
+
+        session.select_cell(0, 0);
+        session.insert_column_at().await?;
+
+        let state = session.state();
+        assert_eq!(state.status, "saved");
+        assert!(state.cells.iter().all(|cells| cells.len() == 5));
+        assert!(state.cells.iter().all(|cells| cells[0].is_empty()));
+        assert_eq!(state.column_field_ids, vec![5, 1, 2, 3, 4]);
+        // Unnamed columns keep positional labels, exactly as a reload assigns them.
+        assert_eq!(state.column_names, vec!["A", "B", "C", "D", "E"]);
+        assert_eq!(state.selected_column(), 0);
+        let sort = state.sort.as_ref().expect("sort keeps its field");
+        assert_eq!(sort.field_id, 1);
+        assert_eq!(sort.column, 1);
+
+        let guard = store.read().await;
+        let table = guard.get(&id).await?;
+        assert_eq!(table.shape.columns.order(), &[5, 1, 2, 3, 4]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn move_column_reorders_cells_and_keeps_field_ids_stable() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        // Give column 0 a stored name and a value so the move is observable end to end.
+        session.begin_column_editor(0);
+        session.set_column_editor_name("Amount");
+        session.commit_column_editor().await?;
+        session.start_edit();
+        session.set_edit_draft("10");
+        session.commit_edit().await?;
+        session.cycle_sort(0).await;
+
+        session.move_column(0, 2).await?;
+
+        let state = session.state();
+        assert_eq!(state.status, "saved");
+        assert_eq!(state.column_field_ids, vec![2, 3, 1, 4]);
+        assert_eq!(state.column_names, vec!["A", "B", "Amount", "D"]);
+        assert_eq!(state.cells[0][0], "0");
+        assert_eq!(state.cells[0][2], "10");
+        // The selection follows the moved column.
+        assert_eq!(state.selected_column(), 2);
+        // The display sort tracks the same field at its new position.
+        let sort = state.sort.as_ref().expect("sort keeps its field");
+        assert_eq!(sort.field_id, 1);
+        assert_eq!(sort.column, 2);
+        assert!(state.column_heading(2).contains("Amount"));
+        assert!(state.column_heading(2).contains('▲'));
+
+        // Field ids are never rekeyed: only the stored order changed.
+        {
+            let guard = store.read().await;
+            let table = guard.get(&id).await?;
+            assert_eq!(table.shape.columns.order(), &[2, 3, 1, 4]);
+            assert_eq!(
+                table.shape.field(1).expect("moved field").stored_name(),
+                Some("Amount")
+            );
+        }
+
+        // A move beyond the grid is an error status, not a panic or a silent clamp.
+        session.move_column(0, 9).await?;
+        assert!(session.state().status.starts_with("error:"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn row_deletion_survives_a_restart() -> Result<()> {
+        let path = sqlite_path("row-delete");
+        let options = BackendOptions {
+            name: "row-delete-sqlite".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let session =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
+                .await?;
+        type_column_texts(&session, ["3", "1", "2", "5"]).await?;
+
+        session.select_cell(0, 1);
+        session.delete_row().await?;
+
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        let state = reopened.state();
+        assert_eq!(state.cells.len(), 3);
+        assert_eq!(state.cells[0][0], "3");
+        assert_eq!(state.cells[1][0], "2");
+        assert_eq!(state.cells[2][0], "5");
+        assert_eq!(state.status, "ready");
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn column_delete_survives_a_restart() -> Result<()> {
+        let path = sqlite_path("column-delete");
+        let options = BackendOptions {
+            name: "column-delete-sqlite".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let session =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
+                .await?;
+        // Give column 0 a stored name so the reload can prove the surviving field kept its id.
+        session.begin_column_editor(0);
+        session.set_column_editor_name("Amount");
+        session.commit_column_editor().await?;
+        let deleted = session.state().column_field_ids[1];
+
+        session.select_cell(1, 0);
+        session.request_delete_column();
+        session.confirm_delete_column().await?;
+
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        let state = reopened.state();
+        assert!(state.cells.iter().all(|cells| cells.len() == 3));
+        assert_eq!(state.column_names, vec!["Amount", "B", "C"]);
+        assert_eq!(state.column_field_ids, vec![1, 3, 4]);
+        assert!(state.sort.is_none());
+        let table_id = state.table_id.expect("reopened table");
+        let reloaded = reopened_backend_table(&path, table_id).await;
+        assert!(reloaded.shape.field(deleted).is_none());
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn column_reorder_survives_a_restart() -> Result<()> {
+        let path = sqlite_path("column-reorder");
+        let options = BackendOptions {
+            name: "column-reorder-sqlite".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let session =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
+                .await?;
+        session.begin_column_editor(0);
+        session.set_column_editor_name("Amount");
+        session.commit_column_editor().await?;
+        session.start_edit();
+        session.set_edit_draft("10");
+        session.commit_edit().await?;
+
+        session.move_column(0, 2).await?;
+
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        let state = reopened.state();
+        assert_eq!(state.column_field_ids, vec![2, 3, 1, 4]);
+        assert_eq!(state.column_names, vec!["A", "B", "Amount", "D"]);
+        assert_eq!(state.cells[0][2], "10");
+        assert_eq!(state.cells[0][0], "0");
+        assert_eq!(state.status, "ready");
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    /// A fresh `SqliteBackend` over an existing file, returning the stored table for direct
+    /// metadata assertions.
+    async fn reopened_backend_table(path: &std::path::Path, id: TableId) -> Table {
+        let mut reloaded = SqliteBackend::new(BackendOptions {
+            name: "reopened-sqlite".to_string(),
+            version: "1".to_string(),
+            relative_path: path.to_path_buf(),
+        });
+        reloaded.setup().await.expect("reopen sqlite database");
+        reloaded.get(&id).await.expect("reopened table").clone()
+    }
+    #[tokio::test]
+    async fn sqlite_reload_matches_the_live_mirror_after_each_command() -> Result<()> {
+        let path = sqlite_path("mirror-check");
+        let options = BackendOptions {
+            name: "mirror-sqlite".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let store: Arc<RwLock<SqliteBackend>> =
+            Arc::new(RwLock::new(SqliteBackend::new(options.clone())));
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+
+        // The flushed file must always agree with the live in-memory mirror.
+        async fn assert_mirror(
+            store: &Arc<RwLock<SqliteBackend>>,
+            options: &BackendOptions,
+            id: TableId,
+        ) -> Result<()> {
+            let mut reloaded = SqliteBackend::new(options.clone());
+            reloaded.setup().await?;
+            let live = store.read().await;
+            assert_eq!(
+                live.snapshot(&id).await?,
+                reloaded.snapshot(&id).await?,
+                "cells disagree with the persisted file"
+            );
+            assert_eq!(
+                *live.get(&id).await?,
+                *reloaded.get(&id).await?,
+                "table metadata disagrees with the persisted file"
+            );
+            assert_eq!(
+                live.list_views(id).await?,
+                reloaded.list_views(id).await?,
+                "views disagree with the persisted file"
+            );
+            Ok(())
+        }
+
+        session.select_cell(0, 1);
+        session.insert_row_at().await?;
+        assert_mirror(&store, &options, id).await?;
+
+        session.select_cell(2, 0);
+        session.insert_column_at().await?;
+        assert_mirror(&store, &options, id).await?;
+
+        session.move_column(2, 0).await?;
+        assert_mirror(&store, &options, id).await?;
+
+        session.select_cell(1, 3);
+        session.delete_row().await?;
+        assert_mirror(&store, &options, id).await?;
+
+        session.select_cell(1, 0);
+        session.request_delete_column();
+        session.confirm_delete_column().await?;
+        assert_mirror(&store, &options, id).await?;
+
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn structural_commands_agree_across_backends() -> Result<()> {
+        let memory = SpreadsheetSession::opened(backend()).await?;
+        let path = sqlite_path("cross-backend");
+        let sqlite =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(BackendOptions {
+                name: "cross-backend-sqlite".to_string(),
+                version: "1".to_string(),
+                relative_path: path.clone(),
+            }))))
+            .await?;
+
+        async fn run_structural_sequence(session: &SpreadsheetSession) -> Result<()> {
+            session.select_cell(0, 1);
+            session.insert_row_at().await?;
+            session.select_cell(2, 0);
+            session.insert_column_at().await?;
+            session.move_column(2, 0).await?;
+            session.select_cell(3, 2);
+            session.delete_row().await?;
+            session.select_cell(1, 0);
+            session.request_delete_column();
+            session.confirm_delete_column().await?;
+            Ok(())
+        }
+
+        run_structural_sequence(&memory).await?;
+        run_structural_sequence(&sqlite).await?;
+
+        let memory = memory.state();
+        let sqlite = sqlite.state();
+        assert_eq!(memory.cells, sqlite.cells);
+        assert_eq!(memory.column_field_ids, sqlite.column_field_ids);
+        assert_eq!(memory.column_names, sqlite.column_names);
+        assert_eq!(memory.column_schemas, sqlite.column_schemas);
+        assert_eq!(memory.row_order, sqlite.row_order);
+        assert_eq!(memory.sort, sqlite.sort);
+        assert_eq!(memory.selected_column(), sqlite.selected_column());
+        assert_eq!(memory.selected_row(), sqlite.selected_row());
+        assert_eq!(memory.status, sqlite.status);
         std::fs::remove_file(path).ok();
         Ok(())
     }

@@ -746,6 +746,14 @@ pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
             Key::Text(text) if text == "q" => Some(Command::Quit),
             _ => None,
         },
+        InputMode::ConfirmColumnDelete => match key {
+            Key::Enter => Some(Command::Commit),
+            Key::Escape => Some(Command::Cancel),
+            Key::Text(text) if text.eq_ignore_ascii_case("y") => Some(Command::Commit),
+            Key::Text(text) if text.eq_ignore_ascii_case("n") => Some(Command::Cancel),
+            Key::Text(text) if text == "q" => Some(Command::Quit),
+            _ => None,
+        },
         InputMode::CommandPalette => match key {
             Key::Enter => Some(Command::Commit),
             Key::Escape => Some(Command::Cancel),
