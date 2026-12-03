@@ -51,6 +51,9 @@ pub enum SheetahError {
 
     #[error("Internal error: {0}")]
     InternalError(String),
+
+    #[error("CSV error: {0}")]
+    Csv(String),
 }
 
 pub type Result<T> = std::result::Result<T, SheetahError>;

@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod backends;
+pub mod csv;
 pub mod cursor;
 
 #[cfg(test)]
@@ -49,6 +50,8 @@ pub mod optic_store;
 #[cfg(test)]
 mod optic_store_test;
 
+#[cfg(test)]
+mod csv_test;
 pub mod schema;
 
 #[cfg(test)]
