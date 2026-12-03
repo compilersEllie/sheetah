@@ -37,7 +37,8 @@ pub use crate::schema::{ColumnKind, ColumnSchema, NumberKind, parse_for};
 pub use crate::search_index::{SearchQuery, TextSearchIndex, parse_search_query};
 pub use crate::session::{
     CellHit, ColumnEditor, ColumnFilter, ColumnFilterDraft, InputMode, PathPrompt,
-    SpreadsheetSession, SpreadsheetState, WorkspaceTable, error_status, spreadsheet_column_name,
+    SpreadsheetSession, SpreadsheetState, WorkspaceTable, error_status, next_view_name,
+    spreadsheet_column_name,
 };
 pub use crate::shape::SortOrder;
 pub use crate::table::TableId;
@@ -45,7 +46,7 @@ pub use crate::tree::{
     ContentRef, FileKind, NodeId, NodeKind, NodeLink, NodeLinkKind, TreeCommand, TreeDelta,
     TreeEvent, TreeView, VisibleNode, WorkspaceTree,
 };
-pub use crate::view::Predicate;
+pub use crate::view::{Predicate, ViewDefinition, ViewId, ViewSpec};
 pub use crate::workspace::Workspace;
 
 // Settings ----------------------------------------------------------------------------------
