@@ -52,6 +52,11 @@ enum KeyAction {
     StartEdit,
     BeginColumnEditor,
     CycleSort,
+    BeginFilter,
+    ApplyFilter,
+    CancelFilter,
+    PopFilterChar,
+    InsertFilter(String),
     ApplyTagFilter,
     CancelTagFilter,
     PopTagFilterChar,
@@ -101,6 +106,16 @@ fn key_action(
             _ => KeyAction::InsertEdit(typed),
         },
         InputMode::Grid => {
+            if state.filter_draft.is_some() {
+                return match key {
+                    "enter" => KeyAction::ApplyFilter,
+                    "escape" => KeyAction::CancelFilter,
+                    "backspace" => KeyAction::PopFilterChar,
+                    // Navigation keys are not text while a filter draft is open.
+                    "up" | "down" | "left" | "right" => KeyAction::Ignore,
+                    _ => KeyAction::InsertFilter(typed),
+                };
+            }
             if state.tag_filter_editing {
                 return match key {
                     "enter" => KeyAction::ApplyTagFilter,
@@ -116,6 +131,7 @@ fn key_action(
                 "enter" => KeyAction::StartEdit,
                 "e" => KeyAction::BeginColumnEditor,
                 "o" => KeyAction::CycleSort,
+                "/" => KeyAction::BeginFilter,
                 "escape" => KeyAction::CancelEdit,
                 "up" => KeyAction::MoveSelection(0, -1),
                 "down" => KeyAction::MoveSelection(0, 1),
@@ -262,6 +278,18 @@ impl Spreadsheet {
             KeyAction::StartEdit => self.session.start_edit(),
             KeyAction::BeginColumnEditor => self.begin_column_editor(state.selected_column(), cx),
             KeyAction::CycleSort => self.cycle_sort(state.selected_column(), cx),
+            KeyAction::BeginFilter => self.begin_filter(state.selected_column(), cx),
+            KeyAction::ApplyFilter => {
+                self.apply_filter(cx);
+                return;
+            }
+            KeyAction::CancelFilter => self.session.cancel_filter(),
+            KeyAction::PopFilterChar => self.session.pop_filter_char(),
+            KeyAction::InsertFilter(text) => {
+                for character in text.chars() {
+                    self.session.push_filter_char(character);
+                }
+            }
             KeyAction::ApplyTagFilter => {
                 self.apply_tag_filter(cx);
                 return;
@@ -297,6 +325,21 @@ impl Spreadsheet {
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             session.cycle_sort(column).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// Open a filter draft for `column` (the `⊂` affordance on the heading and the `/` key).
+    fn begin_filter(&mut self, column: u32, cx: &mut Context<Self>) {
+        self.session.begin_filter(column);
+        cx.notify();
+    }
+
+    fn apply_filter(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.apply_filter().await;
             this.update(cx, |_, cx| cx.notify()).ok();
         })
         .detach();
@@ -372,6 +415,8 @@ impl Render for Spreadsheet {
         for column in 0..column_count {
             let column = column as u32;
             let width = px(grid_column_width_px(&state, column));
+            // The heading's name cycles the sort; the `⊂` chip beside it opens a filter draft
+            // for the column. Sibling targets, so one click cannot trigger both.
             let mut header = div()
                 .id(format!("column-{column}"))
                 .w(width)
@@ -379,10 +424,29 @@ impl Render for Spreadsheet {
                 .py_1()
                 .rounded_sm()
                 .bg(rgb(0x45475a))
-                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                    this.cycle_sort(column, cx);
-                }))
-                .child(div().text_sm().child(state.column_heading(column)));
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .id(format!("column-name-{column}"))
+                        .flex_1()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            this.cycle_sort(column, cx);
+                        }))
+                        .child(div().text_sm().child(state.column_heading(column))),
+                )
+                .child(
+                    div()
+                        .id(format!("column-filter-{column}"))
+                        .text_xs()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            this.begin_filter(column, cx);
+                        }))
+                        .child("⊂"),
+                );
             if state.selected_column() == column {
                 header = header.bg(rgb(0x585b70));
             }
@@ -394,7 +458,9 @@ impl Render for Spreadsheet {
                 .flex_col()
                 .gap_1()
                 .child(header);
-            for row in 0..state.cells.len() {
+            // `row_order` is the list of visible rows after sorts and filters; `displayed_cell`
+            // maps each display row back to its stored row.
+            for row in 0..state.row_order.len() {
                 let row = row as u32;
                 let selected = state.is_selected(column, row);
                 let text = state.displayed_cell(column, row);
@@ -545,6 +611,9 @@ impl Render for Spreadsheet {
                     .child(button("Save", cx.listener(Self::save))),
             )
             .child(div().px_4().py_1().text_sm().child(status_line(&state)))
+            .children(
+                filter_draft_line(&state).map(|line| div().px_4().py_1().text_sm().child(line)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -787,6 +856,17 @@ fn markdown_cell_text(state: &SpreadsheetState, column: u32, text: &str) -> impl
 
 fn column_editor_heading(state: &SpreadsheetState, editor: &ColumnEditor) -> String {
     format!("Edit column {}", state.column_name(editor.column))
+}
+
+/// The one-line filter draft prompt, shown while a column filter is being typed. `None` when no
+/// draft is open.
+fn filter_draft_line(state: &SpreadsheetState) -> Option<String> {
+    let draft = state.filter_draft.as_ref()?;
+    Some(format!(
+        "Filter {} — {} (Enter apply, Esc cancel, empty clears)",
+        state.column_name(draft.column),
+        draft.text
+    ))
 }
 
 fn pending_delete_name(state: &SpreadsheetState) -> String {
@@ -1151,6 +1231,7 @@ mod tests {
         backend::TableSummary,
         editor::{Index, Pos},
         schema::{ColumnKind, ColumnSchema},
+        session::ColumnFilterDraft,
     };
 
     #[test]
@@ -1418,6 +1499,7 @@ mod tests {
             KeyAction::BeginColumnEditor
         );
         assert_eq!(key_action(&state, false, "o", None), KeyAction::CycleSort);
+        assert_eq!(key_action(&state, false, "/", None), KeyAction::BeginFilter);
         assert_eq!(
             key_action(&state, false, "escape", None),
             KeyAction::CancelEdit
@@ -1442,6 +1524,34 @@ mod tests {
     }
 
     #[test]
+    fn key_action_maps_filter_draft_keys() {
+        let mut state = state();
+        state.filter_draft = Some(ColumnFilterDraft {
+            column: 1,
+            text: String::new(),
+        });
+
+        assert_eq!(
+            key_action(&state, false, "enter", None),
+            KeyAction::ApplyFilter
+        );
+        assert_eq!(
+            key_action(&state, false, "escape", None),
+            KeyAction::CancelFilter
+        );
+        assert_eq!(
+            key_action(&state, false, "backspace", None),
+            KeyAction::PopFilterChar
+        );
+        // Navigation keys are not text while a filter draft is open.
+        assert_eq!(key_action(&state, false, "up", None), KeyAction::Ignore);
+        assert_eq!(
+            key_action(&state, false, "x", Some("ab")),
+            KeyAction::InsertFilter("ab".to_string())
+        );
+    }
+
+    #[test]
     fn presentation_helpers_render_the_shared_state() {
         let mut state = state();
         assert_eq!(status_line(&state), "Sheet1 — ready");
@@ -1452,6 +1562,17 @@ mod tests {
             kind_index: 0,
         };
         assert_eq!(column_editor_heading(&state, &editor), "Edit column Note");
+
+        assert_eq!(filter_draft_line(&state), None);
+        state.filter_draft = Some(ColumnFilterDraft {
+            column: 1,
+            text: "ell".to_string(),
+        });
+        assert_eq!(
+            filter_draft_line(&state),
+            Some("Filter Note — ell (Enter apply, Esc cancel, empty clears)".to_string())
+        );
+        state.filter_draft = None;
 
         assert_eq!(pending_delete_name(&state), "");
         state.pending_delete = Some(TableId::new(1));
