@@ -580,6 +580,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn view_keys_cycle_and_rename_views() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let single = session.state().active_view;
+
+        // A single view cycles onto itself.
+        assert!(!handle_key(&session, key(KeyCode::Char('v'))).await?);
+        assert_eq!(session.state().active_view, single);
+
+        session.create_view("Q3").await?;
+        assert!(!handle_key(&session, key(KeyCode::Char('v'))).await?);
+        assert_eq!(session.state().active_view_name(), "default");
+
+        // The view rename draft is driven by the same keys as the table rename.
+        session.begin_view_rename();
+        assert_eq!(session.state().view_rename_draft, "default");
+        assert!(!handle_key(&session, key(KeyCode::Char('!'))).await?);
+        assert_eq!(session.state().view_rename_draft, "default!");
+        assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
+        assert_eq!(session.state().view_rename_draft, "default");
+        assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
+        assert!(!session.state().renaming_view);
+        assert_eq!(session.state().status, "saved");
+
+        // Escape cancels the rename draft without changing the view.
+        session.begin_view_rename();
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        assert!(!session.state().renaming_view);
+        assert_eq!(session.state().active_view_name(), "default");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn confirm_delete_keys_cancel_confirm_and_quit() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
 
