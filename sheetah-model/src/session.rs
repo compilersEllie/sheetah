@@ -1625,7 +1625,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                 .await?;
             guard.flush().await?;
             guard.set_active_table(Some(id)).await?;
-            let loaded = load_table(&*guard, id).await?;
+            let loaded = load_table(&mut *guard, id).await?;
             let tables = guard.list_tables().await?;
             let selected_table_tags = guard.tags_for(TaggedItem::Table(id)).await?;
             let available_tags = available_tags_from_summaries(&guard.list_tags().await?);
