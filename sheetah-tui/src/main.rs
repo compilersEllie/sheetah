@@ -637,6 +637,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn structural_keys_delete_insert_and_reorder() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+
+        // x deletes the selected row directly.
+        let rows = session.state().cells.len();
+        assert!(!handle_key(&session, key(KeyCode::Char('x'))).await?);
+        assert_eq!(session.state().cells.len(), rows - 1);
+        assert_eq!(session.state().status, "saved");
+
+        // A inserts a row at the selection; a appends one.
+        session.select_cell(0, 0);
+        assert!(!handle_key(&session, key(KeyCode::Char('A'))).await?);
+        assert_eq!(session.state().cells.len(), rows);
+        assert_eq!(session.state().cells[0][0], "");
+        assert!(!handle_key(&session, key(KeyCode::Char('a'))).await?);
+        assert_eq!(session.state().cells.len(), rows + 1);
+
+        // C inserts a column at the selection; c appends one.
+        session.select_cell(1, 0);
+        let columns = session.state().cells[0].len();
+        assert!(!handle_key(&session, key(KeyCode::Char('C'))).await?);
+        assert_eq!(session.state().cells[0].len(), columns + 1);
+        assert!(
+            session
+                .state()
+                .cells
+                .iter()
+                .all(|cells| cells[1].is_empty())
+        );
+        assert!(!handle_key(&session, key(KeyCode::Char('c'))).await?);
+        assert_eq!(session.state().cells[0].len(), columns + 2);
+
+        // < and > move the selected column within the grid bounds.
+        session.select_cell(2, 0);
+        let moved = session.state().column_field_ids.clone();
+        assert!(!handle_key(&session, key(KeyCode::Char('<'))).await?);
+        let order = session.state().column_field_ids.clone();
+        assert_ne!(order, moved);
+        assert_eq!(session.state().selected_column(), 1);
+        assert!(!handle_key(&session, key(KeyCode::Char('>'))).await?);
+        assert_eq!(session.state().column_field_ids, moved);
+        assert_eq!(session.state().selected_column(), 2);
+
+        // Moving past either edge is ignored, not an error.
+        let last = (session.state().cells[0].len() - 1) as u32;
+        session.select_cell(last, 0);
+        let edge = session.state().column_field_ids.clone();
+        assert!(!handle_key(&session, key(KeyCode::Char('>'))).await?);
+        assert_eq!(session.state().column_field_ids, edge);
+        session.select_cell(0, 0);
+        assert!(!handle_key(&session, key(KeyCode::Char('<'))).await?);
+        assert_eq!(session.state().column_field_ids, edge);
+        assert_eq!(session.state().status, "saved");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn confirm_column_delete_keys_cancel_confirm_and_quit() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+
+        // X asks for confirmation; n and Esc cancel without changing the grid.
+        session.select_cell(1, 0);
+        assert!(!handle_key(&session, key(KeyCode::Char('X'))).await?);
+        assert_eq!(session.state().input_mode(), InputMode::ConfirmColumnDelete);
+        assert!(!handle_key(&session, key(KeyCode::Char('n'))).await?);
+        assert!(session.state().pending_column_delete.is_none());
+        assert_eq!(session.state().cells[0].len(), 4);
+
+        assert!(!handle_key(&session, key(KeyCode::Char('X'))).await?);
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        assert!(session.state().pending_column_delete.is_none());
+
+        // y confirms and the column is gone.
+        assert!(!handle_key(&session, key(KeyCode::Char('X'))).await?);
+        assert!(!handle_key(&session, key(KeyCode::Char('y'))).await?);
+        let state = session.state();
+        assert!(state.cells.iter().all(|cells| cells.len() == 3));
+        // Unnamed columns keep positional labels, so the survivors relabel like a reload.
+        assert_eq!(state.column_names, vec!["A", "B", "C"]);
+        assert_eq!(state.status, "saved");
+
+        // q still quits from the confirmation mode.
+        session.select_cell(0, 0);
+        assert!(!handle_key(&session, key(KeyCode::Char('X'))).await?);
+        assert!(handle_key(&session, key(KeyCode::Char('q'))).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn column_editor_keys_edit_navigate_and_commit() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
 
@@ -848,6 +937,11 @@ mod tests {
         assert!(!handle_key(&session, unsupported).await?);
         assert!(session.state().pending_delete.is_some());
         session.cancel_delete();
+
+        session.request_delete_column();
+        assert!(!handle_key(&session, unsupported).await?);
+        assert!(session.state().pending_column_delete.is_some());
+        session.cancel_delete_column();
 
         session.begin_rename();
         assert!(!handle_key(&session, unsupported).await?);

@@ -71,6 +71,16 @@ pub enum Command {
     SelectAdjacentTable(i32),
     /// Switch to the next or previous view of the active table, wrapping.
     SelectAdjacentView(i32),
+    /// Delete the selected row.
+    DeleteRow,
+    /// Insert a row at the selection.
+    InsertRowAt,
+    /// Insert a column at the selection.
+    InsertColumnAt,
+    /// Ask to delete the selected column, pending confirmation.
+    RequestDeleteColumn,
+    /// Move the selected column by a delta; moves past either edge are ignored.
+    MoveColumn(i32),
     StartEdit,
     BeginColumnEditor,
     CycleSort,
@@ -832,6 +842,12 @@ pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
                 "[" => Some(Command::SelectAdjacentTable(-1)),
                 "]" => Some(Command::SelectAdjacentTable(1)),
                 "v" => Some(Command::SelectAdjacentView(1)),
+                "x" => Some(Command::DeleteRow),
+                "X" => Some(Command::RequestDeleteColumn),
+                "A" => Some(Command::InsertRowAt),
+                "C" => Some(Command::InsertColumnAt),
+                "<" => Some(Command::MoveColumn(-1)),
+                ">" => Some(Command::MoveColumn(1)),
                 ":" => Some(Command::BeginCommandPalette),
                 "q" => Some(Command::Quit),
                 _ => None,

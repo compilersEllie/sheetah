@@ -323,6 +323,12 @@ pub struct GridKeybindings {
     pub next_table: KeyChord,
     pub previous_table: KeyChord,
     pub next_view: KeyChord,
+    pub delete_row: KeyChord,
+    pub delete_column: KeyChord,
+    pub insert_row: KeyChord,
+    pub insert_column: KeyChord,
+    pub move_column_left: KeyChord,
+    pub move_column_right: KeyChord,
     pub command_palette: KeyChord,
 }
 
@@ -346,6 +352,12 @@ impl Default for GridKeybindings {
             next_table: KeyChord::plain("]"),
             previous_table: KeyChord::plain("["),
             next_view: KeyChord::plain("v"),
+            delete_row: KeyChord::plain("x"),
+            delete_column: KeyChord::plain("X"),
+            insert_row: KeyChord::plain("A"),
+            insert_column: KeyChord::plain("C"),
+            move_column_left: KeyChord::plain("<"),
+            move_column_right: KeyChord::plain(">"),
             command_palette: KeyChord::plain(":"),
         }
     }
@@ -373,6 +385,12 @@ impl GridKeybindings {
             (&self.next_table, Command::SelectAdjacentTable(1)),
             (&self.previous_table, Command::SelectAdjacentTable(-1)),
             (&self.next_view, Command::SelectAdjacentView(1)),
+            (&self.delete_row, Command::DeleteRow),
+            (&self.delete_column, Command::RequestDeleteColumn),
+            (&self.insert_row, Command::InsertRowAt),
+            (&self.insert_column, Command::InsertColumnAt),
+            (&self.move_column_left, Command::MoveColumn(-1)),
+            (&self.move_column_right, Command::MoveColumn(1)),
             (&self.command_palette, Command::BeginCommandPalette),
         ];
         bindings
@@ -502,6 +520,11 @@ impl KeyChord {
         let Some(key) = normalize_key(key) else {
             return false;
         };
+        let key = if shift {
+            key.to_ascii_lowercase()
+        } else {
+            key
+        };
         self.key == key && self.ctrl == ctrl && self.shift == shift && self.alt == alt
     }
 }
@@ -561,7 +584,15 @@ impl FromStr for KeyChord {
             }
             *flag = true;
         }
-        let key = normalize_key(raw_key)
+        // With an explicit shift modifier the letter case is folded (`ctrl+shift+S` is the
+        // `s` key held with shift), matching how modified chords have always behaved.
+        // Unmodified single-character chords keep their case (`x` vs `X`).
+        let folded = if shift {
+            raw_key.trim().to_ascii_lowercase()
+        } else {
+            raw_key.trim().to_owned()
+        };
+        let key = normalize_key(&folded)
             .ok_or_else(|| KeyChordParseError(format!("key chord '{input}' has an empty key")))?;
         Ok(Self {
             key,
@@ -598,10 +629,17 @@ impl fmt::Display for KeyChordParseError {
 impl std::error::Error for KeyChordParseError {}
 
 fn normalize_key(key: &str) -> Option<String> {
-    let key = key.trim().to_ascii_lowercase();
+    let key = key.trim();
     if key.is_empty() {
         return None;
     }
+    // Single-character keys keep their case: `x` and `X` are different
+    // commands (delete row vs. request column deletion), and shift is
+    // already baked into the typed text for character keys.
+    if key.chars().count() == 1 {
+        return Some(key.to_owned());
+    }
+    let key = key.to_ascii_lowercase();
     let key = match key.as_str() {
         "esc" => "escape",
         "return" => "enter",
