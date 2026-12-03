@@ -12,7 +12,7 @@ use ratatui::{
 use sheetah_model::{
     markdown::{InlineStyle, MarkdownLineKind, render_markdown},
     schema::ColumnKind,
-    session::SpreadsheetState,
+    session::{PathPrompt, SpreadsheetState},
 };
 
 pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
@@ -40,12 +40,24 @@ pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
     if let Some(prompt) = delete_prompt(state) {
         let area = Rect {
             x: body[1].x,
-            y: body[1].bottom().saturating_sub(2),
+            y: body[1].bottom().saturating_sub(3),
             width: body[1].width,
             height: 1,
         };
         frame.render_widget(
             Paragraph::new(prompt).style(Style::default().fg(Color::Red)),
+            area,
+        );
+    }
+    if let Some(prompt) = path_prompt_line(state) {
+        let area = Rect {
+            x: body[1].x,
+            y: body[1].bottom().saturating_sub(2),
+            width: body[1].width,
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(prompt).style(Style::default().fg(Color::Yellow)),
             area,
         );
     }
@@ -266,7 +278,21 @@ fn markdown_span_style(style: InlineStyle, base: Style) -> Style {
 }
 
 pub fn help_line() -> &'static str {
-    "↑↓←→ move  Enter edit  e column  o sort  / filter  n new  r rename  d delete  a row  c col  s save  [ ] switch  q quit"
+    "↑↓←→ move  Enter edit  e column  o sort  / filter  n new  r rename  i import  w export  d delete  a row  c col  s save  [ ] switch  q quit"
+}
+
+/// The line shown while a CSV path prompt is open: the operation, the typed draft, and how to
+/// finish or abandon it.
+pub fn path_prompt_line(state: &SpreadsheetState) -> Option<String> {
+    let kind = state.path_prompt?;
+    let verb = match kind {
+        PathPrompt::ImportCsv => "Import CSV from",
+        PathPrompt::ExportCsv => "Export CSV to",
+    };
+    Some(format!(
+        "{verb}: {}  (Enter run, Esc cancel)",
+        state.path_draft
+    ))
 }
 
 /// The column-heading editor is a name text field plus a keyboard-driven type dropdown.
@@ -453,11 +479,40 @@ mod tests {
     fn help_line_documents_every_command() {
         let help = help_line();
         for key in [
-            "move", "edit", "column", "sort", "filter", "new", "rename", "delete", "row", "col",
-            "save", "quit",
+            "move", "edit", "column", "sort", "filter", "new", "rename", "import", "export",
+            "delete", "row", "col", "save", "switch", "quit",
         ] {
             assert!(help.contains(key), "missing {key} in help line");
         }
+    }
+
+    #[test]
+    fn path_prompt_line_names_the_operation_and_the_draft() {
+        let mut state = state();
+        assert_eq!(path_prompt_line(&state), None);
+
+        state.path_prompt = Some(PathPrompt::ImportCsv);
+        state.path_draft = "leads.csv".to_string();
+        assert_eq!(
+            path_prompt_line(&state),
+            Some("Import CSV from: leads.csv  (Enter run, Esc cancel)".to_string())
+        );
+
+        state.path_prompt = Some(PathPrompt::ExportCsv);
+        assert_eq!(
+            path_prompt_line(&state),
+            Some("Export CSV to: leads.csv  (Enter run, Esc cancel)".to_string())
+        );
+    }
+
+    #[test]
+    fn draw_renders_the_path_prompt_line() {
+        let mut state = state();
+        state.path_prompt = Some(PathPrompt::ExportCsv);
+        state.path_draft = "out.csv".to_string();
+        let screen = render_text(&state, 80, 24);
+        assert!(screen.contains("Export CSV to: out.csv"));
+        assert!(screen.contains("(Enter run, Esc cancel)"));
     }
 
     #[test]
