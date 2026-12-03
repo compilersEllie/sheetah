@@ -243,6 +243,19 @@ pub trait Backend: Debug + Send + Sync {
         column_transposed: Values,
     ) -> Result<()>;
 
+    /// Remove the row at `row_index`, shifting every later stored row up and dropping the row's
+    /// entry from the row dimension. Stored field ids are never rekeyed.
+    async fn remove_row<'a>(&'a mut self, table: TableId, row_index: Index) -> Result<()>;
+
+    /// Remove the column for `field_id`: its grid column, dimension order entry, field metadata,
+    /// and any stored view sort entries referencing it. Dropping view entries never fails; a
+    /// missing table or field is an error.
+    async fn remove_column<'a>(&'a mut self, table: TableId, field_id: FieldId) -> Result<()>;
+
+    /// Move the column at position `from` to `to`, shifting the columns in between. Cell data
+    /// travels with the column so the grid stays aligned with the stored column order.
+    async fn move_column<'a>(&'a mut self, table: TableId, from: Index, to: Index) -> Result<()>;
+
     /// Setup files for the backend.
     async fn setup(&mut self) -> Result<()>;
     /// Ensure all data is stored to  the backend.
