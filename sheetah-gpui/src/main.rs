@@ -15,9 +15,10 @@ use sheetah_model::backends::sqlite::SqliteBackend;
 use sheetah_model::markdown::{render_markdown, InlineStyle};
 use sheetah_model::schema::ColumnKind;
 use sheetah_model::session::{
-    ColumnEditor, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
+    next_view_name, ColumnEditor, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
 };
 use sheetah_model::table::TableId;
+use sheetah_model::view::{ViewDefinition, ViewId};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -53,6 +54,10 @@ enum KeyAction {
     CancelPathPrompt,
     PopPathChar,
     InsertPath(String),
+    CommitViewRename,
+    CancelViewRename,
+    PopViewRenameChar,
+    InsertViewRename(String),
     CommitEdit,
     CancelEdit,
     PopEditChar,
@@ -111,6 +116,12 @@ fn key_action(
             "escape" => KeyAction::CancelPathPrompt,
             "backspace" => KeyAction::PopPathChar,
             _ => KeyAction::InsertPath(typed),
+        },
+        InputMode::RenamingView => match key {
+            "enter" => KeyAction::CommitViewRename,
+            "escape" => KeyAction::CancelViewRename,
+            "backspace" => KeyAction::PopViewRenameChar,
+            _ => KeyAction::InsertViewRename(typed),
         },
         InputMode::Editing => match key {
             "enter" => KeyAction::CommitEdit,
@@ -199,6 +210,59 @@ impl Spreadsheet {
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             let _ = session.create_table().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// Create the next free `ViewN` on the active table and switch to it.
+    fn create_view(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state();
+        if state.table_id.is_none() {
+            return;
+        }
+        let name = next_view_name(&state.views);
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.create_view(&name).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    fn select_view(&mut self, id: ViewId, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            session.select_view(id).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    fn begin_view_rename(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.session.begin_view_rename();
+        cx.notify();
+    }
+
+    fn commit_view_rename(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.commit_view_rename().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// Delete the active view; the session refuses to delete a table's last remaining view.
+    fn delete_view(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state();
+        if state.table_id.is_none() {
+            return;
+        }
+        let id = state.active_view;
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.delete_view(id).await;
             this.update(cx, |_, cx| cx.notify()).ok();
         })
         .detach();
@@ -310,6 +374,17 @@ impl Spreadsheet {
             KeyAction::InsertPath(text) => {
                 for character in text.chars() {
                     self.session.push_path_char(character);
+                }
+            }
+            KeyAction::CommitViewRename => {
+                self.commit_view_rename(cx);
+                return;
+            }
+            KeyAction::CancelViewRename => self.session.cancel_view_rename(),
+            KeyAction::PopViewRenameChar => self.session.pop_view_rename_char(),
+            KeyAction::InsertViewRename(text) => {
+                for character in text.chars() {
+                    self.session.push_view_rename_char(character);
                 }
             }
             KeyAction::CommitEdit => {
@@ -567,26 +642,53 @@ impl Render for Spreadsheet {
                 item
             }))
             .child(div().text_sm().child("Tables"))
-            .children(state.tables.iter().map(|table| {
-                let id = table.id;
-                let selected = Some(id) == state.table_id;
-                let mut item = div()
-                    .id(format!("table-{}", id.raw()))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_table(id, cx);
-                    }))
-                    .child(table.name.clone());
-                item = if selected {
-                    item.bg(rgb(0x585b70))
-                } else {
-                    item.bg(rgb(0x313244))
-                        .hover(|style| style.bg(rgb(0x45475a)))
-                };
-                item
-            }))
+            .children({
+                let mut rows: Vec<Stateful<Div>> = Vec::new();
+                for table in &state.tables {
+                    let id = table.id;
+                    let selected = Some(id) == state.table_id;
+                    let mut item = div()
+                        .id(format!("table-{}", id.raw()))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_table(id, cx);
+                        }))
+                        .child(table.name.clone());
+                    item = if selected {
+                        item.bg(rgb(0x585b70))
+                    } else {
+                        item.bg(rgb(0x313244))
+                            .hover(|style| style.bg(rgb(0x45475a)))
+                    };
+                    rows.push(item);
+                    // The active table lists its views beneath it, in the same row style.
+                    if selected {
+                        for view in &state.views {
+                            let view_id = view.id;
+                            let (row_id, label, active) = view_row(&state, view);
+                            let mut row = div()
+                                .id(row_id)
+                                .pl_4()
+                                .pr_2()
+                                .py_1()
+                                .rounded_md()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.select_view(view_id, cx);
+                                }))
+                                .child(label);
+                            row = if active {
+                                row.bg(rgb(0x585b70))
+                            } else {
+                                row.bg(rgb(0x313244)).hover(|style| style.bg(rgb(0x45475a)))
+                            };
+                            rows.push(row);
+                        }
+                    }
+                }
+                rows
+            })
             .child(
                 div()
                     .id("tag-filter")
@@ -621,7 +723,8 @@ impl Render for Spreadsheet {
                     .on_click(cx.listener(move |this, _, _, cx| this.select_table(id, cx)))
                     .child(format!("# {}", table.name))
             }))
-            .child(button("New table", cx.listener(Self::create_table)));
+            .child(button("New table", cx.listener(Self::create_table)))
+            .child(button("New view", cx.listener(Self::create_view)));
         if state.table_id.is_some() {
             table_list = table_list
                 .child(button("Rename", cx.listener(Self::begin_rename)))
@@ -632,7 +735,9 @@ impl Render for Spreadsheet {
                     cx.listener(|this: &mut Self, _, _, cx| {
                         this.request_delete(cx);
                     }),
-                ));
+                ))
+                .child(button("Rename view", cx.listener(Self::begin_view_rename)))
+                .child(button("Delete view", cx.listener(Self::delete_view)));
         }
         if state.renaming {
             table_list = table_list.child(
@@ -654,6 +759,17 @@ impl Render for Spreadsheet {
                     .rounded_sm()
                     .bg(rgb(0x313244))
                     .child(path_prompt_label(&state)),
+            );
+        }
+        if state.renaming_view {
+            table_list = table_list.child(
+                div()
+                    .id("view-rename-draft")
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(0x313244))
+                    .child(state.view_rename_draft.clone()),
             );
         }
 
@@ -949,6 +1065,16 @@ fn path_prompt_label(state: &SpreadsheetState) -> String {
         Some(PathPrompt::ExportCsv) => format!("Export CSV to: {}", state.path_draft),
         None => String::new(),
     }
+}
+
+/// Sidebar row data for one view of the active table: the element id, the label, and whether it
+/// is the active view.
+fn view_row(state: &SpreadsheetState, view: &ViewDefinition) -> (String, String, bool) {
+    (
+        format!("view-{}", view.id.raw()),
+        view.name.clone(),
+        state.active_view == view.id,
+    )
 }
 
 #[cfg(test)]
@@ -1302,6 +1428,7 @@ mod tests {
         editor::{Index, Pos},
         schema::{ColumnKind, ColumnSchema},
         session::ColumnFilterDraft,
+        view::ViewSpec,
     };
 
     #[test]
@@ -1559,6 +1686,64 @@ mod tests {
         );
         // Blocked modifiers never reach the prompt.
         assert_eq!(key_action(&state, true, "enter", None), KeyAction::Ignore);
+    }
+
+    #[test]
+    fn key_action_maps_view_rename_keys() {
+        let mut state = state();
+        state.renaming_view = true;
+
+        assert_eq!(
+            key_action(&state, false, "enter", None),
+            KeyAction::CommitViewRename
+        );
+        assert_eq!(
+            key_action(&state, false, "escape", None),
+            KeyAction::CancelViewRename
+        );
+        assert_eq!(
+            key_action(&state, false, "backspace", None),
+            KeyAction::PopViewRenameChar
+        );
+        assert_eq!(
+            key_action(&state, false, "x", Some("Q")),
+            KeyAction::InsertViewRename("Q".to_string())
+        );
+    }
+
+    #[test]
+    fn sidebar_lists_the_active_tables_views_with_the_active_one_marked() {
+        let mut state = state();
+        state.views = vec![
+            ViewDefinition {
+                id: ViewId::new(0),
+                table_id: TableId::new(1),
+                name: "default".to_string(),
+                ordinal: 0,
+                spec: ViewSpec::default(),
+            },
+            ViewDefinition {
+                id: ViewId::new(1),
+                table_id: TableId::new(1),
+                name: "Q3 Summary".to_string(),
+                ordinal: 1,
+                spec: ViewSpec::default(),
+            },
+        ];
+        state.active_view = ViewId::new(1);
+
+        let rows: Vec<_> = state
+            .views
+            .iter()
+            .map(|view| view_row(&state, view))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("view-0".to_string(), "default".to_string(), false),
+                ("view-1".to_string(), "Q3 Summary".to_string(), true),
+            ]
+        );
     }
 
     #[test]
