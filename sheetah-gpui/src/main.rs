@@ -26,7 +26,7 @@ use sheetah_model::frontend::{
 };
 use sheetah_model::frontend::{selection_range, CursorMovement};
 use sheetah_model::frontend::{
-    ColumnEditor, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
+    next_view_name, ColumnEditor, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
 };
 use sheetah_model::frontend::{Command, CommandPalette, CommandStep, Key};
 use sheetah_model::frontend::{KeyModifiers, Keybindings, Settings};
@@ -34,6 +34,7 @@ use sheetah_model::frontend::{NodeId, NodeKind, TreeView, WorkspaceTree};
 use sheetah_model::frontend::{
     NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState,
 };
+use sheetah_model::frontend::{ViewDefinition, ViewId};
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
@@ -473,6 +474,50 @@ impl SheetahApp {
         .detach();
     }
 
+    /// Create the next free `ViewN` on the active table and switch to it.
+    fn create_view(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state();
+        if state.table_id.is_none() {
+            return;
+        }
+        let name = next_view_name(&state.views);
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.create_view(&name).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    fn select_view(&mut self, id: ViewId, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            session.select_view(id).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    fn begin_view_rename(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.session.begin_view_rename();
+        cx.notify();
+    }
+
+    /// Delete the active view; the session refuses to delete a table's last remaining view.
+    fn delete_view(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state();
+        if state.table_id.is_none() {
+            return;
+        }
+        let id = state.active_view;
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.delete_view(id).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
     fn begin_rename(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.session.begin_rename();
         cx.notify();
@@ -897,6 +942,32 @@ impl SheetahApp {
                     item.bg(theme.surface)
                         .hover(|style| style.bg(theme.surface_hover))
                 };
+                // The active table lists its views beneath it, in the same row style.
+                if active {
+                    let mut column = div().flex().flex_col().child(item);
+                    for view in &state.views {
+                        let view_id = view.id;
+                        let (row_id, label, is_active) = view_row(state, view);
+                        let mut row = div()
+                            .id(row_id)
+                            .pl(px(8.0 + (row.depth + 1) as f32 * 12.0))
+                            .pr_2()
+                            .py_1()
+                            .rounded_md()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_view(view_id, cx);
+                            }))
+                            .child(label);
+                        row = if is_active {
+                            row.bg(theme.selected)
+                        } else {
+                            row.bg(theme.surface)
+                                .hover(|style| style.bg(theme.surface_hover))
+                        };
+                        column = column.child(row);
+                    }
+                    return Some(column);
+                }
                 Some(item)
             }))
             .children(
@@ -917,7 +988,8 @@ impl SheetahApp {
                     )
                     .child(format!("# {}", table.name))
             }))
-            .child(button(&theme, "New table", cx.listener(Self::create_table)));
+            .child(button(&theme, "New table", cx.listener(Self::create_table)))
+            .child(button(&theme, "New view", cx.listener(Self::create_view)));
         if state.table_id.is_some() {
             tree = tree
                 .child(button(&theme, "Rename", cx.listener(Self::begin_rename)))
@@ -937,7 +1009,13 @@ impl SheetahApp {
                     cx.listener(|this: &mut Self, _, _, cx| {
                         this.request_delete(cx);
                     }),
-                ));
+                ))
+                .child(button(
+                    &theme,
+                    "Rename view",
+                    cx.listener(Self::begin_view_rename),
+                ))
+                .child(button(&theme, "Delete view", cx.listener(Self::delete_view)));
         }
         if state.renaming {
             tree = tree.child(
@@ -959,6 +1037,17 @@ impl SheetahApp {
                     .rounded_sm()
                     .bg(theme.surface)
                     .child(path_prompt_label(state)),
+            );
+        }
+        if state.renaming_view {
+            tree = tree.child(
+                div()
+                    .id("view-rename-draft")
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(theme.surface)
+                    .child(state.view_rename_draft.clone()),
             );
         }
 
@@ -2110,6 +2199,16 @@ fn path_prompt_label(state: &SpreadsheetState) -> String {
     }
 }
 
+/// Sidebar row data for one view of the active table: the element id, the label, and whether it
+/// is the active view.
+fn view_row(state: &SpreadsheetState, view: &ViewDefinition) -> (String, String, bool) {
+    (
+        format!("view-{}", view.id.raw()),
+        view.name.clone(),
+        state.active_view == view.id,
+    )
+}
+
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScreenshotState {
@@ -2789,6 +2888,7 @@ mod tests {
         frontend::ColumnFilterDraft,
         frontend::PropertyEdit,
         frontend::TableSummary,
+        frontend::ViewSpec,
         frontend::{ColumnKind, ColumnSchema},
         frontend::{Index, Pos},
     };
@@ -3050,6 +3150,41 @@ mod tests {
         state.table_id = None;
         state.status = "error: boom".to_string();
         assert_eq!(status_line(&state), "Untitled — error: boom");
+    }
+
+    #[test]
+    fn sidebar_lists_the_active_tables_views_with_the_active_one_marked() {
+        let mut state = state();
+        state.views = vec![
+            ViewDefinition {
+                id: ViewId::new(0),
+                table_id: TableId::new(1),
+                name: "default".to_string(),
+                ordinal: 0,
+                spec: ViewSpec::default(),
+            },
+            ViewDefinition {
+                id: ViewId::new(1),
+                table_id: TableId::new(1),
+                name: "Q3 Summary".to_string(),
+                ordinal: 1,
+                spec: ViewSpec::default(),
+            },
+        ];
+        state.active_view = ViewId::new(1);
+
+        let rows: Vec<_> = state
+            .views
+            .iter()
+            .map(|view| view_row(&state, view))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("view-0".to_string(), "default".to_string(), false),
+                ("view-1".to_string(), "Q3 Summary".to_string(), true),
+            ]
+        );
     }
 
     #[test]
