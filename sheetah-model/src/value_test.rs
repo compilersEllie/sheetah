@@ -133,6 +133,41 @@ mod tests {
     }
 
     #[test]
+    fn formula_value_shows_the_cached_result_and_round_trips_serde() {
+        use crate::value::FormulaValue;
+
+        let formula = FormulaValue {
+            text: "=SUM(A1:A2)".to_string(),
+            cached: Some(Box::new(3i32)),
+        };
+        assert_eq!(formula.name(), "formula");
+        assert_eq!(formula.to_text(), "3");
+        assert_eq!(formula.cloned().bytes(), formula.bytes());
+
+        // Freshly loaded from storage the cache is empty; the text is shown until recalculation.
+        let unloaded = FormulaValue {
+            text: "=1+1".to_string(),
+            cached: None,
+        };
+        assert_eq!(unloaded.to_text(), "=1+1");
+
+        // Typetag registration must round-trip a formula through trait-object serde.
+        let value: Box<dyn Value> = Box::new(formula);
+        let json = serde_json::to_string(&value).expect("serialize formula value");
+        let restored: Box<dyn Value> = serde_json::from_str(&json).expect("deserialize formula");
+        assert_eq!(restored.to_text(), "3");
+        let any = restored.as_ref() as &dyn std::any::Any;
+        let formula = any
+            .downcast_ref::<FormulaValue>()
+            .expect("restored formula value");
+        assert_eq!(formula.text, "=SUM(A1:A2)");
+        assert_eq!(
+            formula.cached.as_ref().map(|cached| cached.to_text()),
+            Some("3".to_string())
+        );
+    }
+
+    #[test]
     fn typed_value_bytes_keep_type_tags() {
         use chrono::NaiveDate;
         use smol_str::SmolStr;

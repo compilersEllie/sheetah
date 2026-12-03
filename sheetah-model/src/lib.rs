@@ -7,6 +7,11 @@ pub mod error;
 #[cfg(test)]
 mod editor_test;
 
+pub mod formula;
+
+#[cfg(test)]
+mod formula_test;
+
 pub mod optic;
 
 #[cfg(test)]
