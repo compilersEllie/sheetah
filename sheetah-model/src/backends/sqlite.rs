@@ -1210,7 +1210,10 @@ impl Backend for SqliteBackend {
                         params![
                             id_bytes,
                             *field.id() as i64,
-                            field.name().to_string(),
+                            // Unnamed fields persist as NULL so a reload restores them as
+                            // unnamed (and their positional spreadsheet labels), not as a
+                            // stored name the user never chose.
+                            field.stored_name().map(str::to_string),
                             field.kind().name(),
                             field.kind().type_id_hash().to_string(),
                             kind_format,
