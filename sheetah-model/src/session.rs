@@ -7,6 +7,10 @@ use crate::backend::{Backend, BackendSummary, TableSummary};
 use crate::csv::csv_error;
 use crate::editor::{Index, Pos, Rect, View};
 use crate::error::{Result, SheetahError};
+use crate::formula::{
+    CIRCULAR_REFERENCE, CellRef, CellValue, Formula, FormulaCell, dependency_order, error_marker,
+    evaluate, number_text, parse_formula, stored_cell_value,
+};
 use crate::schema::{
     ColumnKind, ColumnSchema, NumberKind, SchemaSource, infer_column, is_blank, parse_for,
     parse_value,
@@ -14,9 +18,11 @@ use crate::schema::{
 use crate::shape::{FieldId, FieldInfo, SortOrder};
 use crate::table::{Table, TableId, TableName};
 use crate::tags::{TaggedItem, parse_tag_query};
-use crate::value::{Value, Values, Values2D};
+use crate::value::{FormulaValue, Value, Values, Values2D};
 use crate::view::{Predicate, ViewFilter, parse_filter_text};
+use std::any::Any;
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
@@ -55,6 +61,9 @@ pub struct SpreadsheetState {
     pub selected_backend: Option<String>,
     pub table_id: Option<TableId>,
     pub cells: Vec<Vec<String>>,
+    /// Formula text per stored cell `(column, row)`, including the leading `=`. The display grid
+    /// shows each formula's cached result; this map is what a formula cell edits.
+    pub formulas: HashMap<CellRef, String>,
     pub selected: Pos,
     pub draft: String,
     pub editing: bool,
@@ -247,6 +256,8 @@ impl SpreadsheetState {
 pub struct LoadedTable {
     pub id: TableId,
     pub cells: Vec<Vec<String>>,
+    /// Formula text per stored cell `(column, row)`; the cells grid shows the cached results.
+    pub formulas: HashMap<CellRef, String>,
     pub next_field_id: u32,
     pub column_field_ids: Vec<FieldId>,
     pub column_names: Vec<String>,
@@ -304,6 +315,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                 selected_backend: None,
                 table_id: None,
                 cells: vec![vec![String::new(); 4]; 4],
+                formulas: HashMap::new(),
                 selected: Pos::default(),
                 draft: String::new(),
                 editing: false,
@@ -360,7 +372,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                     id
                 }
             };
-            let loaded = load_table(&*guard, id).await?;
+            let loaded = load_table(&mut *guard, id).await?;
             guard.set_active_table(Some(id)).await?;
             let tables = guard.list_tables().await?;
             let selected_table_tags = guard.tags_for(TaggedItem::Table(id)).await?;
@@ -677,7 +689,7 @@ impl<B: Backend> SpreadsheetSession<B> {
 
         let result = async {
             let mut guard = self.backend.write().await;
-            let loaded = load_table(&*guard, id).await?;
+            let loaded = load_table(&mut *guard, id).await?;
             guard.set_active_table(Some(id)).await?;
             let selected_table_tags = guard.tags_for(TaggedItem::Table(id)).await?;
             let available_tags = available_tags_from_summaries(&guard.list_tags().await?);
@@ -715,7 +727,7 @@ impl<B: Backend> SpreadsheetSession<B> {
             guard.insert(id, new_table(&name, 4, 4)?).await?;
             guard.flush().await?;
             guard.set_active_table(Some(id)).await?;
-            let loaded = load_table(&*guard, id).await?;
+            let loaded = load_table(&mut *guard, id).await?;
             let tables = guard.list_tables().await?;
             let selected_table_tags = guard.tags_for(TaggedItem::Table(id)).await?;
             let available_tags = available_tags_from_summaries(&guard.list_tags().await?);
@@ -1071,7 +1083,7 @@ impl<B: Backend> SpreadsheetSession<B> {
             };
             guard.flush().await?;
             guard.set_active_table(Some(next_id)).await?;
-            let loaded = load_table(&*guard, next_id).await?;
+            let loaded = load_table(&mut *guard, next_id).await?;
             Ok::<_, SheetahError>((tables, loaded))
         }
         .await;
@@ -1094,7 +1106,16 @@ impl<B: Backend> SpreadsheetSession<B> {
             return;
         }
         state.editing = true;
-        state.draft = state.current_cell().to_string();
+        // A formula cell edits its stored text; every other cell edits its displayed value.
+        let pos = (
+            state.selected.column.raw(),
+            state.stored_row(state.selected.row.raw()),
+        );
+        state.draft = state
+            .formulas
+            .get(&pos)
+            .cloned()
+            .unwrap_or_else(|| state.current_cell().to_string());
     }
 
     pub fn push_edit_char(&self, character: char) {
@@ -1169,7 +1190,14 @@ impl<B: Backend> SpreadsheetSession<B> {
         let result = async {
             let mut guard = self.backend.write().await;
             let column = column_values(&*guard, id, pos.column.raw(), rows).await?;
-            let value = value_for_edit(schema, &text, &column)?;
+            // A `=`-leading draft is a formula, detected before column-kind validation: the
+            // result is validated under the column kind exactly like a normal value, and the
+            // stored TEXT is the formula itself.
+            let value = if text.starts_with('=') {
+                formula_for_edit(&*guard, id, schema, &text, &column).await?
+            } else {
+                value_for_edit(schema, &text, &column)?
+            };
             let display = value.to_text();
             guard
                 .set_data(
@@ -1178,14 +1206,16 @@ impl<B: Backend> SpreadsheetSession<B> {
                     Values2D::new(Index::new(1), Index::new(1), vec![value])?,
                 )
                 .await?;
+            // Recalculate every formula cell after the commit, in dependency order.
+            let report = recalculate(&mut *guard, id).await?;
             guard.flush().await?;
             let schemas = current_column_schemas(&*guard, id).await?;
-            Ok::<_, SheetahError>((display, schemas))
+            Ok::<_, SheetahError>((display, report, schemas))
         }
         .await;
 
         match result {
-            Ok((display, schemas)) => self.try_apply(Guard::Data, expected, |state| {
+            Ok((display, report, schemas)) => self.try_apply(Guard::Data, expected, |state| {
                 if state.table_id != Some(id) {
                     return;
                 }
@@ -1196,17 +1226,28 @@ impl<B: Backend> SpreadsheetSession<B> {
                 {
                     *cell = display;
                 }
+                // Formula cells — the edit and every dependent — take their display from the
+                // recalculation pass.
+                apply_recalculation(state, &report);
                 state.column_schemas = schemas;
                 // The edited value may have moved the row within the active sort, or hidden it
                 // under the active filters; keep the selection on it, clamping into view.
                 recompute_row_order(state);
+                if let Some(display) = state.row_order.iter().position(|row| *row == stored_row) {
+                    state.selected.row = Index::new(display as u32);
+                }
+                state.status = "saved".to_string();
                 let display = state
                     .row_order
                     .iter()
                     .position(|row| *row == stored_row)
                     .unwrap_or(state.row_order.len().saturating_sub(1));
                 state.selected.row = Index::new(display as u32);
-                state.status = "saved".to_string();
+                state.status = match report.error.as_deref() {
+                    // The edit itself was saved; a dependent formula now shows its own error.
+                    Some(detail) => error_marker(detail),
+                    None => "saved".to_string(),
+                };
                 state.editing = false;
                 state.draft.clear();
             }),
@@ -1248,21 +1289,27 @@ impl<B: Backend> SpreadsheetSession<B> {
             guard
                 .add_row(id, field_id, Index::new(row_index), row)
                 .await?;
+            // Ranges clamp to the grid extent, so growth can change what a formula reads.
+            let report = recalculate(&mut *guard, id).await?;
             guard.flush().await?;
             let schemas = current_column_schemas(&*guard, id).await?;
-            Ok::<_, SheetahError>(schemas)
+            Ok::<_, SheetahError>((report, schemas))
         }
         .await;
 
         match result {
-            Ok(schemas) => self.try_apply(Guard::Data, expected, |state| {
+            Ok((report, schemas)) => self.try_apply(Guard::Data, expected, |state| {
                 if state.table_id != Some(id) {
                     return;
                 }
                 state.cells.push(vec![String::new(); columns]);
+                apply_recalculation(state, &report);
                 recompute_row_order(state);
                 state.column_schemas = schemas;
-                state.status = "saved".to_string();
+                state.status = match report.error.as_deref() {
+                    Some(detail) => error_marker(detail),
+                    None => "saved".to_string(),
+                };
             }),
             Err(error) => self.apply_error(Guard::Data, expected, error),
         }
@@ -1654,8 +1701,8 @@ impl<B: Backend> SpreadsheetSession<B> {
     }
 }
 
-async fn load_table<B: Backend>(backend: &B, id: TableId) -> Result<LoadedTable> {
-    let cells = backend.snapshot(&id).await?;
+async fn load_table<B: Backend>(backend: &mut B, id: TableId) -> Result<LoadedTable> {
+    let mut cells = backend.snapshot(&id).await?;
     let table = backend.get(&id).await?;
     let next_field_id = table
         .shape
@@ -1673,9 +1720,21 @@ async fn load_table<B: Backend>(backend: &B, id: TableId) -> Result<LoadedTable>
     if views.is_empty() {
         views.push(crate::view::ViewDefinition::implicit(id));
     }
+    // Recalculate once on load: a stored formula cell reloads with an empty cache (SQLite keeps
+    // only the text) and the display grid shows results, not formulas.
+    let report = recalculate(backend, id).await?;
+    for ((column, row), display) in &report.displays {
+        if let Some(cell) = cells
+            .get_mut(*row as usize)
+            .and_then(|row| row.get_mut(*column as usize))
+        {
+            *cell = display.clone();
+        }
+    }
     Ok(LoadedTable {
         id,
         cells,
+        formulas: report.formulas,
         next_field_id,
         column_field_ids,
         column_names,
@@ -1730,6 +1789,7 @@ fn apply_loaded(
     state.tables = tables;
     state.table_id = Some(loaded.id);
     state.cells = loaded.cells;
+    state.formulas = loaded.formulas;
     state.views = loaded.views;
     state.next_field_id = loaded.next_field_id;
     state.column_field_ids = loaded.column_field_ids;
@@ -2023,6 +2083,218 @@ async fn column_values<B: Backend>(
     Ok((0..data.rows().raw())
         .map(|row| data.get(Index::new(0), Index::new(row)).cloned())
         .collect())
+}
+
+/// The outcome of one recalculation pass over a table's formula cells.
+#[derive(Clone, Debug, Default)]
+struct RecalcReport {
+    /// Every formula cell's stored position and recomputed display text.
+    displays: Vec<(CellRef, String)>,
+    /// Formula text per stored cell, for the session's editing state.
+    formulas: HashMap<CellRef, String>,
+    /// Detail of the first cell whose recomputed display changed into an `error: ...` marker.
+    error: Option<String>,
+}
+
+/// Flatten a stored-grid position to an index in [`stored_grid`]'s row-major vector.
+fn grid_index(bounds: (u32, u32), pos: CellRef) -> usize {
+    (pos.1 * bounds.0 + pos.0) as usize
+}
+
+/// The stored grid as owned typed values plus its `(columns, rows)` extent. Formulas evaluate
+/// against the stored grid, never the display sort or display strings.
+async fn stored_grid<B: Backend>(
+    backend: &B,
+    table: TableId,
+) -> Result<(Vec<Box<dyn Value>>, (u32, u32))> {
+    let bounds = {
+        let info = backend.get(&table).await?;
+        (info.dims().column.raw(), info.dims().row.raw())
+    };
+    let view = View {
+        table,
+        cursor: Pos::default(),
+        window: Rect {
+            start: Pos {
+                column: Index::new(0),
+                row: Index::new(0),
+            },
+            columns: Index::new(bounds.0),
+            rows: Index::new(bounds.1),
+        },
+        text_start: 0,
+        text_length: 0,
+        selected: Vec::new(),
+        shape: Default::default(),
+    };
+    let data = backend.get_data(&view).await?;
+    let mut values = Vec::with_capacity((bounds.0 * bounds.1) as usize);
+    for row in 0..bounds.1 {
+        for column in 0..bounds.0 {
+            values.push(data.get(Index::new(column), Index::new(row)).cloned());
+        }
+    }
+    Ok((values, bounds))
+}
+
+/// Recalculate every formula cell of a stored table. A simple full pass over the cells in
+/// dependency order is enough at this scale, so no dirty tracking or stored graph is kept:
+/// [`crate::formula::dependency_order`] orders the cells, cells in (or downstream of) a
+/// reference cycle are marked [`CIRCULAR_REFERENCE`] instead of evaluated, and every other cell
+/// is evaluated against the stored grid. Recalculated caches are written back so the backend's
+/// typed values (and every later validation) see them; the stored TEXT never changes, so the
+/// writebacks need no flush.
+async fn recalculate<B: Backend>(backend: &mut B, id: TableId) -> Result<RecalcReport> {
+    let (grid, bounds) = stored_grid(backend, id).await?;
+
+    // Collect every stored formula cell in row-major order, with its text and current display.
+    let mut cells: Vec<FormulaCell> = Vec::new();
+    let mut stored: Vec<(CellRef, String, String)> = Vec::new();
+    let mut broken: Vec<(CellRef, String)> = Vec::new();
+    let mut formulas: HashMap<CellRef, String> = HashMap::new();
+    for row in 0..bounds.1 {
+        for column in 0..bounds.0 {
+            let value = grid[grid_index(bounds, (column, row))].as_ref();
+            let Some(formula) = (value as &dyn Any).downcast_ref::<FormulaValue>() else {
+                continue;
+            };
+            let pos = (column, row);
+            formulas.insert(pos, formula.text.clone());
+            stored.push((pos, formula.text.clone(), value.to_text()));
+            match parse_formula(&formula.text) {
+                Ok(parsed) => cells.push(FormulaCell {
+                    pos,
+                    formula: parsed,
+                }),
+                // Committed formula text always parses; a formula written directly to a backend
+                // is still shown honestly instead of failing the whole pass.
+                Err(detail) => broken.push((pos, detail)),
+            }
+        }
+    }
+
+    // Cycle members (and everything downstream of a cycle) resolve to an error that dependents
+    // propagate; the rest are evaluated in dependency order over the stored grid.
+    let (ordered, unordered) = dependency_order(&cells, bounds);
+    let mut outcomes: HashMap<CellRef, CellValue> = HashMap::new();
+    for pos in &unordered {
+        outcomes.insert(*pos, CellValue::Error(CIRCULAR_REFERENCE.to_string()));
+    }
+    for (pos, detail) in &broken {
+        outcomes.insert(*pos, CellValue::Error(detail.clone()));
+    }
+    let by_pos: HashMap<CellRef, &Formula> =
+        cells.iter().map(|cell| (cell.pos, &cell.formula)).collect();
+    for pos in &ordered {
+        let formula = by_pos[pos];
+        let outcome = evaluate(formula, bounds, &|cell| {
+            outcomes
+                .get(&cell)
+                .cloned()
+                .unwrap_or_else(|| stored_cell_value(grid[grid_index(bounds, cell)].as_ref()))
+        });
+        outcomes.insert(
+            *pos,
+            match outcome {
+                Ok(number) => CellValue::Number(number),
+                Err(detail) => CellValue::Error(detail),
+            },
+        );
+    }
+
+    // Recalculated caches are stored like any other value (whole numbers as integers, fractions
+    // as decimals), and error caches are stored as their `error: ...` marker text.
+    let mut displays = Vec::new();
+    let mut error: Option<String> = None;
+    for (pos, text, old_display) in stored {
+        let outcome = outcomes
+            .get(&pos)
+            .expect("every formula cell has an outcome");
+        let (display, cache): (String, Box<dyn Value>) = match outcome {
+            CellValue::Number(number) => {
+                let result = number_text(*number);
+                let cache = parse_value(&result);
+                (cache.to_text(), cache)
+            }
+            CellValue::Error(detail) => {
+                let display = error_marker(detail);
+                (display.clone(), Box::new(display))
+            }
+            // A formula outcome is only ever a number or an error.
+            CellValue::Blank | CellValue::NonNumeric => unreachable!("formula outcomes"),
+        };
+        let changed = display != old_display;
+        if changed {
+            backend
+                .set_data(
+                    id,
+                    &Pos {
+                        column: Index::new(pos.0),
+                        row: Index::new(pos.1),
+                    },
+                    Values2D::new(
+                        Index::new(1),
+                        Index::new(1),
+                        vec![Box::new(FormulaValue {
+                            text,
+                            cached: Some(cache),
+                        })],
+                    )?,
+                )
+                .await?;
+        }
+        if changed
+            && error.is_none()
+            && let CellValue::Error(detail) = outcome
+        {
+            error = Some(detail.clone());
+        }
+        displays.push((pos, display));
+    }
+    Ok(RecalcReport {
+        displays,
+        formulas,
+        error,
+    })
+}
+
+/// Build the stored value for a `=`-leading draft: parse it, evaluate it against the stored
+/// grid, then validate the cached result under the column kind exactly like a normal value —
+/// an inferred numeric column can widen for the result, a manual override stays strict. The
+/// formula text, not the result, is what the cell stores.
+async fn formula_for_edit<B: Backend>(
+    backend: &B,
+    id: TableId,
+    schema: ColumnSchema,
+    text: &str,
+    column: &[Box<dyn Value>],
+) -> Result<Box<dyn Value>> {
+    let formula = parse_formula(text).map_err(SheetahError::FormulaError)?;
+    let (grid, bounds) = stored_grid(backend, id).await?;
+    let result = evaluate(&formula, bounds, &|cell| {
+        stored_cell_value(grid[grid_index(bounds, cell)].as_ref())
+    })
+    .map_err(SheetahError::FormulaError)?;
+    let cached = value_for_edit(schema, &number_text(result), column)?;
+    Ok(Box::new(FormulaValue {
+        text: text.to_string(),
+        cached: Some(cached),
+    }))
+}
+
+/// Apply recalculation output to the session state: the formulas map and every formula cell's
+/// recomputed display, in stored coordinates.
+fn apply_recalculation(state: &mut SpreadsheetState, report: &RecalcReport) {
+    state.formulas = report.formulas.clone();
+    for ((column, row), display) in &report.displays {
+        if let Some(cell) = state
+            .cells
+            .get_mut(*row as usize)
+            .and_then(|row| row.get_mut(*column as usize))
+        {
+            *cell = display.clone();
+        }
+    }
 }
 
 fn widening_order(kind: NumberKind) -> &'static [NumberKind] {
@@ -4775,6 +5047,334 @@ mod tests {
             std::fs::read_to_string(&export).expect("exported csv"),
             "x,y\r\n1,2\r\n"
         );
+        Ok(())
+    }
+
+    /// Select a cell, open the editor, and commit `text` as the draft.
+    async fn commit_cell<B: Backend>(
+        session: &SpreadsheetSession<B>,
+        column: u32,
+        row: u32,
+        text: &str,
+    ) -> Result<()> {
+        session.select_cell(column, row);
+        session.start_edit();
+        session.set_edit_draft(text);
+        session.commit_edit().await
+    }
+
+    #[tokio::test]
+    async fn formula_edits_evaluate_show_the_result_and_edit_their_text() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        commit_cell(&session, 0, 0, "=1+2*3").await?;
+
+        let state = session.state();
+        assert_eq!(state.cells[0][0], "7");
+        assert_eq!(state.status, "saved");
+        assert_eq!(
+            state.formulas.get(&(0, 0)).map(String::as_str),
+            Some("=1+2*3")
+        );
+        assert!(!state.editing);
+        assert!(state.draft.is_empty());
+
+        // Not editing: the cached result is displayed. Editing: the raw formula text is.
+        assert_eq!(state.displayed_cell(0, 0), "7");
+        session.select_cell(0, 0);
+        session.start_edit();
+        let state = session.state();
+        assert_eq!(state.draft, "=1+2*3");
+        assert_eq!(state.displayed_cell(0, 0), "=1+2*3");
+        session.cancel_edit();
+        assert_eq!(session.state().displayed_cell(0, 0), "7");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn editing_an_input_recalculates_every_dependent() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        commit_cell(&session, 0, 0, "5").await?;
+        // B1 doubles A1, C1 reads both, D1 aggregates the column, and D2 counts its values.
+        commit_cell(&session, 1, 0, "=A1*2").await?;
+        commit_cell(&session, 2, 0, "=B1+A1").await?;
+        commit_cell(&session, 3, 0, "=SUM(A1:A4)").await?;
+        commit_cell(&session, 3, 1, "=COUNT(A1:A4)").await?;
+        let state = session.state();
+        assert_eq!(state.cells[0][1], "10");
+        assert_eq!(state.cells[0][2], "15");
+        assert_eq!(state.cells[0][3], "5");
+        assert_eq!(state.cells[1][3], "4");
+
+        // Editing the input recalculates the whole chain at once.
+        commit_cell(&session, 0, 0, "7").await?;
+        let state = session.state();
+        assert_eq!(state.cells[0][1], "14");
+        assert_eq!(state.cells[0][2], "21");
+        assert_eq!(state.cells[0][3], "7");
+        assert_eq!(state.status, "saved");
+
+        // A blank input reads as zero in arithmetic and is ignored by aggregates.
+        commit_cell(&session, 0, 1, "").await?;
+        let state = session.state();
+        assert_eq!(state.cells[0][3], "7");
+        assert_eq!(state.cells[1][3], "3");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_input_change_that_breaks_a_formula_marks_only_the_dependent() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        commit_cell(&session, 0, 0, "5").await?;
+        commit_cell(&session, 1, 0, "=10/A1").await?;
+        assert_eq!(session.state().cells[0][1], "2");
+
+        // The input edit itself is saved; the dependent shows and reports its error.
+        commit_cell(&session, 0, 0, "0").await?;
+        let state = session.state();
+        assert_eq!(state.cells[0][0], "0");
+        assert_eq!(state.cells[0][1], "error: division by zero");
+        assert_eq!(state.status, "error: division by zero");
+        assert_eq!(
+            state.formulas.get(&(1, 0)).map(String::as_str),
+            Some("=10/A1")
+        );
+
+        // Fixing the input restores the dependent.
+        commit_cell(&session, 0, 0, "2").await?;
+        let state = session.state();
+        assert_eq!(state.cells[0][1], "5");
+        assert_eq!(state.status, "saved");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unparseable_or_failing_formula_drafts_keep_the_draft_open() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        // An unparseable draft is rejected before column-kind validation.
+        commit_cell(&session, 0, 0, "=1+").await?;
+        let state = session.state();
+        assert_eq!(
+            state.status,
+            "error: invalid formula: unexpected end of input"
+        );
+        assert!(state.editing);
+        assert_eq!(state.draft, "=1+");
+        assert_eq!(state.cells[0][0], "0");
+        assert!(state.formulas.is_empty());
+
+        // Correcting the same draft commits.
+        session.set_edit_draft("=1+2");
+        session.commit_edit().await?;
+        let state = session.state();
+        assert_eq!(state.cells[0][0], "3");
+        assert_eq!(state.status, "saved");
+
+        // Evaluation failures reject the edit the same way; cancel restores the saved value.
+        commit_cell(&session, 1, 0, "=1/0").await?;
+        let state = session.state();
+        assert_eq!(state.status, "error: division by zero");
+        assert!(state.editing);
+        assert_eq!(state.draft, "=1/0");
+        assert_eq!(state.cells[0][1], "0");
+        session.cancel_edit();
+        let state = session.state();
+        assert_eq!(state.status, "ready");
+        assert_eq!(state.displayed_cell(1, 0), "0");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn formula_results_are_validated_under_the_column_kind() -> Result<()> {
+        // A manual i32 column rejects a fractional result and keeps the draft open.
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session
+            .set_column_schema(0, ColumnSchema::manual(ColumnKind::Number(NumberKind::I32)))
+            .await?;
+        commit_cell(&session, 0, 0, "=1.5").await?;
+        let state = session.state();
+        assert!(state.status.starts_with("error:"));
+        assert!(state.editing);
+        assert_eq!(state.draft, "=1.5");
+        assert_eq!(state.cells[0][0], "0");
+
+        // A whole result commits under the same manual kind.
+        commit_cell(&session, 0, 0, "=3").await?;
+        assert_eq!(session.state().cells[0][0], "3");
+
+        // An inferred numeric column widens for a fractional result exactly like a normal
+        // value; the column kind itself reflects input cells only, so it stays integer.
+        let session = SpreadsheetSession::opened(backend()).await?;
+        commit_cell(&session, 0, 0, "=1.5").await?;
+        let state = session.state();
+        assert_eq!(state.cells[0][0], "1.5");
+        assert_eq!(
+            state.column_schemas[0].kind,
+            ColumnKind::Number(NumberKind::I32)
+        );
+
+        // A text column stores the formula and displays its result as text.
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session
+            .set_column_schema(1, ColumnSchema::manual(ColumnKind::Text))
+            .await?;
+        commit_cell(&session, 1, 0, "=2*3").await?;
+        let state = session.state();
+        assert_eq!(state.cells[0][1], "6");
+        assert_eq!(
+            state.formulas.get(&(1, 0)).map(String::as_str),
+            Some("=2*3")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cycles_report_the_error_and_stay_correctable() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        commit_cell(&session, 0, 0, "=B1").await?;
+        assert_eq!(session.state().cells[0][0], "0"); // B1 is still a plain zero
+
+        // Closing the loop marks every cell in the cycle and reports the error.
+        commit_cell(&session, 1, 0, "=A1").await?;
+        let state = session.state();
+        assert_eq!(state.cells[0][0], "error: circular reference");
+        assert_eq!(state.cells[0][1], "error: circular reference");
+        assert_eq!(state.status, "error: circular reference");
+
+        // Both cells stay correctable: reopening the edit shows the stored formula text.
+        session.select_cell(1, 0);
+        session.start_edit();
+        assert_eq!(session.state().draft, "=A1");
+        session.set_edit_draft("5");
+        session.commit_edit().await?;
+        let state = session.state();
+        assert_eq!(state.cells[0][1], "5");
+        assert_eq!(state.cells[0][0], "5"); // A1 = B1 = 5
+        assert_eq!(state.status, "saved");
+
+        // A self-reference is a cycle of one.
+        commit_cell(&session, 2, 0, "=C1").await?;
+        let state = session.state();
+        assert_eq!(state.cells[0][2], "error: circular reference");
+        assert_eq!(state.status, "error: circular reference");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn growth_keeps_formulas_and_extends_range_reads() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        commit_cell(&session, 0, 0, "1").await?;
+        commit_cell(&session, 3, 0, "=SUM(A1:A9)").await?;
+        assert_eq!(session.state().cells[0][3], "1");
+
+        // The range clamps to the grid extent, so a blank appended row changes nothing.
+        session.add_row().await?;
+        let state = session.state();
+        assert_eq!(state.cells.len(), 5);
+        assert_eq!(state.cells[0][3], "1");
+        assert_eq!(
+            state.formulas.get(&(3, 0)).map(String::as_str),
+            Some("=SUM(A1:A9)")
+        );
+
+        // A value committed inside the grown range is picked up.
+        commit_cell(&session, 0, 4, "4").await?;
+        assert_eq!(session.state().cells[0][3], "5");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn formulas_persist_as_text_and_recalculate_on_load() -> Result<()> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "sheetah-formula-restart-{}-{unique}.sqlite",
+            std::process::id()
+        ));
+        let options = BackendOptions {
+            name: "formula-restart".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let session =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
+                .await?;
+        commit_cell(&session, 0, 0, "2").await?;
+        commit_cell(&session, 1, 0, "=A1*3").await?;
+        assert_eq!(session.state().cells[0][1], "6");
+
+        // The stored cell content is the formula text; a fresh session recomputes the cache.
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        let state = reopened.state();
+        assert_eq!(state.status, "ready");
+        assert_eq!(state.cells[0][0], "2");
+        assert_eq!(state.cells[0][1], "6");
+        assert_eq!(
+            state.formulas.get(&(1, 0)).map(String::as_str),
+            Some("=A1*3")
+        );
+
+        // Recalculation keeps working after the restart: editing the input updates the
+        // dependent, and reopening the edit shows the formula text.
+        commit_cell(&reopened, 0, 0, "5").await?;
+        let state = reopened.state();
+        assert_eq!(state.cells[0][1], "15");
+        assert_eq!(state.status, "saved");
+        reopened.select_cell(1, 0);
+        reopened.start_edit();
+        assert_eq!(reopened.state().draft, "=A1*3");
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn non_formula_equals_leading_text_reloads_as_ordinary_text() -> Result<()> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "sheetah-equals-text-{}-{unique}.sqlite",
+            std::process::id()
+        ));
+        let options = BackendOptions {
+            name: "equals-text".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        // Seed a `=`-leading cell that is not a formula, the way an older build would have.
+        let store = Arc::new(RwLock::new(SqliteBackend::new(options.clone())));
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        {
+            let mut guard = store.write().await;
+            guard
+                .set_data(
+                    id,
+                    &Pos {
+                        column: Index::new(0),
+                        row: Index::new(0),
+                    },
+                    Values2D::new(
+                        Index::new(1),
+                        Index::new(1),
+                        vec![Box::new("=1+".to_string())],
+                    )?,
+                )
+                .await?;
+            guard.flush().await?;
+        }
+
+        // It reloads as ordinary text, never as a broken formula cell.
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        let state = reopened.state();
+        assert_eq!(state.cells[0][0], "=1+");
+        assert!(state.formulas.is_empty());
+        assert_eq!(state.status, "ready");
+        std::fs::remove_file(path).ok();
         Ok(())
     }
 }
