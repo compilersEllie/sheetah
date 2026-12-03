@@ -765,6 +765,71 @@ impl SheetahApp {
         .detach();
     }
 
+    /// Delete the selected row. Rows are not destructive enough to need a confirmation.
+    fn delete_row(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.delete_row().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    fn insert_row_at(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.insert_row_at().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    fn insert_column_at(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.insert_column_at().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    fn request_delete_column(&mut self, cx: &mut Context<Self>) {
+        self.session.request_delete_column();
+        cx.notify();
+    }
+
+    fn cancel_delete_column(&mut self, cx: &mut Context<Self>) {
+        self.session.cancel_delete_column();
+        cx.notify();
+    }
+
+    fn confirm_delete_column(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.confirm_delete_column().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// Move the selected column one slot in `delta` direction; a move past the grid edge is
+    /// ignored. The bounds come from the rendered state, the move itself is session domain logic.
+    fn move_column_by(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let state = self.state();
+        let columns = state.cells.first().map_or(0, Vec::len) as i32;
+        let selected = state.selected_column() as i32;
+        let target = selected + delta;
+        if !(0..columns).contains(&target) {
+            return;
+        }
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.move_column(selected as u32, target as u32).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
     fn save(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
@@ -1290,11 +1355,42 @@ impl SheetahApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .p_4()
                     .pb_0()
                     .child(button(&theme, "Add row", cx.listener(Self::add_row)))
                     .child(button(&theme, "Add column", cx.listener(Self::add_column)))
+                    .child(button(
+                        &theme,
+                        "Insert row",
+                        cx.listener(|this: &mut Self, _, _, cx| this.insert_row_at(cx)),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Insert column",
+                        cx.listener(|this: &mut Self, _, _, cx| this.insert_column_at(cx)),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Delete row",
+                        cx.listener(|this: &mut Self, _, _, cx| this.delete_row(cx)),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Delete column",
+                        cx.listener(|this: &mut Self, _, _, cx| this.request_delete_column(cx)),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Col ◀",
+                        cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(-1, cx)),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Col ▶",
+                        cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(1, cx)),
+                    ))
                     .child(button(&theme, "Save", cx.listener(Self::save)))
                     .child(commands_button(
                         &theme,
@@ -1463,6 +1559,31 @@ impl SheetahApp {
                         cx.listener(|this: &mut Self, _, _, cx| this.confirm_delete(cx)),
                     ))
                     .child(button(&theme, "Cancel", cx.listener(Self::cancel_delete))),
+            );
+        }
+        if state.pending_column_delete.is_some() {
+            let name = pending_column_delete_name(&state);
+            main = main.child(
+                div()
+                    .mx_4()
+                    .mb_2()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .rounded_md()
+                    .bg(theme.danger_background)
+                    .p_3()
+                    .child(format!("Delete column '{name}'?"))
+                    .child(button(
+                        &theme,
+                        "Confirm",
+                        cx.listener(|this: &mut Self, _, _, cx| this.confirm_delete_column(cx)),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Cancel",
+                        cx.listener(|this: &mut Self, _, _, cx| this.cancel_delete_column(cx)),
+                    )),
             );
         }
 
@@ -2211,6 +2332,20 @@ fn view_row(state: &SpreadsheetState, view: &ViewDefinition) -> (String, String,
         view.name.clone(),
         state.active_view == view.id,
     )
+}
+
+/// The pending column deletion's display name, resolved from its stored field id so the prompt
+/// follows the column even if the selection moved since the request.
+fn pending_column_delete_name(state: &SpreadsheetState) -> String {
+    let Some(field_id) = state.pending_column_delete else {
+        return String::new();
+    };
+    state
+        .column_field_ids
+        .iter()
+        .position(|existing| *existing == field_id)
+        .map(|column| state.column_name(column as u32).into_owned())
+        .unwrap_or_else(|| "this column".to_string())
 }
 
 #[cfg(test)]
@@ -3042,6 +3177,7 @@ mod tests {
             }],
             table_id: Some(TableId::new(1)),
             cells: vec![vec!["0".to_string(), "hello".to_string()]],
+            column_field_ids: vec![1, 2],
             column_names: vec!["Amount".to_string(), "Note".to_string()],
             status: "ready".to_string(),
             ..SpreadsheetState::default()
@@ -3151,6 +3287,16 @@ mod tests {
         assert_eq!(pending_delete_name(&state), "Sheet1");
         state.pending_delete = Some(TableId::new(999));
         assert_eq!(pending_delete_name(&state), "this table");
+
+        assert_eq!(pending_column_delete_name(&state), "");
+        state.pending_delete = None;
+        state.pending_column_delete = Some(2);
+        assert_eq!(pending_column_delete_name(&state), "Note");
+        state.column_field_ids = vec![2, 3];
+        assert_eq!(pending_column_delete_name(&state), "Amount");
+        state.pending_column_delete = Some(99);
+        assert_eq!(pending_column_delete_name(&state), "this column");
+
         state.table_id = None;
         state.status = "error: boom".to_string();
         assert_eq!(status_line(&state), "Untitled — error: boom");
