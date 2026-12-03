@@ -20,7 +20,7 @@ use crate::shape::{FieldId, FieldInfo, SortOrder};
 use crate::table::{Table, TableId, TableName};
 use crate::tags::{TaggedItem, parse_tag_query};
 use crate::value::{FormulaValue, Value, Values, Values2D};
-use crate::view::{Predicate, ViewFilter, parse_filter_text};
+use crate::view::{Predicate, ViewFilter, ViewId, parse_filter_text};
 use crate::workspace::Workspace;
 use std::any::Any;
 use std::cmp::Ordering;
@@ -71,6 +71,8 @@ pub struct SpreadsheetState {
     pub editing: bool,
     pub rename_draft: String,
     pub renaming: bool,
+    pub view_rename_draft: String,
+    pub renaming_view: bool,
     pub pending_delete: Option<TableId>,
     /// Open command palette, if any. A Grid sub-mode: Enter runs the highlighted entry, Escape
     /// closes it.
@@ -96,9 +98,12 @@ pub struct SpreadsheetState {
     pub column_names: Vec<String>,
     pub column_schemas: Vec<ColumnSchema>,
     pub column_editor: Option<ColumnEditor>,
-    /// Stored view definitions for the active table, ordered by (ordinal, id). The first entry is
-    /// the active view; it starts as an implicit per-table view until something is stored.
+    /// Stored view definitions for the active table, ordered by (ordinal, id). Never empty once a
+    /// table is loaded: an implicit view is synthesized when nothing has been stored yet.
     pub views: Vec<crate::view::ViewDefinition>,
+    /// Stored id of the active view within `views`. Persisted per table id and restored on load;
+    /// a stored id that no longer resolves falls back to the first listed view.
+    pub active_view: ViewId,
     /// Active display sort for this view, if any.
     pub sort: Option<ColumnSort>,
     /// Active display filters for this view, at most one per column. A row is visible only when
@@ -170,6 +175,7 @@ pub enum InputMode {
     ColumnEditor,
     Renaming,
     PathPrompt,
+    RenamingView,
     Editing,
     Grid,
 }
@@ -180,6 +186,21 @@ impl SpreadsheetState {
             .iter()
             .find(|table| Some(table.id) == self.table_id)
             .map_or("Untitled", |table| table.name.as_str())
+    }
+
+    /// The active view's definition: the view whose stored id is `active_view`, falling back to
+    /// the first listed view for states assembled before a load.
+    pub fn active_view_definition(&self) -> Option<&crate::view::ViewDefinition> {
+        self.views
+            .iter()
+            .find(|view| view.id == self.active_view)
+            .or_else(|| self.views.first())
+    }
+
+    /// Display name of the active view. Matches the implicit view's name before a load.
+    pub fn active_view_name(&self) -> &str {
+        self.active_view_definition()
+            .map_or("default", |view| view.name.as_str())
     }
 
     pub fn current_cell(&self) -> &str {
@@ -308,6 +329,8 @@ impl SpreadsheetState {
             InputMode::ColumnEditor
         } else if self.renaming {
             InputMode::Renaming
+        } else if self.renaming_view {
+            InputMode::RenamingView
         } else if self.path_prompt.is_some() {
             InputMode::PathPrompt
         } else if self.editing {
@@ -331,6 +354,8 @@ pub struct LoadedTable {
     /// Stored views for the table, ordered by (ordinal, id). Never empty: an implicit view is
     /// synthesized when nothing has been stored yet.
     pub views: Vec<crate::view::ViewDefinition>,
+    /// Stored id of the table's active view, resolved against `views` on load.
+    pub active_view: ViewId,
 }
 
 /// Independent guards for the kinds of async work a frontend can start. A table-changing command
@@ -406,6 +431,8 @@ impl SpreadsheetSession {
                 editing: false,
                 rename_draft: String::new(),
                 renaming: false,
+                view_rename_draft: String::new(),
+                renaming_view: false,
                 pending_delete: None,
                 command_palette: None,
                 command_step: None,
@@ -424,6 +451,7 @@ impl SpreadsheetSession {
                 column_schemas: vec![ColumnSchema::default(); 4],
                 column_editor: None,
                 views: Vec::new(),
+                active_view: ViewId::new(0),
                 sort: None,
                 filters: Vec::new(),
                 filter_draft: None,
@@ -872,16 +900,18 @@ impl SpreadsheetSession {
                 .as_ref()
                 .map(|sort| vec![(sort.field_id, sort.order.clone())])
                 .unwrap_or_default();
-            match state.views.first_mut() {
-                Some(view) => view.spec.sorts = sorts,
-                None => {
-                    let id = state.table_id.expect("active table id");
-                    let mut implicit = crate::view::ViewDefinition::implicit(id);
-                    implicit.spec.sorts = sorts;
-                    state.views.push(implicit);
-                }
+            let active_view = state.active_view;
+            if let Some(view) = state.views.iter_mut().find(|view| view.id == active_view) {
+                view.spec.sorts = sorts;
+                view.clone()
+            } else {
+                let id = state.table_id.expect("active table id");
+                let mut implicit = crate::view::ViewDefinition::implicit(id);
+                implicit.spec.sorts = sorts;
+                state.active_view = implicit.id;
+                state.views.push(implicit.clone());
+                implicit
             }
-            state.views[0].clone()
         };
 
         // Persist the updated definition; the display state is already applied above.
@@ -1120,6 +1150,269 @@ impl SpreadsheetSession {
         Ok(())
     }
 
+    /// Switch to a stored view of the active table. The view's own spec becomes the display
+    /// state (its sort is restored and the row order is recomputed from it, keeping the
+    /// selection on the same underlying row), and the selection is persisted per table, the
+    /// same way `select_table` persists the active table.
+    pub async fn select_view(&self, id: ViewId) {
+        let table_id = {
+            let mut state = self.state.lock().expect("session state lock");
+            let Some(table_id) = state.table_id else {
+                return;
+            };
+            if state.active_view == id || !state.views.iter().any(|view| view.id == id) {
+                return;
+            }
+            state.active_view = id;
+            apply_view_spec(&mut state);
+            table_id
+        };
+
+        // Persist the selection; the display state is already applied above.
+        let result = async {
+            let mut guard = self.backend.write().await;
+            guard.set_active_view(table_id, Some(id)).await?;
+            Ok::<_, SheetahError>(())
+        }
+        .await;
+        match result {
+            Ok(()) => self.set_status("ready"),
+            Err(error) => self.set_status(error_status(&error)),
+        }
+    }
+
+    /// Move to the next or previous view of the active table, wrapping around. View navigation
+    /// is shared domain behavior so frontends cannot cycle views in different orders.
+    pub async fn select_adjacent_view(&self, direction: i32) {
+        let next = {
+            let state = self.state.lock().expect("session state lock");
+            let Some(current) = state
+                .views
+                .iter()
+                .position(|view| view.id == state.active_view)
+            else {
+                return;
+            };
+            let length = state.views.len() as i32;
+            state.views[(current as i32 + direction).rem_euclid(length) as usize].id
+        };
+        self.select_view(next).await;
+    }
+
+    /// Create a named view for the active table and switch to it. The new view presents the
+    /// stored row order (no sorts of its own) and is persisted immediately; a table with
+    /// nothing stored yet keeps its implicit default view by storing it alongside.
+    pub async fn create_view(&self, name: &str) -> Result<()> {
+        let (table_id, name) = {
+            let mut state = self.state.lock().expect("session state lock");
+            let Some(table_id) = state.table_id else {
+                return Ok(());
+            };
+            let name = name.trim().to_string();
+            if name.is_empty() {
+                state.status = "error: view name cannot be empty".to_string();
+                return Ok(());
+            }
+            if state.views.iter().any(|view| view.name == name) {
+                state.status = "error: a view with that name already exists".to_string();
+                return Ok(());
+            }
+            (table_id, name)
+        };
+        let expected = self.bump(Guard::All);
+        self.set_status("loading");
+
+        let result = async {
+            let mut guard = self.backend.write().await;
+            let mut stored = guard.list_views(table_id).await?;
+            // A table with nothing stored yet still lists the implicit default view; keep it
+            // listed by storing it alongside the first user-created view.
+            if stored.is_empty() {
+                guard
+                    .set_view(&crate::view::ViewDefinition::implicit(table_id))
+                    .await?;
+                stored = guard.list_views(table_id).await?;
+            }
+            let view = crate::view::ViewDefinition {
+                id: next_view_id(&stored),
+                table_id,
+                name,
+                ordinal: next_view_ordinal(&stored),
+                spec: crate::view::ViewSpec::default(),
+            };
+            guard.set_view(&view).await?;
+            guard.flush().await?;
+            guard.set_active_view(table_id, Some(view.id)).await?;
+            reload_views(&*guard, table_id).await
+        }
+        .await;
+
+        match result {
+            Ok((views, active_view)) => self.try_apply(Guard::All, expected, |state| {
+                if state.table_id != Some(table_id) {
+                    return;
+                }
+                state.views = views;
+                state.active_view = active_view;
+                apply_view_spec(state);
+                state.status = "saved".to_string();
+            }),
+            Err(error) => self.apply_error(Guard::All, expected, error),
+        }
+        Ok(())
+    }
+
+    /// Delete a stored view of the active table. The last remaining view is refused so a table
+    /// always presents one view; deleting the active view falls back to the first listed
+    /// remaining view, the same fallback a load uses for a stale stored id.
+    pub async fn delete_view(&self, id: ViewId) -> Result<()> {
+        let (table_id, was_active, fallback) = {
+            let mut state = self.state.lock().expect("session state lock");
+            let Some(table_id) = state.table_id else {
+                return Ok(());
+            };
+            if !state.views.iter().any(|view| view.id == id) {
+                return Ok(());
+            }
+            if state.views.len() <= 1 {
+                state.status = "error: cannot delete the last view".to_string();
+                return Ok(());
+            }
+            let was_active = state.active_view == id;
+            let fallback = if was_active {
+                state
+                    .views
+                    .iter()
+                    .find(|view| view.id != id)
+                    .map(|view| view.id)
+                    .expect("another view remains")
+            } else {
+                state.active_view
+            };
+            (table_id, was_active, fallback)
+        };
+        let expected = self.bump(Guard::All);
+        self.set_status("loading");
+
+        let result = async {
+            let mut guard = self.backend.write().await;
+            guard.remove_view(table_id, id).await?;
+            guard.flush().await?;
+            if was_active {
+                guard.set_active_view(table_id, Some(fallback)).await?;
+            }
+            reload_views(&*guard, table_id).await
+        }
+        .await;
+
+        match result {
+            Ok((views, active_view)) => self.try_apply(Guard::All, expected, |state| {
+                if state.table_id != Some(table_id) {
+                    return;
+                }
+                state.views = views;
+                state.active_view = active_view;
+                apply_view_spec(state);
+                state.status = "saved".to_string();
+            }),
+            Err(error) => self.apply_error(Guard::All, expected, error),
+        }
+        Ok(())
+    }
+
+    /// Open a rename draft for the active view, seeded with its current name. A table rename
+    /// draft is discarded so only one rename can be in progress at a time.
+    pub fn begin_view_rename(&self) {
+        self.bump(Guard::Rename);
+        let mut state = self.state.lock().expect("session state lock");
+        if state.table_id.is_none() {
+            return;
+        }
+        state.renaming_view = true;
+        state.renaming = false;
+        state.rename_draft.clear();
+        state.view_rename_draft = state.active_view_name().to_string();
+        state.editing = false;
+        state.draft.clear();
+    }
+
+    pub fn push_view_rename_char(&self, character: char) {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .view_rename_draft
+            .push(character);
+    }
+
+    pub fn pop_view_rename_char(&self) {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .view_rename_draft
+            .pop();
+    }
+
+    pub fn cancel_view_rename(&self) {
+        self.bump(Guard::Rename);
+        let mut state = self.state.lock().expect("session state lock");
+        state.renaming_view = false;
+        state.view_rename_draft.clear();
+        state.status = "ready".to_string();
+    }
+
+    /// Commit the view rename draft. Invalid input stays in the draft with an error status so
+    /// it can be corrected or cancelled, mirroring `commit_rename`.
+    pub async fn commit_view_rename(&self) -> Result<()> {
+        let (table_id, view) = {
+            let mut state = self.state.lock().expect("session state lock");
+            let Some(table_id) = state.table_id else {
+                return Ok(());
+            };
+            let Some(mut view) = state.active_view_definition().cloned() else {
+                return Ok(());
+            };
+            let name = state.view_rename_draft.trim().to_string();
+            if name.is_empty() {
+                state.status = "error: view name cannot be empty".to_string();
+                return Ok(());
+            }
+            if state
+                .views
+                .iter()
+                .any(|other| other.id != view.id && other.name == name)
+            {
+                state.status = "error: a view with that name already exists".to_string();
+                return Ok(());
+            }
+            view.name = name;
+            (table_id, view)
+        };
+        let expected = self.bump(Guard::Rename);
+        self.set_status("loading");
+
+        let result = async {
+            let mut guard = self.backend.write().await;
+            guard.set_view(&view).await?;
+            guard.flush().await?;
+            reload_views(&*guard, table_id).await
+        }
+        .await;
+
+        match result {
+            Ok((views, _)) => self.try_apply(Guard::Rename, expected, |state| {
+                if state.table_id != Some(table_id) {
+                    return;
+                }
+                state.views = views;
+                state.renaming_view = false;
+                state.view_rename_draft.clear();
+                state.status = "saved".to_string();
+            }),
+            Err(error) => self.apply_error(Guard::Rename, expected, error),
+        }
+        Ok(())
+    }
+
     pub fn begin_rename(&self) {
         self.bump(Guard::Rename);
         let mut state = self.state.lock().expect("session state lock");
@@ -1127,6 +1420,8 @@ impl SpreadsheetSession {
             return;
         }
         state.renaming = true;
+        state.renaming_view = false;
+        state.view_rename_draft.clear();
         state.rename_draft = state.active_table_name().to_string();
         state.editing = false;
         state.draft.clear();
@@ -2604,6 +2899,13 @@ impl SpreadsheetSession {
         self.state.lock().expect("session state lock").rename_draft = text.into();
     }
 
+    fn set_view_rename_draft(&self, text: impl Into<String>) {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .view_rename_draft = text.into();
+    }
+
     fn set_edit_draft(&self, text: impl Into<String>) {
         self.state.lock().expect("session state lock").draft = text.into();
     }
@@ -2617,7 +2919,32 @@ impl SpreadsheetSession {
     }
 }
 
+/// List a table's stored views and its resolved active view id, synthesizing the implicit
+/// per-table view when nothing is stored yet. Used by the load path and by every view command
+/// so the session state and `sheetah_views`/`meta` agree after each command.
+async fn reload_views(
+    backend: &dyn Backend,
+    id: TableId,
+) -> Result<(Vec<crate::view::ViewDefinition>, ViewId)> {
+    let mut views = backend.list_views(id).await?;
+    let stored_active = backend.active_view(id).await?;
+    if views.is_empty() {
+        views.push(crate::view::ViewDefinition::implicit(id));
+    }
+    let active_view = resolve_active_view(&views, stored_active);
+    Ok((views, active_view))
+}
+
+/// Resolve a table's active view id against its listed views. A stored id that no longer
+/// resolves falls back to the first listed view, so a removed view can never fail a load.
+fn resolve_active_view(views: &[crate::view::ViewDefinition], stored: Option<ViewId>) -> ViewId {
+    stored
+        .filter(|view_id| views.iter().any(|view| view.id == *view_id))
+        .unwrap_or_else(|| views.first().map_or(ViewId::default(), |view| view.id))
+}
+
 async fn load_table(backend: &mut dyn Backend, id: TableId) -> Result<LoadedTable> {
+>>>>>>> 474a656 (feat(sheetah-model): manage named views in the session)
     let mut cells = backend.snapshot(&id).await?;
     let table = backend.get(&id).await?;
     let next_field_id = table
@@ -2632,10 +2959,7 @@ async fn load_table(backend: &mut dyn Backend, id: TableId) -> Result<LoadedTabl
         .unwrap_or(0)
         .saturating_add(1);
     let (column_field_ids, column_names, column_schemas) = column_metadata(table);
-    let mut views = backend.list_views(id).await?;
-    if views.is_empty() {
-        views.push(crate::view::ViewDefinition::implicit(id));
-    }
+    let (views, active_view) = reload_views(backend, id).await?;
     // Recalculate once on load: a stored formula cell reloads with an empty cache (SQLite keeps
     // only the text) and the display grid shows results, not formulas.
     let report = recalculate(backend, id).await?;
@@ -2656,6 +2980,7 @@ async fn load_table(backend: &mut dyn Backend, id: TableId) -> Result<LoadedTabl
         column_names,
         column_schemas,
         views,
+        active_view,
     })
 }
 
@@ -2709,14 +3034,21 @@ fn apply_loaded(
     state.cell_search_hits.clear();
     state.formulas = loaded.formulas;
     state.views = loaded.views;
+    state.active_view = loaded.active_view;
     state.next_field_id = loaded.next_field_id;
     state.column_field_ids = loaded.column_field_ids;
     state.column_names = loaded.column_names;
     state.column_schemas = loaded.column_schemas;
-    // Restore the view through the loaded table's field ids; keys for fields the table no
-    // longer has are ignored so a stored view can never fail a load.
-    state.sort = restored_sort(&state.views, &state.column_field_ids);
-    state.filters = restored_filters(&state.views, &state.column_field_ids);
+    // Restore the active view's sort and filters through the loaded table's field ids; keys for
+    // fields the table no longer has are ignored so a stored view can never fail a load. The row
+    // order is recomputed from the restored sort.
+    state.sort = state
+        .active_view_definition()
+        .and_then(|view| restored_sort(view, &state.column_field_ids));
+    state.filters = state
+        .active_view_definition()
+        .map(|view| restored_filters(view, &state.column_field_ids))
+        .unwrap_or_default();
     state.row_order = (0..state.cells.len() as u32).collect();
     recompute_row_order(state);
     state.column_editor = None;
@@ -2728,6 +3060,8 @@ fn apply_loaded(
     state.renaming = false;
     state.path_prompt = None;
     state.path_draft.clear();
+    state.view_rename_draft.clear();
+    state.renaming_view = false;
     state.pending_delete = None;
     state.command_palette = None;
     state.selected_table_tags.clear();
@@ -2740,13 +3074,33 @@ fn take_field_id(state: &mut SpreadsheetState) -> FieldId {
     id
 }
 
-/// The active view's first sort key, mapped back to a column. A stored key for a field the table
-/// no longer has is ignored: restoring a view must never fail a load.
+/// Apply the active view's stored spec to the display state: restore its sort and recompute
+/// the row order from it, keeping the selection on the same underlying row across the
+/// reorder, like `cycle_sort` does.
+fn apply_view_spec(state: &mut SpreadsheetState) {
+    let selected_stored = state.stored_row(state.selected.row.raw());
+    state.sort = state
+        .active_view_definition()
+        .and_then(|view| restored_sort(view, &state.column_field_ids));
+    state.row_order = (0..state.cells.len() as u32).collect();
+    recompute_row_order(state);
+    state.selected.row = Index::new(
+        state
+            .row_order
+            .iter()
+            .position(|row| *row == selected_stored)
+            .unwrap_or(0) as u32,
+    );
+    state.editing = false;
+    state.draft.clear();
+}
+
+/// The view's first sort key, mapped back to a column. A stored key for a field the table no
+/// longer has is ignored: restoring a view must never fail a load.
 fn restored_sort(
-    views: &[crate::view::ViewDefinition],
+    view: &crate::view::ViewDefinition,
     column_field_ids: &[FieldId],
 ) -> Option<ColumnSort> {
-    let view = views.first()?;
     let (field_id, order) = view.spec.sorts.first()?.clone();
     let column = column_field_ids.iter().position(|id| *id == field_id)? as u32;
     Some(ColumnSort {
@@ -2760,12 +3114,9 @@ fn restored_sort(
 /// has is ignored: restoring a view must never fail a load. When a stored spec carries several
 /// filters for one field, the last one wins.
 fn restored_filters(
-    views: &[crate::view::ViewDefinition],
+    view: &crate::view::ViewDefinition,
     column_field_ids: &[FieldId],
 ) -> Vec<ColumnFilter> {
-    let Some(view) = views.first() else {
-        return Vec::new();
-    };
     let mut filters: Vec<ColumnFilter> = Vec::new();
     for filter in &view.spec.filters {
         let Some(column) = column_field_ids
@@ -3416,6 +3767,27 @@ fn typed_values(records: &[Vec<String>]) -> Result<Vec<Box<dyn Value>>> {
     Ok(values)
 }
 
+/// The first free name in the sequence `View1`, `View2`, ... for a table's views.
+pub fn next_view_name(views: &[crate::view::ViewDefinition]) -> String {
+    (1..)
+        .map(|index| format!("View{index}"))
+        .find(|name| views.iter().all(|view| view.name != *name))
+        .expect("view names are unbounded")
+}
+
+/// New view ids are allocated one greater than the highest stored id, independently of names,
+/// mirroring the table id rule. Like `TableId`, a `ViewId` is a stored key: it is assigned once
+/// and never recomputed from content.
+fn next_view_id(views: &[crate::view::ViewDefinition]) -> ViewId {
+    let highest = views.iter().map(|view| view.id.raw()).max().unwrap_or(0);
+    ViewId::new(highest.checked_add(1).expect("view id space exhausted"))
+}
+
+/// New views sort after every stored view in the (ordinal, id) list order.
+fn next_view_ordinal(views: &[crate::view::ViewDefinition]) -> u32 {
+    views.iter().map(|view| view.ordinal).max().unwrap_or(0) + 1
+}
+
 /// Storage ids are independent of table content: reusing a freed display name must not reuse the
 /// old stored id.
 pub fn next_table_id(tables: &[TableSummary]) -> TableId {
@@ -3473,7 +3845,7 @@ mod tests {
     use crate::backends::in_memory::InMemoryBackend;
     use crate::backends::sqlite::SqliteBackend;
     use crate::schema::{ColumnKind, ColumnSchema, NumberKind, SchemaSource};
-    use crate::view::{Predicate, ViewDefinition, ViewFilter, ViewSpec};
+    use crate::view::{Predicate, ViewDefinition, ViewFilter, ViewId, ViewSpec};
     use std::path::PathBuf;
 
     fn backend() -> Arc<RwLock<InMemoryBackend>> {
@@ -5351,6 +5723,494 @@ mod tests {
         session.create_table().await?;
         let other = session.state().table_id.expect("created table");
         assert!(store.read().await.list_views(other).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn loading_a_table_restores_its_stored_active_view() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        let mut first = ViewDefinition::implicit(id);
+        first.spec.sorts = vec![(1, SortOrder::Descending)];
+        let mut second = ViewDefinition::implicit(id);
+        second.id = ViewId::new(2);
+        second.name = "second".to_string();
+        second.ordinal = 1;
+        second.spec.sorts = vec![(1, SortOrder::Ascending)];
+        {
+            let mut guard = store.write().await;
+            guard.set_view(&first).await?;
+            guard.set_view(&second).await?;
+            guard.set_active_view(id, Some(second.id)).await?;
+        }
+
+        session.open().await?;
+        let state = session.state();
+        assert_eq!(state.views.len(), 2);
+        assert_eq!(state.active_view, second.id);
+        assert_eq!(state.active_view_name(), "second");
+        // The active view's own sort is restored, not the first listed view's.
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Ascending)
+        );
+        assert_eq!(state.status, "ready");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_stale_active_view_id_falls_back_to_the_first_listed_view() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        let mut only = ViewDefinition::implicit(id);
+        only.name = "only".to_string();
+        {
+            let mut guard = store.write().await;
+            guard.set_view(&only).await?;
+            guard.set_active_view(id, Some(ViewId::new(99))).await?;
+        }
+
+        session.open().await?;
+        let state = session.state();
+        assert_eq!(state.active_view, only.id);
+        assert_eq!(state.active_view_name(), "only");
+        assert_eq!(state.sort, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cycling_a_sort_updates_the_active_view_not_the_first_listed_one() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        set_test_cells(&session, vec![vec!["10"], vec!["2"]]);
+        let mut first = ViewDefinition::implicit(id);
+        first.name = "first".to_string();
+        let mut second = ViewDefinition::implicit(id);
+        second.id = ViewId::new(2);
+        second.name = "second".to_string();
+        second.ordinal = 1;
+        {
+            let mut guard = store.write().await;
+            guard.set_view(&first).await?;
+            guard.set_view(&second).await?;
+            guard.set_active_view(id, Some(second.id)).await?;
+        }
+        session.open().await?;
+        assert_eq!(session.state().active_view, second.id);
+
+        session.cycle_sort(0).await;
+        let state = session.state();
+        let active = state.active_view_definition().expect("active view");
+        assert_eq!(active.name, "second");
+        assert_eq!(active.spec.sorts, vec![(1, SortOrder::Ascending)]);
+        assert_eq!(state.status, "saved");
+
+        // The first listed view's stored spec is untouched, and the rows agree.
+        let stored = store.read().await.list_views(id).await?;
+        assert_eq!(stored.len(), 2);
+        let stored_first = stored
+            .iter()
+            .find(|view| view.id == first.id)
+            .expect("first view row");
+        assert!(stored_first.spec.sorts.is_empty());
+        let stored_second = stored
+            .iter()
+            .find(|view| view.id == second.id)
+            .expect("second view row");
+        assert_eq!(stored_second.spec.sorts, vec![(1, SortOrder::Ascending)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn creating_a_view_stores_it_keeps_the_default_and_switches_to_it() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+
+        session.create_view("Q3 Summary").await?;
+        let state = session.state();
+        assert_eq!(state.views.len(), 2);
+        assert_eq!(state.views[0].name, "default");
+        assert_eq!(state.views[1].name, "Q3 Summary");
+        assert_eq!(state.active_view, state.views[1].id);
+        assert_eq!(state.active_view_name(), "Q3 Summary");
+        // A fresh view presents the stored row order with no sort of its own.
+        assert_eq!(state.sort, None);
+        assert_eq!(
+            state.row_order,
+            (0..state.cells.len() as u32).collect::<Vec<_>>()
+        );
+        assert_eq!(state.status, "saved");
+
+        // The stored rows and meta agree with the session state.
+        let guard = store.read().await;
+        let stored = guard.list_views(id).await?;
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored[0].name, "default");
+        assert_eq!(stored[1].name, "Q3 Summary");
+        assert_eq!(guard.active_view(id).await?, Some(state.active_view));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn creating_a_view_refuses_blank_and_duplicate_names() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+
+        session.create_view("   ").await?;
+        assert_eq!(session.state().status, "error: view name cannot be empty");
+
+        // The implicit default view is listed in the session, so its name is taken too.
+        session.create_view("default").await?;
+        assert_eq!(
+            session.state().status,
+            "error: a view with that name already exists"
+        );
+
+        // Nothing was stored by the refused commands.
+        assert!(store.read().await.list_views(id).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn renaming_a_view_updates_its_stored_row() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        session.create_view("Q3").await?;
+        session.create_view("Other").await?;
+        let q3 = session
+            .state()
+            .views
+            .iter()
+            .find(|view| view.name == "Q3")
+            .expect("Q3 view")
+            .id;
+        session.select_view(q3).await;
+
+        session.begin_view_rename();
+        assert_eq!(session.state().view_rename_draft, "Q3");
+        for character in " Summary".chars() {
+            session.push_view_rename_char(character);
+        }
+        session.pop_view_rename_char();
+        session.push_view_rename_char('!');
+        session.commit_view_rename().await?;
+
+        let state = session.state();
+        assert!(!state.renaming_view);
+        assert_eq!(state.active_view_name(), "Q3 Summar!");
+        assert_eq!(state.status, "saved");
+
+        // A duplicate name is refused and keeps the draft open for correction.
+        session.begin_view_rename();
+        session.set_view_rename_draft("Other");
+        session.commit_view_rename().await?;
+        let state = session.state();
+        assert_eq!(state.status, "error: a view with that name already exists");
+        assert!(state.renaming_view);
+
+        session.set_view_rename_draft("   ");
+        session.commit_view_rename().await?;
+        assert_eq!(session.state().status, "error: view name cannot be empty");
+        session.cancel_view_rename();
+        assert!(!session.state().renaming_view);
+        assert_eq!(session.state().status, "ready");
+
+        // The stored rows agree: one renamed row, the duplicate untouched.
+        let stored = store.read().await.list_views(id).await?;
+        assert!(stored.iter().any(|view| view.name == "Q3 Summar!"));
+        assert!(stored.iter().any(|view| view.name == "Other"));
+        assert!(stored.iter().all(|view| view.name != "Q3"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn deleting_the_last_view_is_refused() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        let only = session.state().active_view;
+
+        // The implicit view a fresh table starts with is the last one; it cannot be deleted.
+        session.delete_view(only).await?;
+        assert_eq!(session.state().status, "error: cannot delete the last view");
+        assert_eq!(session.state().views.len(), 1);
+        assert!(store.read().await.list_views(id).await?.is_empty());
+
+        // The same refusal applies once the views are stored rows.
+        session.create_view("Only").await?;
+        session.delete_view(session.state().active_view).await?;
+        assert_eq!(session.state().views.len(), 1);
+        session.delete_view(session.state().active_view).await?;
+        assert_eq!(session.state().status, "error: cannot delete the last view");
+        assert_eq!(store.read().await.list_views(id).await?.len(), 1);
+        assert_eq!(store.read().await.list_views(id).await?[0].name, "default");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn deleting_the_active_view_falls_back_to_the_first_listed_remaining_view() -> Result<()>
+    {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        session.create_view("second").await?;
+        session.create_view("third").await?;
+
+        // The active view is "third"; deleting it falls back to the first listed remaining view.
+        session.delete_view(session.state().active_view).await?;
+        let state = session.state();
+        assert_eq!(state.views.len(), 2);
+        assert_eq!(state.active_view_name(), "default");
+        assert_eq!(state.status, "saved");
+        assert_eq!(
+            store.read().await.active_view(id).await?,
+            Some(state.active_view)
+        );
+
+        // Deleting a non-active view leaves the selection alone.
+        let second = state
+            .views
+            .iter()
+            .find(|view| view.name == "second")
+            .expect("second view")
+            .id;
+        session.delete_view(second).await?;
+        let state = session.state();
+        assert_eq!(state.views.len(), 1);
+        assert_eq!(state.active_view_name(), "default");
+        assert_eq!(
+            store.read().await.active_view(id).await?,
+            Some(state.active_view)
+        );
+
+        // An unknown id is a no-op, not an error.
+        let status = state.status.clone();
+        session.delete_view(ViewId::new(999)).await?;
+        let state = session.state();
+        assert_eq!(state.views.len(), 1);
+        assert_eq!(state.status, status);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn deleting_the_first_listed_active_view_falls_back_to_the_next_one() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        session.create_view("second").await?;
+        let default = session.state().views[0].id;
+
+        session.select_view(default).await;
+        session.delete_view(default).await?;
+
+        let state = session.state();
+        assert_eq!(state.views.len(), 1);
+        assert_eq!(state.active_view_name(), "second");
+        assert_eq!(
+            store.read().await.active_view(id).await?,
+            Some(state.active_view)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switching_views_restores_each_views_own_sort() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        set_test_cells(&session, vec![vec!["10"], vec!["2"]]);
+        let id = session.state().table_id.expect("opened table");
+        session.create_view("ascending").await?;
+        session.create_view("descending").await?;
+        let ascending = session
+            .state()
+            .views
+            .iter()
+            .find(|view| view.name == "ascending")
+            .expect("ascending view")
+            .id;
+        let descending = session
+            .state()
+            .views
+            .iter()
+            .find(|view| view.name == "descending")
+            .expect("descending view")
+            .id;
+
+        session.select_view(ascending).await;
+        session.cycle_sort(0).await;
+        session.select_view(descending).await;
+        session.cycle_sort(0).await;
+        session.cycle_sort(0).await;
+        assert_eq!(
+            session.state().sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Descending)
+        );
+
+        // Switching restores each view's own sort and row order, keeping the selection on the
+        // same underlying row.
+        session.select_cell(0, 1);
+        let selected_stored = session.state().stored_row(1);
+        session.select_view(ascending).await;
+        let state = session.state();
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Ascending)
+        );
+        assert_eq!(state.row_order, vec![1, 0]);
+        assert!(state.column_heading(0).ends_with("▲"));
+        assert_eq!(state.stored_row(state.selected_row()), selected_stored);
+        assert_eq!(state.status, "ready");
+
+        session.select_view(descending).await;
+        let state = session.state();
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Descending)
+        );
+        assert_eq!(state.row_order, vec![0, 1]);
+        assert!(state.column_heading(0).ends_with("▼"));
+
+        // Each stored row carries its own spec.
+        let stored = store.read().await.list_views(id).await?;
+        let stored_ascending = stored
+            .iter()
+            .find(|view| view.id == ascending)
+            .expect("ascending row");
+        assert_eq!(stored_ascending.spec.sorts, vec![(1, SortOrder::Ascending)]);
+        let stored_descending = stored
+            .iter()
+            .find(|view| view.id == descending)
+            .expect("descending row");
+        assert_eq!(
+            stored_descending.spec.sorts,
+            vec![(1, SortOrder::Descending)]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cycling_views_wraps_around_the_list() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let initial = session.state().active_view;
+
+        // A single view cycles onto itself.
+        session.select_adjacent_view(1).await;
+        assert_eq!(session.state().active_view, initial);
+
+        session.create_view("second").await?;
+        session.create_view("third").await?;
+        // The active view is "third"; cycling wraps to the first listed view.
+        session.select_adjacent_view(1).await;
+        assert_eq!(session.state().active_view_name(), "default");
+        session.select_adjacent_view(1).await;
+        assert_eq!(session.state().active_view_name(), "second");
+        session.select_adjacent_view(1).await;
+        assert_eq!(session.state().active_view_name(), "third");
+        session.select_adjacent_view(-1).await;
+        assert_eq!(session.state().active_view_name(), "second");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn each_table_restores_its_own_active_view_and_sort_across_a_restart() -> Result<()> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "sheetah-view-active-restart-{}-{unique}.sqlite",
+            std::process::id()
+        ));
+        let options = BackendOptions {
+            name: "view-active-restart".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let store = Arc::new(RwLock::new(SqliteBackend::new(options.clone())));
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let first_table = session.state().table_id.expect("first table");
+        session.select_cell(0, 0);
+        session.start_edit();
+        session.set_edit_draft("10");
+        session.commit_edit().await?;
+        session.select_cell(0, 1);
+        session.start_edit();
+        session.set_edit_draft("2");
+        session.commit_edit().await?;
+        session.create_view("by-amount").await?;
+        session.cycle_sort(0).await;
+
+        // A second table keeps its own active view, independent of the first.
+        session.create_table().await?;
+        let second_table = session.state().table_id.expect("second table");
+        assert_ne!(first_table, second_table);
+        session.create_view("notes").await?;
+        session.cycle_sort(0).await;
+        session.cycle_sort(0).await;
+
+        // Switching tables restores each table's own active view and its sort.
+        session.select_table(first_table).await?;
+        let state = session.state();
+        assert_eq!(state.active_view_name(), "by-amount");
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Ascending)
+        );
+        assert_eq!(state.row_order, vec![2, 3, 1, 0]);
+        assert_eq!(
+            store.read().await.active_view(first_table).await?,
+            Some(state.active_view)
+        );
+
+        session.select_table(second_table).await?;
+        let state = session.state();
+        assert_eq!(state.active_view_name(), "notes");
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Descending)
+        );
+
+        // A full restart restores the active table, its active view, and that view's sort.
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        let state = reopened.state();
+        assert_eq!(state.table_id, Some(second_table));
+        assert_eq!(state.active_view_name(), "notes");
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Descending)
+        );
+
+        // The first table's stored selection survived as well.
+        reopened.select_table(first_table).await?;
+        let state = reopened.state();
+        assert_eq!(state.active_view_name(), "by-amount");
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Ascending)
+        );
+        assert_eq!(state.row_order, vec![2, 3, 1, 0]);
+
+        // Switching within the restarted table still restores each view's own sort.
+        let default = state
+            .views
+            .iter()
+            .find(|view| view.name == "default")
+            .expect("default view")
+            .id;
+        reopened.select_view(default).await;
+        assert_eq!(reopened.state().sort, None);
+        assert_eq!(
+            reopened.state().row_order,
+            (0..reopened.state().cells.len() as u32).collect::<Vec<_>>()
+        );
+        std::fs::remove_file(path).ok();
         Ok(())
     }
 
