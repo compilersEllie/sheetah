@@ -4,6 +4,7 @@
 //! persistence, and the resulting UI state live here so the GPUI shell and TUI cannot drift.
 
 use crate::backend::{Backend, BackendSummary, TableSummary};
+use crate::csv::csv_error;
 use crate::editor::{Index, Pos, Rect, View};
 use crate::error::{Result, SheetahError};
 use crate::schema::{
@@ -16,6 +17,7 @@ use crate::tags::{TaggedItem, parse_tag_query};
 use crate::value::{Value, Values, Values2D};
 use crate::view::{Predicate, ViewFilter, parse_filter_text};
 use std::cmp::Ordering;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
 
@@ -68,6 +70,10 @@ pub struct SpreadsheetState {
     pub tag_filter_editing: bool,
     pub tag_filter: Option<String>,
     pub tag_results: Vec<TableSummary>,
+    /// Open path prompt, if any: the user is typing a file path for that CSV operation.
+    pub path_prompt: Option<PathPrompt>,
+    /// Draft file path while a path prompt is open.
+    pub path_draft: String,
     pub next_field_id: u32,
     pub column_field_ids: Vec<FieldId>,
     pub column_names: Vec<String>,
@@ -96,6 +102,13 @@ pub struct ColumnEditor {
     pub kind_index: usize,
 }
 
+/// The CSV operation a path prompt is collecting a file path for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PathPrompt {
+    ImportCsv,
+    ExportCsv,
+}
+
 impl ColumnEditor {
     pub fn kind(&self) -> ColumnKind {
         ColumnKind::OPTIONS[self.kind_index]
@@ -108,6 +121,7 @@ pub enum InputMode {
     ConfirmDelete,
     ColumnEditor,
     Renaming,
+    PathPrompt,
     Editing,
     Grid,
 }
@@ -219,6 +233,8 @@ impl SpreadsheetState {
             InputMode::ColumnEditor
         } else if self.renaming {
             InputMode::Renaming
+        } else if self.path_prompt.is_some() {
+            InputMode::PathPrompt
         } else if self.editing {
             InputMode::Editing
         } else {
@@ -301,6 +317,8 @@ impl<B: Backend> SpreadsheetSession<B> {
                 tag_filter_editing: false,
                 tag_filter: None,
                 tag_results: Vec::new(),
+                path_prompt: None,
+                path_draft: String::new(),
                 next_field_id: 100,
                 column_field_ids: (1..=4).collect(),
                 column_names: (0..4).map(spreadsheet_column_name).collect(),
@@ -694,7 +712,7 @@ impl<B: Backend> SpreadsheetSession<B> {
             let tables = guard.list_tables().await?;
             let name = next_table_name(&tables);
             let id = next_table_id(&tables);
-            guard.insert(id, new_table(&name)?).await?;
+            guard.insert(id, new_table(&name, 4, 4)?).await?;
             guard.flush().await?;
             guard.set_active_table(Some(id)).await?;
             let loaded = load_table(&*guard, id).await?;
@@ -1046,7 +1064,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                 Some(id) => id,
                 None => {
                     let id = next_table_id(&tables);
-                    guard.insert(id, new_table("Sheet1")?).await?;
+                    guard.insert(id, new_table("Sheet1", 4, 4)?).await?;
                     tables = guard.list_tables().await?;
                     id
                 }
@@ -1443,6 +1461,176 @@ impl<B: Backend> SpreadsheetSession<B> {
         }
         Ok(())
     }
+
+    /// Start typing a path to import a CSV file from. Any open editor or draft is discarded.
+    pub fn begin_import_csv(&self) {
+        self.begin_path_prompt(PathPrompt::ImportCsv);
+    }
+
+    /// Start typing a path to export the active table to as CSV. Any open editor or draft is
+    /// discarded.
+    pub fn begin_export_csv(&self) {
+        self.begin_path_prompt(PathPrompt::ExportCsv);
+    }
+
+    fn begin_path_prompt(&self, kind: PathPrompt) {
+        let mut state = self.state.lock().expect("session state lock");
+        if state.table_id.is_none() {
+            return;
+        }
+        state.pending_delete = None;
+        state.editing = false;
+        state.draft.clear();
+        state.renaming = false;
+        state.rename_draft.clear();
+        state.column_editor = None;
+        state.path_prompt = Some(kind);
+        state.path_draft.clear();
+        if state.status.starts_with("error:") {
+            state.status = "ready".to_string();
+        }
+    }
+
+    pub fn push_path_char(&self, character: char) {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .path_draft
+            .push(character);
+    }
+
+    pub fn pop_path_char(&self) {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .path_draft
+            .pop();
+    }
+
+    pub fn cancel_path_prompt(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        state.path_prompt = None;
+        state.path_draft.clear();
+        state.status = "ready".to_string();
+    }
+
+    /// Run the open path prompt: import or export the CSV file at the typed path. A blank path
+    /// reports an error and keeps the prompt open for correction, like a blank rename.
+    pub async fn commit_path_prompt(&self) -> Result<()> {
+        let (kind, path) = {
+            let mut state = self.state.lock().expect("session state lock");
+            let Some(kind) = state.path_prompt else {
+                return Ok(());
+            };
+            let path = state.path_draft.trim().to_string();
+            if path.is_empty() {
+                state.status = "error: enter a file path".to_string();
+                return Ok(());
+            }
+            (kind, path)
+        };
+        match kind {
+            PathPrompt::ImportCsv => self.import_csv(&path).await,
+            PathPrompt::ExportCsv => self.export_csv(&path).await,
+        }
+    }
+
+    /// Import a CSV file as a new table: parse the records, infer each column's kind from the
+    /// parsed values, name the table after the file stem (de-duplicated against existing names),
+    /// write the typed cells through the backend, and select the table. A parse failure reports
+    /// an error and commits nothing.
+    pub async fn import_csv(&self, path: impl AsRef<Path>) -> Result<()> {
+        {
+            let state = self.state.lock().expect("session state lock");
+            if state.table_id.is_none() {
+                return Ok(());
+            }
+        }
+        let path = path.as_ref().to_path_buf();
+        let expected = self.bump(Guard::All);
+        self.set_status("loading");
+
+        let result = async {
+            // Parse and infer before touching the backend: a malformed file changes nothing.
+            let text = std::fs::read_to_string(&path)
+                .map_err(|error| csv_io_error("read", &path, error))?;
+            let records = crate::csv::parse(&text)?;
+            if records.is_empty() {
+                return Err(csv_error(format!("no records in {}", path.display())));
+            }
+            let rows = records.len() as u32;
+            let columns = records[0].len() as u32;
+            let values = typed_values(&records)?;
+
+            let mut guard = self.backend.write().await;
+            let tables = guard.list_tables().await?;
+            let name = imported_table_name(&path, &tables)?;
+            let id = next_table_id(&tables);
+            guard
+                .insert(id, new_table(&name, columns as usize, rows as usize)?)
+                .await?;
+            guard
+                .set_data(
+                    id,
+                    &Pos::default(),
+                    Values2D::new(Index::new(columns), Index::new(rows), values)?,
+                )
+                .await?;
+            guard.flush().await?;
+            guard.set_active_table(Some(id)).await?;
+            let loaded = load_table(&*guard, id).await?;
+            let tables = guard.list_tables().await?;
+            let selected_table_tags = guard.tags_for(TaggedItem::Table(id)).await?;
+            let available_tags = available_tags_from_summaries(&guard.list_tags().await?);
+            Ok::<_, SheetahError>((tables, loaded, selected_table_tags, available_tags))
+        }
+        .await;
+
+        match result {
+            Ok((tables, loaded, selected_table_tags, available_tags)) => {
+                self.try_apply(Guard::All, expected, |state| {
+                    apply_loaded(state, tables, loaded, "saved");
+                    state.selected_table_tags = selected_table_tags;
+                    state.available_tags = available_tags;
+                })
+            }
+            Err(error) => self.apply_error(Guard::All, expected, error),
+        }
+        Ok(())
+    }
+
+    /// Write the active table's displayed values to `path` as RFC 4180 CSV text.
+    pub async fn export_csv(&self, path: impl AsRef<Path>) -> Result<()> {
+        let id = {
+            let state = self.state.lock().expect("session state lock");
+            let Some(id) = state.table_id else {
+                return Ok(());
+            };
+            id
+        };
+        let path = path.as_ref().to_path_buf();
+        let expected = self.bump(Guard::Data);
+        self.set_status("loading");
+
+        let result = async {
+            let guard = self.backend.read().await;
+            let records = guard.snapshot(&id).await?;
+            let text = crate::csv::write(&records);
+            std::fs::write(&path, text).map_err(|error| csv_io_error("write", &path, error))?;
+            Ok::<_, SheetahError>(())
+        }
+        .await;
+
+        match result {
+            Ok(()) => self.try_apply(Guard::Data, expected, |state| {
+                state.path_prompt = None;
+                state.path_draft.clear();
+                state.status = "saved".to_string();
+            }),
+            Err(error) => self.apply_error(Guard::Data, expected, error),
+        }
+        Ok(())
+    }
 }
 
 /// Wholesale draft setters used only by model tests. Frontends drive drafts through the public
@@ -1560,6 +1748,8 @@ fn apply_loaded(
     state.editing = false;
     state.rename_draft.clear();
     state.renaming = false;
+    state.path_prompt = None;
+    state.path_draft.clear();
     state.pending_delete = None;
     state.selected_table_tags.clear();
     state.status = status.to_string();
@@ -1976,6 +2166,59 @@ pub fn next_table_name(tables: &[TableSummary]) -> String {
         .expect("table names are unbounded")
 }
 
+/// The table name for an imported CSV file: the trimmed file stem, de-duplicated against existing
+/// table names by appending a counter, mirroring `next_table_name`'s first-free-slot rule.
+fn imported_table_name(path: &Path, tables: &[TableSummary]) -> Result<String> {
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().trim().to_string())
+        .unwrap_or_default();
+    if stem.is_empty() {
+        return Err(csv_error(format!(
+            "cannot derive a table name from {}",
+            path.display()
+        )));
+    }
+    if tables.iter().all(|table| table.name != stem) {
+        return Ok(stem);
+    }
+    let name = (2..)
+        .map(|counter| format!("{stem} {counter}"))
+        .find(|name| tables.iter().all(|table| table.name != *name))
+        .expect("table names are unbounded");
+    Ok(name)
+}
+
+/// CSV file failures carry the path so the status line points at the file the user named.
+fn csv_io_error(operation: &str, path: &Path, error: std::io::Error) -> SheetahError {
+    csv_error(format!("cannot {operation} {}: {error}", path.display()))
+}
+
+/// Parse every record's fields into typed values: infer each column's kind from the values parsed
+/// out of its fields (mixed families fall back to text), then parse each field under its column's
+/// kind so the stored values always agree with the inferred schema.
+fn typed_values(records: &[Vec<String>]) -> Result<Vec<Box<dyn Value>>> {
+    let columns = records.first().map_or(0, Vec::len);
+    let kinds: Vec<ColumnKind> = (0..columns)
+        .map(|column| {
+            let candidates: Vec<Box<dyn Value>> = records
+                .iter()
+                .map(|record| parse_value(&record[column]))
+                .collect();
+            let references: Vec<&dyn Value> =
+                candidates.iter().map(|value| value.as_ref()).collect();
+            infer_column(&references)
+        })
+        .collect();
+    let mut values = Vec::with_capacity(records.len() * columns);
+    for record in records {
+        for (column, field) in record.iter().enumerate() {
+            values.push(parse_for(kinds[column], field)?);
+        }
+    }
+    Ok(values)
+}
+
 /// Storage ids are independent of table content: reusing a freed display name must not reuse the
 /// old stored id.
 pub fn next_table_id(tables: &[TableSummary]) -> TableId {
@@ -1998,23 +2241,29 @@ pub fn spreadsheet_column_name(index: usize) -> String {
     label
 }
 
-pub fn new_table(name: &str) -> Result<Table> {
+/// A named table with a `columns` x `rows` grid. Columns and rows draw field ids from one shared
+/// space, as the seeded 4x4 table does; ids beyond one axis's extent serve only the other axis.
+pub fn new_table(name: &str, columns: usize, rows: usize) -> Result<Table> {
     let mut table = Table::named(TableName {
         name: Some(name.to_string()),
         clash: 0,
     });
-    for field_id in 1..=4 {
+    for field_id in 1..=(columns.max(rows)) as u32 {
         table
             .shape
             .add_field(FieldInfo::new(field_id, None, Value::make_info(&0i32)))?;
-        table.shape.columns.add(None, field_id)?;
-        table.shape.rows.add(None, field_id)?;
+        if field_id as usize <= columns {
+            table.shape.columns.add(None, field_id)?;
+        }
+        if field_id as usize <= rows {
+            table.shape.rows.add(None, field_id)?;
+        }
     }
     Ok(table)
 }
 
 pub fn seed_table() -> Result<Table> {
-    new_table("Sheet1")
+    new_table("Sheet1", 4, 4)
 }
 
 #[cfg(test)]
@@ -2023,7 +2272,7 @@ mod tests {
     use crate::backend::BackendOptions;
     use crate::backends::in_memory::InMemoryBackend;
     use crate::backends::sqlite::SqliteBackend;
-    use crate::schema::{ColumnKind, ColumnSchema, NumberKind};
+    use crate::schema::{ColumnKind, ColumnSchema, NumberKind, SchemaSource};
     use crate::view::{Predicate, ViewDefinition, ViewFilter, ViewSpec};
     use std::path::PathBuf;
 
@@ -2345,6 +2594,9 @@ mod tests {
         state.column_editor = None;
         assert_eq!(state.input_mode(), InputMode::Renaming);
         state.renaming = false;
+        state.path_prompt = Some(PathPrompt::ImportCsv);
+        assert_eq!(state.input_mode(), InputMode::PathPrompt);
+        state.path_prompt = None;
         assert_eq!(state.input_mode(), InputMode::Editing);
         state.editing = false;
         assert_eq!(state.input_mode(), InputMode::Grid);
@@ -4256,6 +4508,273 @@ mod tests {
             }]
         );
         std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    /// A unique temp directory holding a CSV file with a short, known stem (the table name comes
+    /// from the file stem, so fixture names must stay stable across runs). The guard removes the
+    /// directory when the test ends.
+    fn csv_temp_file(name: &str, text: &str) -> (PathBuf, TempCsvDir) {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "sheetah-session-csv-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).expect("create csv fixture directory");
+        let path = directory.join(name);
+        if !text.is_empty() {
+            std::fs::write(&path, text).expect("write csv fixture");
+        }
+        (path, TempCsvDir(directory))
+    }
+
+    struct TempCsvDir(PathBuf);
+
+    impl Drop for TempCsvDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    async fn sqlite_session(name: &str) -> Result<(SpreadsheetSession<SqliteBackend>, PathBuf)> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "sheetah-session-csv-{name}-{}-{unique}.sqlite",
+            std::process::id()
+        ));
+        let options = BackendOptions {
+            name: format!("{name}-sqlite"),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let session =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        Ok((session, path))
+    }
+
+    #[tokio::test]
+    async fn import_csv_infers_column_kinds_and_selects_the_table() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let (path, _file) = csv_temp_file(
+            "kinds.csv",
+            "Widget,3,true,2026-01-02,b,false,3.5,1\r\nGadget,4,false,2026-02-03,c,true,2.5,x\r\n",
+        );
+
+        session.import_csv(&path).await?;
+        let state = session.state();
+        assert_eq!(state.status, "saved");
+        assert_eq!(state.active_table_name(), "kinds");
+        assert_eq!(state.table_id, Some(TableId::new(2)));
+        assert_eq!(state.cells.len(), 2);
+        assert_eq!(state.cells[0].len(), 8);
+        assert_eq!(
+            state.cells[0],
+            [
+                "Widget",
+                "3",
+                "true",
+                "2026-01-02",
+                "b",
+                "false",
+                "3.5",
+                "1"
+            ]
+        );
+        let kinds: Vec<(ColumnKind, SchemaSource)> = state
+            .column_schemas
+            .iter()
+            .map(|schema| (schema.kind, schema.source))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (ColumnKind::Text, SchemaSource::Inferred),
+                (ColumnKind::Number(NumberKind::I128), SchemaSource::Inferred),
+                (ColumnKind::Bool, SchemaSource::Inferred),
+                (ColumnKind::Date, SchemaSource::Inferred),
+                (ColumnKind::Text, SchemaSource::Inferred),
+                (ColumnKind::Bool, SchemaSource::Inferred),
+                (ColumnKind::Number(NumberKind::F64), SchemaSource::Inferred),
+                // A mixed family column falls back to text.
+                (ColumnKind::Text, SchemaSource::Inferred),
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn export_then_import_round_trips_quoted_commas_newlines_and_crlf() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let (path, _file) = csv_temp_file(
+            "source.csv",
+            "\"a,b\",\"say \"\"hi\"\"\",\"l\r\nine\",plain,2026-01-02\r\n\"c\r\nd\",\"\",x,also,2026-03-04\r\n",
+        );
+        session.import_csv(&path).await?;
+        let imported = session.state();
+        let first_id = imported.table_id;
+        let expected_cells = imported.cells.clone();
+        let expected_schemas = imported.column_schemas.clone();
+
+        let (export_path, _export) = csv_temp_file("round-trip.csv", "");
+        session.export_csv(&export_path).await?;
+        assert_eq!(session.state().status, "saved");
+        // The writer quotes only when a field requires it and ends each record with CRLF.
+        assert_eq!(
+            std::fs::read_to_string(&export_path).expect("exported csv"),
+            "\"a,b\",\"say \"\"hi\"\"\",\"l\r\nine\",plain,2026-01-02\r\n\"c\r\nd\",,x,also,2026-03-04\r\n"
+        );
+
+        session.import_csv(&export_path).await?;
+        let state = session.state();
+        assert_eq!(state.active_table_name(), "round-trip");
+        assert_ne!(state.table_id, first_id);
+        assert_eq!(state.cells, expected_cells);
+        assert_eq!(state.column_schemas, expected_schemas);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_malformed_csv_reports_an_error_and_changes_nothing() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let before = session.state();
+
+        let (path, _file) = csv_temp_file("broken.csv", "a,b\r\n1\r\n");
+        session.import_csv(&path).await?;
+        let state = session.state();
+        assert_eq!(
+            state.status,
+            "error: CSV error: record 2 has 1 field; expected 2"
+        );
+        assert_eq!(state.tables, before.tables);
+        assert_eq!(state.table_id, before.table_id);
+        assert_eq!(state.cells, before.cells);
+
+        let (missing, _absent) = csv_temp_file("missing.csv", "");
+        session.import_csv(&missing).await?;
+        let status = session.state().status;
+        assert!(
+            status.starts_with(&format!(
+                "error: CSV error: cannot read {}",
+                missing.display()
+            )),
+            "unexpected status {status}"
+        );
+        assert_eq!(session.state().tables, before.tables);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn import_csv_de_duplicates_table_names() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.begin_rename();
+        session.set_rename_draft("data");
+        session.commit_rename().await?;
+
+        let (path, _file) = csv_temp_file("data.csv", "1\r\n2\r\n");
+        session.import_csv(&path).await?;
+        assert_eq!(session.state().active_table_name(), "data 2");
+
+        session.import_csv(&path).await?;
+        assert_eq!(session.state().active_table_name(), "data 3");
+
+        let names: Vec<String> = session
+            .state()
+            .tables
+            .iter()
+            .map(|table| table.name.clone())
+            .collect();
+        assert_eq!(names, vec!["data", "data 2", "data 3"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn imported_tables_survive_a_full_restart() -> Result<()> {
+        let (path, _file) =
+            csv_temp_file("restart.csv", "1,true,2026-01-02\r\n2,false,2026-02-03\r\n");
+        let (session, database) = sqlite_session("import").await?;
+        session.import_csv(&path).await?;
+        let state = session.state();
+        assert_eq!(state.active_table_name(), "restart");
+        let expected_cells: Vec<Vec<String>> = vec![
+            vec![
+                "1".to_string(),
+                "true".to_string(),
+                "2026-01-02".to_string(),
+            ],
+            vec![
+                "2".to_string(),
+                "false".to_string(),
+                "2026-02-03".to_string(),
+            ],
+        ];
+        assert_eq!(state.cells, expected_cells);
+        let expected_schemas = state.column_schemas.clone();
+
+        let options = BackendOptions {
+            name: "import-sqlite".to_string(),
+            version: "1".to_string(),
+            relative_path: database.clone(),
+        };
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        let state = reopened.state();
+        assert_eq!(state.status, "ready");
+        assert_eq!(state.active_table_name(), "restart");
+        assert_eq!(state.cells, expected_cells);
+        assert_eq!(state.column_schemas, expected_schemas);
+        std::fs::remove_file(database).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn path_prompt_round_trips_import_and_export() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let (path, _file) = csv_temp_file("prompt.csv", "x,y\r\n1,2\r\n");
+
+        session.begin_import_csv();
+        assert_eq!(session.state().input_mode(), InputMode::PathPrompt);
+        for character in path.to_string_lossy().chars() {
+            session.push_path_char(character);
+        }
+        assert_eq!(session.state().path_draft, path.to_string_lossy());
+        session.commit_path_prompt().await?;
+        let state = session.state();
+        assert_eq!(state.status, "saved");
+        assert_eq!(state.active_table_name(), "prompt");
+        assert_eq!(state.path_prompt, None);
+        assert_eq!(state.input_mode(), InputMode::Grid);
+
+        // A blank path reports an error and keeps the prompt open for correction.
+        session.begin_export_csv();
+        session.commit_path_prompt().await?;
+        let state = session.state();
+        assert_eq!(state.status, "error: enter a file path");
+        assert_eq!(state.input_mode(), InputMode::PathPrompt);
+
+        session.cancel_path_prompt();
+        let state = session.state();
+        assert_eq!(state.input_mode(), InputMode::Grid);
+        assert_eq!(state.status, "ready");
+
+        let (export, _out) = csv_temp_file("prompt-out.csv", "");
+        session.begin_export_csv();
+        for character in export.to_string_lossy().chars() {
+            session.push_path_char(character);
+        }
+        session.commit_path_prompt().await?;
+        let state = session.state();
+        assert_eq!(state.status, "saved");
+        assert_eq!(state.path_prompt, None);
+        assert_eq!(
+            std::fs::read_to_string(&export).expect("exported csv"),
+            "x,y\r\n1,2\r\n"
+        );
         Ok(())
     }
 }
