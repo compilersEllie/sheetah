@@ -326,6 +326,64 @@ impl Value for Option<Box<dyn Value>> {
 // TODO: Add url? or parse #3
 // TODO: Add matricies #3
 
+/// A cell that calculates its display from a `=`-leading formula. `text` is the stored draft,
+/// including the `=`; `cached` is the last evaluated result, an error-marker text value when
+/// evaluation failed, or `None` until the session recalculates a freshly loaded cell.
+///
+/// Storage keeps only `text`: the SQLite backend writes it as the cell's TEXT and restores a
+/// `None` cache on load, so no schema migration is needed and the formula survives restarts.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct FormulaValue {
+    pub text: String,
+    pub cached: Option<Box<dyn Value>>,
+}
+
+impl Clone for FormulaValue {
+    fn clone(&self) -> Self {
+        Self {
+            text: self.text.clone(),
+            // Deref before cloning: calling `cloned` on the `Box` itself would resolve to
+            // `impl Value for Box<dyn Value>`, which wraps the copy in another box and breaks
+            // every later downcast on the cache.
+            cached: self.cached.as_deref().map(|value| value.cloned()),
+        }
+    }
+}
+
+#[typetag::serde]
+impl Value for FormulaValue {
+    fn name(&self) -> String {
+        "formula".to_string()
+    }
+
+    fn cloned(&self) -> Box<dyn Value> {
+        Box::new(self.clone())
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut bytes: Vec<u8> = b"F"
+            .iter()
+            .chain(&self.text.len().to_be_bytes())
+            .chain(self.text.as_bytes())
+            .cloned()
+            .collect();
+        match &self.cached {
+            Some(value) => bytes.extend(value.bytes()),
+            None => bytes.push(b'n'),
+        }
+        bytes
+    }
+
+    fn to_text(&self) -> String {
+        match &self.cached {
+            Some(value) => value.to_text(),
+            // Before the session's load-time recalculation there is no result yet; showing the
+            // formula text keeps the cell truthful instead of displaying a stale number.
+            None => self.text.clone(),
+        }
+    }
+}
+
 #[derive(Default, Clone, Debug, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ValueInfo {
     name: String,
