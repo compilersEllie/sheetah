@@ -44,11 +44,12 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | Delete | Show a confirmation bar; Confirm removes the table, Cancel dismisses it. |
 | Click a cell | Select it; discards any in-progress edit. |
 | Click a column heading | Cycle this view's sort for that column: ascending, descending, unsorted. |
+| Enter | Start editing the selected cell (draft starts as its current value); press again to commit. |
 | Click `⊂` beside a heading | Open a filter draft for that column. |
 | `/` | Open a filter draft for the selected column. |
 | Type / Backspace (in filter draft) | Append to / delete from the draft text. |
 | Enter / Escape (in filter draft) | Apply the filter / cancel without changing it; an empty draft clears the column's filter. |
-| Enter | Start editing the selected cell (draft starts as its current value); press again to commit. |
+| Enter | Start editing the selected cell (draft starts as its current value, or the stored text of a formula cell); press again to commit. |
 | Type | Append a character to the draft while editing. |
 | Backspace | Delete the last draft character while editing. |
 | Escape | Discard the draft and leave edit mode. |
@@ -69,7 +70,7 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | Input | Action |
 | --- | --- |
 | Arrow keys | Move the selection one cell within the grid. |
-| Enter | Start editing the selected cell (draft starts as its current value); press again to commit. |
+| Enter | Start editing the selected cell (draft starts as its current value, or the stored text of a formula cell); press again to commit. |
 | Esc | Cancel the cell edit or the current mode. |
 | Backspace | Delete the last draft character while editing or renaming. |
 | Typed characters | Append to the cell draft while editing or to the name draft while renaming. |
@@ -139,6 +140,24 @@ terminator, and quotes only where a field contains a comma, quote, or line break
 round-trips commas, quotes, embedded newlines, and CRLF with identical cells, and an imported
 table survives a restart.
 
+Formulas: a cell draft starting with `=` is parsed as a formula — arithmetic with `+ - * /` and
+normal precedence, parentheses, `A1`-style references resolved against the stored grid (never the
+display sort), and the aggregates `SUM`, `AVG`, `MIN`, `MAX`, `COUNT` over `A1:B2` ranges. Blank
+referenced cells read as `0`, are ignored by `AVG`/`MIN`/`MAX`, and are not counted by `COUNT`. A
+formula cell stores its text and displays the cached result; reopening the edit shows the raw
+formula text. Committing a formula evaluates it and validates the cached result under the column
+kind exactly like a normal value — manual overrides stay strict, inferred numeric columns may
+widen — so a result that does not fit keeps the draft open with an `error: ...` status, as does a
+formula that cannot be parsed or evaluated; correct the draft or press Esc to cancel. Every
+successful commit (and every load) recalculates all formula cells in dependency order, so editing
+an input updates every dependent at once; a commit that leaves a dependent broken reports that
+dependent's error instead of `saved`. A reference cycle marks every cell in it
+`error: circular reference` and the status line reports it; fixing any cell in the loop restores
+the rest. Formula cells persist as their text (no schema change) and recalculate after a restart,
+and they never contribute to column-kind inference, so a formula cannot flip a numeric column to
+text. Stored `=`-leading text that does not parse — written by an older build — reloads as
+ordinary text, never as a broken formula.
+
 ## Scope
 
 - One workspace, one SQLite backend (`local`), multiple persisted tables (`Sheet1` seeded when
@@ -160,7 +179,8 @@ table survives a restart.
 
 ## Non-goals
 
-- Formulas, cell references, charts, chart DSL, tags, backlinks, graph view.
+- The Excel function library and cross-table references; charts, chart DSL, backlinks, graph
+  view.
 - Forms, LoqSeq character sheets, Borg backup, packaging.
 - Full CLI (argument parsing and backup commands), additional backends or workspaces,
   schema/query console. The spreadsheet TUI itself is shipped.
@@ -189,4 +209,6 @@ decisions, window options, element builders, and fonts; the `sheetah-tui` suite 
 and rendering with `TestBackend` (status, headings, widths, editor lines, help, delete prompt, and
 the CSV path prompt). Screenshot capture is opt-in via `SHEETAH_SCREENSHOT_DIR` and documented in
 [`screenshots.md`](screenshots.md). The pty smoke test renders the table list, grid, and status and
+quits on `q`. Current counts are 230 model, 17 GPUI, and 18 TUI tests; they change as tests are
+quits on `q`. Current counts are 331 model, 24 GPUI, and 19 TUI tests; they change as tests are
 added, so verify with `cargo test --locked -- --list` if needed.
