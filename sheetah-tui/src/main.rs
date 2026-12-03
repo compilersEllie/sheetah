@@ -112,6 +112,13 @@ async fn handle_key(
             KeyCode::Char(character) => session.push_path_char(character),
             _ => {}
         },
+        InputMode::RenamingView => match code {
+            KeyCode::Enter => session.commit_view_rename().await?,
+            KeyCode::Esc => session.cancel_view_rename(),
+            KeyCode::Backspace => session.pop_view_rename_char(),
+            KeyCode::Char(character) => session.push_view_rename_char(character),
+            _ => {}
+        },
         InputMode::Editing => match code {
             KeyCode::Enter => session.commit_edit().await?,
             KeyCode::Esc => session.cancel_edit(),
@@ -142,6 +149,7 @@ async fn handle_key(
                 let direction = if code == KeyCode::Char(']') { 1 } else { -1 };
                 session.select_adjacent_table(direction).await?;
             }
+            KeyCode::Char('v') => session.select_adjacent_view(1).await,
             KeyCode::Enter => session.start_edit(),
             KeyCode::Char('e') => session.begin_column_editor(state.selected_column()),
             KeyCode::Char('o') => session.cycle_sort(state.selected_column()).await,
@@ -310,6 +318,38 @@ mod tests {
         let state = session.state();
         assert!(state.filter_draft.is_none());
         assert!(state.filters.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn view_keys_cycle_and_rename_views() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let single = session.state().active_view;
+
+        // A single view cycles onto itself.
+        assert!(!handle_key(&session, key(KeyCode::Char('v'))).await?);
+        assert_eq!(session.state().active_view, single);
+
+        session.create_view("Q3").await?;
+        assert!(!handle_key(&session, key(KeyCode::Char('v'))).await?);
+        assert_eq!(session.state().active_view_name(), "default");
+
+        // The view rename draft is driven by the same keys as the table rename.
+        session.begin_view_rename();
+        assert_eq!(session.state().view_rename_draft, "default");
+        assert!(!handle_key(&session, key(KeyCode::Char('!'))).await?);
+        assert_eq!(session.state().view_rename_draft, "default!");
+        assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
+        assert_eq!(session.state().view_rename_draft, "default");
+        assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
+        assert!(!session.state().renaming_view);
+        assert_eq!(session.state().status, "saved");
+
+        // Escape cancels the rename draft without changing the view.
+        session.begin_view_rename();
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        assert!(!session.state().renaming_view);
+        assert_eq!(session.state().active_view_name(), "default");
         Ok(())
     }
 
