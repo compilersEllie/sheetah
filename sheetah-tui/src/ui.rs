@@ -282,6 +282,20 @@ pub fn help_line() -> &'static str {
      s save  [ ] switch  v view  q quit"
 }
 
+/// The line shown while a CSV path prompt is open: the operation, the typed draft, and how to
+/// finish or abandon it.
+pub fn path_prompt_line(state: &SpreadsheetState) -> Option<String> {
+    let kind = state.path_prompt?;
+    let verb = match kind {
+        PathPrompt::ImportCsv => "Import CSV from",
+        PathPrompt::ExportCsv => "Export CSV to",
+    };
+    Some(format!(
+        "{verb}: {}  (Enter run, Esc cancel)",
+        state.path_draft
+    ))
+}
+
 /// The column-heading editor is a name text field plus a keyboard-driven type dropdown.
 pub fn column_editor_lines(state: &SpreadsheetState) -> Option<Vec<String>> {
     let editor = state.column_editor.as_ref()?;

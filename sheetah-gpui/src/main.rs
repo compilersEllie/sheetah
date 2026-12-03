@@ -39,6 +39,13 @@ enum KeyAction {
     Notify,
     ConfirmDelete,
     CancelDelete,
+    ConfirmColumnDelete,
+    CancelColumnDelete,
+    RequestDeleteColumn,
+    DeleteRow,
+    InsertRowAt,
+    InsertColumnAt,
+    MoveColumn(i32),
     CommitColumnEditor,
     CancelColumnEditor,
     PopColumnEditorChar,
@@ -95,6 +102,11 @@ fn key_action(
         InputMode::ConfirmDelete => match key {
             "y" | "enter" => KeyAction::ConfirmDelete,
             "n" | "escape" => KeyAction::CancelDelete,
+            _ => KeyAction::Ignore,
+        },
+        InputMode::ConfirmColumnDelete => match key {
+            "y" | "enter" => KeyAction::ConfirmColumnDelete,
+            "n" | "escape" => KeyAction::CancelColumnDelete,
             _ => KeyAction::Ignore,
         },
         InputMode::ColumnEditor => match key {
@@ -160,6 +172,16 @@ fn key_action(
                 "i" => KeyAction::BeginImportCsv,
                 "w" => KeyAction::BeginExportCsv,
                 "escape" => KeyAction::CancelEdit,
+                // Shifted letters keep their lowercase `key`, so the shifted intent is read from
+                // the typed character: x/X delete row/column, A/C insert at the selection.
+                "x" => match key_char {
+                    Some("X") => KeyAction::RequestDeleteColumn,
+                    _ => KeyAction::DeleteRow,
+                },
+                "a" if key_char == Some("A") => KeyAction::InsertRowAt,
+                "c" if key_char == Some("C") => KeyAction::InsertColumnAt,
+                "<" => KeyAction::MoveColumn(-1),
+                ">" => KeyAction::MoveColumn(1),
                 "up" => KeyAction::MoveSelection(0, -1),
                 "down" => KeyAction::MoveSelection(0, 1),
                 "left" => KeyAction::MoveSelection(-1, 0),
@@ -338,6 +360,28 @@ impl Spreadsheet {
                 return;
             }
             KeyAction::CancelDelete => self.session.cancel_delete(),
+            KeyAction::ConfirmColumnDelete => {
+                self.confirm_delete_column(cx);
+                return;
+            }
+            KeyAction::CancelColumnDelete => self.session.cancel_delete_column(),
+            KeyAction::RequestDeleteColumn => self.session.request_delete_column(),
+            KeyAction::DeleteRow => {
+                self.delete_row(cx);
+                return;
+            }
+            KeyAction::InsertRowAt => {
+                self.insert_row_at(cx);
+                return;
+            }
+            KeyAction::InsertColumnAt => {
+                self.insert_column_at(cx);
+                return;
+            }
+            KeyAction::MoveColumn(delta) => {
+                self.move_column_by(delta, cx);
+                return;
+            }
             KeyAction::CommitColumnEditor => {
                 self.commit_column_editor(cx);
                 return;
@@ -500,6 +544,71 @@ impl Spreadsheet {
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             let _ = session.add_column().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// Delete the selected row. Rows are not destructive enough to need a confirmation.
+    fn delete_row(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.delete_row().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    fn insert_row_at(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.insert_row_at().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    fn insert_column_at(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.insert_column_at().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    fn request_delete_column(&mut self, cx: &mut Context<Self>) {
+        self.session.request_delete_column();
+        cx.notify();
+    }
+
+    fn cancel_delete_column(&mut self, cx: &mut Context<Self>) {
+        self.session.cancel_delete_column();
+        cx.notify();
+    }
+
+    fn confirm_delete_column(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.confirm_delete_column().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// Move the selected column one slot in `delta` direction; a move past the grid edge is
+    /// ignored. The bounds come from the rendered state, the move itself is session domain logic.
+    fn move_column_by(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let state = self.state();
+        let columns = state.cells.first().map_or(0, Vec::len) as i32;
+        let selected = state.selected_column() as i32;
+        let target = selected + delta;
+        if !(0..columns).contains(&target) {
+            return;
+        }
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.move_column(selected as u32, target as u32).await;
             this.update(cx, |_, cx| cx.notify()).ok();
         })
         .detach();
@@ -780,11 +889,36 @@ impl Render for Spreadsheet {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .p_4()
                     .pb_0()
                     .child(button("Add row", cx.listener(Self::add_row)))
                     .child(button("Add column", cx.listener(Self::add_column)))
+                    .child(button(
+                        "Insert row",
+                        cx.listener(|this: &mut Self, _, _, cx| this.insert_row_at(cx)),
+                    ))
+                    .child(button(
+                        "Insert column",
+                        cx.listener(|this: &mut Self, _, _, cx| this.insert_column_at(cx)),
+                    ))
+                    .child(button(
+                        "Delete row",
+                        cx.listener(|this: &mut Self, _, _, cx| this.delete_row(cx)),
+                    ))
+                    .child(button(
+                        "Delete column",
+                        cx.listener(|this: &mut Self, _, _, cx| this.request_delete_column(cx)),
+                    ))
+                    .child(button(
+                        "Col ◀",
+                        cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(-1, cx)),
+                    ))
+                    .child(button(
+                        "Col ▶",
+                        cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(1, cx)),
+                    ))
                     .child(button("Save", cx.listener(Self::save))),
             )
             .child(div().px_4().py_1().text_sm().child(status_line(&state)))
@@ -947,6 +1081,29 @@ impl Render for Spreadsheet {
                     .child(button("Cancel", cx.listener(Self::cancel_delete))),
             );
         }
+        if state.pending_column_delete.is_some() {
+            let name = pending_column_delete_name(&state);
+            main = main.child(
+                div()
+                    .mx_4()
+                    .mb_2()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .rounded_md()
+                    .bg(rgb(0x6b1e2a))
+                    .p_3()
+                    .child(format!("Delete column '{name}'?"))
+                    .child(button(
+                        "Confirm",
+                        cx.listener(|this: &mut Self, _, _, cx| this.confirm_delete_column(cx)),
+                    ))
+                    .child(button(
+                        "Cancel",
+                        cx.listener(|this: &mut Self, _, _, cx| this.cancel_delete_column(cx)),
+                    )),
+            );
+        }
 
         let mut root = div()
             .id("spreadsheet")
@@ -1075,6 +1232,20 @@ fn view_row(state: &SpreadsheetState, view: &ViewDefinition) -> (String, String,
         view.name.clone(),
         state.active_view == view.id,
     )
+}
+
+/// The pending column deletion's display name, resolved from its stored field id so the prompt
+/// follows the column even if the selection moved since the request.
+fn pending_column_delete_name(state: &SpreadsheetState) -> String {
+    let Some(field_id) = state.pending_column_delete else {
+        return String::new();
+    };
+    state
+        .column_field_ids
+        .iter()
+        .position(|existing| *existing == field_id)
+        .map(|column| state.column_name(column as u32))
+        .unwrap_or_else(|| "this column".to_string())
 }
 
 #[cfg(test)]
@@ -1553,6 +1724,7 @@ mod tests {
             }],
             table_id: Some(TableId::new(1)),
             cells: vec![vec!["0".to_string(), "hello".to_string()]],
+            column_field_ids: vec![1, 2],
             column_names: vec!["Amount".to_string(), "Note".to_string()],
             status: "ready".to_string(),
             ..SpreadsheetState::default()
@@ -1596,6 +1768,75 @@ mod tests {
             KeyAction::CancelDelete
         );
         assert_eq!(key_action(&state, false, "x", None), KeyAction::Ignore);
+    }
+
+    #[test]
+    fn key_action_maps_confirm_column_delete_keys() {
+        let mut state = state();
+        state.pending_column_delete = Some(1);
+
+        assert_eq!(
+            key_action(&state, false, "y", None),
+            KeyAction::ConfirmColumnDelete
+        );
+        assert_eq!(
+            key_action(&state, false, "enter", None),
+            KeyAction::ConfirmColumnDelete
+        );
+        assert_eq!(
+            key_action(&state, false, "n", None),
+            KeyAction::CancelColumnDelete
+        );
+        assert_eq!(
+            key_action(&state, false, "escape", None),
+            KeyAction::CancelColumnDelete
+        );
+        // The column confirmation outranks an open editor, like the table one.
+        state.column_editor = Some(ColumnEditor {
+            column: 0,
+            name: "Amount".to_string(),
+            kind_index: 0,
+        });
+        assert_eq!(
+            key_action(&state, false, "enter", None),
+            KeyAction::ConfirmColumnDelete
+        );
+        assert_eq!(key_action(&state, false, "x", None), KeyAction::Ignore);
+    }
+
+    #[test]
+    fn key_action_maps_structural_grid_keys() {
+        let state = state();
+
+        assert_eq!(key_action(&state, false, "x", None), KeyAction::DeleteRow);
+        assert_eq!(
+            key_action(&state, false, "x", Some("x")),
+            KeyAction::DeleteRow
+        );
+        // Shifted letters keep their lowercase key and carry the intent in the typed character.
+        assert_eq!(
+            key_action(&state, false, "x", Some("X")),
+            KeyAction::RequestDeleteColumn
+        );
+        assert_eq!(
+            key_action(&state, false, "a", Some("A")),
+            KeyAction::InsertRowAt
+        );
+        assert_eq!(
+            key_action(&state, false, "c", Some("C")),
+            KeyAction::InsertColumnAt
+        );
+        // Unshifted a/c keep their button-only meaning in the GPUI shell.
+        assert_eq!(key_action(&state, false, "a", None), KeyAction::Notify);
+        assert_eq!(key_action(&state, false, "c", None), KeyAction::Notify);
+        assert_eq!(
+            key_action(&state, false, "<", None),
+            KeyAction::MoveColumn(-1)
+        );
+        assert_eq!(
+            key_action(&state, false, ">", None),
+            KeyAction::MoveColumn(1)
+        );
     }
 
     #[test]
@@ -1880,6 +2121,16 @@ mod tests {
         assert_eq!(pending_delete_name(&state), "Sheet1");
         state.pending_delete = Some(TableId::new(999));
         assert_eq!(pending_delete_name(&state), "this table");
+
+        assert_eq!(pending_column_delete_name(&state), "");
+        state.pending_delete = None;
+        state.pending_column_delete = Some(2);
+        assert_eq!(pending_column_delete_name(&state), "Note");
+        state.column_field_ids = vec![2, 3];
+        assert_eq!(pending_column_delete_name(&state), "Amount");
+        state.pending_column_delete = Some(99);
+        assert_eq!(pending_column_delete_name(&state), "this column");
+
         state.table_id = None;
         state.status = "error: boom".to_string();
         assert_eq!(status_line(&state), "Untitled — error: boom");
