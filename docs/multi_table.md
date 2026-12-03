@@ -8,7 +8,8 @@ frontends follow the same rules.
 ## Scope
 
 - List, switch, create, rename, and delete tables; only one grid is visible at a time.
-- Cell editing, row/column growth, and `Save` act on the active table.
+- Cell editing, row/column growth, insertion, deletion, and column reordering act on the active
+  table, along with `Save`; see [`spreadsheet_mvp.md`](spreadsheet_mvp.md) for the full key map.
 - Deleting the last table seeds a fresh `Sheet1`.
 - Both frontends use the same stored table ids and active-table selection.
 
@@ -53,10 +54,18 @@ deleting views persists that selection the same way.
 
 In `sheetah-model`, the `Backend` trait exposes `list_tables`, `rename_table`, `remove_table`,
 `set_column_schema`, `active_table`, `set_active_table`, `snapshot`, `get_data`, `set_data`,
+`list_views`, and `set_view`; these make the shared session possible for any backend.
+`InMemoryBackend` and `SqliteBackend` implement them (the test `MockBackend` inherits default
+no-op implementations for views and tags). The list is sorted by display name and then id.
+`add_row`, `add_column`, `remove_row`, `remove_column`, `move_column`,
+`set_column_schema`, `active_table`, `set_active_table`, `snapshot`, `get_data`, `set_data`,
 `list_views`, `set_view`, `remove_view`, `active_view`, and `set_active_view`; these make the
 shared session possible for any backend. `InMemoryBackend` and `SqliteBackend` implement them
-(the test `MockBackend` inherits default no-op implementations for views and tags). The list is
-sorted by display name and then id.
+(the test `MockBackend` inherits default no-op implementations for views and tags, and stubs
+the structural edits). The list is sorted by display name and then id. The structural commands
+mutate the SQLite backend's in-memory mirror and flush, so the wholesale rebuild of
+`sheetah_dimensions`, `sheetah_fields`, and the `table_<id>` data tables persists row and
+column deletion, insertion, and reordering without any new schema.
 
 View definitions live in `sheetah_views` as one row per view: a stored `view_id` (never
 recomputed from content, like the persisted table ids), the base `table_id`, a display name and
@@ -82,6 +91,9 @@ fallback a load uses for a stale stored id.
   reference that id.
 - Rename changes only the display name. It preserves the stored `TableId`, cell data, and the
   active selection, so no stored references are rekeyed.
+- Columns are keyed by stored field ids, not by position: deleting or moving a column never
+  rekeys the surviving fields, and their names, schemas, and view sort entries follow them to
+  their new position. Column metadata rows are removed with the field, never orphaned.
 - New tables take the first free name in the sequence `Sheet1`, `Sheet2`, ...; deleting a table
   does not renumber the others.
 - New storage ids are allocated as one greater than the highest stored id, independently of table

@@ -67,6 +67,13 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | Enter / Escape (in path prompt) | Run the import or export / cancel without changing anything. |
 | Add row | Append an empty row at the bottom. |
 | Add column | Append an empty column at the right. |
+| Insert row / Insert column | Insert an empty row / column at the selection, shifting the rest down / right. |
+| Delete row | Delete the selected row immediately. |
+| Delete column | Ask for confirmation (a red bar with Confirm and Cancel); confirming deletes the column, its field and schema, its cells, and any stored view sort entries for it. |
+| Col ◀ / Col ▶ | Move the selected column one slot left / right; cell data and stored field ids travel with it. |
+| `x` / `X` | Delete the selected row / request deletion of the selected column. |
+| `A` / `C` | Insert an empty row / column at the selection. |
+| `<` / `>` | Move the selected column one slot left / right. |
 | Save | Flush the backend to disk. |
 
 ## TUI controls
@@ -90,6 +97,11 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | Enter / Esc / Backspace (in path prompt) | Run the prompt / cancel it / delete the last typed character. |
 | `a` | Append an empty row at the bottom. |
 | `c` | Append an empty column at the right. |
+| `x` | Delete the selected row immediately, shifting the rows below it up. |
+| `X` | Request deletion of the selected column; `y` confirms, `n` or Esc cancels. Confirming deletes the column, its field and schema, its cells, and any stored view sort entries for it. |
+| `A` | Insert an empty row at the selection, shifting the selected row and everything below it down. |
+| `C` | Insert an empty column at the selection, shifting the selected column and everything right of it. |
+| `<` / `>` | Move the selected column one slot left / right; cell data and stored field ids travel with it. |
 | `s` | Flush the backend to disk. |
 | `[` / `]` | Switch to the previous / next table, wrapping around the list. |
 | `v` | Switch to the next view of the active table, wrapping around the list. |
@@ -107,8 +119,9 @@ and press Enter again or press Esc to cancel and restore the saved value (cleari
 status line shows `loading`, `ready`, `saved`, or an `error: ...` message. Each heading shows the
 column's name and effective kind/source, and the shared column editor can rename the field and set a
 manual type from a dropdown. Column widths grow to fit headings and values, capped so one long cell
-cannot hide the rest of the grid. A committed edit, column editor commit, add row, add column,
-create, rename, and delete also flush immediately. See [`auto_schema.md`](auto_schema.md) for the
+cannot hide the rest of the grid. A committed edit, column editor commit, add/insert row,
+add/insert column, delete row, delete column, column move, create, rename, and delete also flush
+immediately. See [`auto_schema.md`](auto_schema.md) for the
 supported types and storage format.
 
 Sorting is a per-view display order: the heading shows `▲` or `▼`, rows reorder in the grid, and
@@ -176,6 +189,17 @@ selection on the same underlying row. The status line shows the active view's na
 Budget — Q3 Summary — ready`), and view management follows the table patterns: `create_view`,
 a rename draft, `delete_view` (refusing the last remaining view), and `select_view`.
 
+Structural edits are persisted through the same mirror-plus-flush storage as cell edits: each
+command mutates the backend's in-memory mirror and flushes, so a restart restores the edited grid
+exactly. Deleting a row shifts the stored rows below it up and recomputes the display order, so an
+active sort keeps tracking the same content; the selection clamps to the smaller grid. Deleting a
+column is destructive — the field, its schema, and every cell in it are gone after the one-way
+confirmation — and stored view sort entries referencing the field are dropped rather than erroring.
+Inserting at the selection shifts stored rows or columns and the display mapping; unnamed columns
+keep positional spreadsheet labels exactly as a reload assigns them. Moving a column reorders the
+stored column order and moves its cells with it; field ids are never rekeyed, so sorts and names
+follow the moved column to its new position.
+
 ## Scope
 
 - One workspace, one SQLite backend (`local`), multiple persisted tables (`Sheet1` seeded when
@@ -184,7 +208,8 @@ a rename draft, `delete_view` (refusing the last remaining view), and `select_vi
   uses a left sidebar with clicks and buttons; the TUI uses a left list and keys.
 - Grid rendering with click selection in GPUI and arrow-key selection in both frontends.
 - Typed cell values (`Text`, `Bool`, `Number`, `Date`) with model-managed inference and manual
-  overrides; append-only row and column growth.
+  overrides; row and column growth by append or insert-at-the-selection, row deletion, column
+  deletion behind a confirmation, and column reordering.
 - Durable save/load through the SQLite `Backend`: cells live in wide native typed columns and
   metadata is relational, so the database is directly queryable; edits and growth are written on change,
   `Save` (GPUI button / TUI `s`) flushes on demand, and the active table and its grid are restored
@@ -206,7 +231,8 @@ a rename draft, `delete_view` (refusing the last remaining view), and `select_vi
   export above work through the SQLite workspace instead.
 - Recomputing `TableId` after schema growth or rename; the stored identifier is preserved.
 - Rich text, cell formatting, undo/redo, deleting or resizing rows/columns.
-- Numeric comparison filter predicates, filter DSL parsing, per-cell conditional formats.
+quits on `q`. Current counts are 230 model, 17 GPUI, and 18 TUI tests; they change as tests are
+quits on `q`. Current counts are 350 model, 25 GPUI, and 21 TUI tests; they change as tests are
 
 ## Validation
 
@@ -228,5 +254,5 @@ and rendering with `TestBackend` (status, headings, widths, editor lines, help, 
 the CSV path prompt). Screenshot capture is opt-in via `SHEETAH_SCREENSHOT_DIR` and documented in
 [`screenshots.md`](screenshots.md). The pty smoke test renders the table list, grid, and status and
 quits on `q`. Current counts are 230 model, 17 GPUI, and 18 TUI tests; they change as tests are
-quits on `q`. Current counts are 350 model, 25 GPUI, and 21 TUI tests; they change as tests are
+quits on `q`. Current counts are 375 model, 29 GPUI, and 23 TUI tests; they change as tests are
 added, so verify with `cargo test --locked -- --list` if needed.
