@@ -37,7 +37,7 @@ pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
     draw_tables(frame, state, body[0]);
     draw_grid(frame, state, body[1]);
 
-    if let Some(prompt) = delete_prompt(state) {
+    if let Some(prompt) = delete_prompt(state).or_else(|| column_delete_prompt(state)) {
         let area = Rect {
             x: body[1].x,
             y: body[1].bottom().saturating_sub(3),
@@ -277,21 +277,9 @@ fn markdown_span_style(style: InlineStyle, base: Style) -> Style {
 }
 
 pub fn help_line() -> &'static str {
-    "↑↓←→ move  Enter edit  e column  o sort  / filter  n new  r rename  i import  w export  d delete  a row  c col  s save  [ ] switch  v view  q quit"
-}
-
-/// The line shown while a CSV path prompt is open: the operation, the typed draft, and how to
-/// finish or abandon it.
-pub fn path_prompt_line(state: &SpreadsheetState) -> Option<String> {
-    let kind = state.path_prompt?;
-    let verb = match kind {
-        PathPrompt::ImportCsv => "Import CSV from",
-        PathPrompt::ExportCsv => "Export CSV to",
-    };
-    Some(format!(
-        "{verb}: {}  (Enter run, Esc cancel)",
-        state.path_draft
-    ))
+    "↑↓←→ move  Enter edit  e column  o sort  / filter  n new  r rename  i import  w export  \
+     d delete table  a row A insert row  c col C insert col  x delete row X delete col  < > move col  \
+     s save  [ ] switch  v view  q quit"
 }
 
 /// The column-heading editor is a name text field plus a keyboard-driven type dropdown.
@@ -349,6 +337,21 @@ pub fn delete_prompt(state: &SpreadsheetState) -> Option<String> {
         .find(|table| table.id == id)
         .map_or("this table", |table| table.name.as_str());
     Some(format!("Delete '{name}'? y = confirm, n/Esc = cancel"))
+}
+
+/// The confirmation line for a pending column deletion. The column is identified by its stored
+/// field id, so the prompt follows the column even if the selection moved since the request.
+pub fn column_delete_prompt(state: &SpreadsheetState) -> Option<String> {
+    let field_id = state.pending_column_delete?;
+    let name = state
+        .column_field_ids
+        .iter()
+        .position(|existing| *existing == field_id)
+        .map(|column| state.column_name(column as u32))
+        .unwrap_or_else(|| "this column".to_string());
+    Some(format!(
+        "Delete column '{name}'? y = confirm, n/Esc = cancel"
+    ))
 }
 
 #[cfg(test)]
@@ -494,8 +497,9 @@ mod tests {
     fn help_line_documents_every_command() {
         let help = help_line();
         for key in [
-            "move", "edit", "column", "sort", "filter", "new", "rename", "import", "export",
-            "delete", "row", "col", "save", "switch", "view", "quit",
+            "move", "edit", "column", "sort", "new", "rename", "delete", "row", "col", "save",
+            "quit", "move", "edit", "column", "sort", "filter", "new", "rename", "import",
+            "export", "delete", "row", "col", "insert", "save", "switch", "view", "quit",
         ] {
             assert!(help.contains(key), "missing {key} in help line");
         }
@@ -552,6 +556,25 @@ mod tests {
     }
 
     #[test]
+    fn column_delete_prompt_names_the_pending_column() {
+        let mut state = state();
+        assert_eq!(column_delete_prompt(&state), None);
+
+        state.pending_column_delete = Some(2);
+        assert_eq!(
+            column_delete_prompt(&state),
+            Some("Delete column 'Note'? y = confirm, n/Esc = cancel".to_string())
+        );
+
+        // A field the state no longer maps still renders a prompt.
+        state.column_field_ids = vec![1];
+        assert_eq!(
+            column_delete_prompt(&state),
+            Some("Delete column 'this column'? y = confirm, n/Esc = cancel".to_string())
+        );
+    }
+
+    #[test]
     fn column_widths_handles_empty_and_minimum_only_grids() {
         let mut empty = state();
         empty.cells.clear();
@@ -590,6 +613,14 @@ mod tests {
         assert!(screen.contains("Column"));
         assert!(screen.contains("Type options:"));
         assert!(screen.contains("Total"));
+    }
+
+    #[test]
+    fn draw_renders_the_column_delete_prompt() {
+        let mut state = state();
+        state.pending_column_delete = Some(1);
+        let screen = render_text(&state, 80, 24);
+        assert!(screen.contains("Delete column 'Amount'?"));
     }
 
     #[test]
