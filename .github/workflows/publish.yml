@@ -1,0 +1,257 @@
+name: Release (manual)
+
+# One manual button for a full release:
+#   1. compute the semver from conventional commits (cocogitto `cog`)
+#   2. sync crate versions, commit, tag, push
+#   3. publish crates to crates.io (main distribution)
+#   4. build .deb/.rpm and create the GitHub Release with them
+#   5. dispatch the generated cargo-dist `Release` workflow to build/upload the
+#      platform binaries, installers and Homebrew formula into that release
+#
+# Run it from: Actions -> "Release (manual)" -> Run workflow
+# or:          gh workflow run publish.yml --ref main -f bump=auto
+#
+# The tag name is the version (e.g. 0.1.0 or 0.1.0-pre-alpha). Cargo-dist cannot
+# be triggered by a tag pushed with GITHUB_TOKEN, so this workflow dispatches it
+# explicitly with `gh workflow run` (workflow_dispatch is exempt from that rule).
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump (auto = derive from conventional commits)"
+        type: choice
+        options: [auto, major, minor, patch]
+        default: auto
+      pre:
+        description: "Pre-release identifier (e.g. pre-alpha, alpha.1, rc.1; blank = stable)"
+        type: string
+        default: ""
+      dry_run:
+        description: "Checks + version only; do not commit, tag, push or publish"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write # dispatch the cargo-dist "Release" workflow
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "10"
+  RUSTUP_MAX_RETRIES: "10"
+  LINUX_BUILD_DEPS: >-
+    libfontconfig-dev librust-xkbcommon-dev libglib2.0-dev libgtk-3-dev
+    libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libwebkit2gtk-4.1-dev
+
+jobs:
+  # ----------------------------------------------------------------------
+  # Version + tag. No build here, so no GTK/WebKit packages are needed.
+  # ----------------------------------------------------------------------
+  version:
+    name: Version + tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Conventional-commit check
+        uses: cocogitto/cocogitto-action@v4
+        with:
+          command: check
+
+      - name: Configure git
+        run: |
+          git config user.name "Cog Bot"
+          git config user.email "cog-bot@users.noreply.github.com"
+
+      - name: Compute version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+          PRE: ${{ inputs.pre }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$PRE" =~ ^[0-9A-Za-z.-]*$ ]]; then
+            echo "::error::pre must match [0-9A-Za-z.-]* (got '$PRE')"
+            exit 1
+          fi
+          args=("--$BUMP")
+          [[ -n "$PRE" ]] && args+=("--pre" "$PRE")
+          VERSION="$(cog bump "${args[@]}" --dry-run | tail -n1)"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::cog produced an unexpected version: '$VERSION'"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release (manual)"
+            echo ""
+            echo "- bump: \`$BUMP\`"
+            echo "- pre: \`${PRE:-<stable>}\`"
+            echo "- version: \`$VERSION\`"
+            echo "- dry run: \`$DRY_RUN\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bump version + changelog
+        if: ${{ inputs.dry_run == false }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: cog bump --version "$VERSION"
+
+      - name: Install cargo-workspaces
+        if: ${{ inputs.dry_run == false }}
+        run: cargo install cargo-workspaces --locked
+
+      - name: Sync crate versions
+        if: ${{ inputs.dry_run == false }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REF: ${{ github.ref_name }}
+        run: |
+          cargo workspaces version --allow-branch "$REF" \
+            --no-git-tag --no-git-push --no-git-commit --yes custom "$VERSION"
+
+      - name: Fold version sync into the bump commit
+        if: ${{ inputs.dry_run == false }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! git diff --quiet || ! git diff --cached --quiet; then
+            git add -A
+            git commit --amend --no-edit
+            git tag -f "$VERSION"
+          fi
+
+      - name: Push branch + tag
+        if: ${{ inputs.dry_run == false }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE:-branch}" != "branch" ]]; then
+            echo "::error::run this workflow on a branch, not ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+          git push origin "HEAD:refs/heads/${GITHUB_REF_NAME}"
+          git push -f origin "refs/tags/${VERSION}"
+
+  # ----------------------------------------------------------------------
+  # crates.io (main distribution). cargo-dist does not publish crates.
+  # ----------------------------------------------------------------------
+  publish-crates:
+    name: Publish to crates.io
+    needs: version
+    if: ${{ inputs.dry_run == false }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ needs.version.outputs.version }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - name: Install Linux build dependencies (GPUI/WebKit)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y $LINUX_BUILD_DEPS
+      - name: Publish crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          publish() {
+            local pkg="$1"
+            for attempt in 1 2 3 4 5 6; do
+              if cargo publish --locked -p "$pkg"; then return 0; fi
+              echo "publish $pkg attempt $attempt failed; waiting for the registry index..."
+              sleep 20
+            done
+            return 1
+          }
+          publish sheetah-model
+          publish sheetah-tui
+          publish sheetah-gpui
+
+  # ----------------------------------------------------------------------
+  # .deb/.rpm + GitHub Release creation. cargo-dist does not build these.
+  # ----------------------------------------------------------------------
+  linux-packages:
+    name: Linux packages (.deb / .rpm)
+    needs: version
+    if: ${{ inputs.dry_run == false }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ needs.version.outputs.version }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - name: Install Linux build dependencies (GPUI/WebKit)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y $LINUX_BUILD_DEPS
+      - name: Install packaging tools
+        run: cargo install cargo-deb cargo-generate-rpm --locked
+      - name: Build release binaries
+        run: cargo build --release --locked
+      - name: Build packages
+        run: |
+          cargo deb -p sheetah-tui
+          cargo deb -p sheetah-gpui
+          cargo generate-rpm -p sheetah-tui
+      - name: Create GitHub Release with packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          target="$(git rev-parse HEAD)"
+          prerelease=()
+          case "$TAG" in *-*) prerelease=(--prerelease --latest=false) ;; esac
+          files=(target/debian/*.deb target/generate-rpm/*.rpm)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" --target "$target" --title "$TAG" \
+              --generate-notes "${prerelease[@]}" "${files[@]}"
+          fi
+
+  # ----------------------------------------------------------------------
+  # cargo-dist builds/uploads binaries + installers + Homebrew into the
+  # release created above (`create-release = false` in dist-workspace.toml).
+  # ----------------------------------------------------------------------
+  dist:
+    name: Dispatch cargo-dist
+    needs: [version, linux-packages]
+    if: ${{ inputs.dry_run == false }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger the cargo-dist Release workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.version }}
+          REF: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # The workflow file is already on REF (just pushed). Retry briefly in
+          # case GitHub has not indexed the new head yet.
+          for attempt in 1 2 3 4 5; do
+            if gh workflow run release.yml --ref "$REF" -f "tag=$TAG"; then
+              exit 0
+            fi
+            echo "dispatch attempt $attempt failed; retrying..."
+            sleep 10
+          done
+          exit 1
+

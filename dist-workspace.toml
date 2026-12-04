@@ -1,0 +1,33 @@
+[workspace]
+members = ["cargo:."]
+
+# Config for 'dist'
+[dist]
+# The preferred dist version to use in CI (Cargo.toml SemVer syntax)
+cargo-dist-version = "0.34.0"
+# CI backends to support
+ci = "github"
+# Where to host releases
+hosting = "github"
+# `dispatch-releases` adds a manual "Run workflow" button (tag input, `dry-run`
+# default) instead of only tag-push triggers. The `publish` workflow dispatches
+# this one after creating the GitHub Release + attaching .deb/.rpm.
+dispatch-releases = true
+# The `publish` workflow owns release creation; cargo-dist uploads binaries into
+# that existing release (`gh release upload` + `gh release edit`) instead of
+# racing to create it.
+create-release = false
+# The installers to generate for each app
+installers = ["shell", "powershell", "homebrew", "msi"]
+# Publish jobs to run in CI
+publish-jobs = ["homebrew"]
+# A GitHub repo to push Homebrew formulas to
+tap = "compilersEllie/homebrew-tap"
+# Target platforms to build apps for (Rust target-triple syntax)
+targets = ["x86_64-unknown-linux-gnu"]
+# Path that installers should place binaries in
+install-path = "CARGO_HOME"
+# Whether to install an updater program
+install-updater = true
+# Homebrew/Linux runtime needs the README "Linux Dependencies" GTK/WebKit stack;
+# `dist` declares build deps; runtime lists remain in README + cargo-deb `depends`.

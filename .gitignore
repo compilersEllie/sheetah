@@ -9,3 +9,6 @@ tarpaulin-report.md
 *.profraw
 tickets/
 *.sqlite
+
+# cargo-dist config must be tracked (global gitignore ignores dist-*)
+!dist-workspace.toml
