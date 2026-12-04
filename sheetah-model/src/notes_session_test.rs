@@ -2,7 +2,7 @@ use crate::cursor::{Cursor, CursorMovement};
 use crate::error::Result;
 use crate::note::{LinkKind, NoteId, NoteSummary, ParsedNote};
 use crate::note_store::{InMemoryNoteStore, NoteStore};
-use crate::notes_session::{NotesInputMode, NotesSession};
+use crate::notes_session::{NotesInputMode, NotesSearchMode, NotesSession};
 use async_trait::async_trait;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,11 +43,13 @@ async fn opens_list_and_loads_first_note() {
                 id: NoteId::new("Packing").unwrap(),
                 title: "Packing".to_owned(),
                 tags: Vec::new(),
+                aliases: Vec::new(),
             },
             NoteSummary {
                 id: NoteId::new("Trip").unwrap(),
                 title: "Trip".to_owned(),
                 tags: Vec::new(),
+                aliases: Vec::new(),
             },
         ]
     );
@@ -78,6 +80,7 @@ async fn selects_note_and_refreshes_backlinks() {
             id: NoteId::new("Packing").unwrap(),
             title: "Packing".to_owned(),
             tags: Vec::new(),
+            aliases: Vec::new(),
         }]
     );
     assert_eq!(state.status, "ready");
@@ -125,11 +128,13 @@ async fn saves_draft_and_refreshes_title() {
                 id: NoteId::new("Packing").unwrap(),
                 title: "Packing List".to_owned(),
                 tags: Vec::new(),
+                aliases: Vec::new(),
             },
             NoteSummary {
                 id: NoteId::new("Trip").unwrap(),
                 title: "Trip".to_owned(),
                 tags: Vec::new(),
+                aliases: Vec::new(),
             },
         ]
     );
@@ -472,6 +477,11 @@ async fn input_mode_reflects_pending_delete_tag_filter_and_editing() {
 
     assert_eq!(session.state().input_mode(), NotesInputMode::List);
 
+    session.begin_quick_switch();
+    assert_eq!(session.state().input_mode(), NotesInputMode::Search);
+    session.cancel_search();
+    assert_eq!(session.state().input_mode(), NotesInputMode::List);
+
     session.begin_tag_filter();
     assert_eq!(session.state().input_mode(), NotesInputMode::TagFilter);
     session.cancel_tag_filter();
@@ -704,6 +714,7 @@ async fn backlinks_match_note_aliases() {
             id: NoteId::new("Packing").unwrap(),
             title: "Packing".to_owned(),
             tags: Vec::new(),
+            aliases: Vec::new(),
         }]
     );
 }
@@ -775,6 +786,7 @@ async fn renaming_rewrites_inbound_links_and_title() {
             id: NoteId::new("Packing").unwrap(),
             title: "Packing".to_owned(),
             tags: Vec::new(),
+            aliases: Vec::new(),
         }]
     );
     assert!(
@@ -940,4 +952,124 @@ async fn pasting_multiline_text_lands_after_itself() {
     let state = session.state();
     assert_eq!(state.draft, "one\ntwo");
     assert_eq!(state.cursor, Cursor { line: 1, column: 3 });
+}
+
+async fn store_for_search() -> Arc<RwLock<InMemoryNoteStore>> {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    {
+        let mut notes = store.write().await;
+        notes
+            .put_note(
+                NoteId::new("spring-trip").unwrap(),
+                "---\ntitle: Spring Trip\naliases: [Falls]\n---\n\nTent and sleeping bag.\n"
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        notes
+            .put_note(
+                NoteId::new("packing").unwrap(),
+                "---\ntitle: Packing\n---\n\nPacking list and boots.\n".to_owned(),
+            )
+            .await
+            .unwrap();
+    }
+    store
+}
+
+#[tokio::test]
+async fn quick_switch_matches_aliases_and_opens_the_highlighted_note() {
+    let store = store_for_search().await;
+    let session = NotesSession::opened(store).await.expect("session opens");
+
+    session.begin_quick_switch();
+    assert_eq!(
+        session.state().search_mode,
+        Some(NotesSearchMode::QuickSwitch)
+    );
+
+    session.set_search_query("falls");
+    session.run_search().await.expect("search runs");
+    let state = session.state();
+    assert_eq!(state.search_results.len(), 1);
+    assert_eq!(
+        state.search_results[0].id,
+        NoteId::new("spring-trip").unwrap()
+    );
+
+    session
+        .open_selected_search_result()
+        .await
+        .expect("result opens");
+    let state = session.state();
+    assert_eq!(state.search_mode, None);
+    assert_eq!(state.search_query, "");
+    assert_eq!(state.selected, Some(NoteId::new("spring-trip").unwrap()));
+}
+
+#[tokio::test]
+async fn quick_switch_empty_query_lists_every_note_and_wraps_selection() {
+    let store = store_for_search().await;
+    let session = NotesSession::opened(store).await.expect("session opens");
+
+    session.begin_quick_switch();
+    session.run_search().await.expect("search runs");
+    let state = session.state();
+    assert_eq!(state.search_results.len(), 2);
+    assert_eq!(state.search_selected, 0);
+
+    session.move_search_selection(-1);
+    assert_eq!(session.state().search_selected, 1);
+    session.move_search_selection(1);
+    assert_eq!(session.state().search_selected, 0);
+}
+
+#[tokio::test]
+async fn full_text_search_finds_body_text_with_a_snippet() {
+    let store = store_for_search().await;
+    let session = NotesSession::opened(store).await.expect("session opens");
+
+    session.begin_full_text_search();
+    assert_eq!(session.state().search_mode, Some(NotesSearchMode::FullText));
+    session.set_search_query("SLEEPING");
+    session.run_search().await.expect("search runs");
+
+    let state = session.state();
+    assert_eq!(state.search_results.len(), 1);
+    let hit = &state.search_results[0];
+    assert_eq!(hit.id, NoteId::new("spring-trip").unwrap());
+    assert_eq!(hit.line, 1);
+    assert!(hit.detail.contains("sleeping"));
+
+    session
+        .open_selected_search_result()
+        .await
+        .expect("result opens");
+    assert_eq!(
+        session.state().selected,
+        Some(NoteId::new("spring-trip").unwrap())
+    );
+}
+
+#[tokio::test]
+async fn full_text_search_is_empty_until_a_query_is_typed_and_cancels_cleanly() {
+    let store = store_for_search().await;
+    let session = NotesSession::opened(store).await.expect("session opens");
+
+    session.begin_full_text_search();
+    session.run_search().await.expect("search runs");
+    assert!(session.state().search_results.is_empty());
+
+    session.push_search_char('t');
+    session.push_search_char('e');
+    assert_eq!(session.state().search_query, "te");
+    session.pop_search_char();
+    assert_eq!(session.state().search_query, "t");
+
+    session.cancel_search();
+    let state = session.state();
+    assert_eq!(state.search_mode, None);
+    assert_eq!(state.search_query, "");
+    assert!(state.search_results.is_empty());
+    assert_eq!(state.search_selected, 0);
 }
