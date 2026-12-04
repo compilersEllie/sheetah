@@ -38,3 +38,9 @@ assets = [
     { source = "../README.md", dest = "/usr/share/doc/sheetah-tui/README.md", mode = "644" },
     { source = "../LICENSE", dest = "/usr/share/doc/sheetah-tui/copyright", mode = "644" },
 ]
+
+[package.metadata.wix]
+upgrade-guid = "35F11C07-4380-4B23-BEAF-2516D65CC23A"
+path-guid = "E3010777-C583-4B83-85F1-D34588A4F794"
+license = false
+eula = false

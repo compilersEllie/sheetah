@@ -1,6 +1,7 @@
 [package]
 name = "sheetah-gpui"
 version = "0.1.0"
+authors = ["Ellie Pratt <ellie@skfl.tech>"]
 edition = "2021"
 description = "GPUI desktop shell for Sheetah backed by the shared sheetah-model session"
 license = "MIT"
@@ -35,3 +36,9 @@ assets = [
     ["../README.md", "usr/share/doc/sheetah-gpui/README.md", "644"],
     ["../LICENSE", "usr/share/doc/sheetah-gpui/copyright", "644"],
 ]
+
+[package.metadata.wix]
+upgrade-guid = "E77C919F-2329-4ED2-885F-DAA09176EDFB"
+path-guid = "B53736CA-99D6-4A2C-881D-7FF05784D81E"
+license = false
+eula = false
