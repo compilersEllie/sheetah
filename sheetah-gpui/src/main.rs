@@ -20,7 +20,7 @@ use sheetah_model::cursor::{selection_range, CursorMovement};
 use sheetah_model::markdown::{render_markdown, InlineStyle, MarkdownLineKind};
 use sheetah_model::note::{LinkKind, NoteId, NoteLink, NoteSummary};
 use sheetah_model::note_store::FileNoteStore;
-use sheetah_model::notes_session::{NotesInputMode, NotesSession, NotesState};
+use sheetah_model::notes_session::{NotesInputMode, NotesSearchMode, NotesSession, NotesState};
 use sheetah_model::schema::ColumnKind;
 use sheetah_model::session::{ColumnEditor, InputMode, SpreadsheetSession, SpreadsheetState};
 use sheetah_model::table::TableId;
@@ -168,6 +168,13 @@ enum NotesKeyAction {
     CancelTagFilter,
     PopTagFilterChar,
     InsertTagFilter(String),
+    BeginQuickSwitch,
+    BeginFullTextSearch,
+    OpenSearchResult,
+    CancelSearch,
+    MoveSearchSelection(i32),
+    PopSearchChar,
+    InsertSearchChar(String),
     /// One cursor movement; the flag extends the selection instead of moving it.
     MoveCursor(CursorMovement, bool),
     SelectAll,
@@ -193,6 +200,8 @@ fn notes_key_action(
         let editing = state.input_mode() == NotesInputMode::Editing;
         return match (editing, key) {
             (_, "s") => NotesKeyAction::CommitEdit,
+            (_, "p") => NotesKeyAction::BeginQuickSwitch,
+            (_, "f") => NotesKeyAction::BeginFullTextSearch,
             (true, "v") => NotesKeyAction::Paste,
             (true, "a") => NotesKeyAction::SelectAll,
             (true, "z") if shift => NotesKeyAction::Redo,
@@ -207,6 +216,17 @@ fn notes_key_action(
             "y" | "enter" => NotesKeyAction::ConfirmDelete,
             "n" | "escape" => NotesKeyAction::CancelDelete,
             _ => NotesKeyAction::Ignore,
+        },
+        NotesInputMode::Search => match key {
+            "enter" => NotesKeyAction::OpenSearchResult,
+            "escape" => NotesKeyAction::CancelSearch,
+            "up" => NotesKeyAction::MoveSearchSelection(-1),
+            "down" => NotesKeyAction::MoveSearchSelection(1),
+            "backspace" => NotesKeyAction::PopSearchChar,
+            _ => match key_char {
+                Some(text) => NotesKeyAction::InsertSearchChar(text.to_owned()),
+                None => NotesKeyAction::Ignore,
+            },
         },
         NotesInputMode::TagFilter => match key {
             "enter" => NotesKeyAction::ApplyTagFilter,
@@ -395,6 +415,30 @@ impl SheetahApp {
         });
     }
 
+    fn begin_quick_switch(&mut self, cx: &mut Context<Self>) {
+        self.notes.begin_quick_switch();
+        self.run_note_search(cx);
+    }
+
+    fn begin_full_text_search(&mut self, cx: &mut Context<Self>) {
+        self.notes.begin_full_text_search();
+        self.run_note_search(cx);
+    }
+
+    fn run_note_search(&mut self, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.run_search().await;
+        });
+    }
+
+    fn open_note_search_result(&mut self, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.open_selected_search_result().await;
+        });
+    }
+
     fn select_table(&mut self, id: TableId, cx: &mut Context<Self>) {
         self.view = AppView::Tables;
         let session = self.session.clone();
@@ -499,6 +543,34 @@ impl SheetahApp {
                         for character in text.chars() {
                             self.notes.push_tag_filter_char(character);
                         }
+                    }
+                    NotesKeyAction::BeginQuickSwitch => {
+                        self.begin_quick_switch(cx);
+                        return;
+                    }
+                    NotesKeyAction::BeginFullTextSearch => {
+                        self.begin_full_text_search(cx);
+                        return;
+                    }
+                    NotesKeyAction::OpenSearchResult => {
+                        self.open_note_search_result(cx);
+                        return;
+                    }
+                    NotesKeyAction::CancelSearch => self.notes.cancel_search(),
+                    NotesKeyAction::MoveSearchSelection(direction) => {
+                        self.notes.move_search_selection(direction)
+                    }
+                    NotesKeyAction::PopSearchChar => {
+                        self.notes.pop_search_char();
+                        self.run_note_search(cx);
+                        return;
+                    }
+                    NotesKeyAction::InsertSearchChar(text) => {
+                        for character in text.chars() {
+                            self.notes.push_search_char(character);
+                        }
+                        self.run_note_search(cx);
+                        return;
                     }
                     NotesKeyAction::MoveCursor(movement, extend) => {
                         self.notes.move_cursor(movement, extend)
@@ -1233,6 +1305,16 @@ impl SheetahApp {
                             this.notes.request_delete();
                             cx.notify();
                         }),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Quick switch",
+                        cx.listener(|this: &mut Self, _, _, cx| this.begin_quick_switch(cx)),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Find",
+                        cx.listener(|this: &mut Self, _, _, cx| this.begin_full_text_search(cx)),
                     )),
             )
             .child(
@@ -1242,7 +1324,9 @@ impl SheetahApp {
                     .text_sm()
                     .child(notes_status_line(state)),
             )
-            .child(if state.editing {
+            .child(if state.search_mode.is_some() {
+                self.note_search_panel(state, &theme, cx)
+            } else if state.editing {
                 self.editor_pane(state, &theme, cx)
             } else {
                 note_body_element(state, &theme)
@@ -1276,6 +1360,110 @@ impl SheetahApp {
             );
         }
         main
+    }
+
+    /// The quick switcher / full-text find overlay: a query field and ranked results.
+    fn note_search_panel(
+        &self,
+        state: &NotesState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let placeholder = match state.search_mode {
+            Some(NotesSearchMode::QuickSwitch) => "Quick switch to a note…",
+            Some(NotesSearchMode::FullText) => "Search note bodies…",
+            None => "",
+        };
+        let mut panel = div()
+            .id("note-search")
+            .flex_1()
+            .mx_4()
+            .mb_4()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.panel_background)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .id("note-search-query")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(theme.surface)
+                    .child(icon(IconName::Search, theme.muted_foreground, 12.0))
+                    .child(if state.search_query.is_empty() {
+                        placeholder.to_string()
+                    } else {
+                        state.search_query.clone()
+                    }),
+            );
+        if state.search_results.is_empty() {
+            let message = if state.search_query.trim().is_empty() {
+                if state.search_mode == Some(NotesSearchMode::FullText) {
+                    "Type to search note bodies"
+                } else {
+                    "Type to filter notes"
+                }
+            } else {
+                "No matches"
+            };
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(message),
+            );
+        } else {
+            for (index, hit) in state.search_results.iter().enumerate() {
+                let id = hit.id.clone();
+                let selected = index == state.search_selected;
+                let detail = if hit.line > 0 {
+                    format!("L{} · {}", hit.line, hit.detail)
+                } else {
+                    hit.detail.clone()
+                };
+                let mut row = div()
+                    .id(format!("note-search-result-{}", hit.id))
+                    .flex()
+                    .flex_col()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                        this.notes.cancel_search();
+                        this.select_note(id.clone(), cx);
+                    }))
+                    .child(div().child(hit.title.clone()));
+                if !detail.is_empty() {
+                    row = row.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(detail),
+                    );
+                }
+                row = if selected {
+                    row.bg(theme.selected)
+                } else {
+                    row.bg(theme.surface)
+                        .hover(|style| style.bg(theme.surface_hover))
+                };
+                panel = panel.child(row);
+            }
+        }
+        panel.child(
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("Enter open · ↑↓ move · Esc close"),
+        )
     }
 
     /// The editing pane: one clickable line per draft row, with the selection highlighted and a
@@ -1481,6 +1669,8 @@ enum ScreenshotState {
     Editor,
     Notes,
     NotesEditing,
+    NotesQuickSwitch,
+    NotesSearch,
 }
 
 #[cfg(test)]
@@ -1489,6 +1679,8 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "editor" => ScreenshotState::Editor,
         "notes" => ScreenshotState::Notes,
         "notes-editing" => ScreenshotState::NotesEditing,
+        "notes-quick-switch" => ScreenshotState::NotesQuickSwitch,
+        "notes-search" => ScreenshotState::NotesSearch,
         _ => ScreenshotState::Default,
     }
 }
@@ -1503,7 +1695,7 @@ fn seed_notes_screenshot_dir() -> PathBuf {
     std::fs::create_dir_all(&root).expect("create notes screenshot directory");
     std::fs::write(
         root.join("spring-trip.md"),
-        "---\ntitle: Spring Trip\ntags: [travel, photo]\n---\n\n# Spring Trip\n\nPacking for the falls. See [[Packing|the full list]]; the ~~old plan~~ is cancelled.\n\n## Checklist\n\n- Tent and sleeping bag\n- Camera *and* a spare battery\n\n## Gear\n\n| Item | Qty |\n| :--- | --: |\n| Tent | 2 |\n| Stove | 10 |\n\nPacked ![[map.png]] for the trail.\n\n```text\nroute: falls -> basecamp\n```\n",
+        "---\ntitle: Spring Trip\ntags: [travel, photo]\naliases: [Falls]\n---\n\n# Spring Trip\n\nPacking for the falls. See [[Packing|the full list]]; the ~~old plan~~ is cancelled.\n\n## Checklist\n\n- Tent and sleeping bag\n- Camera *and* a spare battery\n\n## Gear\n\n| Item | Qty |\n| :--- | --: |\n| Tent | 2 |\n| Stove | 10 |\n\nPacked ![[map.png]] for the trail.\n\n```text\nroute: falls -> basecamp\n```\n",
     )
     .expect("seed spring trip note");
     std::fs::write(
@@ -2255,6 +2447,14 @@ mod tests {
             screenshot_state("notes-editing"),
             ScreenshotState::NotesEditing
         );
+        assert_eq!(
+            screenshot_state("notes-quick-switch"),
+            ScreenshotState::NotesQuickSwitch
+        );
+        assert_eq!(
+            screenshot_state("notes-search"),
+            ScreenshotState::NotesSearch
+        );
         assert_eq!(screenshot_state("default"), ScreenshotState::Default);
         assert_eq!(screenshot_state(""), ScreenshotState::Default);
         assert_eq!(screenshot_state("bogus"), ScreenshotState::Default);
@@ -2375,7 +2575,10 @@ mod tests {
         let prepared = screenshot_state(&state);
         let notes_root = matches!(
             prepared,
-            ScreenshotState::Notes | ScreenshotState::NotesEditing
+            ScreenshotState::Notes
+                | ScreenshotState::NotesEditing
+                | ScreenshotState::NotesQuickSwitch
+                | ScreenshotState::NotesSearch
         )
         .then(seed_notes_screenshot_dir);
 
@@ -2443,13 +2646,60 @@ mod tests {
                 // Open the editor, type a sentence, and select its last word so the capture
                 // shows the block cursor, the selection background, and the "edited" status.
                 let app = window.entity(&cx).expect("screenshot entity");
-                app.update(&mut cx, |this, _cx| {
+                app.update(&mut cx, |this, cx| {
                     this.notes.start_edit();
                     this.notes.cursor_to_line(6); // the blank line under the heading
                     this.notes.insert_text("double-check the tent seams ");
                     for _ in 0..5 {
                         this.notes.move_cursor(CursorMovement::Left, true);
                     }
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::NotesQuickSwitch => {
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.view = AppView::Notes;
+                    let notes = this.notes.clone();
+                    this.spawn_notes_work(cx, async move {
+                        let _ = notes.select_note(NoteId::new("Spring Trip").unwrap()).await;
+                    });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.notes.begin_quick_switch();
+                    this.notes.set_search_query("falls");
+                    let notes = this.notes.clone();
+                    this.spawn_notes_work(cx, async move {
+                        let _ = notes.run_search().await;
+                    });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::NotesSearch => {
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.view = AppView::Notes;
+                    let notes = this.notes.clone();
+                    this.spawn_notes_work(cx, async move {
+                        let _ = notes.select_note(NoteId::new("Spring Trip").unwrap()).await;
+                    });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.notes.begin_full_text_search();
+                    this.notes.set_search_query("tent");
+                    let notes = this.notes.clone();
+                    this.spawn_notes_work(cx, async move {
+                        let _ = notes.run_search().await;
+                    });
+                    cx.notify();
                 });
                 cx.run_until_parked();
             }
@@ -2475,6 +2725,7 @@ mod tests {
                 id: NoteId::new("Trip").unwrap(),
                 title: "Trip".to_string(),
                 tags: vec!["travel".to_string()],
+                aliases: Vec::new(),
             }],
             selected: Some(NoteId::new("Trip").unwrap()),
             source: "---\ntitle: Trip\n---\n\nBody.\n".to_string(),
@@ -2586,6 +2837,55 @@ mod tests {
     }
 
     #[test]
+    fn notes_key_action_opens_search_and_maps_search_keys() {
+        let state = notes_state();
+        assert_eq!(
+            notes_key_action(&state, false, true, false, "p", None),
+            NotesKeyAction::BeginQuickSwitch
+        );
+        assert_eq!(
+            notes_key_action(&state, false, true, false, "f", None),
+            NotesKeyAction::BeginFullTextSearch
+        );
+
+        let mut state = notes_state();
+        state.search_mode = Some(NotesSearchMode::QuickSwitch);
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "enter", None),
+            NotesKeyAction::OpenSearchResult
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "escape", None),
+            NotesKeyAction::CancelSearch
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "up", None),
+            NotesKeyAction::MoveSearchSelection(-1)
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "down", None),
+            NotesKeyAction::MoveSearchSelection(1)
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "backspace", None),
+            NotesKeyAction::PopSearchChar
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "a", Some("a")),
+            NotesKeyAction::InsertSearchChar("a".to_string())
+        );
+        // Navigation keys have no character, so they must not be typed into the query.
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "left", None),
+            NotesKeyAction::Ignore
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "tab", None),
+            NotesKeyAction::Ignore
+        );
+    }
+
+    #[test]
     fn notes_key_action_maps_editor_shortcuts() {
         // Ctrl+S saves from wherever you are in the notes view.
         let list = notes_state();
@@ -2658,12 +2958,14 @@ mod tests {
             id: NoteId::new("Note").unwrap(),
             title: "Note".to_string(),
             tags: Vec::new(),
+            aliases: Vec::new(),
         };
         assert_eq!(next_note_name(std::slice::from_ref(&first)), "Note 2");
         let second = NoteSummary {
             id: NoteId::new("Note 2").unwrap(),
             title: "Note 2".to_string(),
             tags: Vec::new(),
+            aliases: Vec::new(),
         };
         assert_eq!(next_note_name(&[first, second]), "Note 3");
     }
