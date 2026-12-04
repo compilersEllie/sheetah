@@ -29,6 +29,11 @@ mod note_test;
 #[cfg(test)]
 mod note_test_extra;
 
+pub mod note_search;
+
+#[cfg(test)]
+mod note_search_test;
+
 pub mod note_store;
 
 #[cfg(test)]

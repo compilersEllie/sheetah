@@ -24,9 +24,9 @@ blocks go monospace on a tinted background, strikethrough is drawn, wiki links
 (`[[Note|Label]]`) render as styled links, and image embeds keep their alt text as a distinct
 asset reference. The frontmatter stays in the editor buffer. The tree also carries the note
 `#tag` filter, the selected note's outgoing links and embeds, and its backlinks; clicking a
-link or backlink selects that note. Edit switches the pane to the raw source, and Delete asks
-for confirmation before removing the file. This image is seeded from a temporary notes
-directory, never the runtime vault:
+link or backlink selects that note. Edit switches the pane to the raw source, Delete asks for
+confirmation before removing the file, and Quick switch / Find open the navigation overlays
+documented below. This image is seeded from a temporary notes directory, never the runtime vault:
 
 ```bash
 scripts/capture-screenshot.sh notes-view.png --state notes
@@ -44,6 +44,25 @@ temporary vault as the notes view:
 
 ```bash
 scripts/capture-screenshot.sh notes-editing.png --state notes-editing
+```
+
+## Notes quick switcher and full-text search
+
+![GPUI quick switcher matching a note alias](screenshots/notes-quick-switch.png)
+
+Ctrl+P (or the `Quick switch` button) opens the quick switcher. It fuzzy-matches note titles,
+ids, and frontmatter aliases — here `falls` finds *Spring Trip* through its `Falls` alias —
+with the note's aliases or tags as the second line. Up/Down moves the highlight, Enter opens the
+note, and Esc closes the overlay.
+
+![GPUI full-text search with body snippets](screenshots/notes-search.png)
+
+Ctrl+F (or the `Find` button) searches note bodies and shows one row per matching note with the
+matching line number and a snippet. Results are ranked by title; Enter or a click opens the note.
+
+```bash
+scripts/capture-screenshot.sh notes-quick-switch.png --state notes-quick-switch
+scripts/capture-screenshot.sh notes-search.png --state notes-search
 ```
 
 ## GPUI column headings and editor
@@ -110,13 +129,16 @@ scripts/capture-screenshot.sh multi-table.png
 That writes `docs/screenshots/multi-table.png`. With no arguments it writes
 `docs/screenshots/sheetah.png`; an optional second argument changes the output directory. Pass
 `--keep-db` to preserve an existing database and `--state` to render a prepared UI state:
-`editor` opens the column editor, `notes` switches to the notes view with a seeded
-temporary vault, and `notes-editing` opens the notes editor with a cursor and selection:
+`editor` opens the column editor, `notes` switches to the notes view with a seeded temporary
+vault, `notes-editing` opens the notes editor with a cursor and selection, and
+`notes-quick-switch` / `notes-search` open the find overlays:
 
 ```bash
 scripts/capture-screenshot.sh custom.png /tmp/screenshots --keep-db --state editor
 scripts/capture-screenshot.sh notes-view.png --state notes
 scripts/capture-screenshot.sh notes-editing.png --state notes-editing
+scripts/capture-screenshot.sh notes-quick-switch.png --state notes-quick-switch
+scripts/capture-screenshot.sh notes-search.png --state notes-search
 ```
 
 `--keep-db` preserves the cargo-test DB at `sheetah-gpui/sheetah.sqlite`, not the runtime DB at

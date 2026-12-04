@@ -1,0 +1,124 @@
+use crate::note::{NoteId, NoteSummary, parse_note};
+use crate::note_search::{body_search_hits, fuzzy_score, quick_switch_hits};
+
+fn note(id: &str, title: &str, tags: &[&str], aliases: &[&str]) -> NoteSummary {
+    NoteSummary {
+        id: NoteId::new(id).unwrap(),
+        title: title.to_owned(),
+        tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+        aliases: aliases.iter().map(|alias| (*alias).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn fuzzy_score_matches_subsequences_and_rejects_misses() {
+    assert_eq!(fuzzy_score("", "Spring Trip"), Some(0));
+    assert!(fuzzy_score("spring", "Spring Trip").is_some());
+    assert!(fuzzy_score("sprtr", "Spring Trip").is_some());
+    assert!(fuzzy_score("xyz", "Spring Trip").is_none());
+    assert!(fuzzy_score("trip", "Spring").is_none());
+}
+
+#[test]
+fn fuzzy_score_prefers_contiguous_prefixes() {
+    let prefix = fuzzy_score("pack", "Packing").unwrap();
+    let scattered = fuzzy_score("pack", "Paper tack").unwrap();
+    assert!(prefix > scattered);
+}
+
+#[test]
+fn quick_switch_matches_titles_aliases_and_ids() {
+    let notes = vec![
+        note("spring-trip", "Spring Trip", &["travel"], &["Falls"]),
+        note("packing", "Packing", &["travel"], &[]),
+    ];
+
+    let by_title = quick_switch_hits("pack", &notes);
+    assert_eq!(by_title.len(), 1);
+    assert_eq!(by_title[0].id, NoteId::new("packing").unwrap());
+    assert_eq!(by_title[0].detail, "#travel");
+
+    let by_alias = quick_switch_hits("falls", &notes);
+    assert_eq!(by_alias.len(), 1);
+    assert_eq!(by_alias[0].id, NoteId::new("spring-trip").unwrap());
+    assert_eq!(by_alias[0].detail, "Falls");
+
+    let by_id = quick_switch_hits("spring-trip", &notes);
+    assert_eq!(by_id.len(), 1);
+    assert_eq!(by_id[0].id, NoteId::new("spring-trip").unwrap());
+}
+
+#[test]
+fn quick_switch_empty_query_lists_every_note() {
+    let notes = vec![
+        note("spring-trip", "Spring Trip", &[], &[]),
+        note("packing", "Packing", &[], &[]),
+    ];
+
+    let hits = quick_switch_hits("", &notes);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].title, "Packing");
+    assert_eq!(hits[1].title, "Spring Trip");
+    assert_eq!(hits[0].line, 0);
+}
+
+#[test]
+fn quick_switch_ranks_prefix_matches_first() {
+    let notes = vec![
+        note("camping", "Camping", &[], &[]),
+        note("packing", "Packing", &[], &[]),
+    ];
+
+    let hits = quick_switch_hits("pack", &notes);
+    assert_eq!(hits[0].title, "Packing");
+}
+
+#[test]
+fn body_search_finds_case_insensitive_text_with_snippet_and_line() {
+    let note = parse_note(
+        "spring-trip",
+        "---\ntitle: Spring Trip\n---\n\nline one\nTent and SLEEPING bag\nline three\n",
+    )
+    .unwrap();
+
+    let hits = body_search_hits("sleeping", &[note]);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, NoteId::new("spring-trip").unwrap());
+    assert_eq!(hits[0].title, "Spring Trip");
+    assert_eq!(hits[0].line, 2);
+    assert!(hits[0].detail.contains("SLEEPING"));
+    assert!(hits[0].detail.contains("Tent"));
+}
+
+#[test]
+fn body_search_ignores_empty_queries_and_notes_without_matches() {
+    let note = parse_note("trip", "Packing list.\n").unwrap();
+
+    assert!(body_search_hits("", std::slice::from_ref(&note)).is_empty());
+    assert!(body_search_hits("   ", std::slice::from_ref(&note)).is_empty());
+    assert!(body_search_hits("glacier", &[note]).is_empty());
+}
+
+#[test]
+fn body_search_returns_one_row_per_note() {
+    let note = parse_note("trip", "Tent first.\nAnother tent later.\n").unwrap();
+
+    let hits = body_search_hits("tent", &[note]);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].line, 1);
+}
+
+#[test]
+fn body_search_snippets_truncate_long_bodies() {
+    let mut source = String::from("start ");
+    source.push_str(&"x".repeat(80));
+    source.push_str(" needle ");
+    source.push_str(&"y".repeat(80));
+    let note = parse_note("long", &source).unwrap();
+
+    let hits = body_search_hits("needle", &[note]);
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].detail.starts_with('…'));
+    assert!(hits[0].detail.ends_with('…'));
+    assert!(hits[0].detail.contains("needle"));
+}

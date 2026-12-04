@@ -14,6 +14,10 @@ are historical/future targets; the shipped thin slice is described in
   `SchemaSource`, `ColumnSchema`, `infer_column`, `parse_for`, and `parse_value`. `tags` provides
   normalized `#tag` parsing and `TaggedItem`/`TagSummary` ownership; `markdown` renders `Text` cells
   into frontend-neutral styled spans via `pulldown-cmark` without changing persistence.
+  `note` parses Markdown notes, frontmatter (title/tags/aliases), links, and embeds; `note_store`
+  provides the `NoteStore` seam (`InMemoryNoteStore`, `FileNoteStore`); `notes_session` owns note
+  selection, editing, links/backlinks, tag filtering, and the find overlays; `note_search` ranks
+  fuzzy quick-switch matches and full-text body hits.
   `SpreadsheetState` also exposes `InputMode`, backend/tree metadata, tag filter/results,
   `displayed_cell`, `column_schema`, `desired_column_width`, and `column_schemas`, so both frontends
   use the same mode priority, draft/saved-cell rule, column metadata, and sizing rule.
@@ -31,8 +35,8 @@ are historical/future targets; the shipped thin slice is described in
   wide native typed columns and metadata in relational tables; legacy JSON-format databases are
   rejected instead of migrated. See [`auto_schema.md`](auto_schema.md).
 - `sheetah-gpui`: the GPUI desktop shell (`main.rs`, `fonts.rs`). It maps input to
-  `SpreadsheetSession`, renders the sidebar, grid, and titlebar, and hosts the opt-in headless
-  screenshot test.
+  `SpreadsheetSession` and `NotesSession`, renders the sidebar, table grid, notes pane, quick
+  switcher/find overlays, and titlebar, and hosts the opt-in headless screenshot test.
 - `sheetah-tui`: the terminal shell (`main.rs`, `ui.rs`) built with `ratatui` 0.29 and `crossterm`
   0.28. It uses the same `SqliteBackend` and `SpreadsheetSession`; `main.rs` maps key presses to
   session commands and `ui.rs` contains pure rendering helpers.
@@ -54,16 +58,19 @@ From the workspace root:
 ```bash
 cargo test --locked
 cargo test -p sheetah-tui --locked
-cargo clippy --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 241 `sheetah-model` tests (including schema inference/parsing, the session
-layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags, markdown
-rendering, and defensive no-op/error paths), 17 `sheetah-gpui` tests, and 18 `sheetah-tui` tests. The frontend
-tests cover key mapping, presentation helpers, titlebar/window options, fonts, and TUI rendering
-with `TestBackend`; GPUI window/render wiring remains covered by the opt-in screenshot harness.
+The suite currently has 303 `sheetah-model` tests (including schema inference/parsing, the session
+layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
+markdown rendering, note parsing/store/session, fuzzy quick-switch ranking, full-text body search,
+and defensive no-op/error paths), 32 `sheetah-gpui` tests, and 18 `sheetah-tui` tests. The frontend
+tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
+titlebar/window options, fonts, and TUI rendering with `TestBackend`; GPUI window/render wiring
+remains covered by the opt-in screenshot harness. The coverage figures below predate the notes and
+search work; regenerate rather than quoting them as current.
 Coverage of `sheetah-model` is 2096/2237 lines (93.70%) with the ptrace engine and 1914/2120
 lines (90.28%) with the documented LLVM engine. Frontend ptrace coverage is
 `sheetah-gpui/src/main.rs` 109/507 (21.50%) plus `fonts.rs` 1/1, and `sheetah-tui/src/main.rs`

@@ -116,6 +116,8 @@ pub struct NoteSummary {
     pub id: NoteId,
     pub title: String,
     pub tags: Vec<String>,
+    /// Frontmatter aliases, used by navigation and the quick switcher.
+    pub aliases: Vec<String>,
 }
 
 impl ParsedNote {
@@ -128,6 +130,7 @@ impl ParsedNote {
                 .clone()
                 .unwrap_or_else(|| self.id.as_str().to_owned()),
             tags: self.frontmatter.tags.clone(),
+            aliases: self.frontmatter.aliases.clone(),
         }
     }
 }

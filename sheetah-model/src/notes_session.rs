@@ -8,6 +8,7 @@ use crate::cursor::{
 };
 use crate::error::{Result, SheetahError};
 use crate::note::{NoteId, NoteLink, NoteSummary, ParsedNote, retitle_source, rewrite_note_links};
+use crate::note_search::{SearchHit, body_search_hits, quick_switch_hits};
 use crate::note_store::NoteStore;
 use crate::session::error_status;
 use crate::tags::parse_tag_query;
@@ -20,9 +21,18 @@ use tokio::sync::RwLock;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NotesInputMode {
     ConfirmDelete,
+    Search,
     TagFilter,
     Editing,
     List,
+}
+
+/// Which find overlay is open, if any. The quick switcher ranks titles and aliases; full-text
+/// search matches note bodies and shows a snippet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotesSearchMode {
+    QuickSwitch,
+    FullText,
 }
 
 /// All state a frontend needs in order to render the notes view.
@@ -45,6 +55,11 @@ pub struct NotesState {
     pub tag_filter: Option<String>,
     pub tag_filter_draft: String,
     pub tag_filter_editing: bool,
+    /// Active find overlay, if any.
+    pub search_mode: Option<NotesSearchMode>,
+    pub search_query: String,
+    pub search_results: Vec<SearchHit>,
+    pub search_selected: usize,
     pub pending_delete: Option<NoteId>,
     /// Editing cursor: line and character column within the draft.
     pub cursor: Cursor,
@@ -107,6 +122,8 @@ impl NotesState {
     pub fn input_mode(&self) -> NotesInputMode {
         if self.pending_delete.is_some() {
             NotesInputMode::ConfirmDelete
+        } else if self.search_mode.is_some() {
+            NotesInputMode::Search
         } else if self.tag_filter_editing {
             NotesInputMode::TagFilter
         } else if self.editing {
@@ -261,6 +278,10 @@ impl<S: NoteStore> NotesSession<S> {
                     state.tag_filter = None;
                     state.tag_filter_editing = false;
                     state.tag_filter_draft.clear();
+                    state.search_mode = None;
+                    state.search_query.clear();
+                    state.search_results.clear();
+                    state.search_selected = 0;
                     state.status = "ready".to_owned();
                 });
                 Ok(())
@@ -587,6 +608,120 @@ impl<S: NoteStore> NotesSession<S> {
         state.tag_filter_draft.clear();
         state.status = "ready".to_owned();
         Ok(())
+    }
+
+    /// Open the quick switcher with an empty query.
+    pub fn begin_quick_switch(&self) {
+        self.begin_search(NotesSearchMode::QuickSwitch);
+    }
+
+    /// Open the full-text search overlay with an empty query.
+    pub fn begin_full_text_search(&self) {
+        self.begin_search(NotesSearchMode::FullText);
+    }
+
+    fn begin_search(&self, mode: NotesSearchMode) {
+        let mut state = self.state.lock().expect("notes state lock");
+        state.search_mode = Some(mode);
+        state.search_query.clear();
+        state.search_results.clear();
+        state.search_selected = 0;
+        if state.status.starts_with("error:") {
+            state.status = "ready".to_owned();
+        }
+    }
+
+    pub fn push_search_char(&self, character: char) {
+        let mut state = self.state.lock().expect("notes state lock");
+        if state.search_mode.is_none() {
+            return;
+        }
+        state.search_query.push(character);
+    }
+
+    pub fn pop_search_char(&self) {
+        self.state
+            .lock()
+            .expect("notes state lock")
+            .search_query
+            .pop();
+    }
+
+    /// Replace the whole search query, used by single-line widgets and paste handlers.
+    pub fn set_search_query(&self, text: impl Into<String>) {
+        let mut state = self.state.lock().expect("notes state lock");
+        if state.search_mode.is_none() {
+            return;
+        }
+        state.search_query = text.into();
+    }
+
+    /// Close the find overlay and discard its results.
+    pub fn cancel_search(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        state.search_mode = None;
+        state.search_query.clear();
+        state.search_results.clear();
+        state.search_selected = 0;
+    }
+
+    /// Move the highlighted search result, wrapping around the list.
+    pub fn move_search_selection(&self, direction: i32) {
+        let mut state = self.state.lock().expect("notes state lock");
+        let count = state.search_results.len();
+        if count == 0 {
+            state.search_selected = 0;
+            return;
+        }
+        let next = state.search_selected as i32 + direction;
+        state.search_selected = next.rem_euclid(count as i32) as usize;
+    }
+
+    /// Recompute the find-overlay results for the current mode and query.
+    pub async fn run_search(&self) -> Result<()> {
+        let (mode, query, notes) = {
+            let state = self.state.lock().expect("notes state lock");
+            let Some(mode) = state.search_mode else {
+                return Ok(());
+            };
+            (mode, state.search_query.clone(), state.notes.clone())
+        };
+        let results = match mode {
+            NotesSearchMode::QuickSwitch => quick_switch_hits(&query, &notes),
+            NotesSearchMode::FullText => {
+                let store = Arc::clone(&self.store);
+                let store = store.read().await;
+                let mut parsed = Vec::new();
+                for summary in &notes {
+                    if let Ok(note) = store.get_note(&summary.id).await {
+                        parsed.push(note);
+                    }
+                }
+                body_search_hits(&query, &parsed)
+            }
+        };
+        let mut state = self.state.lock().expect("notes state lock");
+        if state.search_mode == Some(mode) && state.search_query == query {
+            state.search_results = results;
+            state.search_selected = 0;
+        }
+        Ok(())
+    }
+
+    /// Open the highlighted search result and close the overlay.
+    pub async fn open_selected_search_result(&self) -> Result<()> {
+        let id = {
+            let state = self.state.lock().expect("notes state lock");
+            state
+                .search_results
+                .get(state.search_selected)
+                .map(|hit| hit.id.clone())
+        };
+        let Some(id) = id else {
+            return Ok(());
+        };
+        self.cancel_search();
+        self.select_note(id).await
     }
 
     /// Ask for confirmation before deleting the selected note.

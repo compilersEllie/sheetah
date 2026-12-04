@@ -41,8 +41,8 @@ session so the TUI can share it later.
 
 The plan's Phase 2 line item ("Implement search") and Obsidian's most-used surfaces.
 
-- [ ] Quick switcher (Ctrl+P): fuzzy match on note titles and aliases, Enter jumps.
-- [ ] Full-text search across note bodies, with snippets and click-to-open.
+- [x] Quick switcher (Ctrl+P): fuzzy match on note titles and aliases, Enter jumps.
+- [x] Full-text search across note bodies, with snippets and click-to-open (Ctrl+F).
 
 ## Slice D — Rich rendering finish (`feat/notes-rich-rendering`)
 
