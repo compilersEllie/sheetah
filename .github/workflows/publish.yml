@@ -222,7 +222,7 @@ jobs:
   # ----------------------------------------------------------------------
   dist:
     name: Dispatch cargo-dist
-    needs: [version, linux-packages, publish-crates]
+    needs: [version, linux-packages]
     if: ${{ inputs.dry_run == false }}
     runs-on: ubuntu-latest
     steps:
@@ -231,4 +231,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.version.outputs.version }}
           REF: ${{ github.ref_name }}
-        run: gh workflow run release.yml --ref "$REF" -f "tag=$TAG"
+        run: |
+          set -euo pipefail
+          # The workflow file is already on REF (just pushed). Retry briefly in
+          # case GitHub has not indexed the new head yet.
+          for attempt in 1 2 3 4 5; do
+            if gh workflow run release.yml --ref "$REF" -f "tag=$TAG"; then
+              exit 0
+            fi
+            echo "dispatch attempt $attempt failed; retrying..."
+            sleep 10
+          done
+          exit 1
+
