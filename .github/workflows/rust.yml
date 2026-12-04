@@ -1,6 +1,6 @@
 name: rust
 
-on: [push]
+on: [push, workflow_dispatch]
 
 env:
   CARGO_TERM_COLOR: always
@@ -48,41 +48,10 @@ jobs:
     - name: Format
       run: cargo fmt --all -- --check
 
-    - name: Run tests (dev)
-      if: github.event.pull_request.merged == false
+    - name: Run tests
       run: |
         cargo test --locked --verbose
         cargo test --locked --verbose -- --ignored
 
-    - name: Run tests (release)
-      if: github.event.pull_request.merged == true
-      run: |
-        cargo test --locked --release --verbose
-        cargo test --locked --release --verbose -- --ignored
-
-    - name: Build (dev)
-      if: github.event.pull_request.merged == false
+    - name: Build
       run: cargo build --locked --verbose
-
-    - name: Build (release)
-      if: github.event.pull_request.merged == true
-      run: cargo build --locked --release --verbose
-
-    - name: Upload executable Linux
-      if: github.ref == 'refs/heads/master' && runner.os == 'Linux'
-      uses: actions/upload-artifact@v7
-      with:
-        name: rust
-        path: ./target/release/*
-        overwrite: true
-        archive: true
-        if-no-files-found: error
-    - name: Upload executable Windows
-      if: github.ref == 'refs/heads/master' && runner.os == 'Windows'
-      uses: actions/upload-artifact@v7
-      with:
-        name: rust.exe
-        path: ./target/release/*.exe
-        overwrite: true
-        archive: true
-        if-no-files-found: error

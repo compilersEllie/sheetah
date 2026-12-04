@@ -9,6 +9,14 @@ cargo-dist-version = "0.34.0"
 ci = "github"
 # Where to host releases
 hosting = "github"
+# `dispatch-releases` adds a manual "Run workflow" button (tag input, `dry-run`
+# default) instead of only tag-push triggers. The `publish` workflow dispatches
+# this one after creating the GitHub Release + attaching .deb/.rpm.
+dispatch-releases = true
+# The `publish` workflow owns release creation; cargo-dist uploads binaries into
+# that existing release (`gh release upload` + `gh release edit`) instead of
+# racing to create it.
+create-release = false
 # The installers to generate for each app
 installers = ["shell", "powershell", "homebrew", "msi"]
 # Publish jobs to run in CI
