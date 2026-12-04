@@ -15,7 +15,8 @@ Capture a Sheetah screenshot with the headless GPUI renderer.
   OUTPUT_DIR  Destination directory (default: docs/screenshots)
   --keep-db   Keep the existing sheetah-gpui/sheetah.sqlite instead of
               deleting it to seed a fresh Sheet1 grid.
-  --state     Render a prepared UI state: default, editor, or notes.
+  --state     Render a prepared UI state: default, editor, notes, notes-editing,
+              notes-quick-switch, or notes-search.
 
 Examples:
   scripts/capture-screenshot.sh multi-table.png
