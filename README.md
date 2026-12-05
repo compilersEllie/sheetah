@@ -81,6 +81,17 @@ See [`docs/screenshots.md`](docs/screenshots.md) for screenshots and how to rege
 [`docs/current_state.md`](docs/current_state.md) for the implemented crates, database paths, and
 validation commands.
 
+## Releasing
+
+One manual button: **Actions → “Release (manual)” → Run workflow**
+(`.github/workflows/publish.yml`). Pick a `bump` (`auto`, `patch`, `minor`, `major`)
+and a `channel` (`stable`, `pre-alpha`, `alpha`, `rc`), or set `dry_run` to only
+check commits and print the version. It bumps versions, writes `CHANGELOG.md`,
+pushes the tag, publishes crates to crates.io, builds `.deb`/`.rpm`, and
+dispatches cargo-dist for platform binaries. See
+[`docs/release.md`](docs/release.md) for the full flow, secrets, and branch-rule
+bypass requirements.
+
 # Linux Dependencies
 
 Install the packages used by CI (including the gpui/WebKit stack):
