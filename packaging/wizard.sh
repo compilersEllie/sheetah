@@ -202,13 +202,14 @@ TOTAL_STAGES=6
 
 banner "Sheetah release setup"
 
-# ── Stage 1: GitHub Actions permissions (cog + cargo-dist + extras) ────────
+# ── Stage 1: GitHub Actions permissions (cog + cargo-dist) ────────────────
 stage "GitHub Actions permissions"
-say "release-version.yml + cargo-dist release.yml + release-extras.yml need contents: write."
+say "publish.yml + cargo-dist release.yml need contents: write, plus actions: write to dispatch cargo-dist."
 open_url "https://github.com/compilersEllie/sheetah/settings/actions"
 step "Under 'Workflow permissions', choose 'Read and write permissions'."
 step "Allow GitHub Actions to create pull requests if prompted."
-note "Generated cargo-dist release.yml already sets 'contents: write'; your org must permit it. No PAT needed unless org restricts GITHUB_TOKEN."
+note "publish.yml sets 'contents: write' + 'actions: write'; the generated cargo-dist release.yml sets 'contents: write'. No PAT needed unless the org restricts GITHUB_TOKEN."
+step "If 'main' is protected: Settings -> Rules -> main -> Bypass list -> add 'GitHub Actions' (the version job pushes the bump commit + tag)."
 if confirm "Is 'Read and write permissions' enabled?"; then note "Good."; else warn "Enable it, or supply a token with contents:write."; fi
 
 # ── Stage 2: conventional commits (cocogitto) ──────────────────────────────
@@ -217,7 +218,7 @@ say "cog check gates releases; cog bump computes semver + CHANGELOG.md."
 note "cog.toml reworked: pre_bump_hooks=[], post_bump_hooks=['git add CHANGELOG.md'], skip_ci='', pre='alpha.*'."
 step "Commit with Conventional Commits + crate scope: feat(sheetah-model):, fix(sheetah-gpui):, chore: ..."
 step "Optional local hook: 'cog install-hook'. Verify: 'cog check'."
-note "CI runs 'cog bump' + 'cargo workspaces version'; NOT 'git push' from cog; CI pushes tag (no [skip ci])."
+note "CI runs cog check + 'cog bump' + 'cargo workspaces version'; publish.yml pushes the tag and dispatches cargo-dist."
 if confirm "Are your commits Conventional + crate-scoped?"; then note "Good."; else warn "Run 'cog check' locally before releasing."; fi
 
 # ── Stage 3: cargo-dist ────────────────────────────────────────────────────
@@ -231,7 +232,7 @@ if confirm "Is dist-workspace.toml configured + release.yml regenerated?"; then 
 
 # ── Stage 4: crates.io ─────────────────────────────────────────────────────
 stage "crates.io: CARGO_REGISTRY_TOKEN"
-say "release-extras.yml 'publish-crates' runs 'cargo publish' (cargo-dist does NOT publish crates)."
+say "publish.yml 'publish' job runs 'cargo publish' (cargo-dist does NOT publish crates)."
 open_url "https://crates.io/me"
 step "crates.io -> Account Settings -> API Tokens -> New Token (scope: publish-new + publish-update)."
 ask_secret CARGO_REGISTRY_TOKEN "Paste your crates.io API token:"
