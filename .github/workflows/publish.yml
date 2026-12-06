@@ -130,8 +130,9 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           REF: ${{ github.ref_name }}
         run: |
-          cargo workspaces version --allow-branch "$REF" \
-            --no-git-tag --no-git-push --no-git-commit --yes custom "$VERSION"
+          # --allow-branch conflicts with --no-git-commit in cargo-workspaces 0.4.x.
+          # The ref is validated before we push; we only need the file edits here.
+          cargo workspaces version --no-git-tag --no-git-push --no-git-commit --yes custom "$VERSION"
 
       - name: Finalize commit + tag and push
         if: ${{ !inputs.dry_run }}
