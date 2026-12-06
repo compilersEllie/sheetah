@@ -64,7 +64,7 @@ jobs:
 
       - name: Install cocogitto
         env:
-          COG_VERSION: "6.4.0"
+          COG_VERSION: "7.0.0"
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/bin"
