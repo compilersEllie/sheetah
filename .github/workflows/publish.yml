@@ -5,12 +5,13 @@ name: Release (manual)
 #   gh workflow run publish.yml --ref main -f bump=auto -f channel=stable
 #
 #   1. derive the version from conventional commits (cocogitto `cog`)
-#   2. sync crate versions, commit, tag, push
-#   3. publish crates to crates.io (main distribution)
+#   2. sync crate versions, open a release PR (auto-merge) and wait for merge
+#   3. tag the merged commit on main, publish crates to crates.io
 #   4. build .deb/.rpm, create the GitHub Release, then dispatch cargo-dist
 #      (`release.yml`) to build/upload the platform binaries + installers.
 #
 # `workflow_dispatch` only appears once this file is on the default branch.
+# main is protected, so the bump lands via PR (not a direct push).
 # A tag pushed with GITHUB_TOKEN does not trigger other workflows, so the
 # cargo-dist build is dispatched explicitly with `gh workflow run`.
 on:
@@ -34,6 +35,7 @@ on:
 permissions:
   contents: write
   actions: write # dispatch the cargo-dist "Release" workflow
+  pull-requests: write # open the release PR
 
 concurrency:
   group: release-${{ github.ref }}
@@ -128,29 +130,68 @@ jobs:
         if: ${{ !inputs.dry_run }}
         env:
           VERSION: ${{ steps.version.outputs.version }}
-          REF: ${{ github.ref_name }}
         run: |
           # In cargo-workspaces 0.4.x, --no-git-commit conflicts with --allow-branch and
           # --no-git-tag/--no-git-push. It alone means "only edit files" (no commit/tag/push).
           cargo workspaces version --no-git-commit --yes custom "$VERSION"
 
-      - name: Finalize commit + tag and push
+      - name: Open release PR, automerge, then tag
         if: ${{ !inputs.dry_run }}
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          BASE: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          # The version sync rewrites Cargo.toml files after `cog bump` committed,
-          # so fold it into the bump commit and re-point the tag at it.
+          # Fold version-sync file edits into the cog bump commit, then drop the
+          # local tag (we tag the merged commit on main after the PR lands).
           if ! git diff --quiet || ! git diff --cached --quiet; then
             git add -A
             git commit --amend --no-edit
-            git tag -f "$VERSION"
           fi
-          # Pushing the release commit to a protected main needs the GitHub
-          # Actions app in the branch ruleset's bypass list (see docs/release.md).
-          git push origin "HEAD:refs/heads/${GITHUB_REF_NAME}"
-          git push -f origin "refs/tags/${VERSION}"
+          git tag -d "$VERSION" >/dev/null 2>&1 || true
+
+          BRANCH="release/v${VERSION}"
+          git checkout -b "$BRANCH"
+          git push -f origin "HEAD:refs/heads/${BRANCH}"
+
+          PR_URL=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base "$BASE" --state open --json url --jq '.[0].url // empty')
+          if [ -z "$PR_URL" ]; then
+            PR_URL=$(gh pr create --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base "$BASE" \
+              --title "chore(release): v${VERSION}" \
+              --body "Automated release bump for \\`${VERSION}\\`.
+
+          - bumps crate versions + changelog via cocogitto
+          - merge this PR to let the release workflow tag \\`${VERSION}\\` on main and publish
+
+          This PR was opened by the **Release (manual)** workflow.")
+          fi
+          echo "Release PR: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release PR: $PR_URL"
+
+          # Enable auto-merge (rebase). If auto-merge is disabled or the token
+          # cannot enable it, we still wait for a manual merge below.
+          gh pr merge --auto --rebase "$PR_URL" || echo "::warning::Could not enable auto-merge; merge the PR manually to continue."
+
+          echo "Waiting for release PR to merge..."
+          for i in $(seq 1 120); do
+            STATE=$(gh pr view "$PR_URL" --repo "$GITHUB_REPOSITORY" --json state,mergeCommit --jq '.state')
+            if [ "$STATE" = "MERGED" ]; then
+              MERGE_SHA=$(gh pr view "$PR_URL" --repo "$GITHUB_REPOSITORY" --json mergeCommit --jq '.mergeCommit.oid')
+              echo "Merged as $MERGE_SHA"
+              git fetch origin "$BASE"
+              git tag -f "$VERSION" "$MERGE_SHA"
+              git push -f origin "refs/tags/${VERSION}"
+              exit 0
+            fi
+            if [ "$STATE" = "CLOSED" ]; then
+              echo "::error::Release PR was closed without merging: $PR_URL"
+              exit 1
+            fi
+            sleep 30
+          done
+          echo "::error::Timed out waiting for release PR to merge: $PR_URL"
+          exit 1
 
   # ----------------------------------------------------------------------
   # crates.io + Linux packages + GitHub Release.
