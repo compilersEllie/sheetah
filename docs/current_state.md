@@ -93,7 +93,7 @@ markdown rendering, view sorting and view-definition storage, note parsing/store
 media-embed path resolution, note transclusion, task-checkbox toggling, frontmatter property
 editing, fuzzy quick-switch ranking, full-text body search, layered settings with global/workspace
 overlays and key chords, and defensive no-op/error paths), 35
-`sheetah-gpui` tests, and 46 `sheetah-tui` tests. The `sheetah-parallax` suite adds 11 tests
+`sheetah-gpui` tests, and 48 `sheetah-tui` tests. The `sheetah-parallax` suite adds 11 tests
 (session edit bridge, table rename/delete, column schema, note counts, note commit and the vault
 tree). The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
