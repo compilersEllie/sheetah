@@ -20,7 +20,9 @@ use sheetah_model::cursor::{selection_range, CursorMovement};
 use sheetah_model::markdown::{render_markdown, InlineStyle, MarkdownLine, MarkdownLineKind};
 use sheetah_model::note::{LinkKind, NoteId, NoteLink, NoteSummary};
 use sheetah_model::note_store::FileNoteStore;
-use sheetah_model::notes_session::{NotesInputMode, NotesSearchMode, NotesSession, NotesState};
+use sheetah_model::notes_session::{
+    NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState,
+};
 use sheetah_model::schema::ColumnKind;
 use sheetah_model::session::{ColumnEditor, InputMode, SpreadsheetSession, SpreadsheetState};
 use sheetah_model::table::TableId;
@@ -1552,15 +1554,41 @@ fn markdown_cell_text(
 /// to their visual form: headings scale by level, code blocks and table rows go monospace, and
 /// blockquotes get a muted bar.
 fn rendered_markdown(text: &str, theme: &Theme) -> Div {
-    rendered_markdown_with_media(text, theme, &|_| None)
+    rendered_markdown_lines(text, theme, None, false)
 }
 
-/// Render Markdown, swapping image embeds whose target resolves through `media` for the actual
-/// bitmap. Unresolvable images keep their styled alt text.
-fn rendered_markdown_with_media(
+/// Render a note body, expanding note embeds one level deep.
+fn rendered_note_markdown(state: &NotesState, theme: &Theme) -> Div {
+    rendered_markdown_lines(&state.body, theme, Some(state), true)
+}
+
+/// What an image embed in Markdown resolves to.
+#[derive(Debug)]
+enum NoteEmbed<'a> {
+    Media(PathBuf),
+    Note(&'a NoteTransclusion),
+}
+
+/// Resolve an image embed target: an existing media file in the vault wins, then a note
+/// transclusion when allowed.
+fn note_embed<'a>(state: &'a NotesState, target: &str, transclude: bool) -> Option<NoteEmbed<'a>> {
+    if let Some(path) = state.media_path(target).filter(|path| path.is_file()) {
+        return Some(NoteEmbed::Media(path));
+    }
+    if !transclude {
+        return None;
+    }
+    let id = NoteId::new(target).ok()?;
+    state.transclusions.get(id.as_str()).map(NoteEmbed::Note)
+}
+
+/// Render Markdown source as styled lines. Image embeds resolve to a bitmap or, when
+/// `transclude` is set, to an inline note body; unresolvable embeds keep their styled alt text.
+fn rendered_markdown_lines(
     text: &str,
     theme: &Theme,
-    media: &dyn Fn(&str) -> Option<PathBuf>,
+    state: Option<&NotesState>,
+    transclude: bool,
 ) -> Div {
     let document = render_markdown(text);
     let mut lines: Vec<AnyElement> = Vec::new();
@@ -1573,21 +1601,18 @@ fn rendered_markdown_with_media(
         };
         let mut segments: Vec<AnyElement> = Vec::new();
         for span in line.spans {
-            let image = span.image.as_deref().and_then(media);
-            match image {
-                Some(path) => {
-                    if !pending.spans.is_empty() {
-                        let text = std::mem::replace(
-                            &mut pending,
-                            MarkdownLine {
-                                kind,
-                                prefix: String::new(),
-                                spans: Vec::new(),
-                            },
-                        );
-                        segments.push(line_text_element(text, theme).into_any_element());
-                    }
+            let embed = span
+                .image
+                .as_deref()
+                .and_then(|target| state.and_then(|state| note_embed(state, target, transclude)));
+            match embed {
+                Some(NoteEmbed::Media(path)) => {
+                    flush_pending(&mut pending, &mut segments, theme);
                     segments.push(img(path).max_w(px(360.)).max_h(px(240.)).into_any_element());
+                }
+                Some(NoteEmbed::Note(note)) => {
+                    flush_pending(&mut pending, &mut segments, theme);
+                    segments.push(note_transclusion_element(note, theme, state).into_any_element());
                 }
                 None => pending.spans.push(span),
             }
@@ -1595,21 +1620,71 @@ fn rendered_markdown_with_media(
         if !pending.spans.is_empty() {
             segments.push(line_text_element(pending, theme).into_any_element());
         }
-        match segments.len() {
-            0 => {}
-            1 => lines.push(segments.pop().expect("one segment")),
-            _ => lines.push(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .children(segments)
-                    .into_any_element(),
-            ),
-        }
+        push_segments(&mut lines, segments);
     }
     div().flex().flex_col().children(lines)
+}
+
+/// Emit the text pending before an embed as its own styled element.
+fn flush_pending(pending: &mut MarkdownLine, segments: &mut Vec<AnyElement>, theme: &Theme) {
+    if pending.spans.is_empty() {
+        return;
+    }
+    let kind = pending.kind;
+    let line = std::mem::replace(
+        pending,
+        MarkdownLine {
+            kind,
+            prefix: String::new(),
+            spans: Vec::new(),
+        },
+    );
+    segments.push(line_text_element(line, theme).into_any_element());
+}
+
+fn push_segments(lines: &mut Vec<AnyElement>, mut segments: Vec<AnyElement>) {
+    match segments.len() {
+        0 => {}
+        1 => lines.push(segments.pop().expect("one segment")),
+        _ => lines.push(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .children(segments)
+                .into_any_element(),
+        ),
+    }
+}
+
+/// An embedded note: its title plus its body rendered inline. Nested note embeds are not
+/// expanded, so cycles cannot recurse.
+fn note_transclusion_element(
+    note: &NoteTransclusion,
+    theme: &Theme,
+    state: Option<&NotesState>,
+) -> Div {
+    let body = rendered_markdown_lines(&note.body, theme, state, false);
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .my_1()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .border_l_2()
+        .border_color(theme.link)
+        .bg(theme.surface)
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.muted_foreground)
+                .child(note.title.clone()),
+        )
+        .child(body)
 }
 
 /// One Markdown line as a styled text element: prefix markers highlighted separately, spans
@@ -1752,7 +1827,7 @@ fn seed_notes_screenshot_dir() -> PathBuf {
     std::fs::create_dir_all(&root).expect("create notes screenshot directory");
     std::fs::write(
         root.join("spring-trip.md"),
-        "---\ntitle: Spring Trip\ntags: [travel, photo]\naliases: [Falls]\n---\n\n# Spring Trip\n\nPacking for the falls. See [[Packing|the full list]]; the ~~old plan~~ is cancelled.\n\n## Checklist\n\n- Tent and sleeping bag\n- Camera *and* a spare battery\n\n## Gear\n\n| Item | Qty |\n| :--- | --: |\n| Tent | 2 |\n| Stove | 10 |\n\nPacked ![[map.png]] for the trail.\n\n```text\nroute: falls -> basecamp\n```\n",
+        "---\ntitle: Spring Trip\ntags: [travel, photo]\naliases: [Falls]\n---\n\n# Spring Trip\n\nPacking for the falls. See [[Packing|the full list]]; the ~~old plan~~ is cancelled.\n\n## Checklist\n\n- Tent and sleeping bag\n- Camera *and* a spare battery\n\n## Gear\n\n| Item | Qty |\n| :--- | --: |\n| Tent | 2 |\n| Stove | 10 |\n\nPacked ![[map.png]] for the trail.\n\n## Embedded\n\n![[Packing]]\n\n```text\nroute: falls -> basecamp\n```\n",
     )
     .expect("seed spring trip note");
     std::fs::write(
@@ -1814,9 +1889,7 @@ fn note_body_element(state: &NotesState, theme: &Theme) -> Stateful<Div> {
     let body = if state.body.trim().is_empty() {
         div().child("Empty note")
     } else {
-        rendered_markdown_with_media(&state.body, theme, &|target| {
-            state.media_path(target).filter(|path| path.is_file())
-        })
+        rendered_note_markdown(state, theme)
     };
     div()
         .id("note-body")
@@ -2628,9 +2701,47 @@ mod tests {
         };
 
         let _ = note_body_element(&state, &theme).into_element();
-        let _ = rendered_markdown_with_media("![a](map.png)", &theme, &|target| {
-            state.media_path(target).filter(|path| path.is_file())
-        });
+
+        std::fs::remove_dir_all(root).expect("remove media directory");
+    }
+
+    #[test]
+    fn note_embeds_prefer_media_files_and_skip_nested_transclusions() {
+        let root = std::env::temp_dir().join(format!("sheetah-note-embed-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("create media directory");
+        std::fs::write(root.join("map.png"), b"placeholder").expect("write media file");
+        let mut transclusions = std::collections::BTreeMap::new();
+        transclusions.insert(
+            "packing".to_string(),
+            NoteTransclusion {
+                id: NoteId::new("Packing").unwrap(),
+                title: "Packing".to_string(),
+                body: "Socks.\n".to_string(),
+            },
+        );
+        let state = NotesState {
+            media_root: Some(root.clone()),
+            transclusions,
+            ..notes_state()
+        };
+
+        assert!(matches!(
+            note_embed(&state, "map.png", true),
+            Some(NoteEmbed::Media(path)) if path == root.join("map.png")
+        ));
+        assert!(matches!(
+            note_embed(&state, "Packing", true),
+            Some(NoteEmbed::Note(note)) if note.title == "Packing"
+        ));
+        assert!(note_embed(&state, "Packing", false).is_none());
+        assert!(note_embed(&state, "Missing", true).is_none());
+
+        let body = NotesState {
+            body: "![[Packing]]".to_string(),
+            ..state
+        };
+        let theme = Theme::default_theme();
+        let _ = note_body_element(&body, &theme).into_element();
 
         std::fs::remove_dir_all(root).expect("remove media directory");
     }
