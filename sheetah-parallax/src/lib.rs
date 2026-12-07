@@ -575,7 +575,14 @@ Drag the preview up and down to scroll it.
                 ScrollView::new("file-preview")
                     .flex_1()
                     .min_h_0()
-                    .child(preview),
+                    .child(
+                        div()
+                            .p_3()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(cx.theme().colors.border)
+                            .child(preview),
+                    ),
             )
             .into_any_element()
     }
@@ -585,6 +592,8 @@ Drag the preview up and down to scroll it.
         let (selected_col, selected_row) = (state.selected_column(), state.selected_row());
         let border = cx.theme().colors.border;
         let primary = cx.theme().colors.primary;
+        let muted = cx.theme().colors.muted;
+        let muted_foreground = cx.theme().colors.muted_foreground;
         let columns = state.column_names.len();
 
         let header = div()
@@ -697,12 +706,31 @@ Drag the preview up and down to scroll it.
             .flex_col()
             .gap_2()
             .p_4()
+            // Table identity and its actions.
+            .child(rename_row)
+            // What is selected, and how to move the selection.
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w_10().text_sm().child(address))
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(muted)
+                            .text_sm()
+                            .child(address),
+                    )
+                    .child(nav_row),
+            )
+            // Editing the selected cell.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .child(div().flex_1().child(self.cell_field.clone()))
                     .child(
                         Button::new("save")
@@ -720,8 +748,6 @@ Drag the preview up and down to scroll it.
                         },
                     ))),
             )
-            .child(rename_row)
-            .child(nav_row)
             .child(header)
             .child(
                 ScrollView::new("grid-scroll")
@@ -729,7 +755,7 @@ Drag the preview up and down to scroll it.
                     .min_h_0()
                     .child(div().children(rows)),
             )
-            .child(div().text_sm().child(status))
+            .child(div().text_sm().text_color(muted_foreground).child(status))
             .into_any_element()
     }
 }
