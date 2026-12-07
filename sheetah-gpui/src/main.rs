@@ -17,7 +17,9 @@ use gpui_platform::application;
 use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
 use sheetah_model::cursor::{selection_range, CursorMovement};
-use sheetah_model::markdown::{render_markdown, InlineStyle, MarkdownLine, MarkdownLineKind};
+use sheetah_model::markdown::{
+    render_markdown, InlineStyle, MarkdownLine, MarkdownLineKind, TaskMarker,
+};
 use sheetah_model::note::{LinkKind, NoteId, NoteLink, NoteSummary};
 use sheetah_model::note_store::FileNoteStore;
 use sheetah_model::notes_session::{
@@ -1331,7 +1333,7 @@ impl SheetahApp {
             } else if state.editing {
                 self.editor_pane(state, &theme, cx)
             } else {
-                note_body_element(state, &theme)
+                self.note_body_element(state, &theme, cx)
             });
         if state.pending_delete.is_some() {
             main = main.child(
@@ -1557,11 +1559,6 @@ fn rendered_markdown(text: &str, theme: &Theme) -> Div {
     rendered_markdown_lines(text, theme, None, false)
 }
 
-/// Render a note body, expanding note embeds one level deep.
-fn rendered_note_markdown(state: &NotesState, theme: &Theme) -> Div {
-    rendered_markdown_lines(&state.body, theme, Some(state), true)
-}
-
 /// What an image embed in Markdown resolves to.
 #[derive(Debug)]
 enum NoteEmbed<'a> {
@@ -1591,38 +1588,60 @@ fn rendered_markdown_lines(
     transclude: bool,
 ) -> Div {
     let document = render_markdown(text);
-    let mut lines: Vec<AnyElement> = Vec::new();
-    for line in document.lines {
-        let kind = line.kind;
-        let mut pending = MarkdownLine {
-            kind,
-            prefix: line.prefix,
-            spans: Vec::new(),
-        };
-        let mut segments: Vec<AnyElement> = Vec::new();
-        for span in line.spans {
-            let embed = span
-                .image
-                .as_deref()
-                .and_then(|target| state.and_then(|state| note_embed(state, target, transclude)));
-            match embed {
-                Some(NoteEmbed::Media(path)) => {
-                    flush_pending(&mut pending, &mut segments, theme);
-                    segments.push(img(path).max_w(px(360.)).max_h(px(240.)).into_any_element());
-                }
-                Some(NoteEmbed::Note(note)) => {
-                    flush_pending(&mut pending, &mut segments, theme);
-                    segments.push(note_transclusion_element(note, theme, state).into_any_element());
-                }
-                None => pending.spans.push(span),
-            }
-        }
-        if !pending.spans.is_empty() {
-            segments.push(line_text_element(pending, theme).into_any_element());
-        }
-        push_segments(&mut lines, segments);
-    }
+    let lines: Vec<AnyElement> = document
+        .lines
+        .into_iter()
+        .map(|line| note_line_element(line, theme, state, transclude))
+        .collect();
     div().flex().flex_col().children(lines)
+}
+
+/// One Markdown line with embeds resolved to bitmaps or inline note bodies.
+fn note_line_element(
+    line: MarkdownLine,
+    theme: &Theme,
+    state: Option<&NotesState>,
+    transclude: bool,
+) -> AnyElement {
+    let kind = line.kind;
+    let mut pending = MarkdownLine {
+        kind,
+        prefix: line.prefix,
+        spans: Vec::new(),
+        task: line.task,
+    };
+    let mut segments: Vec<AnyElement> = Vec::new();
+    for span in line.spans {
+        let embed = span
+            .image
+            .as_deref()
+            .and_then(|target| state.and_then(|state| note_embed(state, target, transclude)));
+        match embed {
+            Some(NoteEmbed::Media(path)) => {
+                flush_pending(&mut pending, &mut segments, theme);
+                segments.push(img(path).max_w(px(360.)).max_h(px(240.)).into_any_element());
+            }
+            Some(NoteEmbed::Note(note)) => {
+                flush_pending(&mut pending, &mut segments, theme);
+                segments.push(note_transclusion_element(note, theme, state).into_any_element());
+            }
+            None => pending.spans.push(span),
+        }
+    }
+    if !pending.spans.is_empty() {
+        segments.push(line_text_element(pending, theme).into_any_element());
+    }
+    match segments.len() {
+        0 => div().into_any_element(),
+        1 => segments.pop().expect("one segment"),
+        _ => div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .children(segments)
+            .into_any_element(),
+    }
 }
 
 /// Emit the text pending before an embed as its own styled element.
@@ -1631,31 +1650,17 @@ fn flush_pending(pending: &mut MarkdownLine, segments: &mut Vec<AnyElement>, the
         return;
     }
     let kind = pending.kind;
+    let task = pending.task;
     let line = std::mem::replace(
         pending,
         MarkdownLine {
             kind,
             prefix: String::new(),
             spans: Vec::new(),
+            task,
         },
     );
     segments.push(line_text_element(line, theme).into_any_element());
-}
-
-fn push_segments(lines: &mut Vec<AnyElement>, mut segments: Vec<AnyElement>) {
-    match segments.len() {
-        0 => {}
-        1 => lines.push(segments.pop().expect("one segment")),
-        _ => lines.push(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_1()
-                .children(segments)
-                .into_any_element(),
-        ),
-    }
 }
 
 /// An embedded note: its title plus its body rendered inline. Nested note embeds are not
@@ -1827,7 +1832,7 @@ fn seed_notes_screenshot_dir() -> PathBuf {
     std::fs::create_dir_all(&root).expect("create notes screenshot directory");
     std::fs::write(
         root.join("spring-trip.md"),
-        "---\ntitle: Spring Trip\ntags: [travel, photo]\naliases: [Falls]\n---\n\n# Spring Trip\n\nPacking for the falls. See [[Packing|the full list]]; the ~~old plan~~ is cancelled.\n\n## Checklist\n\n- Tent and sleeping bag\n- Camera *and* a spare battery\n\n## Gear\n\n| Item | Qty |\n| :--- | --: |\n| Tent | 2 |\n| Stove | 10 |\n\nPacked ![[map.png]] for the trail.\n\n## Embedded\n\n![[Packing]]\n\n```text\nroute: falls -> basecamp\n```\n",
+        "---\ntitle: Spring Trip\ntags: [travel, photo]\naliases: [Falls]\n---\n\n# Spring Trip\n\nPacking for the falls. See [[Packing|the full list]]; the ~~old plan~~ is cancelled.\n\n## Checklist\n\n- [ ] Tent and sleeping bag\n- [x] Camera *and* a spare battery\n\n## Gear\n\n| Item | Qty |\n| :--- | --: |\n| Tent | 2 |\n| Stove | 10 |\n\nPacked ![[map.png]] for the trail.\n\n## Embedded\n\n![[Packing]]\n\n```text\nroute: falls -> basecamp\n```\n",
     )
     .expect("seed spring trip note");
     std::fs::write(
@@ -1882,26 +1887,100 @@ fn field_label(theme: &Theme, label: &'static str) -> impl IntoElement {
         .child(label)
 }
 
-/// The selected note's document in view mode: the body rendered as Markdown. Frontmatter stays
-/// in the editor buffer and is not part of the rendered page; the editing pane is
-/// [`SheetahApp::editor_pane`].
-fn note_body_element(state: &NotesState, theme: &Theme) -> Stateful<Div> {
-    let body = if state.body.trim().is_empty() {
-        div().child("Empty note")
-    } else {
-        rendered_note_markdown(state, theme)
+/// The selected note's document in view mode: the body rendered as Markdown with clickable task
+/// checkboxes. Frontmatter stays in the editor buffer and is not part of the rendered page; the
+/// editing pane is [`SheetahApp::editor_pane`].
+impl SheetahApp {
+    fn note_body_element(
+        &self,
+        state: &NotesState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let body = if state.body.trim().is_empty() {
+            div().child("Empty note").into_any_element()
+        } else {
+            self.note_document(state, theme, cx)
+        };
+        div()
+            .id("note-body")
+            .flex_1()
+            .mx_4()
+            .mb_4()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.editor_background)
+            .child(body)
+    }
+
+    /// The note body line by line: task lines get a clickable checkbox, everything else goes
+    /// through the shared embed renderer.
+    fn note_document(
+        &self,
+        state: &NotesState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let document = render_markdown(&state.body);
+        let mut lines: Vec<AnyElement> = Vec::new();
+        for line in document.lines {
+            match line.task {
+                Some(task) => lines.push(self.task_line_element(line, task, theme, state, cx)),
+                None => lines.push(note_line_element(line, theme, Some(state), true)),
+            }
+        }
+        div().flex().flex_col().children(lines).into_any_element()
+    }
+
+    /// One task line: a clickable checkbox plus the line text without its `[ ] ` marker.
+    fn task_line_element(
+        &self,
+        mut line: MarkdownLine,
+        task: TaskMarker,
+        theme: &Theme,
+        state: &NotesState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        strip_task_marker(&mut line);
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .id(format!("note-task-{}", task.index))
+                    .cursor_pointer()
+                    .child(if task.checked { "[x]" } else { "[ ]" })
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_task(task.index, cx))),
+            )
+            .child(note_line_element(line, theme, Some(state), true))
+            .into_any_element()
+    }
+
+    fn toggle_task(&mut self, index: usize, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.toggle_task(index).await;
+        });
+    }
+}
+
+/// Remove the leading `[ ] ` / `[x] ` marker text from a task line.
+fn strip_task_marker(line: &mut MarkdownLine) {
+    let Some(first) = line.spans.first_mut() else {
+        return;
     };
-    div()
-        .id("note-body")
-        .flex_1()
-        .mx_4()
-        .mb_4()
-        .p_3()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.editor_background)
-        .child(body)
+    for marker in ["[ ] ", "[x] ", "[X] "] {
+        if let Some(rest) = first.text.strip_prefix(marker) {
+            first.text = rest.to_owned();
+            return;
+        }
+    }
+    if matches!(first.text.as_str(), "[ ]" | "[x]" | "[X]") {
+        first.text.clear();
+    }
 }
 
 /// Byte-indexed text highlights for one editor line: a background over the selection's slice of
@@ -2684,8 +2763,23 @@ mod tests {
             "## Scaled heading\n\n~~struck~~\n\n> quoted\n\n```text\nplain code\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |",
             &theme,
         );
-        let _ = note_body_element(&notes_state(), &theme).into_element();
+        let notes = notes_state();
+        let _ = rendered_markdown_lines(&notes.body, &theme, Some(&notes), true);
         let _ = icon(IconName::Note, theme.foreground, 16.0);
+    }
+
+    #[test]
+    fn task_marker_is_stripped_from_rendered_task_lines() {
+        let mut line = render_markdown("- [x] done\n").lines.remove(0);
+        assert_eq!(
+            line.task,
+            Some(TaskMarker {
+                index: 0,
+                checked: true,
+            })
+        );
+        strip_task_marker(&mut line);
+        assert_eq!(line.plain_text(), "done");
     }
 
     #[test]
@@ -2700,7 +2794,7 @@ mod tests {
             ..notes_state()
         };
 
-        let _ = note_body_element(&state, &theme).into_element();
+        let _ = rendered_markdown_lines(&state.body, &theme, Some(&state), true);
 
         std::fs::remove_dir_all(root).expect("remove media directory");
     }
@@ -2741,7 +2835,7 @@ mod tests {
             ..state
         };
         let theme = Theme::default_theme();
-        let _ = note_body_element(&body, &theme).into_element();
+        let _ = rendered_markdown_lines(&body.body, &theme, Some(&body), true);
 
         std::fs::remove_dir_all(root).expect("remove media directory");
     }

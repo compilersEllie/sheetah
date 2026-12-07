@@ -24,7 +24,8 @@ blocks go monospace on a tinted background, strikethrough is drawn, wiki links
 (`[[Note|Label]]`) render as styled links, and media embeds (`![[map.png]]`,
 `![alt](path)`) render the actual bitmap when the vault holds the file, keeping their alt
 text as a distinct asset reference otherwise. Note embeds (`![[Other Note]]`) render the
-target note's body inline, one level deep. The frontmatter stays in the editor buffer. The
+target note's body inline, one level deep, and task-list checkboxes are clickable and write the
+toggled marker back to the note file. The frontmatter stays in the editor buffer. The
 tree also carries the note
 `#tag` filter, the selected note's outgoing links and embeds, and its backlinks; clicking a
 link or backlink selects that note. Edit switches the pane to the raw source, Delete asks for
