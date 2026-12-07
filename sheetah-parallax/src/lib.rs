@@ -85,8 +85,14 @@ fn synthetic_tree() -> Vec<FileNode> {
             FileNode::dir(
                 "notes",
                 vec![
-                    FileNode::file("inbox.md", "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie"),
-                    FileNode::file("ideas.md", "# Ideas\n\n- a grid that edits cells inline\n- drag to scroll"),
+                    FileNode::file(
+                        "inbox.md",
+                        "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie",
+                    ),
+                    FileNode::file(
+                        "ideas.md",
+                        "# Ideas\n\n- a grid that edits cells inline\n- drag to scroll",
+                    ),
                     FileNode::file(
                         "guide.md",
                         "# Guide\n\nEverything is **local-first**.\n\n> No server needed.",
@@ -107,7 +113,10 @@ fn synthetic_tree() -> Vec<FileNode> {
                     vec![FileNode::file("q4.md", "# Q4\n\nClosed the year.")],
                 )],
             ),
-            FileNode::file("README.md", "# Vault\n\nA synthetic tree for the Parallax shell."),
+            FileNode::file(
+                "README.md",
+                "# Vault\n\nA synthetic tree for the Parallax shell.",
+            ),
         ],
     )]
 }
@@ -526,8 +535,7 @@ Drag the preview up and down to scroll it.
                     .child(div().text_sm().child(row.name))
                     .id(ElementId::named_usize("tree", ix))
                     .on_click(cx.listener(move |this, _, _window, cx| {
-                        if let Some((_, content)) = activate_node(node_mut(&mut this.tree, &path))
-                        {
+                        if let Some((_, content)) = activate_node(node_mut(&mut this.tree, &path)) {
                             this.selected = Some(SelectedFile {
                                 path: path.clone(),
                                 content,
@@ -542,7 +550,8 @@ Drag the preview up and down to scroll it.
         let preview: AnyElement = match &self.selected {
             Some(file) => {
                 let label = path_label(&self.tree, &file.path);
-                let body: AnyElement = if sheetah_model::markdown::looks_like_markdown(file.content) {
+                let body: AnyElement = if sheetah_model::markdown::looks_like_markdown(file.content)
+                {
                     self.markdown_view(file.content, cx).into_any_element()
                 } else {
                     div().text_sm().child(file.content).into_any_element()
@@ -572,17 +581,14 @@ Drag the preview up and down to scroll it.
             )
             .child(div().h(px(1.)).bg(cx.theme().colors.border))
             .child(
-                ScrollView::new("file-preview")
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .p_3()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(cx.theme().colors.border)
-                            .child(preview),
-                    ),
+                ScrollView::new("file-preview").flex_1().min_h_0().child(
+                    div()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().colors.border)
+                        .child(preview),
+                ),
             )
             .into_any_element()
     }
