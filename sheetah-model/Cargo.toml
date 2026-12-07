@@ -1,6 +1,6 @@
 [package]
 name = "sheetah-model"
-version = "0.1.0"
+version = "0.1.0-pre-alpha"
 authors = ["Ellie Pratt <ellie@skfl.tech>"]
 edition = "2024"
 description = "Shared spreadsheet/database domain model, storage backends, and session for Sheetah"
