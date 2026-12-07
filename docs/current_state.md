@@ -51,9 +51,11 @@ are historical/future targets; the shipped thin slice is described in
   `SpreadsheetSession` and `NotesSession`, renders the sidebar, table grid, notes pane, quick
   switcher/find overlays, and titlebar, and hosts the opt-in headless screenshot test.
 - `sheetah-tui`: the terminal shell (`main.rs`, `ui.rs`, `cli.rs`) built with `ratatui` 0.29 and
-  `crossterm` 0.28. It uses the same `SqliteBackend` and `SpreadsheetSession`; `main.rs` translates
-  key presses into the shared command layer, `ui.rs` contains pure rendering helpers, and `cli.rs`
-  is the headless frontend (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`).
+  `crossterm` 0.28. It uses the same `SqliteBackend` and `SpreadsheetSession`, plus `NotesSession`
+  over `FileNoteStore` for the notes tab; `main.rs` translates key presses into the shared command
+  layer and switches tabs, `ui.rs` contains pure rendering helpers for the spreadsheet, the
+  rendered notes view, and the Markdown cell renderer, and `cli.rs` is the headless frontend
+  (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`).
 
 ## Database paths
 
@@ -83,7 +85,7 @@ markdown rendering, view sorting and view-definition storage, note parsing/store
 media-embed path resolution, note transclusion, task-checkbox toggling, frontmatter property
 editing, fuzzy quick-switch ranking, full-text body search, layered settings with global/workspace
 overlays and key chords, and defensive no-op/error paths), 35
-`sheetah-gpui` tests, and 35 `sheetah-tui` tests. The frontend
+`sheetah-gpui` tests, and 43 `sheetah-tui` tests. The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, and TUI rendering with `TestBackend`; GPUI window/render wiring
 remains covered by the opt-in screenshot harness. The coverage figures below predate the notes and
