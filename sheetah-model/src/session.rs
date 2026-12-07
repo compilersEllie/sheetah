@@ -1171,14 +1171,7 @@ impl<B: Backend> SpreadsheetSession<B> {
             let column = column_values(&*guard, id, pos.column.raw(), rows).await?;
             let value = value_for_edit(schema, &text, &column)?;
             let display = value.to_text();
-            guard
-                .set_data(
-                    id,
-                    &stored_pos,
-                    Values2D::new(Index::new(1), Index::new(1), vec![value])?,
-                )
-                .await?;
-            guard.flush().await?;
+            guard.set_cell(id, &stored_pos, value).await?;
             let schemas = current_column_schemas(&*guard, id).await?;
             Ok::<_, SheetahError>((display, schemas))
         }
@@ -2959,6 +2952,46 @@ mod tests {
         assert!(state.editing);
         assert_eq!(state.draft, "abc");
         assert_eq!(state.cells[0][0], "0");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_invalid_edit_can_be_corrected_and_committed() -> Result<()> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "sheetah-invalid-edit-{}-{unique}.sqlite",
+            std::process::id()
+        ));
+        let store = Arc::new(RwLock::new(SqliteBackend::new(BackendOptions {
+            name: "invalid-edit".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        })));
+        let session = SpreadsheetSession::opened(Arc::clone(&store)).await?;
+        let id = session.state().table_id.expect("table id");
+
+        session.start_edit();
+        session.set_edit_draft("abc");
+        session.commit_edit().await?;
+        let rejected = session.state();
+        assert!(rejected.status.starts_with("error:"));
+        assert!(rejected.editing);
+        assert_eq!(rejected.draft, "abc");
+        assert_eq!(rejected.cells[0][0], "0");
+        let snapshot = store.read().await.snapshot(&id).await?;
+        assert_eq!(snapshot[0][0], "0");
+
+        session.set_edit_draft("42");
+        session.commit_edit().await?;
+        let saved = session.state();
+        assert_eq!(saved.status, "saved");
+        assert_eq!(saved.cells[0][0], "42");
+        let snapshot = store.read().await.snapshot(&id).await?;
+        assert_eq!(snapshot[0][0], "42");
+        std::fs::remove_file(path).ok();
         Ok(())
     }
 
