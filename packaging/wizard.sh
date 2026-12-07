@@ -216,7 +216,7 @@ if confirm "Is 'Read and write permissions' enabled?"; then note "Good."; else w
 # ── Stage 2: conventional commits (cocogitto) ──────────────────────────────
 stage "Cocogitto: conventional commits"
 say "cog check gates releases; cog bump computes semver + CHANGELOG.md."
-note "cog.toml reworked: pre_bump_hooks=[], post_bump_hooks=['git add CHANGELOG.md'], skip_ci=''."
+note "cog.toml reworked: pre_bump_hooks=['cargo workspaces version ... {{version}}'], post_bump_hooks=[], skip_ci=''."
 step "Commit with Conventional Commits + crate scope: feat(sheetah-model):, fix(sheetah-gpui):, chore: ..."
 step "Optional local hook: 'cog install-hook'. Verify: 'cog check'."
 note "release-manual runs cog + versioning; opens release/vX.Y.Z PR; publish tags + publishes on merge."
