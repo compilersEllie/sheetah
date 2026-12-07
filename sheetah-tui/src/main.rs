@@ -11,11 +11,27 @@ use sheetah_model::{
     backend::BackendOptions,
     backends::sqlite::SqliteBackend,
     command::{CommandOutcome, Key},
-    session::SpreadsheetSession,
+    note_store::{FileNoteStore, NoteStore},
+    notes_session::{NotesInputMode, NotesSession},
+    session::{InputMode, SpreadsheetSession},
     settings::{KeyModifiers as ChordModifiers, Settings},
 };
 use std::{error::Error, io, sync::Arc};
 use tokio::sync::RwLock;
+
+/// Which top-level tab the terminal shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum View {
+    Tables,
+    Notes,
+}
+
+struct App<S: NoteStore> {
+    view: View,
+    spreadsheet: SpreadsheetSession<SqliteBackend>,
+    notes: NotesSession<S>,
+    notes_scroll: u16,
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -41,15 +57,25 @@ async fn run_tui() -> Result<(), Box<dyn Error>> {
     let backend = Arc::new(RwLock::new(SqliteBackend::new(
         BackendOptions::local_sqlite_at(settings.database.path.clone()),
     )));
-    let session = SpreadsheetSession::new(backend);
-    session.open().await?;
+    let spreadsheet = SpreadsheetSession::new(backend);
+    spreadsheet.open().await?;
+    let notes = NotesSession::opened(Arc::new(RwLock::new(FileNoteStore::new(
+        settings.notes.vault_path.clone(),
+    ))))
+    .await?;
+    let mut app = App {
+        view: View::Tables,
+        spreadsheet,
+        notes,
+        notes_scroll: 0,
+    };
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let result = run_loop(&session, &mut terminal, &settings).await;
+    let result = run_loop(&mut app, &mut terminal, &settings).await;
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -57,8 +83,8 @@ async fn run_tui() -> Result<(), Box<dyn Error>> {
     result
 }
 
-async fn run_loop(
-    session: &SpreadsheetSession<SqliteBackend>,
+async fn run_loop<S: NoteStore>(
+    app: &mut App<S>,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     settings: &Settings,
 ) -> Result<(), Box<dyn Error>> {
@@ -72,10 +98,13 @@ async fn run_loop(
     });
 
     loop {
-        terminal.draw(|frame| ui::draw(frame, &session.state()))?;
+        terminal.draw(|frame| match app.view {
+            View::Tables => ui::draw(frame, &app.spreadsheet.state()),
+            View::Notes => ui::draw_notes(frame, &app.notes.state(), app.notes_scroll),
+        })?;
         match receiver.recv()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
-                if handle_key(session, key, settings).await? {
+                if handle_app_key(app, key, settings).await? {
                     break;
                 }
             }
@@ -84,6 +113,74 @@ async fn run_loop(
         }
     }
     Ok(())
+}
+
+/// Dispatch a key to the active tab, with Tab switching between the spreadsheet and notes.
+async fn handle_app_key<S: NoteStore>(
+    app: &mut App<S>,
+    key: KeyEvent,
+    settings: &Settings,
+) -> Result<bool, Box<dyn Error>> {
+    if key.code == KeyCode::Tab {
+        match app.view {
+            View::Tables if app.spreadsheet.state().input_mode() == InputMode::Grid => {
+                app.view = View::Notes;
+                app.notes_scroll = 0;
+            }
+            View::Notes if app.notes.state().input_mode() == NotesInputMode::List => {
+                app.view = View::Tables;
+            }
+            _ => {}
+        }
+        return Ok(false);
+    }
+    match app.view {
+        View::Tables => handle_key(&app.spreadsheet, key, settings).await,
+        View::Notes => handle_notes_key(app, key).await,
+    }
+}
+
+/// Map a key press onto the shared notes session while the notes tab is active.
+async fn handle_notes_key<S: NoteStore>(
+    app: &mut App<S>,
+    key: KeyEvent,
+) -> Result<bool, Box<dyn Error>> {
+    if key.modifiers.intersects(
+        KeyModifiers::CONTROL
+            | KeyModifiers::ALT
+            | KeyModifiers::SUPER
+            | KeyModifiers::HYPER
+            | KeyModifiers::META,
+    ) {
+        return Ok(false);
+    }
+    match app.notes.state().input_mode() {
+        NotesInputMode::ConfirmDelete => match key.code {
+            KeyCode::Char('q') => return Ok(true),
+            KeyCode::Char('y') | KeyCode::Char('Y') => app.notes.confirm_delete().await?,
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => app.notes.cancel_delete(),
+            _ => {}
+        },
+        NotesInputMode::TagFilter => match key.code {
+            KeyCode::Enter => app.notes.apply_tag_filter().await?,
+            KeyCode::Esc => app.notes.cancel_tag_filter(),
+            KeyCode::Backspace => app.notes.pop_tag_filter_char(),
+            KeyCode::Char(character) => app.notes.push_tag_filter_char(character),
+            _ => {}
+        },
+        NotesInputMode::List => match key.code {
+            KeyCode::Up => app.notes.select_adjacent_note(-1).await?,
+            KeyCode::Down => app.notes.select_adjacent_note(1).await?,
+            KeyCode::PageUp => app.notes_scroll = app.notes_scroll.saturating_sub(5),
+            KeyCode::PageDown => app.notes_scroll = app.notes_scroll.saturating_add(5),
+            KeyCode::Char('t') => app.notes.begin_tag_filter(),
+            KeyCode::Char('d') => app.notes.request_delete(),
+            KeyCode::Char('q') => return Ok(true),
+            _ => {}
+        },
+        _ => {}
+    }
+    Ok(false)
 }
 
 /// Map a key press onto the shared command layer. Every domain mutation lives in
@@ -142,6 +239,7 @@ mod tests {
     use super::*;
     use sheetah_model::session::{InputMode, PathPrompt};
     use sheetah_model::shape::SortOrder;
+    use sheetah_model::{note::NoteId, note_store::InMemoryNoteStore};
     use std::{
         error::Error,
         path::PathBuf,
@@ -155,6 +253,13 @@ mod tests {
         key: KeyEvent,
     ) -> Result<bool, Box<dyn Error>> {
         super::handle_key(session, key, &Settings::default()).await
+    }
+
+    async fn handle_app_key<S: NoteStore>(
+        app: &mut App<S>,
+        key: KeyEvent,
+    ) -> Result<bool, Box<dyn Error>> {
+        super::handle_app_key(app, key, &Settings::default()).await
     }
 
     static NEXT_DB: AtomicUsize = AtomicUsize::new(0);
@@ -554,6 +659,101 @@ mod tests {
         assert!(!handle_key(&session, unsupported).await?);
         assert!(session.state().path_prompt.is_some());
         session.cancel_path_prompt();
+        Ok(())
+    }
+
+    async fn opened_app(
+        store: InMemoryNoteStore,
+    ) -> Result<(App<InMemoryNoteStore>, TempDb), Box<dyn Error>> {
+        let (spreadsheet, db) = opened_session().await?;
+        let notes = NotesSession::opened(Arc::new(RwLock::new(store))).await?;
+        Ok((
+            App {
+                view: View::Tables,
+                spreadsheet,
+                notes,
+                notes_scroll: 0,
+            },
+            db,
+        ))
+    }
+
+    #[tokio::test]
+    async fn notes_tab_switches_navigates_scrolls_and_quits() -> Result<(), Box<dyn Error>> {
+        let mut store = InMemoryNoteStore::new();
+        store
+            .put_note(
+                NoteId::new("Alpha").unwrap(),
+                "---\ntitle: Alpha\n---\n\n# Alpha\n".to_owned(),
+            )
+            .await?;
+        store
+            .put_note(
+                NoteId::new("Beta").unwrap(),
+                "---\ntitle: Beta\n---\n\n- beta\n".to_owned(),
+            )
+            .await?;
+        let (mut app, _db) = opened_app(store).await?;
+        assert_eq!(
+            app.notes.state().selected,
+            Some(NoteId::new("Alpha").unwrap())
+        );
+
+        assert!(!handle_app_key(&mut app, key(KeyCode::Tab)).await?);
+        assert_eq!(app.view, View::Notes);
+        assert!(!handle_app_key(&mut app, key(KeyCode::Down)).await?);
+        assert_eq!(
+            app.notes.state().selected,
+            Some(NoteId::new("Beta").unwrap())
+        );
+        assert!(!handle_app_key(&mut app, key(KeyCode::PageDown)).await?);
+        assert_eq!(app.notes_scroll, 5);
+        assert!(!handle_app_key(&mut app, key(KeyCode::PageUp)).await?);
+        assert_eq!(app.notes_scroll, 0);
+
+        assert!(!handle_app_key(&mut app, key(KeyCode::Tab)).await?);
+        assert_eq!(app.view, View::Tables);
+
+        assert!(!handle_app_key(&mut app, key(KeyCode::Tab)).await?);
+        assert!(handle_app_key(&mut app, key(KeyCode::Char('q'))).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_tab_filters_by_tag_and_deletes_with_confirmation() -> Result<(), Box<dyn Error>>
+    {
+        let mut store = InMemoryNoteStore::new();
+        store
+            .put_note(
+                NoteId::new("Alpha").unwrap(),
+                "---\ntitle: Alpha\ntags: [travel]\n---\n\nAlpha\n".to_owned(),
+            )
+            .await?;
+        store
+            .put_note(
+                NoteId::new("Beta").unwrap(),
+                "---\ntitle: Beta\n---\n\nBeta\n".to_owned(),
+            )
+            .await?;
+        let (mut app, _db) = opened_app(store).await?;
+        handle_app_key(&mut app, key(KeyCode::Tab)).await?;
+
+        handle_app_key(&mut app, key(KeyCode::Char('t'))).await?;
+        for character in "#travel".chars() {
+            handle_app_key(&mut app, key(KeyCode::Char(character))).await?;
+        }
+        handle_app_key(&mut app, key(KeyCode::Enter)).await?;
+        assert_eq!(app.notes.state().tag_filter.as_deref(), Some("travel"));
+        assert_eq!(app.notes.state().visible_notes().len(), 1);
+
+        handle_app_key(&mut app, key(KeyCode::Char('d'))).await?;
+        assert!(app.notes.state().pending_delete.is_some());
+        handle_app_key(&mut app, key(KeyCode::Char('n'))).await?;
+        assert!(app.notes.state().pending_delete.is_none());
+
+        handle_app_key(&mut app, key(KeyCode::Char('d'))).await?;
+        handle_app_key(&mut app, key(KeyCode::Char('y'))).await?;
+        assert_eq!(app.notes.state().notes.len(), 1);
         Ok(())
     }
 }

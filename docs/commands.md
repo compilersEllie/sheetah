@@ -49,6 +49,18 @@ the same commands with the same semantics.
   - `sheetah-tui delete TABLE` deletes one.
   - `sheetah-tui import CSV` / `sheetah-tui export TABLE CSV` round-trip CSV.
 
+## Migration status
+
+The whole grid keyboard path goes through commands. These paths still call the session directly
+and should be converted as their frontends grow:
+
+- GPUI click handlers and buttons: cell/table selection, add row/column, save, rename, delete,
+  CSV prompts, the column editor, and the tag filter.
+- The notes view's `NotesKeyAction` map. Notes commands are not unified yet.
+- The TUI CLI (`tables`, `show`, `new`, `delete`, `import`, `export`) calls session methods
+  directly; `commands` already comes from the shared registry.
+- Undo/redo does not exist yet.
+
 ## Adding a command
 
 1. Add the variant to `Command` in `command.rs`.

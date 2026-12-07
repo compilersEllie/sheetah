@@ -56,7 +56,7 @@ The plan's Phase 2 line item ("Implement search") and Obsidian's most-used surfa
 - [ ] Vault path configurable (CLI arg and/or config file) instead of hardcoded `notes/`.
 - [ ] The last-opened note is restored on launch.
 - [ ] External edits to vault files reload into the open session.
-- [ ] TUI gains a notes tab from the shared session.
+- [x] TUI gains a notes tab from the shared session.
 
 ## Non-goals (post-MVP)
 
