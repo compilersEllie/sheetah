@@ -8,8 +8,8 @@ use crate::cursor::{
 };
 use crate::error::{Result, SheetahError};
 use crate::note::{
-    LinkKind, NoteId, NoteLink, NoteSummary, ParsedNote, resolve_media_path, retitle_source,
-    rewrite_note_links,
+    Frontmatter, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary, ParsedNote,
+    resolve_media_path, retitle_source, rewrite_note_links, set_frontmatter_property,
 };
 use crate::note_search::{SearchHit, body_search_hits, quick_switch_hits};
 use crate::note_store::NoteStore;
@@ -27,6 +27,7 @@ pub enum NotesInputMode {
     ConfirmDelete,
     Search,
     TagFilter,
+    Property,
     Editing,
     List,
 }
@@ -46,6 +47,13 @@ pub struct NoteTransclusion {
     pub title: String,
     /// Rendered-document text of the embedded note, excluding frontmatter.
     pub body: String,
+}
+
+/// An in-progress edit of one frontmatter property.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PropertyEdit {
+    pub key: FrontmatterKey,
+    pub draft: String,
 }
 
 /// Everything a frontend renders alongside the selected note, derived from the note store.
@@ -86,6 +94,10 @@ pub struct NotesState {
     pub search_results: Vec<SearchHit>,
     pub search_selected: usize,
     pub pending_delete: Option<NoteId>,
+    /// Parsed frontmatter of the selected note, shown in the properties panel.
+    pub frontmatter: Frontmatter,
+    /// Inline property edit in progress, if any.
+    pub property_edit: Option<PropertyEdit>,
     /// Editing cursor: line and character column within the draft.
     pub cursor: Cursor,
     /// Selection anchor; the selection runs from here to [`NotesState::cursor`].
@@ -157,6 +169,8 @@ impl NotesState {
             NotesInputMode::Search
         } else if self.tag_filter_editing {
             NotesInputMode::TagFilter
+        } else if self.property_edit.is_some() {
+            NotesInputMode::Property
         } else if self.editing {
             NotesInputMode::Editing
         } else {
@@ -181,6 +195,8 @@ impl NotesState {
         self.body.clone_from(&note.body);
         self.draft.clone_from(&note.source);
         self.links = note.links.clone();
+        self.frontmatter = note.frontmatter.clone();
+        self.property_edit = None;
         self.backlinks = view.backlinks;
         self.media_root = view.media_root;
         self.transclusions = view.transclusions;
@@ -194,6 +210,8 @@ impl NotesState {
         self.body.clear();
         self.draft.clear();
         self.links.clear();
+        self.frontmatter = Frontmatter::default();
+        self.property_edit = None;
         self.backlinks.clear();
         self.transclusions.clear();
         self.media_root = None;
@@ -845,6 +863,69 @@ impl<S: NoteStore> NotesSession<S> {
             return Ok(());
         };
         self.save_source(id, toggled).await
+    }
+
+    /// Start editing one frontmatter property inline, seeding the draft from its current value.
+    pub fn begin_property_edit(&self, key: FrontmatterKey) {
+        let mut state = self.state.lock().expect("notes state lock");
+        let draft = key.display_value(&state.frontmatter);
+        state.property_edit = Some(PropertyEdit { key, draft });
+    }
+
+    pub fn set_property_draft(&self, value: impl Into<String>) {
+        if let Some(edit) = self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .property_edit
+            .as_mut()
+        {
+            edit.draft = value.into();
+        }
+    }
+
+    pub fn push_property_text(&self, text: &str) {
+        if let Some(edit) = self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .property_edit
+            .as_mut()
+        {
+            edit.draft.push_str(text);
+        }
+    }
+
+    pub fn pop_property_char(&self) {
+        if let Some(edit) = self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .property_edit
+            .as_mut()
+        {
+            edit.draft.pop();
+        }
+    }
+
+    pub fn cancel_property_edit(&self) {
+        self.state.lock().expect("notes state lock").property_edit = None;
+    }
+
+    /// Persist the in-progress property edit through the selected note.
+    pub async fn commit_property_edit(&self) -> Result<()> {
+        let (id, source, key, draft) = {
+            let state = self.state.lock().expect("notes state lock");
+            let Some(edit) = state.property_edit.clone() else {
+                return Ok(());
+            };
+            let Some(id) = state.selected.clone() else {
+                return Ok(());
+            };
+            (id, state.source.clone(), edit.key, edit.draft)
+        };
+        let source = set_frontmatter_property(&id, &source, key, &draft)?;
+        self.save_source(id, source).await
     }
 
     /// Write `source` for note `id`, reload the note list, and refresh the selected view.
