@@ -1,0 +1,203 @@
+# Changelog
+All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
+
+- - -
+## [0.1.0-pre-alpha](https://github.com/compilersEllie/sheetah/compare/615bff748628e2e8b22d93003b53e45ad0af9522..0.1.0-pre-alpha) - 2026-12-07
+#### Features
+- (**ci**) add pre-release input; note cargo-dist msi + wix; (pre-pre-alpha) - ([d48d128](https://github.com/compilersEllie/sheetah/commit/d48d12828a8926f50f028082eb88c530070d8f5f)) - Sheetah Agent
+- (**ci**) switch artifact layer to cargo-dist; cleanup unused - ([28ac395](https://github.com/compilersEllie/sheetah/commit/28ac39526b03caa2b39754f33d2a83dfddfe8d6e)) - Sheetah Agent
+- (**ci**) cleaner cog release model + Linux packaging + distribution scaffolds - ([da8eafc](https://github.com/compilersEllie/sheetah/commit/da8eafc20c2c82fe5a536d91cc0269ea27a87ef9)) - Sheetah Agent
+- (**ci**) add cocogitto + crates.io release workflow - ([9b2c34a](https://github.com/compilersEllie/sheetah/commit/9b2c34a7250f886ec45da6001786e403c4e65d47)) - Sheetah Agent
+- (**frontends**) style image spans as asset references - ([132071a](https://github.com/compilersEllie/sheetah/commit/132071a489308c531875f45aa58085d365842a48)) - Ellie Pratt
+- (**gpui**) simplify tag filter UI and remove hotkey - ([1f73e92](https://github.com/compilersEllie/sheetah/commit/1f73e92018ea44858363e7b4835b0fc411240f14)) - Ellie Pratt
+- (**sheetah-gpui**) wire note quick switcher and full-text search - ([3907d34](https://github.com/compilersEllie/sheetah/commit/3907d34c96f5c941100f0234cd7d09178e37b3dd)) - Ellie Pratt
+- (**sheetah-gpui**) wire the notes editor pane and shortcuts - ([61764df](https://github.com/compilersEllie/sheetah/commit/61764dfefbc2e3679aa91292e0b209cda465938f)) - test
+- (**sheetah-gpui**) style markdown by line kind - ([e115495](https://github.com/compilersEllie/sheetah/commit/e1154957a6dc18ee95e4d766691f66405f862354)) - Ellie Pratt
+- (**sheetah-gpui**) unify files in one tree with icons and theming - ([28dfa64](https://github.com/compilersEllie/sheetah/commit/28dfa6412ba8c30ae07a4d08a5647cdd14e8c423)) - Ellie Pratt
+- (**sheetah-gpui**) add notes view - ([1e53665](https://github.com/compilersEllie/sheetah/commit/1e5366554796d59dce41df3edf57bb156f524b8f)) - Ellie Pratt
+- (**sheetah-gpui**) capture prepared column screenshots - ([e15647a](https://github.com/compilersEllie/sheetah/commit/e15647a704abed367ce06656f17253a7f149ea87)) - Ellie Pratt
+- (**sheetah-gpui**) add multi-table sidebar and management - ([5ce0c84](https://github.com/compilersEllie/sheetah/commit/5ce0c84719755458e391482e205ee7e5928a4514)) - Ellie Pratt
+- (**sheetah-gpui**) add window decorations - ([2733aa7](https://github.com/compilersEllie/sheetah/commit/2733aa75bdee2790527438ed779bab2e609fb45f)) - Ellie Pratt
+- (**sheetah-gpui**) add SQLite-backed grid MVP - ([be5522a](https://github.com/compilersEllie/sheetah/commit/be5522a126af11d70341aa8d736be4ab97ed5633)) - Ellie Pratt
+- (**sheetah-model**) add quick-switch and full-text note search - ([ef8ef22](https://github.com/compilersEllie/sheetah/commit/ef8ef221c827d8b8175d0a73f53c32e530253604)) - Ellie Pratt
+- (**sheetah-model**) add cursor, selection, and undo/redo to the notes editor - ([02e21f3](https://github.com/compilersEllie/sheetah/commit/02e21f3065eed5fc5578f9c5e0a9aa0bde70c584)) - test
+- (**sheetah-model**) resolve aliases and keep links intact across renames - ([d1d2076](https://github.com/compilersEllie/sheetah/commit/d1d2076c9204cf137f7a62cfcb6c857e89f8cdf5)) - test
+- (**sheetah-model**) align table columns and mark image spans - ([1467b21](https://github.com/compilersEllie/sheetah/commit/1467b210cad3e82c1028fa080329660d2dac8c81)) - Ellie Pratt
+- (**sheetah-model**) render strikethrough, tables, and wikilinks - ([10575f0](https://github.com/compilersEllie/sheetah/commit/10575f058408e2da86a36ff9a2e81675e6fc391f)) - Ellie Pratt
+- (**sheetah-model**) expose note body for rendering - ([c37fbd2](https://github.com/compilersEllie/sheetah/commit/c37fbd2269da536184a403798aef1dba10dfc09c)) - Ellie Pratt
+- (**sheetah-model**) expose note links, input modes, and delete confirmation - ([eddd5fb](https://github.com/compilersEllie/sheetah/commit/eddd5fbbcfac090580a6c7a1d9a19b8740d2114d)) - Ellie Pratt
+- (**sheetah-model**) add note tag filtering - ([b309940](https://github.com/compilersEllie/sheetah/commit/b30994085627e030a2911d6a3b2317c1d8982627)) - Ellie Pratt
+- (**sheetah-model**) add shared notes session - ([94a800d](https://github.com/compilersEllie/sheetah/commit/94a800d9b1f2f445a202f2ba803dc28f58b50226)) - Ellie Pratt
+- (**sheetah-model**) add note parsing and storage seam - ([0d5fed4](https://github.com/compilersEllie/sheetah/commit/0d5fed4b5a00a8057b4af66ed1a998e6484d6305)) - Ellie Pratt
+- (**sheetah-model**) harden table validation and lifecycle tests - ([db7bc7f](https://github.com/compilersEllie/sheetah/commit/db7bc7fc6cb904a16343a1aad6d6409a915c3088)) - Ellie Pratt
+- (**sheetah-model**) share column heading editor state - ([a9cfaba](https://github.com/compilersEllie/sheetah/commit/a9cfaba84585f19a1814b58cd779acf6ab714858)) - Ellie Pratt
+- (**sheetah-model**) add auto-schema and native sqlite storage - ([073b3bf](https://github.com/compilersEllie/sheetah/commit/073b3bff93a0bba96f9dd1e9f55bf90f8d7aa9bc)) - Ellie Pratt
+- (**sheetah-model**) add shared spreadsheet session - ([87a43b6](https://github.com/compilersEllie/sheetah/commit/87a43b65a1153b2e24fdf944d6517afef5dd495c)) - Ellie Pratt
+- (**sheetah-model**) harden table validation and lifecycle tests - ([ef879b9](https://github.com/compilersEllie/sheetah/commit/ef879b9c3f52667a178e1bbe58e995a231f7671e)) - Ellie Pratt
+- (**sheetah-model**) manage multiple backend tables - ([8a30408](https://github.com/compilersEllie/sheetah/commit/8a3040819303357e4fbaf718e1170033496595f4)) - Ellie Pratt
+- (**sheetah-model**) add SQLite backend for spreadsheet MVP - ([453e351](https://github.com/compilersEllie/sheetah/commit/453e3513cf6fd5421c4218bddd2a9b63e6585cbd)) - Ellie Pratt
+- (**sheetah-model**) add optic store registry functions - ([b207065](https://github.com/compilersEllie/sheetah/commit/b2070659e37672aaea3fd18cb51bf881b1a8712d)) - Ellie Pratt
+- (**sheetah-model**) add in-memory data store with column and row set views - ([529c985](https://github.com/compilersEllie/sheetah/commit/529c985e126a99e93b9fa85e4b903c4a111c6ff6)) - Ellie Pratt
+- (**sheetah-model**) Use thiserror for better library style errors - ([9a22eab](https://github.com/compilersEllie/sheetah/commit/9a22eaba6fc62950f8280626042273db8032ce98)) - Ellie Pratt
+- (**sheetah-model**) Implement 2D Values and 2D ValueRefs and mutability for InMemoryTables - ([1dc3af6](https://github.com/compilersEllie/sheetah/commit/1dc3af64e4e9ec6af7dbd5f77bdf67c3f15f743b)) - Ellie Pratt
+- (**sheetah-model**) Setup basic InMemory data store view by column & row set - ([8076126](https://github.com/compilersEllie/sheetah/commit/8076126d0c0c69ed615e1441a4d72ba29e2b99e9)) - Ellie Pratt
+- (**sheetah-model**) Serialisation of types implenting Value to bytes and with stable hashing - ([8227477](https://github.com/compilersEllie/sheetah/commit/8227477c5b92b968ed6b038323a7bdcdda5b86db)) - Ellie Pratt
+- (**sheetah-model**) Move optics.rs to optic.rs to define the optic types - ([84b1466](https://github.com/compilersEllie/sheetah/commit/84b14668ff302c3de1cb183088d8ae4d872a7cbd)) - Ellie Pratt
+- (**sheetah-model**) Introduce an async setup method to setup a backend's files - ([6603095](https://github.com/compilersEllie/sheetah/commit/660309569dc576b60f05bc630caf982aea197a44)) - Ellie Pratt
+- (**sheetah-model**) Function definitions for 'destroy' and 'remove_backend' management commands - ([470f74f](https://github.com/compilersEllie/sheetah/commit/470f74f0d6dd8a6d09394e2c44e1c1908bfa0882)) - Ellie Pratt
+- (**sheetah-tui**) show per-column schema line and validation screenshots - ([76feec3](https://github.com/compilersEllie/sheetah/commit/76feec3a3f20a6ea7b03a60c20f99c9b1a46e445)) - Ellie Pratt
+- (**sheetah-tui**) add terminal frontend backed by the shared session - ([48e7cba](https://github.com/compilersEllie/sheetah/commit/48e7cba03ba790f7429e6a2639c8f33731c22b55)) - Ellie Pratt
+- (**sheetah-tui,sheetah-gpui**) edit column headings in both frontends - ([0ced4e3](https://github.com/compilersEllie/sheetah/commit/0ced4e36a28c406709010183ea57372d764c95ef)) - Ellie Pratt
+- (**tui**) wire tag filter input - ([406d49f](https://github.com/compilersEllie/sheetah/commit/406d49fb01a9ff8b73d429e54ba19c79e192c170)) - Ellie Pratt
+- add backend tree, tags, and markdown rendering - ([42e87ee](https://github.com/compilersEllie/sheetah/commit/42e87eef03b8f85bc5595a26635230937e1e48e2)) - Ellie Pratt
+- Add Backend management functions to Workspace - ([dce0830](https://github.com/compilersEllie/sheetah/commit/dce08304c6e4fead56c41e5e775f55ee16b76b01)) - Ellie Pratt
+- Introduce an InMemory Backend for prototyping - ([90d3ce8](https://github.com/compilersEllie/sheetah/commit/90d3ce8d4f8f6ef083ed39bb288fb3c62eaeb528)) - Ellie Pratt
+- Add support for more number types - ([0109f28](https://github.com/compilersEllie/sheetah/commit/0109f280646ef73e1ff814365238ff84d6140ca0)) - Ellie Pratt
+- Add stable and unstable hashing as needed for use in HashMaps and Edit trees - ([7043d83](https://github.com/compilersEllie/sheetah/commit/7043d8388431fef66f70afbdba6a83130642a34a)) - Ellie Pratt
+- Add ValueInfo, TableStore, Shape, TableId etc. functions - ([8c56b0b](https://github.com/compilersEllie/sheetah/commit/8c56b0b7df9be759e845b602ab1407a91325a541)) - Ellie Pratt
+- Publish Optics functions for use - ([9c21fc3](https://github.com/compilersEllie/sheetah/commit/9c21fc3244b3f6318c7218dcc4f11f4b598cc56e)) - Ellie Pratt
+- Add 'new' to all Optics - ([ab5d7a1](https://github.com/compilersEllie/sheetah/commit/ab5d7a1f1686920f6a904e7dbf092abe2968a019)) - Ellie Pratt
+- Add 'new' to Iso - ([383ba74](https://github.com/compilersEllie/sheetah/commit/383ba740ff87b549e0065cf790d97855d7065d99)) - Ellie Pratt
+- Serialize + Deserialize for Values - ([601ff03](https://github.com/compilersEllie/sheetah/commit/601ff03fc5633c021967f558c42eebbeb0778178)) - Ellie Pratt
+- Type safe runtime Value and Optics modules - ([4f21a81](https://github.com/compilersEllie/sheetah/commit/4f21a817c825897c5f759e788db1533edfa1cd06)) - Ellie Pratt
+- Setup a separate data model crate - ([e266b25](https://github.com/compilersEllie/sheetah/commit/e266b25f10cd51871fe914c15706d42c1eb16c62)) - Ellie Pratt
+- Init - ([615bff7](https://github.com/compilersEllie/sheetah/commit/615bff748628e2e8b22d93003b53e45ad0af9522)) - Ellie Pratt
+#### Bug Fixes
+- (**ci**) version all workspace crates in release bump - ([88d4d0e](https://github.com/compilersEllie/sheetah/commit/88d4d0eb61b116eaec824b1e0681084da2f555d6)) - Sheetah Agent
+- (**ci**) split release kickoff from publish into conditional workflow - ([22390bc](https://github.com/compilersEllie/sheetah/commit/22390bcfcfea5d9a47c9405feb93c014b6a75ea0)) - Sheetah Agent
+- (**ci**) open release bump PR with auto-merge instead of pushing to protected main - ([89ff9b8](https://github.com/compilersEllie/sheetah/commit/89ff9b85244afdbcd027544c43fefbc5d3237dda)) - Sheetah Agent
+- (**ci**) cargo-workspaces 0.4.x needs only --no-git-commit for file-only version bump - ([10d19b6](https://github.com/compilersEllie/sheetah/commit/10d19b6dcc534d6f757d85cc9b9f2f184209806f)) - Sheetah Agent
+- (**ci**) drop --allow-branch from cargo-workspaces version (conflicts with --no-git-commit) - ([8f47bd6](https://github.com/compilersEllie/sheetah/commit/8f47bd6eeafd087aefd3bb9270bc4d20ac4cc1e4)) - Sheetah Agent
+- (**ci**) pin cocogitto 7.0.0 (config uses pre=...) - ([04bc613](https://github.com/compilersEllie/sheetah/commit/04bc613e38ae7222eaa9a126feb48aecabee20a6)) - Sheetah Agent
+- (**ci**) extract cog binary to PATH (tarball has top-level dir) - ([8f3fd98](https://github.com/compilersEllie/sheetah/commit/8f3fd983d518ec816c2759c4452f10763893b9ec)) - Sheetah Agent
+- (**ci**) install cocogitto directly; drop broken action wrapper - ([c109a97](https://github.com/compilersEllie/sheetah/commit/c109a97d0f3f15c0bd9e884016c652dd4dedb3ea)) - Sheetah Agent
+- (**sheetah-gpui**) guard async table mutations - ([74890ba](https://github.com/compilersEllie/sheetah/commit/74890ba0d1e80a75a1a19f6969f2947a1e2f2ddd)) - Ellie Pratt
+- (**sheetah-gpui**) handle review edge cases - ([956aed8](https://github.com/compilersEllie/sheetah/commit/956aed803de29f65d207e8233d6155c017bbb287)) - Ellie Pratt
+- (**sheetah-gpui**) derive field IDs from loaded table - ([abd0648](https://github.com/compilersEllie/sheetah/commit/abd0648bedb02fb0192d63b359f98e5b4b885709)) - Ellie Pratt
+- (**sheetah-gpui**) GPUI build fix - ([e61c097](https://github.com/compilersEllie/sheetah/commit/e61c097dc2300f271f917114824647120e5b700e)) - Ellie Pratt
+- (**sheetah-model**) keep invalid drafts until corrected or cancelled - ([993fe6e](https://github.com/compilersEllie/sheetah/commit/993fe6e277676aafe23b6bfcaaae0eeecece1dbc)) - Ellie Pratt
+- (**sheetah-model**) harden table rename validation - ([40ebb4e](https://github.com/compilersEllie/sheetah/commit/40ebb4eced0d36d36d0e454c1f537abf19a2885a)) - Ellie Pratt
+- (**sheetah-model**) harden SQLite persistence - ([2474906](https://github.com/compilersEllie/sheetah/commit/2474906200315b52e807143f4917dbbb70a106e1)) - Ellie Pratt
+- (**sheetah-model**) use synchronous SQLite driver - ([8a4f893](https://github.com/compilersEllie/sheetah/commit/8a4f89341e2276e121ffee7a0d50987a78c49097)) - Ellie Pratt
+- (**sheetah-model**) Resolve merge conflicts and restore compiling state - ([0bac971](https://github.com/compilersEllie/sheetah/commit/0bac9714cd902a67b23852ad418f07ab05445e8b)) - Ellie Pratt
+- (**sheetah-model**) Update column count when adding a new column in `Values2D.add_column` - ([e716f2b](https://github.com/compilersEllie/sheetah/commit/e716f2b6ea6ab816ea2a663003a3ae9198d7113d)) - Ellie Pratt
+- (**sheetah-model**) Remove unneccessary async and .await in Value2D handling - ([9826739](https://github.com/compilersEllie/sheetah/commit/9826739214acdedf59bbdff0a174c61f3bee95cf)) - Ellie Pratt
+- (**sheetah-model**) Fix for handling add_column and add_row without checking insertion index (also small efficiency improvements - ([151ad5f](https://github.com/compilersEllie/sheetah/commit/151ad5f388e690a0a2240ad9729e4a97d3443782)) - Ellie Pratt
+- (**sheetah-model**) Fix accidental infinite recursion in implementation of Value for Box<T> - ([0731cc0](https://github.com/compilersEllie/sheetah/commit/0731cc07f6ed85822d79f7c84a3711ed777eeaab)) - Ellie Pratt
+- (**sheetah-model**) Fix name for i64::Value: i32 -> i64 - ([3556898](https://github.com/compilersEllie/sheetah/commit/35568987aa5d45a644eafafcdef402795e718c46)) - Ellie Pratt
+- (**sheetah-model**) Workspace management functions amd tests - ([6062334](https://github.com/compilersEllie/sheetah/commit/6062334ccf24cfa284741c74b6d55e6f6b8a4cdd)) - Ellie Pratt
+- avoid table id collisions after rename - ([4ce9829](https://github.com/compilersEllie/sheetah/commit/4ce9829275f83b93a8d715e028f676c5487e3496)) - Ellie Pratt
+- Typo geneic -> generic - ([ff10e42](https://github.com/compilersEllie/sheetah/commit/ff10e42a04236a85f81c05772fbf65f286270aed)) - Ellie Pratt
+- Ensure TableId IDs use BigEndian, rather than something platform specific - ([56c060d](https://github.com/compilersEllie/sheetah/commit/56c060d73ed23d12e1a9fcdfe08d0410156e965a)) - Ellie Pratt
+- Values and Lenses - ([c98ba8b](https://github.com/compilersEllie/sheetah/commit/c98ba8b6c481a746aa19032a070fa5008a73587d)) - Ellie Pratt
+- Fix for github actions yaml formatting - ([669b706](https://github.com/compilersEllie/sheetah/commit/669b7060301e502abaa7771c0200c7a821922175)) - Ellie Pratt
+- Add libwebkit2gtk for dioxus - ([f9a76a3](https://github.com/compilersEllie/sheetah/commit/f9a76a3e93150dac2e7e7d7a3892cc84110496b1)) - Ellie Pratt
+- Use libsoup3-dev for dioxus - ([bbc8de9](https://github.com/compilersEllie/sheetah/commit/bbc8de9ceaa98eb07c9cfa732fe7d7fa25277d48)) - Ellie Pratt
+- Add libsoup3 for dioxus - ([30aba4c](https://github.com/compilersEllie/sheetah/commit/30aba4ce8b0417e27613f536e2df5587ea06e5a1)) - Ellie Pratt
+- Add libjavascriptcoregtk-4.1-dev for dioxus - ([764337a](https://github.com/compilersEllie/sheetah/commit/764337a6f0531629dca54b59d9bd678b8ae643dc)) - Ellie Pratt
+- Run apt update before installing dependencies - ([923cb19](https://github.com/compilersEllie/sheetah/commit/923cb19eee70bab49a2f9619a4d08a0ee3d70951)) - Ellie Pratt
+- Add libgtk-3-dev for dioxus - ([6bc0ae2](https://github.com/compilersEllie/sheetah/commit/6bc0ae271eb84499bfc3ee32c34675249f2bef3a)) - Ellie Pratt
+- Add glib2.0-dev for dioxus - ([461f102](https://github.com/compilersEllie/sheetah/commit/461f1020618df85ed3b5d7e85a7a1bcf3886b963)) - Ellie Pratt
+#### Performance Improvements
+- (**sheetah-model**) Fetch backend names concurrently and avoid unnecessary printing - ([003ed48](https://github.com/compilersEllie/sheetah/commit/003ed4818ef2f4fda34efb68c3879833485f5429)) - Ellie Pratt
+#### Documentation
+- (**sheetah-gpui**) Add ui design plan - ([9faa76d](https://github.com/compilersEllie/sheetah/commit/9faa76de629bdba880876e9868e312632273b84c)) - Ellie Pratt
+- add notes editor screenshot and check off slice B - ([3404fb3](https://github.com/compilersEllie/sheetah/commit/3404fb3fd543abd9e909d60b75bfb895d61299e1)) - test
+- check off notes roadmap slice A - ([daf4c65](https://github.com/compilersEllie/sheetah/commit/daf4c659ec737c2de4c794fdf35a04d3ee78a359)) - test
+- add notes PKM roadmap - ([d98888a](https://github.com/compilersEllie/sheetah/commit/d98888ade7e8d2f617099a6caafc9ec864b388c0)) - Ellie Pratt
+- refresh screenshots for aligned tables and image spans - ([855e75d](https://github.com/compilersEllie/sheetah/commit/855e75d6ba7058f0b1bacbb4ecee50f46301482c)) - Ellie Pratt
+- refresh screenshots for full markdown rendering - ([744756b](https://github.com/compilersEllie/sheetah/commit/744756b2cd0f27c82c3ab912403f428a0f4a45a9)) - Ellie Pratt
+- refresh screenshots for the file-tree UI - ([fa8effc](https://github.com/compilersEllie/sheetah/commit/fa8effc92dce7e8edfcb4627b298a9a7033b3ef6)) - Ellie Pratt
+- require screenshots for user-visible features - ([1b9382d](https://github.com/compilersEllie/sheetah/commit/1b9382dad1904bde2b3eeb2a0d0dc4fabb27d709)) - Ellie Pratt
+- add notes view screenshots - ([8750ece](https://github.com/compilersEllie/sheetah/commit/8750ece7cd1d67a4e9b24e54eb47b0252f85671f)) - Ellie Pratt
+- refresh PR screenshots after tag filter UI change - ([d34a8bb](https://github.com/compilersEllie/sheetah/commit/d34a8bb4f5bef48537bd9c92aee9013636507a4c)) - Ellie Pratt
+- add PR screenshots - ([ea1e9e3](https://github.com/compilersEllie/sheetah/commit/ea1e9e3f5986edf9a00554f68a5da8c6859feb7e)) - Ellie Pratt
+- note backend tree, tags, and markdown - ([c3fb1cc](https://github.com/compilersEllie/sheetah/commit/c3fb1cc0366b1a6ddc8559f558337050931472d1)) - Ellie Pratt
+- refresh current state after clarity refactor - ([0679fb8](https://github.com/compilersEllie/sheetah/commit/0679fb8bcf1c2ac6fa2afdca279146cf318cde1d)) - Ellie Pratt
+- refresh GPUI column screenshots - ([3634cb0](https://github.com/compilersEllie/sheetah/commit/3634cb0cca5514ce004adbd0872ce92c6dd43a8d)) - Ellie Pratt
+- add GPUI column screenshots - ([bdf0fd1](https://github.com/compilersEllie/sheetah/commit/bdf0fd1c0f9878f767da4c28e69deba212b95460)) - Ellie Pratt
+- sync screenshots with column heading editor - ([cc0a95f](https://github.com/compilersEllie/sheetah/commit/cc0a95f3ca624319f7fd40c6bb17d12232aa3076)) - Ellie Pratt
+- add TUI screenshot and capture script - ([110b97c](https://github.com/compilersEllie/sheetah/commit/110b97cbc25318c49575dc998ff18b3fccfa19c8)) - Ellie Pratt
+- refresh shipped thin-slice status - ([fe3a482](https://github.com/compilersEllie/sheetah/commit/fe3a482313c0649d76b9bd483eea4bfcba508ec3)) - Ellie Pratt
+- add spreadsheet screenshots and capture guide - ([e2f4a62](https://github.com/compilersEllie/sheetah/commit/e2f4a62c01234fbc41ff960bea0e69b62e8cb97b)) - Ellie Pratt
+- describe multi-table spreadsheet slice - ([7f889f4](https://github.com/compilersEllie/sheetah/commit/7f889f4c3d68fd2517d6a1f3aa354ba9e61da033)) - Ellie Pratt
+- add spreadsheet MVP screenshot - ([c1fd64c](https://github.com/compilersEllie/sheetah/commit/c1fd64cf25f6ebc9bd865a61ac87c1b34b149372)) - Ellie Pratt
+- describe spreadsheet window decorations - ([78fea65](https://github.com/compilersEllie/sheetah/commit/78fea65cc657296daeb4fbdeef407f6c82fae552)) - Ellie Pratt
+- note stable TableId non-goal - ([fa29a4d](https://github.com/compilersEllie/sheetah/commit/fa29a4d508dbc331486c0c750a9e431ac7d266d5)) - Ellie Pratt
+- document the spreadsheet MVP - ([a0092cd](https://github.com/compilersEllie/sheetah/commit/a0092cd3b61b34813e354ca4e962676f9a51a5a4)) - Ellie Pratt
+- Expand agent guidelines and testing coverage goals - ([0f8505a](https://github.com/compilersEllie/sheetah/commit/0f8505a7183c9561ff76ccc0049f5e3ab2784122)) - Ellie Pratt
+- Fix typo - ([1fc1ddc](https://github.com/compilersEllie/sheetah/commit/1fc1ddc496a5a3894a9fc298e8e63112696123c9)) - Ellie Pratt
+#### Tests
+- (**sheetah-gpui**) add headless screenshot capture - ([489ce1f](https://github.com/compilersEllie/sheetah/commit/489ce1fbdec2f995d1f139ab8431c45b8708ea69)) - Ellie Pratt
+- (**sheetah-model**) expand session and backend coverage - ([f9f5501](https://github.com/compilersEllie/sheetah/commit/f9f5501800a45406fbd69997f99acb281944b4fc)) - Ellie Pratt
+- (**sheetah-model**) harden phase 0 coverage - ([646aced](https://github.com/compilersEllie/sheetah/commit/646aced556a6c8719dd135c3bad342ed3863da79)) - Ellie Pratt
+- (**sheetah-model**) add basic unit tests - ([0c4a130](https://github.com/compilersEllie/sheetah/commit/0c4a13006ee75e86f2e39d6145a63c52a459edfb)) - Ellie Pratt
+- (**sheetah-model**) add proptest for property based testing - ([c402e8d](https://github.com/compilersEllie/sheetah/commit/c402e8d9230576cde9e507a49b49c3f3a6fe94ce)) - Ellie Pratt
+- (**sheetah-model**) Fixup for unused variable - ([fa7cef8](https://github.com/compilersEllie/sheetah/commit/fa7cef859c2624ed2e9569835453a2a06b0b5b81)) - Ellie Pratt
+- (**sheetah-model**) Test the in memory backend - ([59a35b6](https://github.com/compilersEllie/sheetah/commit/59a35b6bf097b12abd1da9a6284ebac8933539c9)) - Ellie Pratt
+- (**sheetah-model**) Test basic optics - ([99f6771](https://github.com/compilersEllie/sheetah/commit/99f6771b9701e0cec7c057cb96474da2b226def7)) - Ellie Pratt
+- (**sheetah-model**) Test basic error cases - ([b179b95](https://github.com/compilersEllie/sheetah/commit/b179b95e548887dde0ef74a34dd448f44e526888)) - Ellie Pratt
+- (**sheetah-model**) Add basic unit tests generated with gemma4 - ([3ea5d0d](https://github.com/compilersEllie/sheetah/commit/3ea5d0dc09703bf315ee71a06a87ffcf98b965d2)) - Ellie Pratt
+- (**sheetah-model**) Add proptest for property based testing - ([e216027](https://github.com/compilersEllie/sheetah/commit/e2160276e7502e79ed41d079a2f592251d68d5c5)) - Ellie Pratt
+- (**sheetah-model**) Add tests for Values - ([40dd956](https://github.com/compilersEllie/sheetah/commit/40dd956c4365c72cb819b14dbdf7d9345dfed99c)) - Ellie Pratt
+- (**sheetah-model**) Add test for flushing backend writes via the workspace - ([ca164a8](https://github.com/compilersEllie/sheetah/commit/ca164a8f857d47bbd639d511d3218e2849eeebda)) - Ellie Pratt
+- (**sheetah-model**) Add tests for managing tables in backends via the workspace - ([771abd8](https://github.com/compilersEllie/sheetah/commit/771abd8fd5d69c99c25a0058f68a74be3d7d1392)) - Ellie Pratt
+- (**sheetah-model**) Add tests for managing backends via the workspace - ([dc40420](https://github.com/compilersEllie/sheetah/commit/dc404208d10483f4824ea38a3c6672ecd308e38f)) - Ellie Pratt
+- Add tests for Iso - ([0ae3166](https://github.com/compilersEllie/sheetah/commit/0ae31668713ba86c34ebd1ce33c56e683b426890)) - Ellie Pratt
+#### Continuous Integration
+- (**dist**) track dist-workspace.toml; minimal targets - ([83af8f3](https://github.com/compilersEllie/sheetah/commit/83af8f3ef625a25f8c9ccb0e5d2ecd741717fafd)) - Sheetah Agent
+- (**release**) branch guard, exact allow-branch, crates.io index retries - ([542d4fc](https://github.com/compilersEllie/sheetah/commit/542d4fc8466f3aff0899b31ce93e35e7f1bddc61)) - Sheetah Agent
+- (**release**) retry dist dispatch; do not block binaries on crates publish - ([6b4b1e8](https://github.com/compilersEllie/sheetah/commit/6b4b1e89322800794b2a62962df71bb9119dc7a5)) - Sheetah Agent
+- (**release**) one manual release workflow; dispatch cargo-dist - ([4304bb3](https://github.com/compilersEllie/sheetah/commit/4304bb3e4f9864bf3177fb616e9d4028c270939f)) - Sheetah Agent
+- Drop windows support until dependency installation can be fixed - ([c6af829](https://github.com/compilersEllie/sheetah/commit/c6af829bad71a065e3301d2b123f648bb6085bdb)) - Ellie Pratt
+- Build on windows and use cargo-audit - ([c87c080](https://github.com/compilersEllie/sheetah/commit/c87c0804743415e15404c0065a958c4a6d8481ea)) - Ellie Pratt
+- Use sccache, rust cache and simplified testing - ([e9dd95d](https://github.com/compilersEllie/sheetah/commit/e9dd95d40714062f4707adefefd2fbcc22bbcc5c)) - Ellie Pratt
+- Add sccache - ([d78570c](https://github.com/compilersEllie/sheetah/commit/d78570c8a10e869331f77ecc47ea12778d2a9d01)) - Ellie Pratt
+- Only build release mode for releases - ([4749994](https://github.com/compilersEllie/sheetah/commit/4749994ceb0fe65932ccea7ae6077424b7d03a17)) - Ellie Pratt
+- Reorder ci steps and use dev builds for dev branches - ([e667202](https://github.com/compilersEllie/sheetah/commit/e66720252c408c9cbd7d61f88293119fbf835d9d)) - Ellie Pratt
+#### Refactoring
+- (**ci**) simplify manual release to one button with channel dropdown - ([bc48f8a](https://github.com/compilersEllie/sheetah/commit/bc48f8a33fe6d881d84909689b540de177fba0b4)) - Sheetah Agent
+- (**ci**) no duplicate triggers; split release-extras; update wizard - ([7c26fbd](https://github.com/compilersEllie/sheetah/commit/7c26fbd68ea32cafec71160646a55b384efce6e0)) - Sheetah Agent
+- (**sheetah-gpui**) delegate input modes and widths to model - ([ae0f0fe](https://github.com/compilersEllie/sheetah/commit/ae0f0fe52b9c4dd057754bce4e3b4398577b693b)) - Ellie Pratt
+- (**sheetah-model**) share spreadsheet rules and cover edges - ([362e4c6](https://github.com/compilersEllie/sheetah/commit/362e4c694834a9cef6046b1a0750732ac6ea49ea)) - Ellie Pratt
+- (**sheetah-model**) Use a wrapper type for indexes to ensure safety and pretty printing works as expected - ([8a65fb8](https://github.com/compilersEllie/sheetah/commit/8a65fb8e97e589951139a15b67171f75a08a2dbb)) - Ellie Pratt
+- (**sheetah-tui**) delegate navigation and widths to model - ([7e9ca02](https://github.com/compilersEllie/sheetah/commit/7e9ca0292bd958cb26dd1c62c959736aee4e2693)) - Ellie Pratt
+#### Miscellaneous Chores
+- (**sheetah-dx**) Updated tailwind - ([5f987ea](https://github.com/compilersEllie/sheetah/commit/5f987eab2969fdddfa9e5962b94015aee5b9b362)) - Ellie Pratt
+- (**sheetah-gpui**) drop dependencies unused by the MVP - ([ad6ce6c](https://github.com/compilersEllie/sheetah/commit/ad6ce6c87ea03fa9958a340e94f9c000678320f1)) - Ellie Pratt
+- (**sheetah-gpui**) Document dependencies - ([c7c34a5](https://github.com/compilersEllie/sheetah/commit/c7c34a593cd4df48cda912d597c9720142d6a7cb)) - Ellie Pratt
+- (**sheetah-gpui**) Initialize gpui demo - ([6e53c33](https://github.com/compilersEllie/sheetah/commit/6e53c33714a1b5827f818b35b6487e2fed454f09)) - Ellie Pratt
+- (**sheetah-model**) Update dependencies - ([157671e](https://github.com/compilersEllie/sheetah/commit/157671e440b77051b68f6cd5ded96184d53ac4e6)) - Ellie Pratt
+- (**sheetah-model**) Format - ([e8d8e86](https://github.com/compilersEllie/sheetah/commit/e8d8e863504f32328f8b2c0cb6bb117cabf98125)) - Ellie Pratt
+- (**sheetah-model**) Prioritize and cleanup todo items - ([1e4bcb2](https://github.com/compilersEllie/sheetah/commit/1e4bcb2e68adcdd82601454a544f78bfc3eb2e9c)) - Ellie Pratt
+- (**sheetah-model**) Add specifications for add_data_row and add_data_column, while naming common types - ([e39073a](https://github.com/compilersEllie/sheetah/commit/e39073a9e95be89dfc69c3a47ac0af105ac63007)) - Ellie Pratt
+- (**sheetah-model**) Stub out editor and workspace - ([205ca41](https://github.com/compilersEllie/sheetah/commit/205ca41fe0683530281c38d76ec8dd74390fb524)) - Ellie Pratt
+- (**sheetah-model**) Remove comments about using a single Arc for multiple functions - ([afd2395](https://github.com/compilersEllie/sheetah/commit/afd23957be11c045583144cde8aac372e5cb8a58)) - Ellie Pratt
+- Setup release config and wix tooling for windows - ([d02f415](https://github.com/compilersEllie/sheetah/commit/d02f4157e0f2e40b955d9704c9df55d8cefa2f2c)) - Ellie Pratt
+- improve GPUI and TUI coverage - ([9e2c8d1](https://github.com/compilersEllie/sheetah/commit/9e2c8d1ccf816d457bff68d15983529cc7a6f695)) - Ellie Pratt
+- add screenshot capture script - ([d9e42d3](https://github.com/compilersEllie/sheetah/commit/d9e42d3e22e05e14a1b4413b4d4a4da1f5183484)) - Ellie Pratt
+- ignore local SQLite database - ([36ff563](https://github.com/compilersEllie/sheetah/commit/36ff5634d7d4f4cf1bb0c463502ba5e66159e1f0)) - Ellie Pratt
+- Remove unused dependencies and dead workspace field - ([6863884](https://github.com/compilersEllie/sheetah/commit/68638842efd8dcf5532d254fc238f0f0fc4ad1fa)) - Ellie Pratt
+- Add AGENTS.md - ([2c4cb46](https://github.com/compilersEllie/sheetah/commit/2c4cb46a322b07916c6723874cd7572a5491c020)) - Ellie Pratt
+- Update dependencies - ([3df395b](https://github.com/compilersEllie/sheetah/commit/3df395b092a56341a6728492ba5d9c73369a0fd5)) - Ellie Pratt
+- Document goals and implementation plan - ([f019258](https://github.com/compilersEllie/sheetah/commit/f019258e5fea7e4c9020f6d2aea08c06d949ee83)) - Ellie Pratt
+- Remove sheetah-dx to move to gpui - ([15a1b14](https://github.com/compilersEllie/sheetah/commit/15a1b1453c619e2c0ba24c0997be29e7d0aefa8e)) - Ellie Pratt
+- Add build status badge to readme - ([beee380](https://github.com/compilersEllie/sheetah/commit/beee38005af932e0eb75a254b41347c253ca0c27)) - Ellie Pratt
+- Add and prioritize todo items - ([cce5151](https://github.com/compilersEllie/sheetah/commit/cce515143a62333d98ca0115e0f192153698decf)) - Ellie Pratt
+- Ignore profraw files - ([e0891bc](https://github.com/compilersEllie/sheetah/commit/e0891bcfb16e10e4962eb17076b95d5f894cbf31)) - Ellie Pratt
+- Ignore tarpaulin (code coverage) output - ([4104fcb](https://github.com/compilersEllie/sheetah/commit/4104fcb93843482e11b326acb0868c90f9256ae8)) - Ellie Pratt
+- Clean up dummy test - ([5b1e2c4](https://github.com/compilersEllie/sheetah/commit/5b1e2c443c8def53084e00312060f091ad077a01)) - Ellie Pratt
+- Clippy lints and type abstractions - ([170acf6](https://github.com/compilersEllie/sheetah/commit/170acf6f0c6704cf1bdb7a19edc487ccb5c57f47)) - Ellie Pratt
+- Add serde, toml, postcard, serde_json platform_dirs and inventory project dependencies - ([b96ebdf](https://github.com/compilersEllie/sheetah/commit/b96ebdf5ad2f84f6c5d08c25c94a23b830c8ea3e)) - Ellie Pratt
+- Add CI via github actions - ([55b3b00](https://github.com/compilersEllie/sheetah/commit/55b3b00a844f311edc7be2710d4671b63a4e2a07)) - Ellie Pratt
+#### Style
+- (**sheetah-gpui**) tidy column headings and editor - ([ce3bfeb](https://github.com/compilersEllie/sheetah/commit/ce3bfeb01ec9a4943f61b03e86e489d8f15ff383)) - Ellie Pratt
+- (**sheetah-gpui**) Format - ([820a355](https://github.com/compilersEllie/sheetah/commit/820a355b56d1a6895cd65303b276415454c0f248)) - Ellie Pratt
+- (**sheetah-model**) Format - ([db0955b](https://github.com/compilersEllie/sheetah/commit/db0955b2ad3859e049f8bf97f8014ef49bedb76a)) - Ellie Pratt
+- (**sheetah-model**) Format - ([6cd853e](https://github.com/compilersEllie/sheetah/commit/6cd853e919bc689962fd8434c34d22bbbdc3961d)) - Ellie Pratt
+- (**sheetah-model**) Address clippy lints - ([5e58155](https://github.com/compilersEllie/sheetah/commit/5e581551e06cb35a84bde6ca32d14caf020b2df8)) - Ellie Pratt
+- Avoid extra closure - ([86362f3](https://github.com/compilersEllie/sheetah/commit/86362f3a91fbf55c629036fd8f35998a7c3bdb70)) - Ellie Pratt
+
+- - -
+
+Changelog generated by [cocogitto](https://github.com/cocogitto/cocogitto).
