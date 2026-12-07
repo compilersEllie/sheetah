@@ -13,6 +13,10 @@ mod cursor_test;
 
 pub mod editor;
 pub mod error;
+pub mod frontend;
+
+#[cfg(test)]
+mod frontend_test;
 
 #[cfg(test)]
 mod editor_test;

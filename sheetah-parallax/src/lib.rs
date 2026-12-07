@@ -6,22 +6,18 @@
 //! same domain model powers this shell and the GPUI desktop shell. Notes run on
 //! `NotesSession`; the vault tree is synthetic until storage is wired.
 
-use std::sync::Arc;
-
 use parallax::gpui::{FontWeight, Subscription};
 use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent};
 use parallax::widgets::{AppBar, ScrollView, SegmentItem, SegmentedControl, TabBar, TabBarItem};
-use sheetah_model::backend::{Backend, BackendOptions};
-use sheetah_model::backends::in_memory::InMemoryBackend;
-use sheetah_model::markdown::{InlineStyle, MarkdownLineKind, render_markdown_cached};
-use sheetah_model::note_store::InMemoryNoteStore;
-use sheetah_model::notes_session::NotesSession;
-use sheetah_model::session::{SpreadsheetSession, spreadsheet_column_name};
+use sheetah_model::frontend::{
+    self, InlineStyle, MarkdownLineKind, MemoryNotesSession, MemorySession, looks_like_markdown,
+    render_markdown_cached, spreadsheet_column_name,
+};
 
 /// Replace the session's edit draft with `text`, using the session's char-level
 /// edit API (there is no whole-text setter).
-fn replace_draft<B: Backend>(session: &SpreadsheetSession<B>, text: &str) {
+fn replace_draft(session: &MemorySession, text: &str) {
     session.start_edit();
     let draft = session.state().draft;
     for _ in draft.chars() {
@@ -34,7 +30,7 @@ fn replace_draft<B: Backend>(session: &SpreadsheetSession<B>, text: &str) {
 
 /// Replace the session's rename draft with `text`, using the session's
 /// char-level rename API (call `begin_rename` first).
-fn replace_rename_draft<B: Backend>(session: &SpreadsheetSession<B>, text: &str) {
+fn replace_rename_draft(session: &MemorySession, text: &str) {
     let draft = session.state().rename_draft;
     for _ in draft.chars() {
         session.pop_rename_char();
@@ -200,11 +196,11 @@ struct Demo {
     note_field: Entity<TextField>,
     cell_field: Entity<TextField>,
     rename_field: Entity<TextField>,
-    notes: NotesSession<InMemoryNoteStore>,
+    notes: MemoryNotesSession,
     /// The synthetic vault tree and the file opened from it.
     tree: Vec<FileNode>,
     selected: Option<SelectedFile>,
-    session: SpreadsheetSession<InMemoryBackend>,
+    session: MemorySession,
     behaviour: Option<parallax::platform::behaviour::Behaviour>,
     /// Follows the OS light/dark setting until a manual toggle drops it.
     _appearance: Option<Subscription>,
@@ -216,8 +212,7 @@ impl Demo {
         let note_field = cx.new(|cx| TextField::new("note", cx).multi_line(6, Some(12), None));
         let cell_field = cx.new(|cx| TextField::new("cell", cx));
         let rename_field = cx.new(|cx| TextField::new("rename", cx));
-        let notes_store = Arc::new(tokio::sync::RwLock::new(InMemoryNoteStore::new()));
-        let notes = NotesSession::new(notes_store);
+        let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         for (id, source) in [
             (
@@ -267,14 +262,7 @@ Drag the preview up and down to scroll it.
             pollster::block_on(notes.create_note(id, source)).expect("seed a note");
         }
         pollster::block_on(notes.select_note_by_name("inbox")).expect("select the first note");
-        let backend = Arc::new(tokio::sync::RwLock::new(InMemoryBackend::new(
-            BackendOptions {
-                name: "demo".to_string(),
-                version: "0".to_string(),
-                relative_path: "demo".into(),
-            },
-        )));
-        let session = SpreadsheetSession::new(backend);
+        let session = frontend::memory();
         pollster::block_on(session.open()).expect("open the in-memory session");
 
         let mut demo = Self {
@@ -650,8 +638,7 @@ Drag the preview up and down to scroll it.
         let preview: AnyElement = match &self.selected {
             Some(file) => {
                 let label = path_label(&self.tree, &file.path);
-                let body: AnyElement = if sheetah_model::markdown::looks_like_markdown(file.content)
-                {
+                let body: AnyElement = if looks_like_markdown(file.content) {
                     self.markdown_view(file.content, cx).into_any_element()
                 } else {
                     div().text_sm().child(file.content).into_any_element()
@@ -977,15 +964,8 @@ parallax::android_main!(launch, open_window);
 mod tests {
     use super::*;
 
-    fn session() -> SpreadsheetSession<InMemoryBackend> {
-        let backend = Arc::new(tokio::sync::RwLock::new(InMemoryBackend::new(
-            BackendOptions {
-                name: "test".to_string(),
-                version: "0".to_string(),
-                relative_path: "test".into(),
-            },
-        )));
-        let session = SpreadsheetSession::new(backend);
+    fn session() -> MemorySession {
+        let session = frontend::memory();
         pollster::block_on(session.open()).expect("open the in-memory session");
         session
     }
@@ -1069,8 +1049,7 @@ mod tests {
 
     #[test]
     fn editing_a_note_commits_through_the_session() {
-        let store = Arc::new(tokio::sync::RwLock::new(InMemoryNoteStore::new()));
-        let notes = NotesSession::new(store);
+        let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("n1", "hello")).expect("create");
         pollster::block_on(notes.select_note_by_name("n1")).expect("select");
@@ -1089,7 +1068,7 @@ mod tests {
 
     #[test]
     fn cycling_a_column_kind_wraps_the_options() {
-        use sheetah_model::schema::ColumnKind;
+        use sheetah_model::frontend::ColumnKind;
         let session = session();
         session.begin_column_editor(0);
         let before = session
