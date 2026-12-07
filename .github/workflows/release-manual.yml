@@ -102,7 +102,6 @@ jobs:
         run: cog bump --version "$VERSION"
 
       - name: Open release PR (automerge) and exit
-        id: release-pr
         if: ${{ !inputs.dry_run }}
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -135,7 +134,5 @@ jobs:
           echo "Dispatching rust CI on $BRANCH..."
           gh workflow run rust.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
 
-          echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
           echo "Release PR: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
-          echo "Release PR opened; kicking off complete."
           echo "$PR_URL"
