@@ -94,7 +94,7 @@ fn table_id_bytes(id: TableId) -> [u8; 16] {
     id.raw().to_be_bytes()
 }
 
-fn table_id_from_bytes(bytes: Vec<u8>) -> Result<TableId> {
+fn table_id_from_bytes(bytes: &[u8]) -> Result<TableId> {
     let bytes: [u8; 16] = bytes
         .try_into()
         .map_err(|_| backend_error("read sqlite table id", "expected a 16-byte id"))?;
@@ -102,11 +102,14 @@ fn table_id_from_bytes(bytes: Vec<u8>) -> Result<TableId> {
 }
 
 fn data_table_name(id: TableId) -> String {
-    let name: String = table_id_bytes(id)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("table_{name}")
+    use std::fmt::Write as _;
+
+    let mut name = String::with_capacity(38);
+    name.push_str("table_");
+    for byte in table_id_bytes(id) {
+        let _ = write!(name, "{byte:02x}");
+    }
+    name
 }
 
 fn field_column_name(field_id: FieldId) -> String {
@@ -416,7 +419,7 @@ fn load_table_metadata(sqlite: &Connection, id: &[u8]) -> Result<Table> {
                 name: Some(name),
                 clash: clash as u32,
             },
-            table_id_from_bytes(id_bytes)?,
+            table_id_from_bytes(&id_bytes)?,
         );
     }
 
@@ -557,7 +560,7 @@ fn load_views(sqlite: &Connection) -> Result<Vec<ViewDefinition>> {
     for row in rows {
         let (view_id, table_id, name, ordinal, definition) =
             row.map_err(|error| backend_error("read sqlite view", error))?;
-        let table_id = table_id_from_bytes(table_id)?;
+        let table_id = table_id_from_bytes(&table_id)?;
         let spec: ViewSpec = serde_json::from_str(&definition)
             .map_err(|error| backend_error("read sqlite view definition", error))?;
         views.push(ViewDefinition {
@@ -974,7 +977,7 @@ impl Backend for SqliteBackend {
 
             let mut loaded = Vec::with_capacity(ids.len());
             for id_bytes in ids {
-                let id = table_id_from_bytes(id_bytes.clone())?;
+                let id = table_id_from_bytes(&id_bytes)?;
                 let table = load_table_metadata(sqlite, &id_bytes)?;
                 let cells = load_cells(sqlite, id, &table)?;
                 loaded.push((id, table, cells));

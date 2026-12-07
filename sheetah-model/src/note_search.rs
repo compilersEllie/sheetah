@@ -60,19 +60,23 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
 /// id. An empty query lists every note.
 pub fn quick_switch_hits(query: &str, notes: &[NoteSummary]) -> Vec<SearchHit> {
     let query = query.trim();
-    let mut scored: Vec<(i32, &NoteSummary)> = notes
+    let mut scored: Vec<(i32, String, &NoteSummary)> = notes
         .iter()
-        .filter_map(|note| best_score(query, note).map(|score| (score, note)))
+        .filter_map(|note| {
+            best_score(query, note).map(|score| (score, note.title.to_lowercase(), note))
+        })
         .collect();
-    scored.sort_by(|(left_score, left), (right_score, right)| {
-        right_score
-            .cmp(left_score)
-            .then_with(|| left.title.to_lowercase().cmp(&right.title.to_lowercase()))
-            .then_with(|| left.id.cmp(&right.id))
-    });
+    scored.sort_by(
+        |(left_score, left_title, left), (right_score, right_title, right)| {
+            right_score
+                .cmp(left_score)
+                .then_with(|| left_title.cmp(right_title))
+                .then_with(|| left.id.cmp(&right.id))
+        },
+    );
     scored
         .into_iter()
-        .map(|(_, note)| SearchHit {
+        .map(|(_, _, note)| SearchHit {
             id: note.id.clone(),
             title: note.title.clone(),
             detail: note_detail(note),
@@ -103,17 +107,12 @@ pub fn body_search_hits(query: &str, notes: &[ParsedNote]) -> Vec<SearchHit> {
             + 1;
         hits.push(SearchHit {
             id: note.id.clone(),
-            title: note.summary().title,
+            title: note.title().to_owned(),
             detail: snippet_around(&body, start, end),
             line,
         });
     }
-    hits.sort_by(|left, right| {
-        left.title
-            .to_lowercase()
-            .cmp(&right.title.to_lowercase())
-            .then_with(|| left.id.cmp(&right.id))
-    });
+    hits.sort_by_cached_key(|hit| (hit.title.to_lowercase(), hit.id.clone()));
     hits
 }
 
