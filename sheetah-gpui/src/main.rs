@@ -691,7 +691,6 @@ impl SheetahApp {
                     }
                 }
             }
-
         }
         cx.notify();
     }
