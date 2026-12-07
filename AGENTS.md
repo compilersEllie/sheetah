@@ -42,6 +42,7 @@ CI additionally installs GTK/WebKit development packages for the gpui shell.
 
 - `sheetah-model/`
   - Domain and storage: `backend.rs` (async `Backend` trait) plus `backends/` (in-memory, sqlite, csv).
+  - Commands: `command.rs` (platform-neutral `Key` / `Command`, the default keymap, and the palette registry), dispatched by `session.rs`.
   - Editor types: `editor.rs` (`Index`, `Editor`, `Tab`, `Pos`, `Rect`, `View`).
   - Errors: `error.rs` (`SheetahError`, `Result<T>`).
   - Optics: `optic.rs` / `optics.rs` (Iso, Lens, Prism, Traversal, Affine, `OpticId`, `Compose`).
@@ -54,6 +55,7 @@ CI additionally installs GTK/WebKit development packages for the gpui shell.
 ## Key patterns
 
 - **Errors**: Flow through the `Result<T>` alias over `SheetahError`. Add new variants in `error.rs`.
+- **Commands**: Every user action is a `Command` in `command.rs`, dispatched by `SpreadsheetSession::dispatch`. Frontends translate native input and render; they do not call session mutators directly. See [`docs/commands.md`](docs/commands.md).
 - **Persistence**: Flows through the async `Backend` trait behind `BackendKind` / `BackendOptions`. `Workspace` composes backend, tables, and editor state.
 - **Immutability**: Data updates use the functional optics pattern; reference optics via `OpticId`.
 - **Cell Data**: Uses the `Value` trait with `Values` / `Values2D` grid types.
@@ -73,6 +75,7 @@ CI additionally installs GTK/WebKit development packages for the gpui shell.
 ## Agent Guidelines
 
 - **Research First**: Before proposing architectural changes, consult `docs/implementation_plan_v1.0.md` and `docs/ui_plan_v1.0.md`.
+- **Command-Driven Features**: A user-facing feature is not complete until its commands exist. Add or reuse a `Command` in `sheetah-model/src/command.rs`, map its default keys in `command_for_key`, handle it in `SpreadsheetSession::dispatch`, add a `PaletteEntry` when it takes no arguments, and make every frontend (TUI, GPUI, CLI) dispatch it instead of calling session mutators. If something genuinely cannot be a command yet, state the gap in the change description. The long-term goal is that everything is driven over commands; notes commands are the known remaining exception.
 - **Test-Driven Implementation**: When adding features or increasing coverage, prioritize writing tests that reflect the intended behavior and use `proptest` where appropriate.
 - **Build Integrity**: Always ensure `cargo test` passes before concluding a task.
 - **Consistency**: Adhere to existing patterns (errors, optics, persistence) to maintain codebase harmony.
