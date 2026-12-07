@@ -8,7 +8,7 @@
 use crate::error::{Result, SheetahError};
 use crate::tags::normalize_tag;
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-use serde_yaml::Value as YamlValue;
+use saphyr::{LoadableYamlNode, Yaml};
 use smol_str::SmolStr;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -172,29 +172,30 @@ fn split_frontmatter(source: &str) -> (Option<&str>, &str) {
 }
 
 fn parse_frontmatter(yaml: &str, id: &NoteId) -> Result<Frontmatter> {
-    let value: YamlValue =
-        serde_yaml::from_str(yaml).map_err(|error| SheetahError::InvalidNoteFrontmatter {
+    let documents =
+        Yaml::load_from_str(yaml).map_err(|error| SheetahError::InvalidNoteFrontmatter {
             id: id.clone(),
             reason: error.to_string(),
         })?;
-    let mapping = value
-        .as_mapping()
+    let value = documents
+        .first()
+        .filter(|value| value.as_mapping().is_some())
         .ok_or_else(|| SheetahError::InvalidNoteFrontmatter {
             id: id.clone(),
             reason: "expected a YAML mapping".to_owned(),
         })?;
 
-    let title = mapping
-        .get(YamlValue::from("title"))
-        .and_then(YamlValue::as_str)
+    let title = value
+        .as_mapping_get("title")
+        .and_then(|title| title.as_str())
         .map(str::to_owned);
     let tags = unique(
-        string_list(mapping.get(YamlValue::from("tags")))
+        string_list(value.as_mapping_get("tags"))
             .into_iter()
             .filter_map(|tag| normalize_tag(&tag)),
     );
     let aliases = unique(
-        string_list(mapping.get(YamlValue::from("aliases")))
+        string_list(value.as_mapping_get("aliases"))
             .into_iter()
             .map(|alias| alias.trim().to_owned())
             .filter(|alias| !alias.is_empty()),
@@ -215,16 +216,23 @@ fn unique(values: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
-fn string_list(value: Option<&YamlValue>) -> Vec<String> {
-    match value {
-        Some(YamlValue::String(value)) => vec![value.clone()],
-        Some(YamlValue::Sequence(values)) => values
-            .iter()
-            .filter_map(YamlValue::as_str)
-            .map(str::to_owned)
-            .collect(),
-        _ => Vec::new(),
+fn string_list(value: Option<&Yaml<'_>>) -> Vec<String> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    if let Some(text) = value.as_str() {
+        return vec![text.to_owned()];
     }
+    value
+        .as_sequence()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|value| value.as_str())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn collect_links(body: &str) -> Vec<NoteLink> {
