@@ -144,6 +144,19 @@ and proves numbers are compared numerically rather than as text.
 
 Pressing `o` again sorts descending. Blanks stay last in both directions.
 
+## CSV import and export
+
+![GPUI CSV import path prompt](screenshots/csv-path-prompt.png)
+
+`i` / Import CSV opens an import path prompt; `w` / Export CSV opens an export prompt. The screenshot
+shows an import for `leads.csv`. Type the path, press Enter to run it, or Esc to cancel. CSV import
+creates a new table named after the file stem; export writes the active table as RFC 4180 CSV. Both
+frontends expose the same shared path prompt; no file picker is added.
+
+```bash
+scripts/capture-screenshot.sh csv-path-prompt.png --state csv-path-prompt
+```
+
 ## Original spreadsheet MVP
 
 ![Single-table spreadsheet MVP](screenshots/mvp.png)
