@@ -1765,6 +1765,7 @@ enum ScreenshotState {
     NotesSearch,
     SortAscending,
     SortDescending,
+    FilterDraft,
 }
 
 #[cfg(test)]
@@ -1777,6 +1778,7 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "notes-search" => ScreenshotState::NotesSearch,
         "sort" => ScreenshotState::SortAscending,
         "sort-desc" => ScreenshotState::SortDescending,
+        "filter-draft" => ScreenshotState::FilterDraft,
         _ => ScreenshotState::Default,
     }
 }
@@ -2598,6 +2600,10 @@ mod tests {
             screenshot_state("sort-desc"),
             ScreenshotState::SortDescending
         );
+        assert_eq!(
+            screenshot_state("filter-draft"),
+            ScreenshotState::FilterDraft
+        );
         assert_eq!(screenshot_state("default"), ScreenshotState::Default);
         assert_eq!(screenshot_state(""), ScreenshotState::Default);
         assert_eq!(screenshot_state("bogus"), ScreenshotState::Default);
@@ -2882,6 +2888,17 @@ mod tests {
                         weak.update(cx, |_, cx| cx.notify()).ok();
                     })
                     .detach();
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::FilterDraft => {
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.session.begin_filter(0);
+                    for character in "=0".chars() {
+                        this.session.push_filter_char(character);
+                    }
+                    cx.notify();
                 });
                 cx.run_until_parked();
             }
