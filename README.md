@@ -102,6 +102,7 @@ Install the packages used by CI (including the gpui/WebKit stack):
 sudo apt install \
   libfontconfig-dev \
   librust-xkbcommon-dev \
+  libxkbcommon-x11-dev \
   libglib2.0-dev \
   libgtk-3-dev \
   libjavascriptcoregtk-4.1-dev \
