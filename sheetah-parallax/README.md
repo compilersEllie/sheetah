@@ -1,0 +1,61 @@
+# sheetah-parallax
+
+Sheetah's Parallax (GPUI) shell for Android, backed by the shared
+[`sheetah-model`](../sheetah-model) session.
+
+## Screens
+
+| Notes | Sheet |
+|---|---|
+| ![The notes tab in dark mode](docs/screenshots/notes-dark.png) | ![The spreadsheet grid in dark mode](docs/screenshots/sheet-dark.png) |
+
+Renaming the active table goes through `SpreadsheetSession`:
+
+| Renaming | After the commit |
+|---|---|
+| ![The rename field open](docs/screenshots/rename-dark.png) | ![The table renamed to Budget](docs/screenshots/renamed-dark.png) |
+
+## What it does
+
+- **Notes**: a multi-line text field with a segmented note switcher (still on
+  local state, not yet `NotesSession`).
+- **Sheet**: the `SpreadsheetSession` grid. Tap a cell to select it, the
+  `< ^ v >` pad moves the selection, and the field above the grid edits and
+  commits the selected cell through the backend.
+- **Rename**: the active table's name can be edited and committed.
+- Follows the OS light/dark setting; the app bar's Light/Dark button overrides
+  it.
+
+## Building
+
+Prerequisites: Rust 1.100 (pinned by the workspace
+[`rust-toolchain.toml`](../rust-toolchain.toml)), JDK 17, the Android SDK and
+NDK, `cargo-ndk`, and `cargo-parallax`
+(`cargo install cargo-parallax --version "^0.6"`).
+
+```sh
+cargo parallax build android     # debug APK
+cargo parallax run android       # run it on a device or emulator
+```
+
+Install the built APK with adb:
+
+```sh
+adb install -r <path printed by the build>
+```
+
+## Tests
+
+```sh
+cargo test -p sheetah-parallax
+```
+
+The tests cover the session edit bridge (draft replacement, cell commit) and
+table rename.
+
+## Status
+
+Parity with `sheetah-gpui` is in progress. Done: grid rendering, selection,
+movement, cell editing, table rename and OS appearance. Next: tag filter,
+column editor, delete confirmation, the Notes session, quick switch and
+full-text search.
