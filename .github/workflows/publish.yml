@@ -1,8 +1,7 @@
 name: Release (manual)
 
-# Kick off a release. This workflow only creates the version-bump PR and exits;
-# `release-publish.yml` runs after the release PR merges. Splitting it this way
-# avoids holding one job open for PR checks + merge (timeouts / failure).
+# Manual kickoff only: create a version-bump PR + auto-merge, then exit.
+# `release-publish.yml` runs after the release PR merges.
 #
 # Actions -> "Release (manual)" -> Run workflow
 # gh workflow run publish.yml --ref main -f bump=auto -f channel=stable
@@ -40,10 +39,6 @@ jobs:
   version:
     name: Version + release PR
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      branch: ${{ steps.version.outputs.branch }}
-      pr_url: ${{ steps.release-pr.outputs.pr_url }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -51,20 +46,10 @@ jobs:
           # Optional PAT secret: makes release-PR checks run + auto-merge reliably.
           token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
 
-      - name: Install cocogitto
-        env:
-          COG_VERSION: "7.0.0"
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSL "https://github.com/cocogitto/cocogitto/releases/download/${COG_VERSION}/cocogitto-${COG_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
-            | tar xz --strip-components=1 -C "$HOME/.local/bin" x86_64-unknown-linux-musl/cog
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.local/bin:$PATH"
-          cog --version
-
       - name: Conventional-commit check
-        run: cog check
+        uses: cocogitto/cocogitto-action@v4
+        with:
+          command: check
 
       - name: Configure git
         run: |

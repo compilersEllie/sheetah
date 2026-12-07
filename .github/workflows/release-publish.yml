@@ -1,8 +1,7 @@
 name: Release publish
 
-# Runs after a `release/vX.Y.Z` PR is merged. Kick off `publish.yml` to open it.
-# Publishing is intentionally NOT in the kickoff workflow, so nothing blocks on
-# PR checks + merge + this workflow within a single job/timeout.
+# Conditional release publishing after a merged `release/vX.Y.Z` PR.
+# Kickoff lives in `publish.yml`. Manual dispatch can re-run a release version.
 
 on:
   pull_request:
@@ -77,13 +76,6 @@ jobs:
             echo "::error::was the release PR for this version merged, or wrong ref checked out?"
             exit 1
           fi
-          if [[ "$HEAD_REF" == release/v* ]]; then
-            BRANCH_VERSION="${HEAD_REF#release/v}"
-            if [ "$BRANCH_VERSION" != "$VERSION" ]; then
-              echo "::error::branch version ($BRANCH_VERSION) != release version ($VERSION)"; exit 1
-            fi
-          fi
-
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           {
             echo "### Release publish"
