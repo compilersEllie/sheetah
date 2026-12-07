@@ -64,11 +64,21 @@ pub enum MarkdownLineKind {
     TableRow,
 }
 
+/// A GFM task-list marker on a rendered line.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TaskMarker {
+    /// Zero-based ordinal among the document's task items, in source order.
+    pub index: usize,
+    pub checked: bool,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MarkdownLine {
     pub kind: MarkdownLineKind,
     pub prefix: String,
     pub spans: Vec<MarkdownSpan>,
+    /// The task-list marker this line starts with, if any.
+    pub task: Option<TaskMarker>,
 }
 
 impl MarkdownLine {
@@ -93,6 +103,7 @@ impl MarkdownDocument {
                     kind: MarkdownLineKind::Paragraph,
                     prefix: String::new(),
                     spans: vec![MarkdownSpan::plain(line)],
+                    task: None,
                 })
                 .collect()
         };
@@ -146,6 +157,77 @@ pub fn render_markdown_cached(source: &str) -> MarkdownDocument {
     rendered
 }
 
+/// Byte range of the checkbox character and its checked state for one GFM task-list line.
+fn task_marker(line: &str) -> Option<(std::ops::Range<usize>, bool)> {
+    let mut offset = line.len() - line.trim_start().len();
+    let mut rest = &line[offset..];
+    while let Some(after) = rest.strip_prefix("> ") {
+        offset += 2;
+        rest = after;
+    }
+    let marker = if rest.starts_with("- ") || rest.starts_with("* ") || rest.starts_with("+ ") {
+        2
+    } else {
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        let after = &rest[digits..];
+        if after.starts_with(". ") || after.starts_with(") ") {
+            digits + 2
+        } else {
+            return None;
+        }
+    };
+    let mut chars = rest[marker..].chars();
+    if chars.next()? != '[' {
+        return None;
+    }
+    let checked = match chars.next()? {
+        ' ' => false,
+        'x' | 'X' => true,
+        _ => return None,
+    };
+    if chars.next()? != ']' {
+        return None;
+    }
+    let start = offset + marker + 1;
+    Some((start..start + 1, checked))
+}
+
+/// Toggle the checkbox of the `index`-th GFM task item in `source`, leaving fenced code blocks
+/// untouched. Returns `None` when the source has fewer task items.
+pub fn toggle_task_marker(source: &str, index: usize) -> Option<String> {
+    let mut seen = 0usize;
+    let mut toggled = false;
+    let mut in_fence = false;
+    let mut out = String::with_capacity(source.len());
+    for (line_index, line) in source.split('\n').enumerate() {
+        if line_index > 0 {
+            out.push('\n');
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            out.push_str(line);
+            continue;
+        }
+        if !in_fence && let Some((range, checked)) = task_marker(line) {
+            if seen == index {
+                out.push_str(&line[..range.start]);
+                out.push(if checked { ' ' } else { 'x' });
+                out.push_str(&line[range.end..]);
+                toggled = true;
+                seen += 1;
+                continue;
+            }
+            seen += 1;
+        }
+        out.push_str(line);
+    }
+    toggled.then_some(out)
+}
+
 /// Render Markdown source into styled lines. The renderer is intentionally conservative: it keeps
 /// source-readable prefixes for headings/lists/quotes and treats unsupported constructs as text.
 /// Wiki links (`[[Note|Label]]`) are expanded to standard links first so they render styled like
@@ -156,6 +238,7 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_TASKLISTS);
     let parser = Parser::new_ext(source, options);
 
     let mut lines = vec![MarkdownLine::default()];
@@ -170,6 +253,7 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
     let mut table_row: Vec<Vec<MarkdownSpan>> = Vec::new();
     let mut table_cell: Vec<MarkdownSpan> = Vec::new();
     let mut in_table = false;
+    let mut task_index = 0usize;
 
     for event in parser {
         match event {
@@ -305,6 +389,13 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 push_blank_line(&mut lines);
             }
             Event::TaskListMarker(checked) => {
+                if let Some(line) = lines.last_mut() {
+                    line.task = Some(TaskMarker {
+                        index: task_index,
+                        checked,
+                    });
+                }
+                task_index += 1;
                 let prefix = if checked { "[x] " } else { "[ ] " };
                 push_text(&mut lines, prefix, InlineStyle::PLAIN, false, None);
             }
@@ -382,6 +473,7 @@ fn flush_table(
             kind: MarkdownLineKind::TableRow,
             prefix: String::new(),
             spans,
+            task: None,
         });
         if index == 0 {
             let mut divider = String::from("| ");
@@ -399,6 +491,7 @@ fn flush_table(
                 kind: MarkdownLineKind::TableRow,
                 prefix: String::new(),
                 spans: vec![MarkdownSpan::plain(divider)],
+                task: None,
             });
         }
     }
@@ -561,6 +654,7 @@ fn push_text(
                 kind,
                 prefix,
                 spans: Vec::new(),
+                task: None,
             });
         }
         if part.is_empty() {
