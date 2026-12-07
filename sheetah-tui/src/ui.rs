@@ -7,10 +7,16 @@ use ratatui::{
     text::{Line, Span, Text},
     widgets::{
         Block, Borders, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table, TableState,
+        Wrap,
     },
 };
 use sheetah_model::{
-    markdown::{InlineStyle, MarkdownLineKind, render_markdown_cached},
+    markdown::{
+        ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind, MarkdownTableRow,
+        render_markdown_cached,
+    },
+    note::{FrontmatterKey, NoteId},
+    notes_session::NotesState,
     schema::ColumnKind,
     session::{PathPrompt, SpreadsheetState},
 };
@@ -231,6 +237,7 @@ fn markdown_cell_text(
         .lines
         .into_iter()
         .map(|line| {
+            let line_style = markdown_line_style(line.kind, base);
             let mut spans = Vec::new();
             if !line.prefix.is_empty() {
                 spans.push(Span::styled(
@@ -241,7 +248,7 @@ fn markdown_cell_text(
             for span in line.spans {
                 spans.push(Span::styled(
                     span.text,
-                    markdown_span_style(span.style, base),
+                    markdown_span_style(span.style, line_style),
                 ));
             }
             Line::from(spans)
@@ -259,6 +266,21 @@ fn markdown_prefix_style(kind: MarkdownLineKind, base: Style) -> Style {
         MarkdownLineKind::CodeBlock => style.fg(Color::Magenta),
         MarkdownLineKind::TableRow => style.fg(Color::Blue),
         MarkdownLineKind::Paragraph => style,
+    }
+}
+
+/// The style of a line's content. Headings and tables carry their visual weight here because
+/// they no longer emit source prefixes.
+fn markdown_line_style(kind: MarkdownLineKind, base: Style) -> Style {
+    match kind {
+        MarkdownLineKind::Heading(1) => base
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        MarkdownLineKind::Heading(_) => base.fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        MarkdownLineKind::BlockQuote => base.fg(Color::Green),
+        MarkdownLineKind::CodeBlock => base.fg(Color::Magenta),
+        MarkdownLineKind::TableRow => base.fg(Color::Blue),
+        MarkdownLineKind::ListItem | MarkdownLineKind::Paragraph => base,
     }
 }
 
@@ -285,7 +307,7 @@ fn markdown_span_style(style: InlineStyle, base: Style) -> Style {
 }
 
 pub fn help_line() -> &'static str {
-    "↑↓←→ move  Enter edit  e column  o sort  / filter  : commands  n new  r rename  i import  w export  d delete  a row  c col  s save  [ ] switch  q quit"
+    "↑↓←→ move  Enter edit  e column  o sort  / filter  : commands  n new  r rename  i import  w export  d delete  a row  c col  s save  [ ] switch  Tab notes  q quit"
 }
 
 /// The line shown while a CSV path prompt is open: the operation, the typed draft, and how to
@@ -402,6 +424,289 @@ pub fn delete_prompt(state: &SpreadsheetState) -> Option<String> {
     Some(format!("Delete '{name}'? y = confirm, n/Esc = cancel"))
 }
 
+/// Draw the notes tab: the note list with links/backlinks, the rendered note, and chrome.
+pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16) {
+    let vertical = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .split(frame.area());
+
+    frame.render_widget(
+        Paragraph::new(notes_status_line(state)).style(Style::default().fg(Color::Yellow)),
+        vertical[0],
+    );
+
+    let body = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Length(28), Constraint::Min(0)])
+        .split(vertical[1]);
+    draw_notes_sidebar(frame, state, body[0]);
+    frame.render_widget(
+        Paragraph::new(Text::from(note_view_lines(state)))
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0)),
+        body[1],
+    );
+
+    frame.render_widget(Paragraph::new(notes_help_line()), vertical[2]);
+}
+
+pub fn notes_status_line(state: &NotesState) -> String {
+    let mut line = format!("Notes — {} — {}", state.title(), state.status);
+    if let Some(tag) = &state.tag_filter {
+        line.push_str(&format!(" — #{tag}"));
+    }
+    line
+}
+
+pub fn notes_help_line() -> &'static str {
+    "↑↓ note  PgUp/PgDn scroll  t tag  d delete  Tab tables  q quit"
+}
+
+fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect) {
+    let links_height = (state.links.len() as u16 + 2).min(area.height / 3);
+    let backlinks_height = (state.backlinks.len() as u16 + 2).min(area.height / 3);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(3),
+            Constraint::Length(links_height),
+            Constraint::Length(backlinks_height),
+        ])
+        .split(area);
+
+    let visible = state.visible_notes();
+    let items: Vec<ListItem> = visible
+        .iter()
+        .map(|note| {
+            let selected = state.selected.as_ref() == Some(&note.id);
+            ListItem::new(note.title.clone()).style(if selected {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            })
+        })
+        .collect();
+    let selected_index = state
+        .selected
+        .as_ref()
+        .and_then(|id| visible.iter().position(|note| &note.id == id));
+    let mut list_state = ListState::default();
+    list_state.select(selected_index);
+    frame.render_stateful_widget(
+        List::new(items).block(Block::default().title(" Notes ").borders(Borders::ALL)),
+        chunks[0],
+        &mut list_state,
+    );
+
+    let links: Vec<ListItem> = state
+        .links
+        .iter()
+        .map(|link| {
+            let label = link.label.clone().unwrap_or_else(|| link.target.clone());
+            let marker = if link.embed { "!" } else { "→" };
+            ListItem::new(format!("{marker} {label}"))
+        })
+        .collect();
+    frame.render_widget(
+        List::new(links).block(Block::default().title(" Links ").borders(Borders::ALL)),
+        chunks[1],
+    );
+
+    let backlinks: Vec<ListItem> = state
+        .backlinks
+        .iter()
+        .map(|note| ListItem::new(format!("← {}", note.title)))
+        .collect();
+    frame.render_widget(
+        List::new(backlinks).block(Block::default().title(" Backlinks ").borders(Borders::ALL)),
+        chunks[2],
+    );
+}
+
+/// The selected note as terminal lines: frontmatter properties, then the rendered body.
+pub fn note_view_lines(state: &NotesState) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for key in FrontmatterKey::ALL {
+        let value = key.display_value(&state.frontmatter);
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{}: ", key.label()),
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            if value.is_empty() {
+                Span::styled("empty", Style::default().fg(Color::DarkGray))
+            } else {
+                Span::raw(value)
+            },
+        ]));
+    }
+    lines.push(Line::default());
+    lines.extend(note_markdown_lines(&state.body, state, true));
+    lines
+}
+
+/// Render a Markdown body for the terminal, expanding note transclusions one level deep.
+fn note_markdown_lines(text: &str, state: &NotesState, expand_notes: bool) -> Vec<Line<'static>> {
+    let document = render_markdown_cached(text);
+    let mut lines = Vec::new();
+    for line in document.lines {
+        if expand_notes
+            && line.prefix.is_empty()
+            && line.spans.len() == 1
+            && let Some(target) = line.spans[0].image.as_deref()
+            && let Ok(id) = NoteId::new(target)
+            && let Some(embedded) = state.transclusions.get(id.as_str())
+        {
+            lines.push(Line::from(Span::styled(
+                format!("↳ {}", embedded.title),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            for mut embedded_line in note_markdown_lines(&embedded.body, state, false) {
+                embedded_line
+                    .spans
+                    .insert(0, Span::styled("│ ", Style::default().fg(Color::DarkGray)));
+                lines.push(embedded_line);
+            }
+            continue;
+        }
+        match &line.table {
+            Some(table) => lines.push(note_table_line(table)),
+            None => lines.push(note_line(&line)),
+        }
+    }
+    lines
+}
+
+/// One non-table Markdown line: prefix chrome, inline styles, and a drawn task checkbox.
+fn note_line(line: &MarkdownLine) -> Line<'static> {
+    let line_style = markdown_line_style(line.kind, Style::default());
+    let mut spans = Vec::new();
+    let mut prefix = line.prefix.clone();
+    if line.task.is_some() {
+        prefix = task_indent(&prefix);
+    }
+    if !prefix.is_empty() {
+        spans.push(Span::styled(
+            prefix,
+            markdown_prefix_style(line.kind, Style::default()),
+        ));
+    }
+    for (index, span) in line.spans.iter().enumerate() {
+        if index == 0
+            && let Some(task) = line.task
+        {
+            let (marker, rest) = split_task_text(&span.text);
+            spans.push(Span::styled(
+                if rest.is_empty() {
+                    marker.to_owned()
+                } else {
+                    format!("{marker} ")
+                },
+                if task.checked {
+                    Style::default().fg(Color::Green)
+                } else {
+                    Style::default().fg(Color::Yellow)
+                },
+            ));
+            if !rest.is_empty() {
+                let mut style = markdown_span_style(span.style, line_style);
+                if task.checked {
+                    style = style.add_modifier(Modifier::CROSSED_OUT);
+                }
+                spans.push(Span::styled(rest.to_owned(), style));
+            }
+        } else {
+            spans.push(Span::styled(
+                span.text.clone(),
+                markdown_span_style(span.style, line_style),
+            ));
+        }
+    }
+    Line::from(spans)
+}
+
+/// A structured table row laid out as terminal columns. The divider becomes a rule.
+fn note_table_line(table: &MarkdownTableRow) -> Line<'static> {
+    let separator_style = Style::default().fg(Color::DarkGray);
+    if table.divider {
+        let mut text = String::new();
+        for (column, width) in table.widths.iter().enumerate() {
+            if column > 0 {
+                text.push('┼');
+            }
+            text.push_str(&"─".repeat(*width));
+        }
+        return Line::from(Span::styled(text, separator_style));
+    }
+    let mut spans = Vec::new();
+    for (column, width) in table.widths.iter().enumerate() {
+        if column > 0 {
+            spans.push(Span::styled(" │ ", separator_style));
+        }
+        let text: String = table
+            .cells
+            .get(column)
+            .map(|cell| cell.iter().map(|span| span.text.as_str()).collect())
+            .unwrap_or_default();
+        let padded = pad_cell(
+            &text,
+            *width,
+            table.alignment.get(column).copied().unwrap_or_default(),
+        );
+        let style = if table.header {
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        spans.push(Span::styled(padded, style));
+    }
+    Line::from(spans)
+}
+
+fn pad_cell(text: &str, width: usize, alignment: ColumnAlignment) -> String {
+    let length = text.chars().count();
+    let pad = width.saturating_sub(length);
+    match alignment {
+        ColumnAlignment::Right => format!("{}{text}", " ".repeat(pad)),
+        ColumnAlignment::Center => {
+            let left = pad / 2;
+            format!("{}{text}{}", " ".repeat(left), " ".repeat(pad - left))
+        }
+        ColumnAlignment::Left | ColumnAlignment::None => {
+            format!("{text}{}", " ".repeat(pad))
+        }
+    }
+}
+
+/// Drop a task line's list marker, keeping indentation for nested tasks.
+fn task_indent(prefix: &str) -> String {
+    " ".repeat(prefix.chars().take_while(|ch| *ch == ' ').count())
+}
+
+/// Split a rendered task span into its `[x]` marker and the remaining text.
+fn split_task_text(text: &str) -> (&str, &str) {
+    if text.len() >= 3 && text.starts_with('[') && text.as_bytes()[2] == b']' {
+        let rest = &text[3..];
+        (&text[..3], rest.strip_prefix(' ').unwrap_or(rest))
+    } else {
+        (text, "")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,6 +715,8 @@ mod tests {
         backend::TableSummary,
         command::CommandPalette,
         editor::{Index, Pos},
+        note::{Frontmatter, NoteId, NoteSummary},
+        notes_session::NoteTransclusion,
         schema::{ColumnKind, ColumnSchema},
         session::{ColumnEditor, ColumnFilter, ColumnFilterDraft},
         table::TableId,
@@ -741,5 +1048,165 @@ mod tests {
         });
         let screen = render_text(&state, 30, 6);
         assert!(!screen.contains("Type options:"));
+    }
+
+    fn markdown_line_texts(text: &str) -> Vec<String> {
+        markdown_cell_text(&state(), 1, text, Style::default())
+            .lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn markdown_headings_render_without_their_source_prefix() {
+        let text = markdown_cell_text(&state(), 1, "# Title\n", Style::default());
+        let line = &text.lines[0];
+        let content: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(content, "Title");
+        assert!(
+            line.spans
+                .iter()
+                .all(|span| span.style.fg == Some(Color::Cyan)
+                    && span.style.add_modifier.contains(Modifier::BOLD))
+        );
+    }
+
+    #[test]
+    fn markdown_lists_render_with_bullets() {
+        let text = markdown_cell_text(&state(), 1, "- item\n", Style::default());
+        let line = &text.lines[0];
+        assert_eq!(line.spans[0].content.as_ref(), "• ");
+        assert_eq!(line.spans[0].style.fg, Some(Color::Yellow));
+    }
+
+    #[test]
+    fn markdown_tables_render_their_text_rows_with_table_style() {
+        let text = markdown_cell_text(
+            &state(),
+            1,
+            "| a | b |\n| --- | --- |\n| 1 | 2 |\n",
+            Style::default(),
+        );
+        let rows: Vec<_> = text
+            .lines
+            .iter()
+            .filter(|line| {
+                line.spans
+                    .iter()
+                    .any(|span| span.content.trim_start().starts_with('|'))
+            })
+            .collect();
+        assert_eq!(rows.len(), 3);
+        let header: String = rows[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(header, "| a | b |");
+        assert!(
+            rows[0]
+                .spans
+                .iter()
+                .all(|span| span.style.fg == Some(Color::Blue))
+        );
+    }
+
+    #[test]
+    fn markdown_task_markers_render_with_their_state() {
+        assert_eq!(
+            markdown_line_texts("- [x] done\n- [ ] todo\n"),
+            vec!["• [x] done", "• [ ] todo"]
+        );
+    }
+
+    fn notes_state(body: &str) -> NotesState {
+        NotesState {
+            notes: vec![NoteSummary {
+                id: NoteId::new("Trip").unwrap(),
+                title: "Trip".to_owned(),
+                tags: vec!["travel".to_owned()],
+                aliases: Vec::new(),
+            }],
+            selected: Some(NoteId::new("Trip").unwrap()),
+            body: body.to_owned(),
+            frontmatter: Frontmatter {
+                title: Some("Trip".to_owned()),
+                tags: vec!["travel".to_owned()],
+                aliases: Vec::new(),
+            },
+            status: "ready".to_owned(),
+            ..NotesState::default()
+        }
+    }
+
+    #[test]
+    fn notes_view_renders_properties_headings_bullets_tables_tasks_and_transclusions() {
+        let mut state = notes_state(
+            "# Title\n\n- bullet\n\n| Item | Qty |\n| :-- | --: |\n| Tent | 2 |\n\n- [x] done\n\n![[Packing]]\n",
+        );
+        state.transclusions.insert(
+            "packing".to_owned(),
+            NoteTransclusion {
+                id: NoteId::new("Packing").unwrap(),
+                title: "Packing".to_owned(),
+                body: "Socks.\n".to_owned(),
+            },
+        );
+
+        let lines = note_view_lines(&state);
+        let text: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+
+        assert!(text.iter().any(|line| line == "Title: Trip"));
+        assert!(text.iter().any(|line| line == "Title"));
+        assert!(text.iter().any(|line| line.contains("• bullet")));
+        assert!(
+            text.iter()
+                .any(|line| line.contains("Tent") && line.contains("│"))
+        );
+        assert!(
+            text.iter()
+                .any(|line| line.contains("[x]") && line.contains("done"))
+        );
+        assert!(text.iter().any(|line| line.contains("↳ Packing")));
+        assert!(text.iter().any(|line| line.contains("Socks.")));
+    }
+
+    #[test]
+    fn draw_notes_renders_the_list_properties_and_body() {
+        let state = notes_state("# Heading\n\n- bullet\n");
+        let mut terminal = Terminal::new(TestBackend::new(90, 20)).expect("test terminal");
+        terminal
+            .draw(|frame| draw_notes(frame, &state, 0))
+            .expect("draw");
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+
+        assert!(screen.contains("Notes"));
+        assert!(screen.contains("Trip"));
+        assert!(screen.contains("Heading"));
+        assert!(screen.contains("• bullet"));
     }
 }
