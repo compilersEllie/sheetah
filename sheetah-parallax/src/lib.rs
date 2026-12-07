@@ -382,6 +382,63 @@ Drag the preview up and down to scroll it.
         cx.notify();
     }
 
+    fn request_table_delete(&mut self, cx: &mut Context<Self>) {
+        self.session.request_delete();
+        cx.notify();
+    }
+
+    fn cancel_table_delete(&mut self, cx: &mut Context<Self>) {
+        self.session.cancel_delete();
+        cx.notify();
+    }
+
+    /// Delete the pending table, then resync the grid and edit field.
+    fn confirm_table_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match pollster::block_on(self.session.confirm_delete()) {
+            Ok(()) => log::info!("table deleted"),
+            Err(error) => log::error!("table delete failed: {error}"),
+        }
+        self.sync_cell_field(window, cx);
+        cx.notify();
+    }
+
+    /// Open the column editor for `column` and seed its name field.
+    fn begin_column_editor(
+        &mut self,
+        column: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.session.begin_column_editor(column);
+        if let Some(editor) = self.session.state().column_editor {
+            let name = editor.name;
+            self.column_field
+                .update(cx, |field, cx| field.set_text(&name, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Write the field's name into the column editor, then commit it.
+    fn commit_column_editor(&mut self, cx: &mut Context<Self>) {
+        let text = self.column_field.read(cx).text().to_string();
+        self.session.set_column_editor_name(text);
+        match pollster::block_on(self.session.commit_column_editor()) {
+            Ok(()) => log::info!("column committed"),
+            Err(error) => log::error!("column commit failed: {error}"),
+        }
+        cx.notify();
+    }
+
+    fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
+        self.session.cancel_column_editor();
+        cx.notify();
+    }
+
+    fn cycle_column_kind(&mut self, delta: i32, cx: &mut Context<Self>) {
+        self.session.cycle_column_editor_kind(delta);
+        cx.notify();
+    }
+
     /// Renders the selected note with sheetah-model's Markdown document.
     fn markdown_preview(&mut self, cx: &mut Context<Self>) -> Div {
         let source = self.notes[self.note_ix].clone();
@@ -677,6 +734,7 @@ Drag the preview up and down to scroll it.
         );
         let status = state.status.clone();
         let renaming = state.renaming;
+        let pending_delete = state.pending_delete.is_some();
         let table_name = state.active_table_name().to_string();
         let rename_row = if renaming {
             div()
@@ -695,15 +753,40 @@ Drag the preview up and down to scroll it.
                         .child("Cancel")
                         .on_click(cx.listener(|this, _, _window, cx| this.cancel_table_rename(cx))),
                 )
+        } else if pending_delete {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().text_sm().child(format!("Delete {table_name}?")))
+                .child(
+                    Button::new("delete-confirm").child("Delete").on_click(
+                        cx.listener(|this, _, window, cx| this.confirm_table_delete(window, cx)),
+                    ),
+                )
+                .child(
+                    Button::new("delete-cancel")
+                        .child("Cancel")
+                        .on_click(cx.listener(|this, _, _window, cx| this.cancel_table_delete(cx))),
+                )
         } else {
             div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .child(div().flex_1().text_sm().child(table_name))
-                .child(Button::new("rename").child("Rename").on_click(
-                    cx.listener(|this, _, window, cx| this.begin_table_rename(window, cx)),
-                ))
+                .child(
+                    Button::new("rename")
+                        .child("Rename")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.begin_table_rename(window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("delete")
+                        .child("Delete")
+                        .on_click(cx.listener(|this, _, _window, cx| this.request_table_delete(cx))),
+                )
         };
 
         div()
@@ -906,6 +989,17 @@ mod tests {
         assert!(!tree[0].expanded, "a folder toggles closed");
         let opened = activate_node(node_mut(&mut tree, &[0, 0, 0]));
         assert_eq!(opened.map(|(name, _)| name), Some("inbox.md"));
+    }
+
+    #[test]
+    fn deleting_a_table_through_the_session_leaves_a_table() {
+        let session = session();
+        session.request_delete();
+        assert!(session.state().pending_delete.is_some());
+        pollster::block_on(session.confirm_delete()).expect("delete the table");
+        let state = session.state();
+        assert!(state.pending_delete.is_none());
+        assert!(state.table_id.is_some(), "the session seeds a replacement table");
     }
 
     #[test]
