@@ -26,6 +26,12 @@ Deleting the active table asks for confirmation first:
 |---|
 | ![The delete confirmation row](docs/screenshots/delete-confirm-dark.png) |
 
+Deleting the active table asks for confirmation first:
+
+| Delete confirmation |
+|---|
+| ![The delete confirmation row](docs/screenshots/delete-confirm-dark.png) |
+
 The synthetic vault tree, with a Markdown file selected:
 
 | File tree |
