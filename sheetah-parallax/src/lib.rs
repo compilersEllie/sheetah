@@ -8,12 +8,13 @@
 
 use std::sync::Arc;
 
-use parallax::gpui::Subscription;
+use parallax::gpui::{FontWeight, Subscription};
 use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent};
 use parallax::widgets::{AppBar, SegmentItem, SegmentedControl, TabBar, TabBarItem};
 use sheetah_model::backend::{Backend, BackendOptions};
 use sheetah_model::backends::in_memory::InMemoryBackend;
+use sheetah_model::markdown::{render_markdown_cached, InlineStyle, MarkdownLineKind};
 use sheetah_model::session::{SpreadsheetSession, spreadsheet_column_name};
 
 /// Replace the session's edit draft with `text`, using the session's char-level
@@ -53,6 +54,8 @@ fn glyph(icon: &'static str) -> impl IntoElement {
 struct Demo {
     tab: usize,
     note_ix: usize,
+    /// Show the selected note rendered as Markdown instead of in the editor.
+    preview: bool,
     note_field: Entity<TextField>,
     cell_field: Entity<TextField>,
     rename_field: Entity<TextField>,
@@ -87,6 +90,7 @@ impl Demo {
         let mut demo = Self {
             tab: 0,
             note_ix: 0,
+            preview: false,
             note_field,
             cell_field,
             rename_field,
@@ -196,7 +200,69 @@ impl Demo {
         cx.notify();
     }
 
+    /// Renders the selected note with sheetah-model's Markdown document.
+    fn markdown_preview(&mut self, cx: &mut Context<Self>) -> Div {
+        let colors = cx.theme().colors;
+        let document = render_markdown_cached(&self.notes[self.note_ix]);
+        let lines = document.lines.into_iter().map(move |line| {
+            let mut row = div().flex().flex_wrap();
+            if !line.prefix.is_empty() {
+                let color = match line.kind {
+                    MarkdownLineKind::Heading(_) => colors.foreground,
+                    _ => colors.muted_foreground,
+                };
+                row = row.child(div().text_color(color).child(line.prefix));
+            }
+            for span in line.spans {
+                let mut el = div().child(span.text);
+                if span.style.contains(InlineStyle::BOLD) {
+                    el = el.font_weight(FontWeight::BOLD);
+                }
+                if span.style.contains(InlineStyle::ITALIC) {
+                    el = el.italic();
+                }
+                if span.style.contains(InlineStyle::STRIKETHROUGH) {
+                    el = el.line_through();
+                }
+                if span.style.contains(InlineStyle::CODE) {
+                    el = el.bg(colors.muted).px_1();
+                }
+                if span.style.contains(InlineStyle::LINK)
+                    || span.style.contains(InlineStyle::IMAGE)
+                {
+                    el = el.underline().text_color(colors.primary);
+                }
+                row = row.child(el);
+            }
+            match line.kind {
+                MarkdownLineKind::Heading(level) => {
+                    let row = row.font_weight(FontWeight::BOLD);
+                    match level {
+                        1 => row.text_2xl(),
+                        2 => row.text_xl(),
+                        3 => row.text_lg(),
+                        _ => row.text_base(),
+                    }
+                }
+                MarkdownLineKind::CodeBlock => row.bg(colors.muted).px_2().font_family("monospace"),
+                MarkdownLineKind::TableRow => row.font_family("monospace"),
+                MarkdownLineKind::BlockQuote => row
+                    .border_l_2()
+                    .border_color(colors.border)
+                    .pl_2()
+                    .text_color(colors.muted_foreground),
+                _ => row,
+            }
+        });
+        div().flex().flex_col().gap_1().children(lines)
+    }
+
     fn notes_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let body: AnyElement = if self.preview {
+            self.markdown_preview(cx).into_any_element()
+        } else {
+            self.note_field.clone().into_any_element()
+        };
         div()
             .size_full()
             .flex()
@@ -204,31 +270,50 @@ impl Demo {
             .gap_3()
             .p_4()
             .child(
-                SegmentedControl::new("notes")
-                    .segments(NOTE_TITLES.map(SegmentItem::new))
-                    .selected(self.note_ix)
-                    .on_change({
-                        let demo = cx.entity().downgrade();
-                        move |ix, window, cx| {
-                            demo.update(cx, |this, cx| {
-                                this.notes[this.note_ix] =
-                                    this.note_field.read(cx).text().to_string();
-                                this.note_ix = ix;
-                                let text = this.notes[ix].clone();
-                                this.note_field
-                                    .update(cx, |field, cx| field.set_text(&text, window, cx));
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(
+                        SegmentedControl::new("notes")
+                            .segments(NOTE_TITLES.map(SegmentItem::new))
+                            .selected(self.note_ix)
+                            .on_change({
+                                let demo = cx.entity().downgrade();
+                                move |ix, window, cx| {
+                                    demo.update(cx, |this, cx| {
+                                        this.notes[this.note_ix] =
+                                            this.note_field.read(cx).text().to_string();
+                                        this.note_ix = ix;
+                                        let text = this.notes[ix].clone();
+                                        this.note_field.update(cx, |field, cx| {
+                                            field.set_text(&text, window, cx)
+                                        });
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }
+                            }),
+                    ))
+                    .child(
+                        Button::new("preview")
+                            .child(if self.preview { "Edit" } else { "Preview" })
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.preview = !this.preview;
                                 cx.notify();
-                            })
-                            .ok();
-                        }
-                    }),
+                            })),
+                    ),
             )
-            .child(self.note_field.clone())
-            .child(div().text_sm().child(format!(
-                "{} bytes in {}",
-                self.notes[self.note_ix].len(),
-                NOTE_TITLES[self.note_ix]
-            )))
+            .child(body)
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!(
+                        "{} bytes in {}",
+                        self.notes[self.note_ix].len(),
+                        NOTE_TITLES[self.note_ix]
+                    )),
+            )
             .into_any_element()
     }
 
