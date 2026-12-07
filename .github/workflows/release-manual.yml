@@ -91,24 +91,15 @@ jobs:
             echo "- dry run: \`$DRY_RUN\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Bump version + changelog
-        if: ${{ !inputs.dry_run }}
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: cog bump --version "$VERSION"
-
       - name: Install cargo-workspaces
         if: ${{ !inputs.dry_run }}
         run: cargo install cargo-workspaces --locked
 
-      - name: Sync crate versions
+      - name: Bump version + changelog + workspace
         if: ${{ !inputs.dry_run }}
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          # cargo-workspaces 0.4.x: --no-git-commit = only edit version files;
-          # --force '*' = version all workspace crates, not just crates changed since last tag.
-          cargo workspaces version --force '*' --no-git-commit --yes custom "$VERSION"
+        run: cog bump --version "$VERSION"
 
       - name: Open release PR (automerge) and exit
         id: release-pr
@@ -120,12 +111,8 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          # Fold version-sync file edits into the cog bump commit, then drop the
-          # local tag. The merged commit is tagged by `publish.yml`.
-          if ! git diff --quiet || ! git diff --cached --quiet; then
-            git add -A
-            git commit --amend --no-edit
-          fi
+          # `cog` created + committed the bump; only drop its local tag.
+          # The merged commit is tagged by `publish.yml`.
           git tag -d "$VERSION" >/dev/null 2>&1 || true
 
           git checkout -b "$BRANCH"
