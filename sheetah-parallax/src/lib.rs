@@ -59,6 +59,7 @@ struct Demo {
     note_field: Entity<TextField>,
     cell_field: Entity<TextField>,
     rename_field: Entity<TextField>,
+    column_field: Entity<TextField>,
     notes: Vec<String>,
     session: SpreadsheetSession<InMemoryBackend>,
     behaviour: Option<parallax::platform::behaviour::Behaviour>,
@@ -72,6 +73,7 @@ impl Demo {
         let note_field = cx.new(|cx| TextField::new("note", cx).multi_line(6, None, None));
         let cell_field = cx.new(|cx| TextField::new("cell", cx));
         let rename_field = cx.new(|cx| TextField::new("rename", cx));
+        let column_field = cx.new(|cx| TextField::new("column", cx));
         let notes = vec![
             "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie".to_string(),
             "# Ideas\n\nA grid that edits cells inline".to_string(),
@@ -94,6 +96,7 @@ impl Demo {
             note_field,
             cell_field,
             rename_field,
+            column_field,
             notes,
             session,
             behaviour: None,
@@ -116,7 +119,12 @@ impl Demo {
                 this.commit_table_rename(cx);
             }
         });
-        demo._subs = vec![note_sub, cell_sub, rename_sub];
+        let column_sub = cx.subscribe(&demo.column_field, |this, _, event: &TextFieldEvent, cx| {
+            if matches!(event, TextFieldEvent::Submit) {
+                this.commit_column_editor(cx);
+            }
+        });
+        demo._subs = vec![note_sub, cell_sub, rename_sub, column_sub];
         demo
     }
 
@@ -194,6 +202,43 @@ impl Demo {
 
     fn cancel_table_rename(&mut self, cx: &mut Context<Self>) {
         self.session.cancel_rename();
+        cx.notify();
+    }
+
+    /// Open the column editor for `column` and seed its name field.
+    fn begin_column_editor(
+        &mut self,
+        column: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.session.begin_column_editor(column);
+        if let Some(editor) = self.session.state().column_editor {
+            let name = editor.name;
+            self.column_field
+                .update(cx, |field, cx| field.set_text(&name, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Write the field's name into the column editor, then commit it.
+    fn commit_column_editor(&mut self, cx: &mut Context<Self>) {
+        let text = self.column_field.read(cx).text().to_string();
+        self.session.set_column_editor_name(text);
+        match pollster::block_on(self.session.commit_column_editor()) {
+            Ok(()) => log::info!("column committed"),
+            Err(error) => log::error!("column commit failed: {error}"),
+        }
+        cx.notify();
+    }
+
+    fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
+        self.session.cancel_column_editor();
+        cx.notify();
+    }
+
+    fn cycle_column_kind(&mut self, delta: i32, cx: &mut Context<Self>) {
+        self.session.cycle_column_editor_kind(delta);
         cx.notify();
     }
 
@@ -330,10 +375,25 @@ impl Demo {
             })
             .collect();
 
+        let editor_column = state.column_editor.as_ref().map(|editor| editor.column);
         let header = div().flex().child(div().w_8()).children(
             column_names
                 .iter()
-                .map(|name| div().flex_1().text_center().text_sm().child(name.clone())),
+                .enumerate()
+                .map(|(c, name)| {
+                    div()
+                        .flex_1()
+                        .text_center()
+                        .text_sm()
+                        .when(editor_column == Some(c as u32), |cell| {
+                            cell.bg(primary).text_color(rgb(0xffffff))
+                        })
+                        .child(name.clone())
+                        .id(ElementId::named_usize("column", c))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.begin_column_editor(c as u32, window, cx)
+                        }))
+                }),
         );
 
         let rows: Vec<AnyElement> = (0..displayed.len())
@@ -433,6 +493,54 @@ impl Demo {
                 )
         };
 
+        let editor_row = state.column_editor.clone().map(|editor| {
+            let heading = format!("Edit column {}", state.column_name(editor.column));
+            let kind = editor.kind().label().to_string();
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .border_1()
+                .border_color(border)
+                .rounded_md()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_sm().child(heading))
+                        .child(div().flex_1())
+                        .child(Button::new("kind-prev").child("◀").on_click(
+                            cx.listener(|this, _, _window, cx| this.cycle_column_kind(-1, cx)),
+                        ))
+                        .child(div().text_sm().child(kind))
+                        .child(Button::new("kind-next").child("▶").on_click(
+                            cx.listener(|this, _, _window, cx| this.cycle_column_kind(1, cx)),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(self.column_field.clone()))
+                        .child(
+                            Button::new("column-save")
+                                .variant(ButtonVariant::Primary)
+                                .child("Save")
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.commit_column_editor(cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("column-cancel").child("Cancel").on_click(
+                                cx.listener(|this, _, _window, cx| this.cancel_column_editor(cx)),
+                            ),
+                        ),
+                )
+        });
+
         div()
             .size_full()
             .flex()
@@ -465,6 +573,7 @@ impl Demo {
             .child(rename_row)
             .child(nav_row)
             .child(header)
+            .children(editor_row)
             .child(
                 div()
                     .id("grid-scroll")
@@ -599,5 +708,25 @@ mod tests {
         replace_rename_draft(&session, "Renamed");
         pollster::block_on(session.commit_rename()).expect("commit the rename");
         assert_eq!(session.state().active_table_name(), "Renamed");
+    }
+
+    #[test]
+    fn editing_a_column_writes_its_name_through_the_session() {
+        let session = session();
+        session.begin_column_editor(0);
+        session.set_column_editor_name("Amount");
+        pollster::block_on(session.commit_column_editor()).expect("commit the column");
+        assert_eq!(session.state().column_names[0], "Amount");
+    }
+
+    #[test]
+    fn cycling_a_column_kind_wraps_the_options() {
+        use sheetah_model::schema::ColumnKind;
+        let session = session();
+        session.begin_column_editor(0);
+        let before = session.state().column_editor.expect("open editor").kind_index;
+        session.cycle_column_editor_kind(1);
+        let after = session.state().column_editor.expect("open editor").kind_index;
+        assert_eq!(after, (before + 1) % ColumnKind::OPTIONS.len());
     }
 }
