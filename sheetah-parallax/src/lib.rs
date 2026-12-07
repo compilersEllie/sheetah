@@ -22,6 +22,7 @@ struct Demo {
     tab: usize,
     note_ix: usize,
     note_field: Entity<TextField>,
+    cell_field: Entity<TextField>,
     notes: Vec<String>,
     session: SpreadsheetSession<InMemoryBackend>,
     _subs: Vec<Subscription>,
@@ -30,6 +31,7 @@ struct Demo {
 impl Demo {
     fn new(cx: &mut Context<Self>) -> Self {
         let note_field = cx.new(|cx| TextField::new("note", cx).multi_line(6, None, None));
+        let cell_field = cx.new(|cx| TextField::new("cell", cx));
         let notes = vec![
             "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie".to_string(),
             "# Ideas\n\nA grid that edits cells inline".to_string(),
@@ -49,6 +51,7 @@ impl Demo {
             tab: 0,
             note_ix: 0,
             note_field,
+            cell_field,
             notes,
             session,
             _subs: Vec::new(),
@@ -59,15 +62,47 @@ impl Demo {
                 this.notes[this.note_ix] = field.read(cx).text().to_string();
             }
         });
-        demo._subs = vec![note_sub];
+        let cell_sub = cx.subscribe(&demo.cell_field, |this, _, event: &TextFieldEvent, cx| {
+            if matches!(event, TextFieldEvent::Submit) {
+                this.commit_cell_edit(cx);
+            }
+        });
+        demo._subs = vec![note_sub, cell_sub];
         demo
     }
 
-    /// Seed the notes field; needs a window, so it runs after the view exists.
+    /// Seed the text fields; needs a window, so it runs after the view exists.
     fn init(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let note = self.notes[self.note_ix].clone();
         self.note_field
             .update(cx, |field, cx| field.set_text(&note, window, cx));
+        self.sync_cell_field(window, cx);
+    }
+
+    /// Show the selected cell's value in the editing field.
+    fn sync_cell_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.session.state();
+        let text = state.displayed_cell(state.selected_column(), state.selected_row());
+        self.cell_field
+            .update(cx, |field, cx| field.set_text(&text, window, cx));
+    }
+
+    /// Push the field's text into the session draft, then commit it through the backend.
+    fn commit_cell_edit(&mut self, cx: &mut Context<Self>) {
+        let text = self.cell_field.read(cx).text().to_string();
+        self.session.start_edit();
+        let draft = self.session.state().draft;
+        for _ in draft.chars() {
+            self.session.pop_edit_char();
+        }
+        for ch in text.chars() {
+            self.session.push_edit_char(ch);
+        }
+        match pollster::block_on(self.session.commit_edit()) {
+            Ok(()) => log::info!("cell committed"),
+            Err(error) => log::error!("cell commit failed: {error}"),
+        }
+        cx.notify();
     }
 
     fn notes_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -130,56 +165,69 @@ impl Demo {
                     .child(state.column_names[c].clone())
             }));
 
-        let rows = (0..state.cells.len()).map(|r| {
+        let rows: Vec<AnyElement> = (0..state.cells.len())
+            .map(|r| {
+                div()
+                    .flex()
+                    .child(
+                        div()
+                            .w_8()
+                            .text_sm()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(format!("{}", r + 1)),
+                    )
+                    .children((0..columns).map(|c| {
+                        let text = state.displayed_cell(c as u32, r as u32);
+                        div()
+                            .flex_1()
+                            .h_10()
+                            .border_1()
+                            .border_color(border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(state.is_selected(c as u32, r as u32), |cell| {
+                                cell.bg(primary).text_color(rgb(0xffffff))
+                            })
+                            .child(text)
+                            .id(ElementId::named_usize("cell", r * columns + c))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.session.select_cell(c as u32, r as u32);
+                                this.sync_cell_field(window, cx);
+                                cx.notify();
+                            }))
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        let nav_row = {
+            let nav = |label: &'static str, id: &'static str, dx: i32, dy: i32| {
+                Button::new(id)
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.session.move_selection(dx, dy);
+                        this.sync_cell_field(window, cx);
+                        cx.notify();
+                    }))
+            };
             div()
                 .flex()
-                .child(
-                    div()
-                        .w_8()
-                        .text_sm()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(format!("{}", r + 1)),
-                )
-                .children((0..columns).map(|c| {
-                    let text = state.displayed_cell(c as u32, r as u32);
-                    div()
-                        .flex_1()
-                        .h_10()
-                        .border_1()
-                        .border_color(border)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(state.is_selected(c as u32, r as u32), |cell| {
-                            cell.bg(primary).text_color(rgb(0xffffff))
-                        })
-                        .child(text)
-                        .id(ElementId::named_usize("cell", r * columns + c))
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            this.session.select_cell(c as u32, r as u32);
-                            cx.notify();
-                        }))
-                }))
-        });
+                .gap_2()
+                .child(nav("<", "nav-left", -1, 0))
+                .child(nav("^", "nav-up", 0, -1))
+                .child(nav("v", "nav-down", 0, 1))
+                .child(nav(">", "nav-right", 1, 0))
+        };
 
         let address = format!(
             "{}{}",
             spreadsheet_column_name(selected_col as usize),
             selected_row + 1
         );
-        let value = state.displayed_cell(selected_col, selected_row);
         let status = state.status.clone();
-
-        let nav = |label: &'static str, id: &'static str, dx: i32, dy: i32| {
-            Button::new(id).child(label).on_click(cx.listener(
-                move |this, _, _window, cx| {
-                    this.session.move_selection(dx, dy);
-                    cx.notify();
-                },
-            ))
-        };
 
         div()
             .size_full()
@@ -193,17 +241,24 @@ impl Demo {
                     .items_center()
                     .gap_2()
                     .child(div().w_10().text_sm().child(address))
-                    .child(div().flex_1().text_sm().child(value)),
+                    .child(div().flex_1().child(self.cell_field.clone()))
+                    .child(
+                        Button::new("save")
+                            .variant(ButtonVariant::Primary)
+                            .child("Save")
+                            .on_click(cx.listener(|this, _, _window, cx| this.commit_cell_edit(cx))),
+                    )
+                    .child(
+                        Button::new("cancel")
+                            .child("Cancel")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.session.cancel_edit();
+                                this.sync_cell_field(window, cx);
+                                cx.notify();
+                            })),
+                    ),
             )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(nav("<", "nav-left", -1, 0))
-                    .child(nav("^", "nav-up", 0, -1))
-                    .child(nav("v", "nav-down", 0, 1))
-                    .child(nav(">", "nav-right", 1, 0)),
-            )
+            .child(nav_row)
             .child(header)
             .child(
                 div()
