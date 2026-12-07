@@ -1,6 +1,6 @@
 use crate::markdown::{
-    ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind, TaskMarker, render_markdown,
-    render_markdown_cached, toggle_task_marker,
+    ColumnAlignment, InlineStyle, MarkdownDocument, MarkdownLine, MarkdownLineKind, TaskMarker,
+    looks_like_markdown, render_markdown, render_markdown_cached, toggle_task_marker,
 };
 
 #[test]
@@ -291,4 +291,176 @@ fn exposes_structured_table_rows_for_frontends() {
 
     assert!(!tables[2].header);
     assert_eq!(tables[2].plain_text(), "| Tent |   2 |");
+}
+
+#[test]
+fn plain_documents_keep_each_source_line() {
+    let empty = MarkdownDocument::plain("");
+    assert_eq!(empty.lines.len(), 1);
+    assert_eq!(empty.lines[0].kind, MarkdownLineKind::Paragraph);
+
+    let doc = MarkdownDocument::plain("first\nsecond");
+    assert_eq!(
+        doc.lines
+            .iter()
+            .map(MarkdownLine::plain_text)
+            .collect::<Vec<_>>(),
+        vec!["first", "second"]
+    );
+    assert!(
+        doc.lines
+            .iter()
+            .all(|line| line.kind == MarkdownLineKind::Paragraph)
+    );
+}
+
+#[test]
+fn detects_markdown_only_when_markers_appear() {
+    assert!(!looks_like_markdown(""));
+    assert!(!looks_like_markdown("   "));
+    assert!(!looks_like_markdown("plain words"));
+    for source in [
+        "# heading",
+        "## heading",
+        "- item",
+        "* item",
+        "> quote",
+        "```code```",
+        "`code`",
+        "**bold**",
+        "__bold__",
+        "*em*",
+        "_em_",
+        "[link](target)",
+    ] {
+        assert!(looks_like_markdown(source), "{source}");
+    }
+}
+
+#[test]
+fn renders_every_heading_level() {
+    let doc = render_markdown("### three\n\n#### four\n\n##### five\n\n###### six");
+    let levels: Vec<_> = doc
+        .lines
+        .iter()
+        .filter_map(|line| match line.kind {
+            MarkdownLineKind::Heading(level) => Some(level),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(levels, vec![3, 4, 5, 6]);
+}
+
+#[test]
+fn centered_and_right_aligned_table_columns_pad_correctly() {
+    let doc = render_markdown("| head | wide |\n| :---: | --: |\n| x | y |");
+    let rows: Vec<String> = doc
+        .lines
+        .iter()
+        .filter(|line| line.kind == MarkdownLineKind::TableRow)
+        .map(MarkdownLine::plain_text)
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            "| head | wide |".to_owned(),
+            "| :--: | ---: |".to_owned(),
+            "|  x   |    y |".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn renders_horizontal_rules_as_divider_lines() {
+    let doc = render_markdown("before\n\n---\n\nafter");
+    assert!(doc.lines.iter().any(|line| line.plain_text() == "---"));
+    assert!(doc.lines.iter().any(|line| line.plain_text() == "after"));
+}
+
+#[test]
+fn keeps_soft_and_hard_breaks_as_line_splits() {
+    let doc = render_markdown("first\nsecond  \nthird");
+    assert_eq!(
+        doc.lines
+            .iter()
+            .map(MarkdownLine::plain_text)
+            .collect::<Vec<_>>(),
+        vec!["first", "second", "third"]
+    );
+}
+
+#[test]
+fn renders_inline_code_inside_table_cells() {
+    let doc = render_markdown("| a `code` | b |\n| --- | --- |\n| c | d |");
+    let spans: Vec<_> = doc
+        .lines
+        .iter()
+        .filter_map(|line| line.table.as_ref())
+        .flat_map(|table| table.cells.iter().flatten())
+        .collect();
+    assert!(
+        spans
+            .iter()
+            .any(|span| span.text == "code" && span.style.contains(InlineStyle::CODE))
+    );
+}
+
+#[test]
+fn empty_source_renders_one_default_line() {
+    let doc = render_markdown("");
+    assert_eq!(doc.lines.len(), 1);
+    assert_eq!(doc.lines[0].kind, MarkdownLineKind::Paragraph);
+    assert!(doc.lines[0].plain_text().is_empty());
+}
+
+#[test]
+fn malformed_wikilinks_keep_their_source_text() {
+    assert_eq!(
+        render_markdown("open [[unclosed").plain_text(),
+        "open [[unclosed"
+    );
+    assert_eq!(render_markdown("see [[]]").plain_text(), "see [[]]");
+}
+
+#[test]
+fn toggling_ignores_lines_that_are_not_checkboxes() {
+    assert_eq!(toggle_task_marker("1[x] no delimiter", 0), None);
+    assert_eq!(toggle_task_marker("- x no bracket", 0), None);
+    assert_eq!(toggle_task_marker("- [?] unknown state", 0), None);
+    assert_eq!(toggle_task_marker("- [x no close", 0), None);
+}
+
+#[test]
+fn cached_rendering_clears_the_cache_when_full() {
+    for index in 0..=256 {
+        let _ = render_markdown_cached(&format!("cache entry {index}"));
+    }
+    let doc = render_markdown_cached("# after clear");
+    assert_eq!(doc.lines[0].kind, MarkdownLineKind::Heading(1));
+}
+
+#[test]
+fn unhandled_events_and_leading_code_blocks_are_tolerated() {
+    let html = render_markdown("<div>block</div>\n\ninline <b>bold</b>\n");
+    assert!(html.plain_text().contains("bold"));
+
+    let code = render_markdown("```\nlet x = 1;\n```");
+    assert!(
+        code.lines
+            .iter()
+            .any(|line| line.kind == MarkdownLineKind::CodeBlock
+                && line.plain_text() == "let x = 1;")
+    );
+}
+
+#[test]
+fn wrapped_quote_lines_keep_the_prefix() {
+    let doc = render_markdown("> first\n> second");
+    let quoted: Vec<_> = doc
+        .lines
+        .iter()
+        .filter(|line| line.kind == MarkdownLineKind::BlockQuote)
+        .collect();
+    assert_eq!(quoted.len(), 2);
+    assert!(quoted.iter().all(|line| !line.prefix.is_empty()));
 }
