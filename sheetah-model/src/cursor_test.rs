@@ -1,6 +1,6 @@
 use crate::cursor::{
-    Cursor, CursorMovement, char_offset, clamp_cursor, cursor_for_char_offset, line_count,
-    line_length, move_cursor, selection_range,
+    Cursor, CursorMovement, byte_offset, char_offset, clamp_cursor, cursor_for_char_offset,
+    line_count, line_length, move_cursor, selection_range,
 };
 
 /// Cursor positions are (line, column) pairs counted in characters, so multi-byte text and
@@ -127,6 +127,16 @@ fn char_offsets_round_trip_through_cursors() {
     // A newline sits between its lines: offset 2 is the end of line 0, offset 3 the start of line 1.
     assert_eq!(char_offset(DRAFT, Cursor { line: 0, column: 2 }), 2);
     assert_eq!(char_offset(DRAFT, Cursor { line: 1, column: 0 }), 3);
+}
+
+#[test]
+fn byte_offsets_split_only_at_utf8_boundaries() {
+    let text = "aéx";
+    assert_eq!(byte_offset(text, 0), 0);
+    assert_eq!(byte_offset(text, 1), 1);
+    assert_eq!(byte_offset(text, 2), 3);
+    assert_eq!(byte_offset(text, 3), 4);
+    assert_eq!(byte_offset(text, 99), text.len());
 }
 
 #[test]
