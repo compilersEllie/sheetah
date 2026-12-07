@@ -110,6 +110,25 @@ and an empty draft clears that column's filter. The `⊂` heading marker shows a
 scripts/capture-screenshot.sh filter-draft.png --state filter-draft
 ```
 
+## Command palette
+
+![GPUI command palette filtered to the CSV commands](screenshots/gpui-command-palette.png)
+
+`:` in the grid opens the shared command palette. Typing fuzzy-filters the registry by command
+label (here `csv` leaves Import CSV and Export CSV), Up/Down moves the highlight, Enter runs the
+selected command, and Esc closes it. The palette is the same `Command` registry the TUI and the
+CLI use; every row is also clickable.
+
+![TUI command palette over the spreadsheet](screenshots/tui-command-palette.png)
+
+The terminal renders the same palette over the grid, with the query line, the ranked entries,
+and the key hint. Captured from the real TUI in tmux:
+
+```bash
+scripts/capture-screenshot.sh gpui-command-palette.png --state command-palette
+scripts/capture-tui-screenshot.sh tui-command-palette.png --state commands
+```
+
 ## Terminal UI
 
 ![Sheetah TUI with the table list and edited cells](screenshots/tui.png)

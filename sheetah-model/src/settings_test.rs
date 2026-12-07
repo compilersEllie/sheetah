@@ -1,0 +1,411 @@
+use crate::command::{Command, Key};
+use crate::error::SheetahError;
+use crate::session::{ColumnFilterDraft, SpreadsheetState};
+use crate::settings::{
+    AppearanceSettings, ColorMode, KeyChord, KeyModifiers, Keybindings, Settings,
+    WORKSPACE_SETTINGS_FILE, config_dir_in,
+};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "sheetah-settings-{label}-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn write(&self, name: &str, contents: &str) -> PathBuf {
+        let path = self.0.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent");
+        }
+        std::fs::write(&path, contents).expect("write temp file");
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn settings_error(error: SheetahError) -> String {
+    match error {
+        SheetahError::SettingsError(message) => message,
+        other => panic!("expected a settings error, got {other:?}"),
+    }
+}
+
+#[test]
+fn defaults_are_the_shipped_values() {
+    let settings = Settings::default();
+    assert_eq!(settings.database.path, PathBuf::from("sheetah.sqlite"));
+    assert_eq!(settings.notes.vault_path, PathBuf::from("notes"));
+    assert_eq!(settings.appearance.color_mode, ColorMode::Dark);
+    assert_eq!(settings.appearance.theme, None);
+    assert_eq!(settings.editor.column_width_per_char, 8.0);
+    assert_eq!(settings.editor.sidebar_width, 220.0);
+    assert_eq!(settings.keybindings.grid.save, KeyChord::plain("s"));
+    assert_eq!(settings.keybindings.grid.quit, KeyChord::plain("q"));
+    assert_eq!(settings.keybindings.grid.next_table, KeyChord::plain("]"));
+    assert_eq!(settings.keybindings.notes.save, KeyChord::ctrl("s"));
+}
+
+#[test]
+fn defaults_serialize_as_a_complete_document() {
+    let value = serde_json::to_value(Settings::default()).expect("defaults serialize");
+    assert_eq!(value["database"]["path"], "sheetah.sqlite");
+    assert_eq!(value["notes"]["vault_path"], "notes");
+    assert_eq!(value["appearance"]["color_mode"], "dark");
+    assert_eq!(value["keybindings"]["grid"]["save"], "s");
+    assert_eq!(value["keybindings"]["notes"]["quick_switch"], "ctrl+p");
+}
+
+#[test]
+fn partial_file_overrides_only_given_fields() {
+    let dir = TempDir::new("partial");
+    let global = dir.write(
+        "settings.json",
+        r#"{"editor": {"column_width_per_char": 10.5}, "appearance": {"color_mode": "light"}}"#,
+    );
+
+    let settings = Settings::load_from(Some(&global), None).expect("partial settings load");
+    assert_eq!(settings.editor.column_width_per_char, 10.5);
+    assert_eq!(settings.editor.sidebar_width, 220.0);
+    assert_eq!(settings.appearance.color_mode, ColorMode::Light);
+    assert_eq!(settings.notes.vault_path, PathBuf::from("notes"));
+}
+
+#[test]
+fn workspace_overrides_global() {
+    let dir = TempDir::new("precedence");
+    let global = dir.write(
+        "global.json",
+        r#"{
+            "appearance": {"theme": "latte", "color_mode": "light"},
+            "notes": {"vault_path": "global-notes"},
+            "database": {"path": "global.sqlite"}
+        }"#,
+    );
+    let workspace = dir.write(
+        "workspace.json",
+        r#"{
+            "appearance": {"theme": "mocha"},
+            "notes": {"vault_path": "workspace-notes"}
+        }"#,
+    );
+
+    let settings =
+        Settings::load_from(Some(&global), Some(&workspace)).expect("layered settings load");
+    assert_eq!(settings.appearance.theme.as_deref(), Some("mocha"));
+    assert_eq!(settings.appearance.color_mode, ColorMode::Light);
+    assert_eq!(settings.notes.vault_path, PathBuf::from("workspace-notes"));
+    assert_eq!(settings.database.path, PathBuf::from("global.sqlite"));
+}
+
+#[test]
+fn nested_objects_merge_and_keep_siblings() {
+    let dir = TempDir::new("merge");
+    let global = dir.write(
+        "global.json",
+        r#"{"editor": {"column_width_per_char": 10.0, "sidebar_width": 300.0}}"#,
+    );
+    let workspace = dir.write(
+        "workspace.json",
+        r#"{"editor": {"column_width_per_char": 12.0}}"#,
+    );
+
+    let settings =
+        Settings::load_from(Some(&global), Some(&workspace)).expect("merged settings load");
+    assert_eq!(settings.editor.column_width_per_char, 12.0);
+    assert_eq!(settings.editor.sidebar_width, 300.0);
+}
+
+#[test]
+fn null_removes_a_lower_layer_value() {
+    let dir = TempDir::new("null");
+    let global = dir.write(
+        "global.json",
+        r#"{"appearance": {"theme": "latte", "color_mode": "light"}}"#,
+    );
+    let workspace = dir.write(
+        "workspace.json",
+        r#"{"appearance": {"theme": null, "color_mode": null}}"#,
+    );
+
+    let settings =
+        Settings::load_from(Some(&global), Some(&workspace)).expect("null reset settings load");
+    assert_eq!(settings.appearance.theme, None);
+    assert_eq!(settings.appearance.color_mode, ColorMode::Dark);
+}
+
+#[test]
+fn missing_and_empty_files_are_ignored() {
+    let dir = TempDir::new("missing");
+    let empty = dir.write("empty.json", "  \n");
+    let missing = dir.path().join("does-not-exist.json");
+
+    let settings = Settings::load_from(Some(&missing), Some(&empty)).expect("missing files skip");
+    assert_eq!(settings, Settings::default());
+}
+
+#[test]
+fn unknown_fields_are_rejected_with_the_file_path() {
+    let dir = TempDir::new("unknown");
+    let global = dir.write("settings.json", r#"{"database": {"pth": "oops.sqlite"}}"#);
+
+    let message = settings_error(
+        Settings::load_from(Some(&global), None).expect_err("unknown field should fail"),
+    );
+    assert!(
+        message.contains(global.to_str().expect("utf-8 path")),
+        "{message}"
+    );
+    assert!(message.contains("pth"), "{message}");
+}
+
+#[test]
+fn invalid_json_is_rejected_with_the_file_path() {
+    let dir = TempDir::new("invalid-json");
+    let global = dir.write("settings.json", r#"{"database": "#);
+
+    let message = settings_error(
+        Settings::load_from(Some(&global), None).expect_err("invalid JSON should fail"),
+    );
+    assert!(
+        message.contains(global.to_str().expect("utf-8 path")),
+        "{message}"
+    );
+}
+
+#[test]
+fn unreadable_path_is_an_error() {
+    let dir = TempDir::new("unreadable");
+    // A directory cannot be read as a settings file.
+    let message = settings_error(
+        Settings::load_from(Some(dir.path()), None).expect_err("directory should fail"),
+    );
+    assert!(
+        message.contains(dir.path().to_str().expect("utf-8 path")),
+        "{message}"
+    );
+}
+
+#[test]
+fn absolute_database_paths_are_kept() {
+    let dir = TempDir::new("absolute");
+    let global = dir.write(
+        "settings.json",
+        r#"{"database": {"path": "/srv/sheetah/sheetah.sqlite"}}"#,
+    );
+    let settings = Settings::load_from(Some(&global), None).expect("absolute path load");
+    assert_eq!(
+        settings.database.path,
+        PathBuf::from("/srv/sheetah/sheetah.sqlite")
+    );
+}
+
+#[test]
+fn key_chords_parse_display_and_match() {
+    let chord: KeyChord = "ctrl+shift+S".parse().expect("chord parses");
+    assert_eq!(
+        chord,
+        KeyChord {
+            key: "s".to_owned(),
+            ctrl: true,
+            shift: true,
+            alt: false,
+        }
+    );
+    assert_eq!(chord.to_string(), "ctrl+shift+s");
+    assert!(chord.matches("S", true, true, false));
+    assert!(!chord.matches("s", true, false, false));
+    assert!(!chord.matches("s", false, true, false));
+
+    let escape: KeyChord = "esc".parse().expect("alias parses");
+    assert_eq!(escape, KeyChord::plain("escape"));
+    assert!(escape.matches("escape", false, false, false));
+}
+
+#[test]
+fn key_chords_reject_malformed_input() {
+    for input in ["", "ctrl+", "+s", "ctrl+ctrl+s", "hyper+s"] {
+        assert!(input.parse::<KeyChord>().is_err(), "'{input}' should fail");
+    }
+}
+
+#[test]
+fn key_chords_round_trip_through_serde() {
+    let json = serde_json::to_string(&KeyChord::ctrl("p")).expect("chord serializes");
+    assert_eq!(json, "\"ctrl+p\"");
+    let chord: KeyChord = serde_json::from_str(&json).expect("chord deserializes");
+    assert_eq!(chord, KeyChord::ctrl("p"));
+    assert!(serde_json::from_str::<KeyChord>("\"ctrl+ctrl+x\"").is_err());
+}
+
+#[test]
+fn keybindings_can_be_overridden_individually() {
+    let dir = TempDir::new("keybindings");
+    let global = dir.write(
+        "settings.json",
+        r#"{"keybindings": {"grid": {"save": "ctrl+shift+s", "quit": "escape"}}}"#,
+    );
+
+    let settings = Settings::load_from(Some(&global), None).expect("keybinding load");
+    assert_eq!(
+        settings.keybindings.grid.save,
+        KeyChord {
+            key: "s".to_owned(),
+            ctrl: true,
+            shift: true,
+            alt: false,
+        }
+    );
+    assert_eq!(settings.keybindings.grid.quit, KeyChord::plain("escape"));
+    assert_eq!(settings.keybindings.grid.add_row, KeyChord::plain("a"));
+    assert_eq!(settings.keybindings.notes.save, KeyChord::ctrl("s"));
+}
+
+#[test]
+fn grid_keybindings_resolve_commands_and_rebinding_frees_the_old_key() {
+    let state = SpreadsheetState::default();
+    let mut keys = Keybindings::default();
+    let none = KeyModifiers::default();
+
+    assert_eq!(
+        keys.command_for(&state, &Key::char('e'), none),
+        Some(Command::BeginColumnEditor)
+    );
+    assert_eq!(
+        keys.command_for(&state, &Key::Up, none),
+        Some(Command::MoveSelection {
+            columns: 0,
+            rows: -1
+        })
+    );
+
+    keys.grid.column_editor = KeyChord::plain("x");
+    assert_eq!(
+        keys.command_for(&state, &Key::char('x'), none),
+        Some(Command::BeginColumnEditor)
+    );
+    // The old key is freed instead of falling back to the default keymap.
+    assert_eq!(keys.command_for(&state, &Key::char('e'), none), None);
+}
+
+#[test]
+fn modifier_bindings_resolve_in_grid_mode_only() {
+    let state = SpreadsheetState::default();
+    let mut keys = Keybindings::default();
+    keys.grid.save = KeyChord::ctrl("s");
+    let ctrl_s = KeyModifiers {
+        ctrl: true,
+        ..KeyModifiers::default()
+    };
+    assert_eq!(
+        keys.command_for(&state, &Key::char('s'), ctrl_s),
+        Some(Command::Save)
+    );
+
+    // Shift is already part of the typed symbol, so `:` still opens the palette.
+    let shift = KeyModifiers {
+        shift: true,
+        ..KeyModifiers::default()
+    };
+    assert_eq!(
+        keys.command_for(&state, &Key::text(":"), shift),
+        Some(Command::BeginCommandPalette)
+    );
+
+    // Outside grid command mode ctrl keys stay blocked.
+    let filtering = SpreadsheetState {
+        filter_draft: Some(ColumnFilterDraft {
+            column: 0,
+            text: String::new(),
+        }),
+        ..SpreadsheetState::default()
+    };
+    assert_eq!(keys.command_for(&filtering, &Key::char('s'), ctrl_s), None);
+}
+
+#[test]
+fn text_entry_modes_ignore_command_bindings() {
+    let state = SpreadsheetState {
+        filter_draft: Some(ColumnFilterDraft {
+            column: 0,
+            text: String::new(),
+        }),
+        ..SpreadsheetState::default()
+    };
+    let keys = Keybindings::default();
+    assert_eq!(
+        keys.command_for(&state, &Key::char('e'), KeyModifiers::default()),
+        Some(Command::InsertText("e".to_owned()))
+    );
+}
+
+#[test]
+fn color_mode_uses_lowercase_names() {
+    assert_eq!(
+        serde_json::to_string(&ColorMode::Light).expect("color mode serializes"),
+        "\"light\""
+    );
+    assert_eq!(
+        serde_json::from_str::<ColorMode>("\"dark\"").expect("color mode parses"),
+        ColorMode::Dark
+    );
+    assert!(serde_json::from_str::<ColorMode>("\"system\"").is_err());
+}
+
+#[test]
+fn write_to_round_trips_and_creates_parents() {
+    let dir = TempDir::new("write");
+    let path = dir.path().join("nested").join("settings.json");
+    let settings = Settings {
+        appearance: AppearanceSettings {
+            theme: Some("latte".to_owned()),
+            color_mode: ColorMode::Light,
+        },
+        ..Settings::default()
+    };
+
+    settings.write_to(&path).expect("settings write");
+    let source = std::fs::read_to_string(&path).expect("read written settings");
+    assert!(source.ends_with('\n'));
+    assert_eq!(
+        Settings::load_from(Some(&path), None).expect("reload"),
+        settings
+    );
+}
+
+#[test]
+fn config_dir_joins_the_application_directory() {
+    assert_eq!(
+        config_dir_in(Some(PathBuf::from("/home/ellie/.config"))),
+        Some(PathBuf::from("/home/ellie/.config/sheetah"))
+    );
+    assert_eq!(config_dir_in(None), None);
+}
+
+#[test]
+fn workspace_file_name_is_stable() {
+    assert_eq!(WORKSPACE_SETTINGS_FILE, "sheetah.settings.json");
+    assert_eq!(
+        Settings::workspace_path(),
+        PathBuf::from("sheetah.settings.json")
+    );
+}

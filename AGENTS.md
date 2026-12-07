@@ -46,6 +46,7 @@ CI additionally installs GTK/WebKit development packages for the gpui shell.
   - Errors: `error.rs` (`SheetahError`, `Result<T>`).
   - Optics: `optic.rs` / `optics.rs` (Iso, Lens, Prism, Traversal, Affine, `OpticId`, `Compose`).
   - Shapes, tables, values, workspace state: `shape.rs`, `table.rs`, `value.rs`, `workspace.rs`.
+  - Settings: `settings.rs` (typed layered configuration, global + workspace JSON overlays, key chords).
   - Colocated unit tests: `*_test.rs` files.
 - `sheetah-gpui/`
   - Desktop shell: `main.rs` (currently a GPUI counter example scaffold) and `fonts.rs`.
@@ -63,6 +64,7 @@ CI additionally installs GTK/WebKit development packages for the gpui shell.
 - `docs/implementation_plan_v1.0.md` — implementation plan, domain sketch, phases, MVPs, open questions.
 - `docs/ui_plan_v1.0.md` — Wayfinder UI/DSL spec (navigation hierarchy, `#tag` system, chart DSL, editing rules).
 - `docs/notes_pkm_roadmap.md` — Notes MVP → PKM slices A–E, each slice one stacked branch + PR.
+- `docs/settings.md` — where settings files live, their precedence, and every setting.
 
 ## Current state
 

@@ -24,8 +24,16 @@ are historical/future targets; the shipped thin slice is described in
   `SpreadsheetState` also exposes `InputMode`, backend/tree metadata, tag filter/results,
   `displayed_cell`, `column_schema`, `desired_column_width`, and `column_schemas`, so both frontends
   use the same mode priority, draft/saved-cell rule, column metadata, and sizing rule.
-  `BackendOptions::local_sqlite()` is the single source for the frontends' database settings, and
-  table navigation wraps in the session. The persistence seam is `Backend` (`insert`, `get`,
+  `command` defines the platform-neutral command layer: `Key`, `Command`, the default keymap
+  (`command_for_key`), `CommandOutcome`, and the command registry/palette (`PaletteEntry`,
+  `CommandPalette`, fuzzy `matching_palette_entries`) that every frontend dispatches through
+  `SpreadsheetSession::dispatch`.
+  `settings` defines the layered configuration: typed `Settings` (database and notes paths,
+  appearance, editor sizing, per-view keybindings), partial JSON overlays merged from the global
+  config file and the workspace `sheetah.settings.json`, and the keymap adapter that applies user
+  chords on top of the shared command layer. See [`settings.md`](settings.md).
+  `BackendOptions::local_sqlite()` supplies the default database options (the settings layer can
+  override the path), and table navigation wraps in the session. The persistence seam is `Backend` (`insert`, `get`,
   `list_tables`, `rename_table`, `remove_table`, tag methods, `set_column_schema`, `active_table`,
   `set_active_table`, `snapshot`, `get_data`, `set_data`, `add_row`, `add_column`, `setup`, `flush`);
   active-table, tag, and snapshot support are implemented by `InMemoryBackend` and `SqliteBackend`,
@@ -42,9 +50,10 @@ are historical/future targets; the shipped thin slice is described in
 - `sheetah-gpui`: the GPUI desktop shell (`main.rs`, `fonts.rs`). It maps input to
   `SpreadsheetSession` and `NotesSession`, renders the sidebar, table grid, notes pane, quick
   switcher/find overlays, and titlebar, and hosts the opt-in headless screenshot test.
-- `sheetah-tui`: the terminal shell (`main.rs`, `ui.rs`) built with `ratatui` 0.29 and `crossterm`
-  0.28. It uses the same `SqliteBackend` and `SpreadsheetSession`; `main.rs` maps key presses to
-  session commands and `ui.rs` contains pure rendering helpers.
+- `sheetah-tui`: the terminal shell (`main.rs`, `ui.rs`, `cli.rs`) built with `ratatui` 0.29 and
+  `crossterm` 0.28. It uses the same `SqliteBackend` and `SpreadsheetSession`; `main.rs` translates
+  key presses into the shared command layer, `ui.rs` contains pure rendering helpers, and `cli.rs`
+  is the headless frontend (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`).
 
 ## Database paths
 
@@ -68,12 +77,13 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 390 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 435 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
 markdown rendering, view sorting and view-definition storage, note parsing/store/session,
 media-embed path resolution, note transclusion, task-checkbox toggling, frontmatter property
-editing, fuzzy quick-switch ranking, full-text body search, and defensive no-op/error paths), 39
-`sheetah-gpui` tests, and 25 `sheetah-tui` tests. The frontend
+editing, fuzzy quick-switch ranking, full-text body search, layered settings with global/workspace
+overlays and key chords, and defensive no-op/error paths), 35
+`sheetah-gpui` tests, and 35 `sheetah-tui` tests. The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, and TUI rendering with `TestBackend`; GPUI window/render wiring
 remains covered by the opt-in screenshot harness. The coverage figures below predate the notes and

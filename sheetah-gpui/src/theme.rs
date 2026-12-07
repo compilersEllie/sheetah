@@ -10,6 +10,7 @@
 
 use gpui::{hsla, rgb, rgba, App, Global, Hsla};
 use serde::Deserialize;
+use sheetah_model::settings::{AppearanceSettings, ColorMode};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -17,6 +18,8 @@ use std::path::Path;
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub name: String,
+    /// Whether this palette is meant for a light or dark UI.
+    pub mode: ColorMode,
     /// Window background (Catppuccin base).
     pub background: Hsla,
     /// Default text.
@@ -59,6 +62,7 @@ impl Theme {
     pub fn fallback() -> Self {
         Self {
             name: "Catppuccin Mocha".to_owned(),
+            mode: ColorMode::Dark,
             background: color(0x1e1e2e),
             foreground: color(0xcdd6f4),
             panel_background: color(0x11111b),
@@ -81,6 +85,7 @@ impl Theme {
         let file: ThemeFile = serde_json::from_str(source)?;
         let mut theme = Self::fallback();
         theme.name = file.name;
+        theme.mode = file.mode;
         for (key, value) in &file.colors {
             let Some(parsed) = hex_color(value) else {
                 continue;
@@ -115,8 +120,7 @@ impl Theme {
 struct ThemeFile {
     name: String,
     #[serde(default)]
-    #[allow(dead_code)] // Mode is documented in the JSON schema; the app itself is dark-only.
-    mode: String,
+    mode: ColorMode,
     colors: HashMap<String, String>,
 }
 
@@ -151,10 +155,11 @@ impl ActiveTheme for App {
 /// Install the active theme before the first window renders.
 ///
 /// The embedded default is used as-is; when the workspace `assets/themes/` directory contains
-/// JSON files, the first (alphabetically) that parses wins, so palettes can be swapped by
-/// dropping a file in — the same directory-driven flow as the gpui-starter theme system.
-pub fn init(cx: &mut App) {
-    let active = theme_from_dir(theme_dir()).unwrap_or_else(Theme::default_theme);
+/// JSON files, the palette requested by [`AppearanceSettings`] wins, falling back to the first
+/// (alphabetically) theme matching the light/dark mode. Palettes can be swapped by dropping a
+/// file in — the same directory-driven flow as the gpui-starter theme system.
+pub fn init(cx: &mut App, appearance: &AppearanceSettings) {
+    let active = theme_from_dir(theme_dir(), appearance).unwrap_or_else(Theme::default_theme);
     cx.set_global(active);
 }
 
@@ -163,8 +168,10 @@ fn theme_dir() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/themes"))
 }
 
-/// Pick the first alphabetically sorted parseable `*.json` theme in `dir`.
-fn theme_from_dir(dir: &Path) -> Option<Theme> {
+/// Pick a theme from `dir` for `appearance`: an explicitly requested theme name (or file stem)
+/// wins, otherwise the first alphabetically sorted theme matching the light/dark mode, otherwise
+/// the first parseable theme at all.
+fn theme_from_dir(dir: &Path, appearance: &AppearanceSettings) -> Option<Theme> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .ok()?
         .filter_map(|entry| entry.ok())
@@ -175,14 +182,30 @@ fn theme_from_dir(dir: &Path) -> Option<Theme> {
         })
         .collect();
     entries.sort();
-    for path in entries {
-        if let Ok(source) = std::fs::read_to_string(&path) {
-            if let Ok(theme) = Theme::from_json_str(&source) {
-                return Some(theme);
-            }
+    let themes: Vec<(String, Theme)> = entries
+        .into_iter()
+        .filter_map(|path| {
+            let stem = path.file_stem()?.to_str()?.to_owned();
+            let source = std::fs::read_to_string(&path).ok()?;
+            let theme = Theme::from_json_str(&source).ok()?;
+            Some((stem, theme))
+        })
+        .collect();
+
+    if let Some(requested) = &appearance.theme {
+        if let Some((_, theme)) = themes.iter().find(|(stem, theme)| {
+            stem.eq_ignore_ascii_case(requested) || theme.name.eq_ignore_ascii_case(requested)
+        }) {
+            return Some(theme.clone());
         }
     }
-    None
+    if let Some((_, theme)) = themes
+        .iter()
+        .find(|(_, theme)| theme.mode == appearance.color_mode)
+    {
+        return Some(theme.clone());
+    }
+    themes.into_iter().next().map(|(_, theme)| theme)
 }
 
 #[cfg(test)]
@@ -204,6 +227,7 @@ mod tests {
     fn default_theme_matches_the_shipped_json() {
         let theme = Theme::default_theme();
         assert_eq!(theme.name, "Catppuccin Mocha");
+        assert_eq!(theme.mode, ColorMode::Dark);
         assert_eq!(theme.background, color(0x1e1e2e));
         assert_eq!(theme.foreground, color(0xcdd6f4));
         assert_eq!(theme.panel_background, color(0x11111b));
@@ -254,7 +278,8 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).expect("create theme dir");
 
-        assert!(theme_from_dir(&root).is_none());
+        let appearance = AppearanceSettings::default();
+        assert!(theme_from_dir(&root, &appearance).is_none());
 
         std::fs::write(root.join("b-theme.json"), "{ not json }").expect("write broken theme");
         std::fs::write(
@@ -263,10 +288,88 @@ mod tests {
         )
         .expect("write custom theme");
 
-        let theme = theme_from_dir(&root).expect("dir theme should load");
+        let theme = theme_from_dir(&root, &appearance).expect("dir theme should load");
         assert_eq!(theme.name, "A Theme");
         assert_eq!(theme.background, color(0x010203));
 
         std::fs::remove_dir_all(&root).expect("clean theme dir");
+    }
+
+    #[test]
+    fn theme_selection_follows_color_mode_then_explicit_name() {
+        let root = std::env::temp_dir().join(format!(
+            "sheetah-theme-select-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).expect("create theme dir");
+        std::fs::write(
+            root.join("a-dark.json"),
+            r##"{ "name": "Dark One", "mode": "dark", "colors": {} }"##,
+        )
+        .expect("write dark theme");
+        std::fs::write(
+            root.join("b-light.json"),
+            r##"{ "name": "Light One", "mode": "light", "colors": {} }"##,
+        )
+        .expect("write light theme");
+
+        let dark = AppearanceSettings {
+            theme: None,
+            color_mode: ColorMode::Dark,
+        };
+        assert_eq!(
+            theme_from_dir(&root, &dark).expect("dark theme").name,
+            "Dark One"
+        );
+
+        let light = AppearanceSettings {
+            theme: None,
+            color_mode: ColorMode::Light,
+        };
+        assert_eq!(
+            theme_from_dir(&root, &light).expect("light theme").name,
+            "Light One"
+        );
+
+        // An explicit name (theme name or file stem) wins over the mode.
+        let named = AppearanceSettings {
+            theme: Some("b-light".to_owned()),
+            color_mode: ColorMode::Dark,
+        };
+        assert_eq!(
+            theme_from_dir(&root, &named).expect("named theme").name,
+            "Light One"
+        );
+
+        // An unknown mode falls back to the first parseable theme.
+        let only_dark = std::fs::remove_file(root.join("b-light.json"));
+        assert!(only_dark.is_ok());
+        let missing_light = AppearanceSettings {
+            theme: Some("nope".to_owned()),
+            color_mode: ColorMode::Light,
+        };
+        assert_eq!(
+            theme_from_dir(&root, &missing_light)
+                .expect("fallback theme")
+                .name,
+            "Dark One"
+        );
+
+        std::fs::remove_dir_all(&root).expect("clean theme dir");
+    }
+
+    #[test]
+    fn theme_mode_defaults_to_dark_when_absent() {
+        let theme = Theme::from_json_str(r##"{ "name": "No Mode", "colors": {} }"##)
+            .expect("theme without mode parses");
+        assert_eq!(theme.mode, ColorMode::Dark);
+
+        let light = Theme::from_json_str(r##"{ "name": "Light", "mode": "light", "colors": {} }"##)
+            .expect("light theme parses");
+        assert_eq!(light.mode, ColorMode::Light);
     }
 }

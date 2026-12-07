@@ -16,7 +16,8 @@ Capture a Sheetah screenshot with the headless GPUI renderer.
   --keep-db   Keep the existing sheetah-gpui/sheetah.sqlite instead of
               deleting it to seed a fresh Sheet1 grid.
   --state     Render a prepared UI state: default, editor, notes, notes-editing,
-              notes-quick-switch, notes-search, sort, sort-desc, filter-draft, or csv-path-prompt.
+              notes-quick-switch, notes-search, sort, sort-desc, filter-draft,
+              csv-path-prompt, or command-palette.
 
 Examples:
   scripts/capture-screenshot.sh multi-table.png
