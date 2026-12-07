@@ -44,6 +44,11 @@ fn replace_rename_draft<B: Backend>(session: &SpreadsheetSession<B>, text: &str)
 
 const NOTE_TITLES: [&str; 3] = ["Inbox", "Ideas", "Guide"];
 
+/// Character and line counts for the notes footer (not bytes).
+fn note_counts(text: &str) -> (usize, usize) {
+    (text.chars().count(), text.lines().count())
+}
+
 /// A small text-glyph icon. Parallax exposes no general icon element yet, and
 /// `parallax::run` has no GPUI `AssetSource` hook for Sheetah's SVG icon pack, so
 /// this PR uses themed glyphs. Swap this helper when an asset hook lands.
@@ -378,11 +383,10 @@ Drag the preview up and down to scroll it.
                     .items_center()
                     .justify_between()
                     .child(
-                        div().text_sm().child(format!(
-                            "{} bytes in {}",
-                            self.notes[self.note_ix].len(),
-                            NOTE_TITLES[self.note_ix]
-                        )),
+                        div().text_sm().child({
+                            let (chars, lines) = note_counts(&self.notes[self.note_ix]);
+                            format!("{chars} chars · {lines} lines in {}", NOTE_TITLES[self.note_ix])
+                        }),
                     )
                     .child(
                         Button::new("preview")
@@ -754,6 +758,13 @@ mod tests {
         session.set_column_editor_name("Amount");
         pollster::block_on(session.commit_column_editor()).expect("commit the column");
         assert_eq!(session.state().column_names[0], "Amount");
+    }
+
+    #[test]
+    fn note_counts_counts_chars_and_lines() {
+        // "héllo\nworld" is 12 bytes but 11 chars, on 2 lines.
+        assert_eq!(note_counts("héllo\nworld"), (11, 2));
+        assert_eq!(note_counts(""), (0, 0));
     }
 
     #[test]
