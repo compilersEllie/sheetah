@@ -7,8 +7,8 @@ mod theme;
 use crate::icons::{icon, Assets, IconName};
 use crate::theme::{ActiveTheme, Theme};
 use gpui::{
-    div, prelude::*, px, size, App, Bounds, ClickEvent, Context, Decorations, Div, FocusHandle,
-    Focusable, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
+    div, img, prelude::*, px, size, AnyElement, App, Bounds, ClickEvent, Context, Decorations, Div,
+    FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Render, Stateful, StyledText, TitlebarOptions, Window,
     WindowBounds, WindowButton, WindowButtonLayout, WindowControlArea, WindowControls,
     WindowDecorations, WindowOptions, MAX_BUTTONS_PER_SIDE,
@@ -17,7 +17,7 @@ use gpui_platform::application;
 use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
 use sheetah_model::cursor::{selection_range, CursorMovement};
-use sheetah_model::markdown::{render_markdown, InlineStyle, MarkdownLineKind};
+use sheetah_model::markdown::{render_markdown, InlineStyle, MarkdownLine, MarkdownLineKind};
 use sheetah_model::note::{LinkKind, NoteId, NoteLink, NoteSummary};
 use sheetah_model::note_store::FileNoteStore;
 use sheetah_model::notes_session::{NotesInputMode, NotesSearchMode, NotesSession, NotesState};
@@ -1552,83 +1552,140 @@ fn markdown_cell_text(
 /// to their visual form: headings scale by level, code blocks and table rows go monospace, and
 /// blockquotes get a muted bar.
 fn rendered_markdown(text: &str, theme: &Theme) -> Div {
+    rendered_markdown_with_media(text, theme, &|_| None)
+}
+
+/// Render Markdown, swapping image embeds whose target resolves through `media` for the actual
+/// bitmap. Unresolvable images keep their styled alt text.
+fn rendered_markdown_with_media(
+    text: &str,
+    theme: &Theme,
+    media: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Div {
     let document = render_markdown(text);
-    let mut lines = Vec::new();
+    let mut lines: Vec<AnyElement> = Vec::new();
     for line in document.lines {
-        let mut highlights = Vec::new();
-        let mut full = String::new();
-        if !line.prefix.is_empty() {
-            let start = full.len();
-            full.push_str(&line.prefix);
-            let end = full.len();
-            highlights.push((start..end, prefix_style(line.kind, theme)));
-        }
-        for span in line.spans {
-            let start = full.len();
-            full.push_str(&span.text);
-            let end = full.len();
-            let mut style = HighlightStyle::default();
-            if span.style.contains(InlineStyle::BOLD) {
-                style.font_weight = Some(FontWeight::BOLD);
-            }
-            if span.style.contains(InlineStyle::ITALIC) {
-                style.font_style = Some(gpui::FontStyle::Italic);
-            }
-            if span.style.contains(InlineStyle::STRIKETHROUGH) {
-                style.strikethrough = Some(gpui::StrikethroughStyle {
-                    thickness: px(1.0),
-                    color: Some(theme.muted_foreground),
-                });
-            }
-            if span.style.contains(InlineStyle::CODE) {
-                style.background_color = Some(theme.code_background);
-            }
-            if span.style.contains(InlineStyle::LINK) {
-                style.underline = Some(gpui::UnderlineStyle {
-                    thickness: px(1.0),
-                    color: Some(theme.link),
-                    wavy: false,
-                });
-            }
-            if span.style.contains(InlineStyle::IMAGE) {
-                style.color = Some(theme.muted_foreground);
-                style.font_style = Some(gpui::FontStyle::Italic);
-                style.underline = Some(gpui::UnderlineStyle {
-                    thickness: px(1.0),
-                    color: Some(theme.link),
-                    wavy: false,
-                });
-            }
-            if style != HighlightStyle::default() {
-                highlights.push((start..end, style));
-            }
-        }
-        let text_element = div().child(StyledText::new(full).with_highlights(highlights));
-        let line_element = match line.kind {
-            MarkdownLineKind::Heading(level) => {
-                let heading = text_element.font_weight(FontWeight::BOLD);
-                match level {
-                    1 => heading.text_2xl(),
-                    2 => heading.text_xl(),
-                    3 => heading.text_lg(),
-                    _ => heading.text_base(),
-                }
-            }
-            MarkdownLineKind::CodeBlock => text_element
-                .font_family("monospace")
-                .px_2()
-                .bg(theme.code_background),
-            MarkdownLineKind::TableRow => text_element.font_family("monospace"),
-            MarkdownLineKind::BlockQuote => text_element
-                .border_l_2()
-                .border_color(theme.border)
-                .pl_2()
-                .text_color(theme.muted_foreground),
-            _ => text_element,
+        let kind = line.kind;
+        let mut pending = MarkdownLine {
+            kind,
+            prefix: line.prefix,
+            spans: Vec::new(),
         };
-        lines.push(line_element);
+        let mut segments: Vec<AnyElement> = Vec::new();
+        for span in line.spans {
+            let image = span.image.as_deref().and_then(media);
+            match image {
+                Some(path) => {
+                    if !pending.spans.is_empty() {
+                        let text = std::mem::replace(
+                            &mut pending,
+                            MarkdownLine {
+                                kind,
+                                prefix: String::new(),
+                                spans: Vec::new(),
+                            },
+                        );
+                        segments.push(line_text_element(text, theme).into_any_element());
+                    }
+                    segments.push(img(path).max_w(px(360.)).max_h(px(240.)).into_any_element());
+                }
+                None => pending.spans.push(span),
+            }
+        }
+        if !pending.spans.is_empty() {
+            segments.push(line_text_element(pending, theme).into_any_element());
+        }
+        match segments.len() {
+            0 => {}
+            1 => lines.push(segments.pop().expect("one segment")),
+            _ => lines.push(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .children(segments)
+                    .into_any_element(),
+            ),
+        }
     }
     div().flex().flex_col().children(lines)
+}
+
+/// One Markdown line as a styled text element: prefix markers highlighted separately, spans
+/// styled by their inline style, and line kinds mapped to their visual form.
+fn line_text_element(line: MarkdownLine, theme: &Theme) -> Div {
+    let mut highlights = Vec::new();
+    let mut full = String::new();
+    if !line.prefix.is_empty() {
+        let start = full.len();
+        full.push_str(&line.prefix);
+        let end = full.len();
+        highlights.push((start..end, prefix_style(line.kind, theme)));
+    }
+    for span in line.spans {
+        let start = full.len();
+        full.push_str(&span.text);
+        let end = full.len();
+        let mut style = HighlightStyle::default();
+        if span.style.contains(InlineStyle::BOLD) {
+            style.font_weight = Some(FontWeight::BOLD);
+        }
+        if span.style.contains(InlineStyle::ITALIC) {
+            style.font_style = Some(gpui::FontStyle::Italic);
+        }
+        if span.style.contains(InlineStyle::STRIKETHROUGH) {
+            style.strikethrough = Some(gpui::StrikethroughStyle {
+                thickness: px(1.0),
+                color: Some(theme.muted_foreground),
+            });
+        }
+        if span.style.contains(InlineStyle::CODE) {
+            style.background_color = Some(theme.code_background);
+        }
+        if span.style.contains(InlineStyle::LINK) {
+            style.underline = Some(gpui::UnderlineStyle {
+                thickness: px(1.0),
+                color: Some(theme.link),
+                wavy: false,
+            });
+        }
+        if span.style.contains(InlineStyle::IMAGE) {
+            style.color = Some(theme.muted_foreground);
+            style.font_style = Some(gpui::FontStyle::Italic);
+            style.underline = Some(gpui::UnderlineStyle {
+                thickness: px(1.0),
+                color: Some(theme.link),
+                wavy: false,
+            });
+        }
+        if style != HighlightStyle::default() {
+            highlights.push((start..end, style));
+        }
+    }
+    let text_element = div().child(StyledText::new(full).with_highlights(highlights));
+    match line.kind {
+        MarkdownLineKind::Heading(level) => {
+            let heading = text_element.font_weight(FontWeight::BOLD);
+            match level {
+                1 => heading.text_2xl(),
+                2 => heading.text_xl(),
+                3 => heading.text_lg(),
+                _ => heading.text_base(),
+            }
+        }
+        MarkdownLineKind::CodeBlock => text_element
+            .font_family("monospace")
+            .px_2()
+            .bg(theme.code_background),
+        MarkdownLineKind::TableRow => text_element.font_family("monospace"),
+        MarkdownLineKind::BlockQuote => text_element
+            .border_l_2()
+            .border_color(theme.border)
+            .pl_2()
+            .text_color(theme.muted_foreground),
+        _ => text_element,
+    }
 }
 
 /// Prefix markers (`## `, `- `, `> `) read as chrome, not content: bold for headings, muted for
@@ -1703,6 +1760,10 @@ fn seed_notes_screenshot_dir() -> PathBuf {
         "---\ntitle: Packing\ntags: [travel]\n---\n\nSee [[Spring Trip]] for the itinerary.\n",
     )
     .expect("seed packing note");
+    let map = image::RgbImage::from_fn(240, 135, |x, y| {
+        image::Rgb([(x / 2) as u8, (y * 3 / 2) as u8, 160])
+    });
+    map.save(root.join("map.png")).expect("seed map image");
     root
 }
 
@@ -1753,7 +1814,9 @@ fn note_body_element(state: &NotesState, theme: &Theme) -> Stateful<Div> {
     let body = if state.body.trim().is_empty() {
         div().child("Empty note")
     } else {
-        rendered_markdown(&state.body, theme)
+        rendered_markdown_with_media(&state.body, theme, &|target| {
+            state.media_path(target).filter(|path| path.is_file())
+        })
     };
     div()
         .id("note-body")
@@ -2550,6 +2613,26 @@ mod tests {
         );
         let _ = note_body_element(&notes_state(), &theme).into_element();
         let _ = icon(IconName::Note, theme.foreground, 16.0);
+    }
+
+    #[test]
+    fn note_media_embeds_render_as_images_when_the_target_exists() {
+        let theme = Theme::default_theme();
+        let root = std::env::temp_dir().join(format!("sheetah-note-media-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("create media directory");
+        std::fs::write(root.join("map.png"), b"placeholder").expect("write media file");
+        let state = NotesState {
+            body: "Packed ![[map.png]] for the trail.".to_string(),
+            media_root: Some(root.clone()),
+            ..notes_state()
+        };
+
+        let _ = note_body_element(&state, &theme).into_element();
+        let _ = rendered_markdown_with_media("![a](map.png)", &theme, &|target| {
+            state.media_path(target).filter(|path| path.is_file())
+        });
+
+        std::fs::remove_dir_all(root).expect("remove media directory");
     }
 
     #[test]
