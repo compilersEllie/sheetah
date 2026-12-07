@@ -21,8 +21,10 @@ client-side decoration layout. Colors come from the active theme
 Selecting a note in the file tree renders its body as Markdown: headings scale with their
 level, GFM tables render as aligned columns honoring the `:---` / `--:` divider, fenced code
 blocks go monospace on a tinted background, strikethrough is drawn, wiki links
-(`[[Note|Label]]`) render as styled links, and image embeds keep their alt text as a distinct
-asset reference. The frontmatter stays in the editor buffer. The tree also carries the note
+(`[[Note|Label]]`) render as styled links, and media embeds (`![[map.png]]`,
+`![alt](path)`) render the actual bitmap when the vault holds the file, keeping their alt
+text as a distinct asset reference otherwise. The frontmatter stays in the editor buffer. The
+tree also carries the note
 `#tag` filter, the selected note's outgoing links and embeds, and its backlinks; clicking a
 link or backlink selects that note. Edit switches the pane to the raw source, Delete asks for
 confirmation before removing the file, and Quick switch / Find open the navigation overlays
