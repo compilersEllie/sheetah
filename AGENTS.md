@@ -25,6 +25,13 @@ Linux desktop-shell dependencies (see `README.md`):
 
 CI additionally installs GTK/WebKit development packages for the gpui shell.
 
+## Android builds
+
+- After building the Android app, install the latest APK on the Wi-Fi phone when it is connected:
+  `adb -s <serial> install -r <apk>`.
+- If the phone is locked or in use, fall back to the headless emulator:
+  `android emulator start --headless Pixel_7` (then target `emulator-5554`).
+
 ## Testing & Coverage
 
 - **Strategy**: Focus on comprehensive unit testing. Use `proptest` for property-based testing of complex, critical data structures (e.g., `Value`, `Optic`).
