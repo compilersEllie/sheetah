@@ -70,7 +70,10 @@ the current working directory. The GPUI shell uses a window with client-side dec
 custom `Sheetah` titlebar; the TUI (`ratatui` + `crossterm`) uses an alternate screen with a table
 list, grid, status line, and help line. Both delegate table lifecycle, editing, growth, saving, and
 startup state to `sheetah-model/src/session.rs`, so they can be used against the same database
-safely; the frontends only map input and render. Cells are stored in wide, natively typed SQLite
+safely; the frontends only map input and render. The terminal binary also runs headless:
+`sheetah-tui tables`, `show [TABLE]`, `new`, `delete TABLE`, `import CSV`, `export TABLE CSV`, and
+`commands` operate on the same database and shared command registry without opening the TUI.
+Cells are stored in wide, natively typed SQLite
 columns so the database is directly queryable; column types are inferred in the model with manual
 overrides that inference cannot replace. See [`docs/auto_schema.md`](docs/auto_schema.md). Legacy
 JSON-format databases are not migrated and are rejected with a clear error.

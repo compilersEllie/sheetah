@@ -16,6 +16,7 @@ use gpui::{
 use gpui_platform::application;
 use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
+use sheetah_model::command::{command_for_key, Command, CommandPalette, Key};
 use sheetah_model::cursor::{selection_range, CursorMovement};
 use sheetah_model::markdown::{
     render_markdown_cached, ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind,
@@ -56,135 +57,44 @@ struct SheetahApp {
     focus_handle: FocusHandle,
 }
 
-/// A key press reduced to the session command it means. Keeping this decision pure lets the GPUI
-/// event handler stay a thin dispatcher and makes every mode testable without a window.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum KeyAction {
-    /// No state change and no repaint.
-    Ignore,
-    /// A state change that still needs the generic repaint at the end of `handle_key`.
-    Notify,
-    ConfirmDelete,
-    CancelDelete,
-    CommitColumnEditor,
-    CancelColumnEditor,
-    PopColumnEditorChar,
-    CycleColumnEditor(i32),
-    InsertColumnEditor(String),
-    CommitRename,
-    CancelRename,
-    PopRenameChar,
-    InsertRename(String),
-    BeginImportCsv,
-    BeginExportCsv,
-    CommitPathPrompt,
-    CancelPathPrompt,
-    PopPathChar,
-    InsertPath(String),
-    CommitEdit,
-    CancelEdit,
-    PopEditChar,
-    InsertEdit(String),
-    StartEdit,
-    BeginColumnEditor,
-    CycleSort,
-    BeginFilter,
-    ApplyFilter,
-    CancelFilter,
-    PopFilterChar,
-    InsertFilter(String),
-    ApplyTagFilter,
-    CancelTagFilter,
-    PopTagFilterChar,
-    InsertTagFilter(String),
-    MoveSelection(i32, i32),
-}
-
+/// A key press reduced to the platform-neutral key the shared keymap understands.
 fn typed_text(key: &str, key_char: Option<&str>) -> String {
     key_char.unwrap_or(key).chars().collect()
 }
 
-fn key_action(
-    state: &SpreadsheetState,
-    blocked: bool,
-    key: &str,
-    key_char: Option<&str>,
-) -> KeyAction {
+/// Translate a GPUI keystroke into the platform-neutral [`Key`]. `blocked` marks modifiers the
+/// tables view does not bind, so modified combos never reach the shared keymap as text.
+fn translate_key(blocked: bool, key: &str, key_char: Option<&str>) -> Option<Key> {
     if blocked {
-        return KeyAction::Ignore;
+        return None;
     }
-    let typed = typed_text(key, key_char);
-    match state.input_mode() {
-        InputMode::ConfirmDelete => match key {
-            "y" | "enter" => KeyAction::ConfirmDelete,
-            "n" | "escape" => KeyAction::CancelDelete,
-            _ => KeyAction::Ignore,
-        },
-        InputMode::ColumnEditor => match key {
-            "enter" => KeyAction::CommitColumnEditor,
-            "escape" => KeyAction::CancelColumnEditor,
-            "backspace" => KeyAction::PopColumnEditorChar,
-            "up" => KeyAction::CycleColumnEditor(-1),
-            "down" => KeyAction::CycleColumnEditor(1),
-            _ => KeyAction::InsertColumnEditor(typed),
-        },
-        InputMode::Renaming => match key {
-            "enter" => KeyAction::CommitRename,
-            "escape" => KeyAction::CancelRename,
-            "backspace" => KeyAction::PopRenameChar,
-            _ => KeyAction::InsertRename(typed),
-        },
-        InputMode::PathPrompt => match key {
-            "enter" => KeyAction::CommitPathPrompt,
-            "escape" => KeyAction::CancelPathPrompt,
-            "backspace" => KeyAction::PopPathChar,
-            _ => KeyAction::InsertPath(typed),
-        },
-        InputMode::Editing => match key {
-            "enter" => KeyAction::CommitEdit,
-            "escape" => KeyAction::CancelEdit,
-            "backspace" => KeyAction::PopEditChar,
-            "up" | "down" | "left" | "right" => KeyAction::Notify,
-            _ => KeyAction::InsertEdit(typed),
-        },
-        InputMode::Grid => {
-            if state.filter_draft.is_some() {
-                return match key {
-                    "enter" => KeyAction::ApplyFilter,
-                    "escape" => KeyAction::CancelFilter,
-                    "backspace" => KeyAction::PopFilterChar,
-                    // Navigation keys are not text while a filter draft is open.
-                    "up" | "down" | "left" | "right" => KeyAction::Ignore,
-                    _ => KeyAction::InsertFilter(typed),
-                };
-            }
-            if state.tag_filter_editing {
-                return match key {
-                    "enter" => KeyAction::ApplyTagFilter,
-                    "escape" => KeyAction::CancelTagFilter,
-                    "backspace" => KeyAction::PopTagFilterChar,
-                    _ => KeyAction::InsertTagFilter(typed),
-                };
-            }
-            if state.table_id.is_none() {
-                return KeyAction::Ignore;
-            }
-            match key {
-                "enter" => KeyAction::StartEdit,
-                "e" => KeyAction::BeginColumnEditor,
-                "o" => KeyAction::CycleSort,
-                "/" => KeyAction::BeginFilter,
-                "i" => KeyAction::BeginImportCsv,
-                "w" => KeyAction::BeginExportCsv,
-                "escape" => KeyAction::CancelEdit,
-                "up" => KeyAction::MoveSelection(0, -1),
-                "down" => KeyAction::MoveSelection(0, 1),
-                "left" => KeyAction::MoveSelection(-1, 0),
-                "right" => KeyAction::MoveSelection(1, 0),
-                _ => KeyAction::Notify,
-            }
+    match key {
+        "enter" => Some(Key::Enter),
+        "escape" => Some(Key::Escape),
+        "backspace" => Some(Key::Backspace),
+        "up" => Some(Key::Up),
+        "down" => Some(Key::Down),
+        "left" => Some(Key::Left),
+        "right" => Some(Key::Right),
+        "home" => Some(Key::Home),
+        "end" => Some(Key::End),
+        "tab" => Some(Key::Tab),
+        _ => {
+            let text = match key_char {
+                Some(text) if !text.is_empty() => text,
+                _ if key.chars().count() == 1 => key,
+                _ => return None,
+            };
+            Some(Key::text(text))
         }
     }
+}
+
+/// Whether running `command` in `mode` should close the column-type dropdown: opening the
+/// editor or committing/cancelling it does; typing into it does not.
+fn closes_column_dropdown(command: &Command, mode: InputMode) -> bool {
+    matches!(command, Command::BeginColumnEditor)
+        || (matches!(command, Command::Commit | Command::Cancel) && mode == InputMode::ColumnEditor)
 }
 
 /// A key press in the notes view reduced to the session command it means. Same purity contract as
@@ -521,15 +431,6 @@ impl SheetahApp {
         cx.notify();
     }
 
-    fn commit_rename(&mut self, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.commit_rename().await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
-    }
-
     fn begin_import_csv(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.session.begin_import_csv();
         cx.notify();
@@ -538,15 +439,6 @@ impl SheetahApp {
     fn begin_export_csv(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.session.begin_export_csv();
         cx.notify();
-    }
-
-    fn commit_path_prompt(&mut self, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.commit_path_prompt().await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
     }
 
     fn request_delete(&mut self, cx: &mut Context<Self>) {
@@ -679,113 +571,34 @@ impl SheetahApp {
             }
             AppView::Tables => {
                 let state = self.state();
-                match key_action(&state, blocked, key, key_char) {
-                    KeyAction::Ignore => return,
-                    KeyAction::Notify => {}
-                    KeyAction::ConfirmDelete => {
-                        self.confirm_delete(cx);
-                        return;
-                    }
-                    KeyAction::CancelDelete => self.session.cancel_delete(),
-                    KeyAction::CommitColumnEditor => {
-                        self.commit_column_editor(cx);
-                        return;
-                    }
-                    KeyAction::CancelColumnEditor => self.cancel_column_editor(cx),
-                    KeyAction::PopColumnEditorChar => self.session.pop_column_editor_char(),
-                    KeyAction::CycleColumnEditor(direction) => {
-                        self.session.cycle_column_editor_kind(direction)
-                    }
-                    KeyAction::InsertColumnEditor(text) => {
-                        for character in text.chars() {
-                            self.session.push_column_editor_char(character);
-                        }
-                    }
-                    KeyAction::CommitRename => {
-                        self.commit_rename(cx);
-                        return;
-                    }
-                    KeyAction::CancelRename => self.session.cancel_rename(),
-                    KeyAction::PopRenameChar => self.session.pop_rename_char(),
-                    KeyAction::InsertRename(text) => {
-                        for character in text.chars() {
-                            self.session.push_rename_char(character);
-                        }
-                    }
-                    KeyAction::BeginImportCsv => self.session.begin_import_csv(),
-                    KeyAction::BeginExportCsv => self.session.begin_export_csv(),
-                    KeyAction::CommitPathPrompt => {
-                        self.commit_path_prompt(cx);
-                        return;
-                    }
-                    KeyAction::CancelPathPrompt => self.session.cancel_path_prompt(),
-                    KeyAction::PopPathChar => self.session.pop_path_char(),
-                    KeyAction::InsertPath(text) => {
-                        for character in text.chars() {
-                            self.session.push_path_char(character);
-                        }
-                    }
-                    KeyAction::CommitEdit => {
-                        self.commit_edit(cx);
-                        return;
-                    }
-                    KeyAction::CancelEdit => self.session.cancel_edit(),
-                    KeyAction::PopEditChar => self.session.pop_edit_char(),
-                    KeyAction::InsertEdit(text) => {
-                        for character in text.chars() {
-                            self.session.push_edit_char(character);
-                        }
-                    }
-                    KeyAction::StartEdit => self.session.start_edit(),
-                    KeyAction::BeginColumnEditor => {
-                        self.begin_column_editor(state.selected_column(), cx)
-                    }
-                    KeyAction::CycleSort => self.cycle_sort(state.selected_column(), cx),
-                    KeyAction::BeginFilter => self.begin_filter(state.selected_column(), cx),
-                    KeyAction::ApplyFilter => {
-                        self.apply_filter(cx);
-                        return;
-                    }
-                    KeyAction::CancelFilter => self.session.cancel_filter(),
-                    KeyAction::PopFilterChar => self.session.pop_filter_char(),
-                    KeyAction::InsertFilter(text) => {
-                        for character in text.chars() {
-                            self.session.push_filter_char(character);
-                        }
-                    }
-                    KeyAction::ApplyTagFilter => {
-                        self.apply_tag_filter(cx);
-                        return;
-                    }
-                    KeyAction::CancelTagFilter => self.session.cancel_tag_filter(),
-                    KeyAction::PopTagFilterChar => self.session.pop_tag_filter_char(),
-                    KeyAction::InsertTagFilter(text) => {
-                        for character in text.chars() {
-                            self.session.push_tag_filter_char(character);
-                        }
-                    }
-                    KeyAction::MoveSelection(columns, rows) => {
-                        self.session.move_selection(columns, rows)
-                    }
-                }
+                let Some(key) = translate_key(blocked, key, key_char) else {
+                    return;
+                };
+                let Some(command) = command_for_key(&state, &key) else {
+                    return;
+                };
+                self.run_command(command, cx);
+                return;
             }
         }
         cx.notify();
     }
 
-    fn commit_edit(&mut self, cx: &mut Context<Self>) {
+    /// Run one shared command on the session and repaint when it completes. Commands are spawned
+    /// through the entity context so backend work never blocks rendering; the session's epoch
+    /// guards make overlapping commands safe.
+    fn run_command(&mut self, command: Command, cx: &mut Context<Self>) {
+        // The type dropdown is window chrome, not session state: close it whenever a key begins,
+        // commits, or cancels the column editor, and leave it open while its name is typed.
+        if closes_column_dropdown(&command, self.state().input_mode()) {
+            self.column_dropdown_open = false;
+        }
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
-            let _ = session.commit_edit().await;
+            let _ = session.dispatch(command).await;
             this.update(cx, |_, cx| cx.notify()).ok();
         })
         .detach();
-    }
-
-    fn begin_column_editor(&mut self, column: u32, cx: &mut Context<Self>) {
-        self.column_dropdown_open = false;
-        self.session.begin_column_editor(column);
-        cx.notify();
     }
 
     fn cycle_sort(&mut self, column: u32, cx: &mut Context<Self>) {
@@ -801,15 +614,6 @@ impl SheetahApp {
     fn begin_filter(&mut self, column: u32, cx: &mut Context<Self>) {
         self.session.begin_filter(column);
         cx.notify();
-    }
-
-    fn apply_filter(&mut self, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.apply_filter().await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
     }
 
     fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
@@ -829,6 +633,15 @@ impl SheetahApp {
             .ok();
         })
         .detach();
+    }
+
+    /// Open the column editor from the screenshot harness; the interactive path dispatches
+    /// `Command::BeginColumnEditor` through the shared command layer.
+    #[cfg(test)]
+    fn begin_column_editor(&mut self, column: u32, cx: &mut Context<Self>) {
+        self.column_dropdown_open = false;
+        self.session.begin_column_editor(column);
+        cx.notify();
     }
 
     fn add_row(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -853,15 +666,6 @@ impl SheetahApp {
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             let _ = session.save().await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
-    }
-
-    fn apply_tag_filter(&mut self, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.apply_tag_filter().await;
             this.update(cx, |_, cx| cx.notify()).ok();
         })
         .detach();
@@ -1270,6 +1074,11 @@ impl SheetahApp {
             columns.push(column_element);
         }
 
+        let palette_panel = state
+            .command_palette
+            .clone()
+            .map(|palette| self.command_palette_panel(&palette, &theme, cx));
+
         let mut main = div()
             .id("tables-main")
             .flex_1()
@@ -1289,6 +1098,7 @@ impl SheetahApp {
             .children(
                 filter_draft_line(state).map(|line| div().px_4().py_1().text_sm().child(line)),
             )
+            .children(palette_panel)
             .child(
                 div()
                     .flex_1()
@@ -1446,6 +1256,73 @@ impl SheetahApp {
         }
 
         main
+    }
+
+    /// The command palette: a query line and the ranked commands, with the highlighted row
+    /// runnable by click as well as by Enter.
+    fn command_palette_panel(
+        &self,
+        palette: &CommandPalette,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut panel = div()
+            .id("command-palette")
+            .mx_4()
+            .mb_2()
+            .p_3()
+            .w(px(420.))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.selected)
+            .bg(theme.editor_background)
+            .child(
+                div()
+                    .id("command-palette-query")
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(theme.surface)
+                    .child(format!("> {}", palette.query)),
+            );
+        if palette.entries.is_empty() {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("No matching commands"),
+            );
+        } else {
+            for (index, entry) in palette.entries.iter().enumerate() {
+                let mut row = div()
+                    .id(format!("command-{}", entry.id))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                        this.session.select_palette_entry(index);
+                        this.run_command(Command::Commit, cx);
+                    }))
+                    .child(entry.label);
+                row = if index == palette.selected {
+                    row.bg(theme.selected)
+                } else {
+                    row.bg(theme.surface)
+                        .hover(|style| style.bg(theme.surface_hover))
+                };
+                panel = panel.child(row);
+            }
+        }
+        panel.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Type to filter · ↑↓ choose · Enter run · Esc close"),
+        )
     }
 
     fn notes_main(&self, state: &NotesState, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -2054,6 +1931,7 @@ enum ScreenshotState {
     SortDescending,
     FilterDraft,
     CsvPathPrompt,
+    CommandPalette,
 }
 
 #[cfg(test)]
@@ -2068,6 +1946,7 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "sort-desc" => ScreenshotState::SortDescending,
         "filter-draft" => ScreenshotState::FilterDraft,
         "csv-path-prompt" => ScreenshotState::CsvPathPrompt,
+        "command-palette" => ScreenshotState::CommandPalette,
         _ => ScreenshotState::Default,
     }
 }
@@ -2829,225 +2708,65 @@ mod tests {
     }
 
     #[test]
-    fn key_action_ignores_blocked_modifiers_and_missing_tables() {
-        assert_eq!(key_action(&state(), true, "y", None), KeyAction::Ignore);
-
-        let mut state = state();
-        state.table_id = None;
-        assert_eq!(key_action(&state, false, "up", None), KeyAction::Ignore);
-    }
-
-    #[test]
-    fn key_action_maps_confirm_delete_keys() {
-        let mut state = state();
-        state.pending_delete = Some(TableId::new(1));
-
+    fn translate_key_maps_gpui_keystrokes_to_platform_neutral_keys() {
+        assert_eq!(translate_key(false, "enter", None), Some(Key::Enter));
+        assert_eq!(translate_key(false, "escape", None), Some(Key::Escape));
         assert_eq!(
-            key_action(&state, false, "y", None),
-            KeyAction::ConfirmDelete
+            translate_key(false, "backspace", None),
+            Some(Key::Backspace)
         );
-        assert_eq!(
-            key_action(&state, false, "enter", None),
-            KeyAction::ConfirmDelete
-        );
-        assert_eq!(
-            key_action(&state, false, "n", None),
-            KeyAction::CancelDelete
-        );
-        assert_eq!(
-            key_action(&state, false, "escape", None),
-            KeyAction::CancelDelete
-        );
-        assert_eq!(key_action(&state, false, "x", None), KeyAction::Ignore);
-    }
-
-    #[test]
-    fn key_action_maps_column_editor_keys() {
-        let mut state = state();
-        let editor = ColumnEditor {
-            column: 0,
-            name: "Amount".to_string(),
-            kind_index: 1,
-        };
-        state.column_editor = Some(editor.clone());
-
-        assert_eq!(
-            key_action(&state, false, "enter", None),
-            KeyAction::CommitColumnEditor
-        );
-        assert_eq!(
-            key_action(&state, false, "escape", None),
-            KeyAction::CancelColumnEditor
-        );
-        assert_eq!(
-            key_action(&state, false, "backspace", None),
-            KeyAction::PopColumnEditorChar
-        );
-        assert_eq!(
-            key_action(&state, false, "up", None),
-            KeyAction::CycleColumnEditor(-1)
-        );
-        assert_eq!(
-            key_action(&state, false, "down", None),
-            KeyAction::CycleColumnEditor(1)
-        );
-        assert_eq!(
-            key_action(&state, false, "x", Some("ab")),
-            KeyAction::InsertColumnEditor("ab".to_string())
-        );
-    }
-
-    #[test]
-    fn key_action_maps_rename_keys() {
-        let mut state = state();
-        state.renaming = true;
-
-        assert_eq!(
-            key_action(&state, false, "enter", None),
-            KeyAction::CommitRename
-        );
-        assert_eq!(
-            key_action(&state, false, "escape", None),
-            KeyAction::CancelRename
-        );
-        assert_eq!(
-            key_action(&state, false, "backspace", None),
-            KeyAction::PopRenameChar
-        );
-        assert_eq!(
-            key_action(&state, false, "x", Some("Y")),
-            KeyAction::InsertRename("Y".to_string())
-        );
-    }
-
-    #[test]
-    fn key_action_maps_path_prompt_keys() {
-        let mut state = state();
-        state.path_prompt = Some(PathPrompt::ImportCsv);
-
-        assert_eq!(
-            key_action(&state, false, "enter", None),
-            KeyAction::CommitPathPrompt
-        );
-        assert_eq!(
-            key_action(&state, false, "escape", None),
-            KeyAction::CancelPathPrompt
-        );
-        assert_eq!(
-            key_action(&state, false, "backspace", None),
-            KeyAction::PopPathChar
-        );
-        assert_eq!(
-            key_action(&state, false, "x", Some("ab")),
-            KeyAction::InsertPath("ab".to_string())
-        );
-
-        state.path_prompt = Some(PathPrompt::ExportCsv);
-        assert_eq!(
-            key_action(&state, false, "enter", None),
-            KeyAction::CommitPathPrompt
-        );
-        // Blocked modifiers never reach the prompt.
-        assert_eq!(key_action(&state, true, "enter", None), KeyAction::Ignore);
-    }
-
-    #[test]
-    fn key_action_maps_edit_keys() {
-        let mut state = state();
-        state.editing = true;
-
-        assert_eq!(
-            key_action(&state, false, "enter", None),
-            KeyAction::CommitEdit
-        );
-        assert_eq!(
-            key_action(&state, false, "escape", None),
-            KeyAction::CancelEdit
-        );
-        assert_eq!(
-            key_action(&state, false, "backspace", None),
-            KeyAction::PopEditChar
-        );
-        for key in ["up", "down", "left", "right"] {
-            assert_eq!(key_action(&state, false, key, None), KeyAction::Notify);
+        for (name, key) in [
+            ("up", Key::Up),
+            ("down", Key::Down),
+            ("left", Key::Left),
+            ("right", Key::Right),
+            ("home", Key::Home),
+            ("end", Key::End),
+            ("tab", Key::Tab),
+        ] {
+            assert_eq!(translate_key(false, name, None), Some(key));
         }
+        assert_eq!(translate_key(false, "a", None), Some(Key::text("a")));
+        // The platform's key char wins: Shift+; arrives as key ";" and char ":".
+        assert_eq!(translate_key(false, ";", Some(":")), Some(Key::text(":")));
         assert_eq!(
-            key_action(&state, false, "7", None),
-            KeyAction::InsertEdit("7".to_string())
+            translate_key(false, "space", Some(" ")),
+            Some(Key::text(" "))
         );
+        // Blocked modifiers and keys that type nothing never reach the keymap.
+        assert_eq!(translate_key(true, "a", None), None);
+        assert_eq!(translate_key(false, "f1", None), None);
     }
 
     #[test]
-    fn key_action_maps_grid_keys() {
-        let state = state();
-
-        assert_eq!(
-            key_action(&state, false, "enter", None),
-            KeyAction::StartEdit
-        );
-        assert_eq!(
-            key_action(&state, false, "e", None),
-            KeyAction::BeginColumnEditor
-        );
-        assert_eq!(key_action(&state, false, "o", None), KeyAction::CycleSort);
-        assert_eq!(key_action(&state, false, "/", None), KeyAction::BeginFilter);
-        assert_eq!(
-            key_action(&state, false, "i", None),
-            KeyAction::BeginImportCsv
-        );
-        assert_eq!(
-            key_action(&state, false, "w", None),
-            KeyAction::BeginExportCsv
-        );
-        assert_eq!(
-            key_action(&state, false, "escape", None),
-            KeyAction::CancelEdit
-        );
-        assert_eq!(
-            key_action(&state, false, "up", None),
-            KeyAction::MoveSelection(0, -1)
-        );
-        assert_eq!(
-            key_action(&state, false, "down", None),
-            KeyAction::MoveSelection(0, 1)
-        );
-        assert_eq!(
-            key_action(&state, false, "left", None),
-            KeyAction::MoveSelection(-1, 0)
-        );
-        assert_eq!(
-            key_action(&state, false, "right", None),
-            KeyAction::MoveSelection(1, 0)
-        );
-        assert_eq!(key_action(&state, false, "q", None), KeyAction::Notify);
-    }
-
-    #[test]
-    fn key_action_maps_filter_draft_keys() {
-        let mut state = state();
-        state.filter_draft = Some(ColumnFilterDraft {
-            column: 1,
-            text: String::new(),
-        });
-
-        assert_eq!(
-            key_action(&state, false, "enter", None),
-            KeyAction::ApplyFilter
-        );
-        assert_eq!(
-            key_action(&state, false, "escape", None),
-            KeyAction::CancelFilter
-        );
-        assert_eq!(
-            key_action(&state, false, "backspace", None),
-            KeyAction::PopFilterChar
-        );
-        // Navigation keys are not text while a filter draft is open.
-        assert_eq!(key_action(&state, false, "up", None), KeyAction::Ignore);
-        assert_eq!(
-            key_action(&state, false, "x", Some("ab")),
-            KeyAction::InsertFilter("ab".to_string())
-        );
+    fn column_dropdown_closes_only_when_the_editor_opens_commits_or_cancels() {
+        assert!(closes_column_dropdown(
+            &Command::BeginColumnEditor,
+            InputMode::Grid
+        ));
+        assert!(closes_column_dropdown(
+            &Command::Commit,
+            InputMode::ColumnEditor
+        ));
+        assert!(closes_column_dropdown(
+            &Command::Cancel,
+            InputMode::ColumnEditor
+        ));
+        assert!(!closes_column_dropdown(
+            &Command::Commit,
+            InputMode::Editing
+        ));
+        assert!(!closes_column_dropdown(
+            &Command::InsertText("a".to_string()),
+            InputMode::ColumnEditor
+        ));
+        assert!(!closes_column_dropdown(
+            &Command::MoveSelection {
+                columns: 0,
+                rows: 1
+            },
+            InputMode::Grid
+        ));
     }
 
     #[test]
@@ -3118,6 +2837,10 @@ mod tests {
         assert_eq!(
             screenshot_state("csv-path-prompt"),
             ScreenshotState::CsvPathPrompt
+        );
+        assert_eq!(
+            screenshot_state("command-palette"),
+            ScreenshotState::CommandPalette
         );
         assert_eq!(screenshot_state("default"), ScreenshotState::Default);
         assert_eq!(screenshot_state(""), ScreenshotState::Default);
@@ -3507,6 +3230,17 @@ mod tests {
                     this.session.begin_import_csv();
                     for character in "leads.csv".chars() {
                         this.session.push_path_char(character);
+                    }
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::CommandPalette => {
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.session.begin_command_palette();
+                    for character in "csv".chars() {
+                        this.session.push_palette_char(character);
                     }
                     cx.notify();
                 });

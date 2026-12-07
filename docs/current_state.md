@@ -24,6 +24,10 @@ are historical/future targets; the shipped thin slice is described in
   `SpreadsheetState` also exposes `InputMode`, backend/tree metadata, tag filter/results,
   `displayed_cell`, `column_schema`, `desired_column_width`, and `column_schemas`, so both frontends
   use the same mode priority, draft/saved-cell rule, column metadata, and sizing rule.
+  `command` defines the platform-neutral command layer: `Key`, `Command`, the default keymap
+  (`command_for_key`), `CommandOutcome`, and the command registry/palette (`PaletteEntry`,
+  `CommandPalette`, fuzzy `matching_palette_entries`) that every frontend dispatches through
+  `SpreadsheetSession::dispatch`.
   `BackendOptions::local_sqlite()` is the single source for the frontends' database settings, and
   table navigation wraps in the session. The persistence seam is `Backend` (`insert`, `get`,
   `list_tables`, `rename_table`, `remove_table`, tag methods, `set_column_schema`, `active_table`,
@@ -42,9 +46,10 @@ are historical/future targets; the shipped thin slice is described in
 - `sheetah-gpui`: the GPUI desktop shell (`main.rs`, `fonts.rs`). It maps input to
   `SpreadsheetSession` and `NotesSession`, renders the sidebar, table grid, notes pane, quick
   switcher/find overlays, and titlebar, and hosts the opt-in headless screenshot test.
-- `sheetah-tui`: the terminal shell (`main.rs`, `ui.rs`) built with `ratatui` 0.29 and `crossterm`
-  0.28. It uses the same `SqliteBackend` and `SpreadsheetSession`; `main.rs` maps key presses to
-  session commands and `ui.rs` contains pure rendering helpers.
+- `sheetah-tui`: the terminal shell (`main.rs`, `ui.rs`, `cli.rs`) built with `ratatui` 0.29 and
+  `crossterm` 0.28. It uses the same `SqliteBackend` and `SpreadsheetSession`; `main.rs` translates
+  key presses into the shared command layer, `ui.rs` contains pure rendering helpers, and `cli.rs`
+  is the headless frontend (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`).
 
 ## Database paths
 
