@@ -84,12 +84,12 @@ validation commands.
 ## Releasing
 
 One manual button: **Actions → “Release (manual)” → Run workflow**
-(`.github/workflows/publish.yml`). Pick a `bump` (`auto`, `patch`, `minor`, `major`)
+(`.github/workflows/release-manual.yml`). Pick a `bump` (`auto`, `patch`, `minor`, `major`)
 and a `channel` (`stable`, `pre-alpha`, `alpha`, `rc`), or set `dry_run` to only
 check commits and print the version.
 
 Kickoff opens an auto-merged `release/vX.Y.Z` PR with updated `CHANGELOG.md` +
-versions. When it merges, `release-publish.yml` tags, publishes crates.io,
+versions. When it merges, `publish.yml` tags, publishes crates.io,
 builds `.deb`/`.rpm`, creates the GitHub Release, and dispatches cargo-dist for
 platform binaries. See [`docs/release.md`](docs/release.md) for the full flow,
 secrets, and auto-merge requirements.

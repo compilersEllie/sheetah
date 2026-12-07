@@ -1,0 +1,154 @@
+name: Release (manual)
+
+# Manual kickoff only: create a version-bump PR + auto-merge, then exit.
+# `publish.yml` runs after the release PR merges.
+#
+# Actions -> "Release (manual)" -> Run workflow
+# gh workflow run release-manual.yml --ref main -f bump=auto -f channel=stable
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump (auto = derive from conventional commits)"
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+      channel:
+        description: "Release channel"
+        type: choice
+        options: [stable, pre-alpha, alpha, rc]
+        default: stable
+      dry_run:
+        description: "Checks + version only; do not commit, branch, push or PR"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write    # explicitly dispatch checks on the release PR
+  pull-requests: write # open the release PR
+
+concurrency:
+  group: release-start-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Version + release PR
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          # Optional PAT secret: makes release-PR checks run + auto-merge reliably.
+          token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Conventional-commit check
+        uses: cocogitto/cocogitto-action@v4
+        with:
+          command: check
+
+      - name: Configure git
+        run: |
+          git config user.name "Cog Bot"
+          git config user.email "cog-bot@users.noreply.github.com"
+
+      - name: Compute version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+          CHANNEL: ${{ inputs.channel }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          case "$CHANNEL" in
+            stable)    PRE="" ;;
+            pre-alpha) PRE="pre-alpha" ;;
+            alpha)     PRE="alpha" ;;
+            rc)        PRE="rc" ;;
+            *) echo "::error::unknown channel '$CHANNEL'"; exit 1 ;;
+          esac
+          args=("--$BUMP")
+          [[ -n "$PRE" ]] && args+=("--pre" "$PRE")
+          VERSION="$(cog bump "${args[@]}" --dry-run | tail -n1)"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::cog produced an unexpected version: '$VERSION'"
+            exit 1
+          fi
+          BRANCH="release/v${VERSION}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release (manual)"
+            echo ""
+            echo "- bump: \`$BUMP\`"
+            echo "- channel: \`$CHANNEL\`"
+            echo "- version: \`$VERSION\`"
+            echo "- release branch: \`$BRANCH\`"
+            echo "- dry run: \`$DRY_RUN\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bump version + changelog
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: cog bump --version "$VERSION"
+
+      - name: Install cargo-workspaces
+        if: ${{ !inputs.dry_run }}
+        run: cargo install cargo-workspaces --locked
+
+      - name: Sync crate versions
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # cargo-workspaces 0.4.x: --no-git-commit = only edit version files;
+          # --force '*' = version all workspace crates, not just crates changed since last tag.
+          cargo workspaces version --force '*' --no-git-commit --yes custom "$VERSION"
+
+      - name: Open release PR (automerge) and exit
+        id: release-pr
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BRANCH: ${{ steps.version.outputs.branch }}
+          BASE: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Fold version-sync file edits into the cog bump commit, then drop the
+          # local tag. The merged commit is tagged by `publish.yml`.
+          if ! git diff --quiet || ! git diff --cached --quiet; then
+            git add -A
+            git commit --amend --no-edit
+          fi
+          git tag -d "$VERSION" >/dev/null 2>&1 || true
+
+          git checkout -b "$BRANCH"
+          git push -f origin "HEAD:refs/heads/${BRANCH}"
+
+          PR_URL=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base "$BASE" --state open --json url --jq '.[0].url // empty')
+          if [ -z "$PR_URL" ]; then
+            PR_URL=$(gh pr create --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base "$BASE" \
+              --title "chore(release): v${VERSION}" \
+              --body "Automated release bump for ${VERSION}. Merge to tag + publish. Opened by Release (manual).")
+          fi
+
+          # Enable auto-merge (rebase). If auto-merge is disabled or the token
+          # cannot enable it, merge this PR manually; publish will still run.
+          gh pr merge --auto --rebase "$PR_URL" || echo "::warning::Could not enable auto-merge; merge the release PR manually."
+
+          # GITHUB_TOKEN-pushed release branches do not trigger `rust` on `push`;
+          # dispatch it explicitly. `workflow_dispatch` triggered by GITHUB_TOKEN
+          # is allowed, and `publish` is not waiting inside this job.
+          echo "Dispatching rust CI on $BRANCH..."
+          gh workflow run rust.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+
+          echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
+          echo "Release PR: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release PR opened; kicking off complete."
+          echo "$PR_URL"

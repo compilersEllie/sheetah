@@ -1,154 +1,183 @@
-name: Release (manual)
+name: Release (automatic)
 
-# Manual kickoff only: create a version-bump PR + auto-merge, then exit.
-# `release-publish.yml` runs after the release PR merges.
-#
-# Actions -> "Release (manual)" -> Run workflow
-# gh workflow run publish.yml --ref main -f bump=auto -f channel=stable
+# Conditional release publishing after a merged `release/vX.Y.Z` PR.
+# Kickoff lives in `release-manual.yml`. Manual dispatch can re-run a release version.
+
 on:
+  pull_request:
+    types: [closed]
   workflow_dispatch:
     inputs:
-      bump:
-        description: "Version bump (auto = derive from conventional commits)"
-        type: choice
-        options: [auto, patch, minor, major]
-        default: auto
-      channel:
-        description: "Release channel"
-        type: choice
-        options: [stable, pre-alpha, alpha, rc]
-        default: stable
-      dry_run:
-        description: "Checks + version only; do not commit, branch, push or PR"
-        type: boolean
-        default: false
+      version:
+        description: "Release version (blank = read from sheetah-model, e.g. 1.2.3-pre-alpha)"
+        type: string
+        default: ""
 
 permissions:
-  contents: write
-  actions: write    # explicitly dispatch checks on the release PR
-  pull-requests: write # open the release PR
+  contents: write # push tag + create GitHub Release
+  actions: write  # dispatch cargo-dist `release.yml`
 
 concurrency:
-  group: release-start-${{ github.ref }}
+  group: publish-${{ github.event.pull_request.head.ref || github.ref }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "10"
+  RUSTUP_MAX_RETRIES: "10"
+  LINUX_BUILD_DEPS: >-
+    libfontconfig-dev librust-xkbcommon-dev libglib2.0-dev libgtk-3-dev
+    libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libwebkit2gtk-4.1-dev
 
 jobs:
   version:
-    name: Version + release PR
+    name: Determine version + tag
+    runs-on: ubuntu-latest
+    # Conditional: only merged release PRs, or explicit manual dispatch.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.pull_request.merged == true &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.event.pull_request.head.ref, 'release/v')
+      )
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Determine + verify version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version || '' }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref || '' }}
+        run: |
+          set -euo pipefail
+          CRATE_VERSION=$(sed -n -E 's/^version = "([^"]+)".*/\1/p' sheetah-model/Cargo.toml | head -n1)
+
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          elif [[ "$HEAD_REF" == release/v* ]]; then
+            VERSION="${HEAD_REF#release/v}"
+          elif [ -n "$CRATE_VERSION" ]; then
+            VERSION="$CRATE_VERSION"
+          else
+            echo "::error::could not determine version"; exit 1
+          fi
+
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::invalid version '$VERSION'"; exit 1
+          fi
+          if [ -n "$CRATE_VERSION" ] && [ "$CRATE_VERSION" != "$VERSION" ]; then
+            echo "::error::sheetah-model version ($CRATE_VERSION) != release version ($VERSION)"
+            echo "::error::was the release PR for this version merged, or wrong ref checked out?"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release publish"
+            echo ""
+            echo "- version: \`$VERSION\`"
+            echo "- merged commit: \`$(git rev-parse HEAD)\`"
+            echo "- head ref: \`${HEAD_REF:-<manual>}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create + push tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse HEAD)"
+          EXISTING=$(git ls-remote origin "refs/tags/${VERSION}" | awk '{print $1}' | head -n1 || true)
+          if [ -n "$EXISTING" ]; then
+            if [ "$EXISTING" = "$SHA" ]; then
+              echo "Tag $VERSION already points at merged commit $SHA; continuing."
+              exit 0
+            fi
+            echo "::error::tag $VERSION already exists at $EXISTING, refusing to move it (merged commit is $SHA)"
+            exit 1
+          fi
+          git tag "$VERSION" "$SHA"
+          git push origin "refs/tags/${VERSION}"
+
+  publish:
+    name: Publish crates + Linux packages
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: refs/tags/${{ needs.version.outputs.version }}
           fetch-depth: 0
-          # Optional PAT secret: makes release-PR checks run + auto-merge reliably.
-          token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
-
-      - name: Conventional-commit check
-        uses: cocogitto/cocogitto-action@v4
-        with:
-          command: check
-
-      - name: Configure git
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - name: Install Linux build dependencies (GPUI/WebKit)
         run: |
-          git config user.name "Cog Bot"
-          git config user.email "cog-bot@users.noreply.github.com"
-
-      - name: Compute version
-        id: version
+          sudo apt-get update
+          sudo apt-get install -y $LINUX_BUILD_DEPS
+      - name: Publish crates to crates.io
         env:
-          BUMP: ${{ inputs.bump }}
-          CHANNEL: ${{ inputs.channel }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           set -euo pipefail
-          case "$CHANNEL" in
-            stable)    PRE="" ;;
-            pre-alpha) PRE="pre-alpha" ;;
-            alpha)     PRE="alpha" ;;
-            rc)        PRE="rc" ;;
-            *) echo "::error::unknown channel '$CHANNEL'"; exit 1 ;;
-          esac
-          args=("--$BUMP")
-          [[ -n "$PRE" ]] && args+=("--pre" "$PRE")
-          VERSION="$(cog bump "${args[@]}" --dry-run | tail -n1)"
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-            echo "::error::cog produced an unexpected version: '$VERSION'"
-            exit 1
-          fi
-          BRANCH="release/v${VERSION}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
-          {
-            echo "### Release (manual)"
-            echo ""
-            echo "- bump: \`$BUMP\`"
-            echo "- channel: \`$CHANNEL\`"
-            echo "- version: \`$VERSION\`"
-            echo "- release branch: \`$BRANCH\`"
-            echo "- dry run: \`$DRY_RUN\`"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Bump version + changelog
-        if: ${{ !inputs.dry_run }}
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: cog bump --version "$VERSION"
-
-      - name: Install cargo-workspaces
-        if: ${{ !inputs.dry_run }}
-        run: cargo install cargo-workspaces --locked
-
-      - name: Sync crate versions
-        if: ${{ !inputs.dry_run }}
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
+          publish() {
+            local pkg="$1"
+            for attempt in 1 2 3 4 5 6; do
+              if cargo publish --locked -p "$pkg"; then return 0; fi
+              echo "publish $pkg attempt $attempt failed; waiting for the registry index..."
+              sleep 20
+            done
+            return 1
+          }
+          publish sheetah-model
+          publish sheetah-tui
+          publish sheetah-gpui
+      - name: Install packaging tools
+        run: cargo install cargo-deb cargo-generate-rpm --locked
+      - name: Build release binaries
+        run: cargo build --release --locked
+      - name: Build Linux packages
         run: |
-          # cargo-workspaces 0.4.x: --no-git-commit = only edit version files;
-          # --force '*' = version all workspace crates, not just crates changed since last tag.
-          cargo workspaces version --force '*' --no-git-commit --yes custom "$VERSION"
-
-      - name: Open release PR (automerge) and exit
-        id: release-pr
-        if: ${{ !inputs.dry_run }}
+          cargo deb -p sheetah-tui
+          cargo deb -p sheetah-gpui
+          cargo generate-rpm -p sheetah-tui
+      - name: Create/update GitHub Release
         env:
-          VERSION: ${{ steps.version.outputs.version }}
-          BRANCH: ${{ steps.version.outputs.branch }}
-          BASE: ${{ github.ref_name }}
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
-          # Fold version-sync file edits into the cog bump commit, then drop the
-          # local tag. The merged commit is tagged by `release-publish.yml`.
-          if ! git diff --quiet || ! git diff --cached --quiet; then
-            git add -A
-            git commit --amend --no-edit
-          fi
-          git tag -d "$VERSION" >/dev/null 2>&1 || true
-
-          git checkout -b "$BRANCH"
-          git push -f origin "HEAD:refs/heads/${BRANCH}"
-
-          PR_URL=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base "$BASE" --state open --json url --jq '.[0].url // empty')
-          if [ -z "$PR_URL" ]; then
-            PR_URL=$(gh pr create --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base "$BASE" \
-              --title "chore(release): v${VERSION}" \
-              --body "Automated release bump for ${VERSION}. Merge to tag + publish. Opened by Release (manual).")
+          target="$(git rev-parse HEAD)"
+          prerelease=()
+          case "$TAG" in *-*) prerelease=(--prerelease --latest=false) ;; esac
+          files=(target/debian/*.deb target/generate-rpm/*.rpm)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" --target "$target" --title "$TAG" \
+              --generate-notes "${prerelease[@]}" "${files[@]}"
           fi
 
-          # Enable auto-merge (rebase). If auto-merge is disabled or the token
-          # cannot enable it, merge this PR manually; release-publish will still run.
-          gh pr merge --auto --rebase "$PR_URL" || echo "::warning::Could not enable auto-merge; merge the release PR manually."
-
-          # GITHUB_TOKEN-pushed release branches do not trigger `rust` on `push`;
-          # dispatch it explicitly. `workflow_dispatch` triggered by GITHUB_TOKEN
-          # is allowed, and `release-publish` is not waiting inside this job.
-          echo "Dispatching rust CI on $BRANCH..."
-          gh workflow run rust.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
-
-          echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
-          echo "Release PR: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
-          echo "Release PR opened; kicking off complete."
-          echo "$PR_URL"
+  dist:
+    name: Dispatch cargo-dist
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger the cargo-dist Release workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.version }}
+          REF: ${{ github.event.pull_request.base.ref || github.ref_name }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if gh workflow run release.yml --ref "$REF" -f "tag=$TAG"; then
+              exit 0
+            fi
+            echo "dispatch attempt $attempt failed; retrying..."
+            sleep 10
+          done
+          exit 1
