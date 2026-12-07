@@ -17,8 +17,9 @@ are historical/future targets; the shipped thin slice is described in
   `note` parses Markdown notes, frontmatter (title/tags/aliases), links, and embeds; `note_store`
   provides the `NoteStore` seam (`InMemoryNoteStore`, `FileNoteStore`); `notes_session` owns note
   selection, editing, links/backlinks, tag filtering, the find overlays, media-embed path
-  resolution against the vault root, one-level note transclusion, and task-checkbox toggling;
-  `note_search` ranks fuzzy quick-switch matches and full-text body hits.
+  resolution against the vault root, one-level note transclusion, task-checkbox toggling, and
+  frontmatter property editing; `note_search` ranks fuzzy quick-switch matches and full-text body
+  hits.
   `SpreadsheetState` also exposes `InputMode`, backend/tree metadata, tag filter/results,
   `displayed_cell`, `column_schema`, `desired_column_width`, and `column_schemas`, so both frontends
   use the same mode priority, draft/saved-cell rule, column metadata, and sizing rule.
@@ -64,11 +65,11 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 311 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 315 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
 markdown rendering, note parsing/store/session, media-embed path resolution, note transclusion,
-task-checkbox toggling, fuzzy quick-switch ranking, full-text body search, and defensive
-no-op/error paths), 35 `sheetah-gpui` tests, and 18 `sheetah-tui` tests. The frontend
+task-checkbox toggling, frontmatter property editing, fuzzy quick-switch ranking, full-text body
+search, and defensive no-op/error paths), 36 `sheetah-gpui` tests, and 18 `sheetah-tui` tests. The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, and TUI rendering with `TestBackend`; GPUI window/render wiring
 remains covered by the opt-in screenshot harness. The coverage figures below predate the notes and

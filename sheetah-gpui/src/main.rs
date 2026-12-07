@@ -20,7 +20,7 @@ use sheetah_model::cursor::{selection_range, CursorMovement};
 use sheetah_model::markdown::{
     render_markdown, InlineStyle, MarkdownLine, MarkdownLineKind, TaskMarker,
 };
-use sheetah_model::note::{LinkKind, NoteId, NoteLink, NoteSummary};
+use sheetah_model::note::{FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary};
 use sheetah_model::note_store::FileNoteStore;
 use sheetah_model::notes_session::{
     NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState,
@@ -186,6 +186,10 @@ enum NotesKeyAction {
     Redo,
     Paste,
     MoveNoteSelection(i32),
+    CommitProperty,
+    CancelProperty,
+    PopPropertyChar,
+    InsertPropertyChar(String),
 }
 
 fn notes_key_action(
@@ -201,6 +205,9 @@ fn notes_key_action(
     }
     // Ctrl shortcuts work in every notes mode; Ctrl+S saves from wherever you are.
     if ctrl {
+        if state.property_edit.is_some() && key == "s" {
+            return NotesKeyAction::CommitProperty;
+        }
         let editing = state.input_mode() == NotesInputMode::Editing;
         return match (editing, key) {
             (_, "s") => NotesKeyAction::CommitEdit,
@@ -237,6 +244,15 @@ fn notes_key_action(
             "escape" => NotesKeyAction::CancelTagFilter,
             "backspace" => NotesKeyAction::PopTagFilterChar,
             _ => NotesKeyAction::InsertTagFilter(typed),
+        },
+        NotesInputMode::Property => match key {
+            "enter" => NotesKeyAction::CommitProperty,
+            "escape" => NotesKeyAction::CancelProperty,
+            "backspace" => NotesKeyAction::PopPropertyChar,
+            _ => match key_char {
+                Some(text) => NotesKeyAction::InsertPropertyChar(text.to_owned()),
+                None => NotesKeyAction::Ignore,
+            },
         },
         NotesInputMode::Editing => match key {
             "enter" => NotesKeyAction::InsertEdit("\n".to_owned()),
@@ -595,6 +611,15 @@ impl SheetahApp {
                     }
                     NotesKeyAction::MoveNoteSelection(direction) => {
                         self.move_note_selection(direction, cx)
+                    }
+                    NotesKeyAction::CommitProperty => {
+                        self.commit_property(cx);
+                        return;
+                    }
+                    NotesKeyAction::CancelProperty => self.notes.cancel_property_edit(),
+                    NotesKeyAction::PopPropertyChar => self.notes.pop_property_char(),
+                    NotesKeyAction::InsertPropertyChar(text) => {
+                        self.notes.push_property_text(&text)
                     }
                 }
             }
@@ -1329,11 +1354,17 @@ impl SheetahApp {
                     .child(notes_status_line(state)),
             )
             .child(if state.search_mode.is_some() {
-                self.note_search_panel(state, &theme, cx)
+                self.note_search_panel(state, &theme, cx).into_any_element()
             } else if state.editing {
-                self.editor_pane(state, &theme, cx)
+                self.editor_pane(state, &theme, cx).into_any_element()
             } else {
-                self.note_body_element(state, &theme, cx)
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .child(self.note_properties_panel(state, &theme, cx))
+                    .child(self.note_body_element(state, &theme, cx))
+                    .into_any_element()
             });
         if state.pending_delete.is_some() {
             main = main.child(
@@ -1891,6 +1922,77 @@ fn field_label(theme: &Theme, label: &'static str) -> impl IntoElement {
 /// checkboxes. Frontmatter stays in the editor buffer and is not part of the rendered page; the
 /// editing pane is [`SheetahApp::editor_pane`].
 impl SheetahApp {
+    /// Frontmatter as editable property rows; clicking a row starts an inline edit.
+    fn note_properties_panel(
+        &self,
+        state: &NotesState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut panel = div()
+            .id("note-properties")
+            .mx_4()
+            .mb_2()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .flex()
+            .flex_col()
+            .gap_1();
+        for key in FrontmatterKey::ALL {
+            let saved = key.display_value(&state.frontmatter);
+            let editing = state.property_edit.as_ref().filter(|edit| edit.key == key);
+            let (value, muted) = match editing {
+                Some(edit) => (format!("{}▏", edit.draft), false),
+                None if saved.is_empty() => ("empty".to_owned(), true),
+                None => (saved, false),
+            };
+            panel = panel.child(
+                div()
+                    .id(format!("note-property-{}", key.label()))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_sm()
+                    .px_2()
+                    .py_1()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.surface_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| this.begin_property_edit(key, cx)))
+                    .child(
+                        div()
+                            .w(px(56.))
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(key.label()),
+                    )
+                    .child(
+                        div()
+                            .text_color(if muted {
+                                theme.muted_foreground
+                            } else {
+                                theme.foreground
+                            })
+                            .child(value),
+                    ),
+            );
+        }
+        panel
+    }
+
+    fn begin_property_edit(&mut self, key: FrontmatterKey, cx: &mut Context<Self>) {
+        self.notes.begin_property_edit(key);
+        cx.notify();
+    }
+
+    fn commit_property(&mut self, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.commit_property_edit().await;
+        });
+    }
+
     fn note_body_element(
         &self,
         state: &NotesState,
@@ -2342,6 +2444,7 @@ mod tests {
     use sheetah_model::{
         backend::TableSummary,
         editor::{Index, Pos},
+        notes_session::PropertyEdit,
         schema::{ColumnKind, ColumnSchema},
     };
 
@@ -3121,6 +3224,30 @@ mod tests {
         assert_eq!(
             notes_key_action(&state, false, false, false, "x", None),
             NotesKeyAction::Ignore
+        );
+    }
+
+    #[test]
+    fn notes_key_action_maps_property_editing() {
+        let mut state = notes_state();
+        state.property_edit = Some(PropertyEdit {
+            key: FrontmatterKey::Title,
+            draft: "Trip".to_string(),
+        });
+        let action = |key: &str, key_char: Option<&str>| {
+            notes_key_action(&state, false, false, false, key, key_char)
+        };
+
+        assert_eq!(action("enter", None), NotesKeyAction::CommitProperty);
+        assert_eq!(action("escape", None), NotesKeyAction::CancelProperty);
+        assert_eq!(action("backspace", None), NotesKeyAction::PopPropertyChar);
+        assert_eq!(
+            action("a", Some("a")),
+            NotesKeyAction::InsertPropertyChar("a".to_string())
+        );
+        assert_eq!(
+            notes_key_action(&state, false, true, false, "s", None),
+            NotesKeyAction::CommitProperty
         );
     }
 
