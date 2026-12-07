@@ -630,15 +630,15 @@ fn expand_line_wikilinks(line: &str) -> String {
     while let Some(open) = rest.find("[[") {
         let before = &rest[..open];
         let embed = before.ends_with('!');
+        let content_start = open + 2;
+        let Some(end) = rest[content_start..].find("]]") else {
+            break;
+        };
         expanded.push_str(if embed {
             &before[..before.len() - 1]
         } else {
             before
         });
-        let content_start = open + 2;
-        let Some(end) = rest[content_start..].find("]]") else {
-            break;
-        };
         let content_end = content_start + end;
         let inner = &rest[content_start..content_end];
         let (target, label) = inner
