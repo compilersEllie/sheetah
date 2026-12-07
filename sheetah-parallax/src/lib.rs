@@ -267,31 +267,39 @@ impl Demo {
             .gap_3()
             .p_4()
             .child(
+                SegmentedControl::new("notes")
+                    .segments(NOTE_TITLES.map(SegmentItem::new))
+                    .selected(self.note_ix)
+                    .on_change({
+                        let demo = cx.entity().downgrade();
+                        move |ix, window, cx| {
+                            demo.update(cx, |this, cx| {
+                                this.notes[this.note_ix] =
+                                    this.note_field.read(cx).text().to_string();
+                                this.note_ix = ix;
+                                let text = this.notes[ix].clone();
+                                this.note_field.update(cx, |field, cx| {
+                                    field.set_text(&text, window, cx)
+                                });
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }),
+            )
+            .child(body)
+            .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .child(div().flex_1().child(
-                        SegmentedControl::new("notes")
-                            .segments(NOTE_TITLES.map(SegmentItem::new))
-                            .selected(self.note_ix)
-                            .on_change({
-                                let demo = cx.entity().downgrade();
-                                move |ix, window, cx| {
-                                    demo.update(cx, |this, cx| {
-                                        this.notes[this.note_ix] =
-                                            this.note_field.read(cx).text().to_string();
-                                        this.note_ix = ix;
-                                        let text = this.notes[ix].clone();
-                                        this.note_field.update(cx, |field, cx| {
-                                            field.set_text(&text, window, cx)
-                                        });
-                                        cx.notify();
-                                    })
-                                    .ok();
-                                }
-                            }),
-                    ))
+                    .justify_between()
+                    .child(
+                        div().text_sm().child(format!(
+                            "{} bytes in {}",
+                            self.notes[self.note_ix].len(),
+                            NOTE_TITLES[self.note_ix]
+                        )),
+                    )
                     .child(
                         Button::new("preview")
                             .child(if self.preview { "Edit" } else { "Preview" })
@@ -300,16 +308,6 @@ impl Demo {
                                 cx.notify();
                             })),
                     ),
-            )
-            .child(body)
-            .child(
-                div()
-                    .text_sm()
-                    .child(format!(
-                        "{} bytes in {}",
-                        self.notes[self.note_ix].len(),
-                        NOTE_TITLES[self.note_ix]
-                    )),
             )
             .into_any_element()
     }
