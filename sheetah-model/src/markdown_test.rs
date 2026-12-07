@@ -1,5 +1,5 @@
 use crate::markdown::{
-    InlineStyle, MarkdownLine, MarkdownLineKind, TaskMarker, render_markdown,
+    ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind, TaskMarker, render_markdown,
     render_markdown_cached, toggle_task_marker,
 };
 
@@ -230,4 +230,65 @@ fn toggles_the_nth_task_marker_outside_fences() {
     assert!(toggled.contains("> 1. [x] three"));
 
     assert_eq!(toggle_task_marker(source, 3), None);
+}
+
+#[test]
+fn renders_headings_without_source_prefixes() {
+    let doc = render_markdown("# Title\n\n## Section\n");
+    let headings: Vec<_> = doc
+        .lines
+        .iter()
+        .filter(|line| matches!(line.kind, MarkdownLineKind::Heading(_)))
+        .collect();
+    assert_eq!(headings.len(), 2);
+    assert_eq!(headings[0].prefix, "");
+    assert_eq!(headings[0].plain_text(), "Title");
+    assert_eq!(headings[1].prefix, "");
+}
+
+#[test]
+fn renders_unordered_lists_with_bullets() {
+    let doc = render_markdown("- item\n  - nested\n\n1. first\n");
+    let prefixes: Vec<String> = doc
+        .lines
+        .iter()
+        .filter(|line| line.kind == MarkdownLineKind::ListItem)
+        .map(|line| line.prefix.clone())
+        .collect();
+    assert_eq!(
+        prefixes,
+        vec!["• ".to_owned(), "  • ".to_owned(), "1. ".to_owned()]
+    );
+}
+
+#[test]
+fn exposes_structured_table_rows_for_frontends() {
+    let doc = render_markdown("| Item | Qty |\n| :-- | --: |\n| Tent | 2 |\n");
+    let tables: Vec<_> = doc
+        .lines
+        .iter()
+        .filter_map(|line| line.table.clone())
+        .collect();
+    assert_eq!(tables.len(), 3);
+
+    let header = &tables[0];
+    assert!(header.header);
+    assert!(!header.divider);
+    assert_eq!(header.widths, vec![4, 3]);
+    assert_eq!(
+        header.alignment,
+        vec![ColumnAlignment::Left, ColumnAlignment::Right]
+    );
+    let cells: Vec<String> = header
+        .cells
+        .iter()
+        .map(|cell| cell.iter().map(|span| span.text.as_str()).collect())
+        .collect();
+    assert_eq!(cells, vec!["Item".to_owned(), "Qty".to_owned()]);
+
+    assert!(tables[1].divider);
+    assert_eq!(tables[1].plain_text(), "| :--- | --: |");
+
+    assert!(!tables[2].header);
+    assert_eq!(tables[2].plain_text(), "| Tent |   2 |");
 }
