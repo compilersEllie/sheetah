@@ -9,6 +9,12 @@ Sheetah's Parallax (GPUI) shell for Android, backed by the shared
 |---|---|
 | ![The notes tab in dark mode](docs/screenshots/notes-dark.png) | ![A note rendered as Markdown](docs/screenshots/notes-preview-dark.png) |
 
+A longer note in the preview, which scrolls by dragging:
+
+| Guide note |
+|---|
+| ![The guide note rendered as Markdown](docs/screenshots/notes-guide-dark.png) |
+
 | Sheet | Renaming | After the commit |
 |---|---|---|
 | ![The spreadsheet grid in dark mode](docs/screenshots/sheet-dark.png) | ![The rename field open](docs/screenshots/rename-dark.png) | ![The table renamed to Budget](docs/screenshots/renamed-dark.png) |
