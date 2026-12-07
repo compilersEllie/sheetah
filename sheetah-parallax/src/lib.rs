@@ -1,0 +1,277 @@
+//! Sheetah's Parallax shell: a notes editor and a spreadsheet grid backed by
+//! the shared [`sheetah_model`] session.
+//!
+//! The grid renders `SpreadsheetSession` state and drives cell selection and
+//! movement through the session, so the same domain model powers this shell and
+//! the GPUI desktop shell. Editing, table rename, tag filter and the column
+//! editor are the next parity slices.
+
+use std::sync::Arc;
+
+use parallax::gpui::Subscription;
+use parallax::prelude::*;
+use parallax::widgets::text_field::{TextField, TextFieldEvent};
+use parallax::widgets::{AppBar, SegmentItem, SegmentedControl, TabBar, TabBarItem};
+use sheetah_model::backend::BackendOptions;
+use sheetah_model::backends::in_memory::InMemoryBackend;
+use sheetah_model::session::{spreadsheet_column_name, SpreadsheetSession};
+
+const NOTE_TITLES: [&str; 3] = ["Inbox", "Ideas", "Journal"];
+
+struct Demo {
+    tab: usize,
+    note_ix: usize,
+    note_field: Entity<TextField>,
+    notes: Vec<String>,
+    session: SpreadsheetSession<InMemoryBackend>,
+    _subs: Vec<Subscription>,
+}
+
+impl Demo {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let note_field = cx.new(|cx| TextField::new("note", cx).multi_line(6, None, None));
+        let notes = vec![
+            "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie".to_string(),
+            "# Ideas\n\nA grid that edits cells inline".to_string(),
+            "# Journal\n\nToday: Parallax demo on Android".to_string(),
+        ];
+        let backend = Arc::new(tokio::sync::RwLock::new(InMemoryBackend::new(
+            BackendOptions {
+                name: "demo".to_string(),
+                version: "0".to_string(),
+                relative_path: "demo".into(),
+            },
+        )));
+        let session = SpreadsheetSession::new(backend);
+        pollster::block_on(session.open()).expect("open the in-memory session");
+
+        let mut demo = Self {
+            tab: 0,
+            note_ix: 0,
+            note_field,
+            notes,
+            session,
+            _subs: Vec::new(),
+        };
+
+        let note_sub = cx.subscribe(&demo.note_field, |this, field, event: &TextFieldEvent, cx| {
+            if matches!(event, TextFieldEvent::Change) {
+                this.notes[this.note_ix] = field.read(cx).text().to_string();
+            }
+        });
+        demo._subs = vec![note_sub];
+        demo
+    }
+
+    /// Seed the notes field; needs a window, so it runs after the view exists.
+    fn init(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let note = self.notes[self.note_ix].clone();
+        self.note_field
+            .update(cx, |field, cx| field.set_text(&note, window, cx));
+    }
+
+    fn notes_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .child(
+                SegmentedControl::new("notes")
+                    .segments(NOTE_TITLES.map(SegmentItem::new))
+                    .selected(self.note_ix)
+                    .on_change({
+                        let demo = cx.entity().downgrade();
+                        move |ix, window, cx| {
+                            demo.update(cx, |this, cx| {
+                                this.notes[this.note_ix] =
+                                    this.note_field.read(cx).text().to_string();
+                                this.note_ix = ix;
+                                let text = this.notes[ix].clone();
+                                this.note_field.update(cx, |field, cx| {
+                                    field.set_text(&text, window, cx)
+                                });
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }),
+            )
+            .child(self.note_field.clone())
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!(
+                        "{} bytes in {}",
+                        self.notes[self.note_ix].len(),
+                        NOTE_TITLES[self.note_ix]
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn sheet_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.session.state();
+        let (selected_col, selected_row) =
+            (state.selected_column(), state.selected_row());
+        let border = cx.theme().colors.border;
+        let primary = cx.theme().colors.primary;
+        let columns = state.column_names.len();
+
+        let header = div()
+            .flex()
+            .child(div().w_8())
+            .children((0..columns).map(|c| {
+                div()
+                    .flex_1()
+                    .text_center()
+                    .text_sm()
+                    .child(state.column_names[c].clone())
+            }));
+
+        let rows = (0..state.cells.len()).map(|r| {
+            div()
+                .flex()
+                .child(
+                    div()
+                        .w_8()
+                        .text_sm()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(format!("{}", r + 1)),
+                )
+                .children((0..columns).map(|c| {
+                    let text = state.displayed_cell(c as u32, r as u32);
+                    div()
+                        .flex_1()
+                        .h_10()
+                        .border_1()
+                        .border_color(border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(state.is_selected(c as u32, r as u32), |cell| {
+                            cell.bg(primary).text_color(rgb(0xffffff))
+                        })
+                        .child(text)
+                        .id(ElementId::named_usize("cell", r * columns + c))
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.session.select_cell(c as u32, r as u32);
+                            cx.notify();
+                        }))
+                }))
+        });
+
+        let address = format!(
+            "{}{}",
+            spreadsheet_column_name(selected_col as usize),
+            selected_row + 1
+        );
+        let value = state.displayed_cell(selected_col, selected_row);
+        let status = state.status.clone();
+
+        let nav = |label: &'static str, id: &'static str, dx: i32, dy: i32| {
+            Button::new(id).child(label).on_click(cx.listener(
+                move |this, _, _window, cx| {
+                    this.session.move_selection(dx, dy);
+                    cx.notify();
+                },
+            ))
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w_10().text_sm().child(address))
+                    .child(div().flex_1().text_sm().child(value)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(nav("<", "nav-left", -1, 0))
+                    .child(nav("^", "nav-up", 0, -1))
+                    .child(nav("v", "nav-down", 0, 1))
+                    .child(nav(">", "nav-right", 1, 0)),
+            )
+            .child(header)
+            .child(
+                div()
+                    .id("grid-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(div().text_sm().child(status))
+            .into_any_element()
+    }
+}
+
+impl Render for Demo {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors;
+        let content = if self.tab == 0 {
+            self.notes_tab(cx)
+        } else {
+            self.sheet_tab(cx)
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(colors.background)
+            .text_color(colors.foreground)
+            .child(AppBar::new("app-bar").title("Sheetah").safe_area(true))
+            .child(div().flex_1().min_h_0().child(content))
+            .child(
+                TabBar::new("nav")
+                    .safe_area(true)
+                    .selected(self.tab)
+                    .item(TabBarItem::new("Notes"))
+                    .item(TabBarItem::new("Sheet"))
+                    .on_select({
+                        let demo = cx.entity().downgrade();
+                        move |ix, _window, cx| {
+                            demo.update(cx, |this, cx| {
+                                this.tab = ix;
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }),
+            )
+    }
+}
+
+pub fn launch(cx: &mut App) {
+    parallax::widgets::init(cx);
+    match parallax::platform::behaviour::current_behaviour() {
+        Ok(row) => Theme::neutral(Appearance::Light, &row).set(cx),
+        Err(error) => log::error!("no behaviour row: {error}"),
+    }
+}
+
+pub fn open_window(cx: &mut App) {
+    let opened = cx.open_window(WindowOptions::default(), |window, cx| {
+        let demo = cx.new(Demo::new);
+        demo.update(cx, |demo, cx| demo.init(window, cx));
+        demo
+    });
+    if let Err(error) = opened {
+        log::error!("cannot open the window: {error:#}");
+    }
+}
+
+parallax::android_main!(launch, open_window);
