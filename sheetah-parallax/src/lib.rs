@@ -14,7 +14,7 @@ use parallax::widgets::text_field::{TextField, TextFieldEvent};
 use parallax::widgets::{AppBar, SegmentItem, SegmentedControl, TabBar, TabBarItem};
 use sheetah_model::backend::{Backend, BackendOptions};
 use sheetah_model::backends::in_memory::InMemoryBackend;
-use sheetah_model::session::{spreadsheet_column_name, SpreadsheetSession};
+use sheetah_model::session::{SpreadsheetSession, spreadsheet_column_name};
 
 /// Replace the session's edit draft with `text`, using the session's char-level
 /// edit API (there is no whole-text setter).
@@ -90,11 +90,14 @@ impl Demo {
             _subs: Vec::new(),
         };
 
-        let note_sub = cx.subscribe(&demo.note_field, |this, field, event: &TextFieldEvent, cx| {
-            if matches!(event, TextFieldEvent::Change) {
-                this.notes[this.note_ix] = field.read(cx).text().to_string();
-            }
-        });
+        let note_sub = cx.subscribe(
+            &demo.note_field,
+            |this, field, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::Change) {
+                    this.notes[this.note_ix] = field.read(cx).text().to_string();
+                }
+            },
+        );
         let cell_sub = cx.subscribe(&demo.cell_field, |this, _, event: &TextFieldEvent, cx| {
             if matches!(event, TextFieldEvent::Submit) {
                 this.commit_cell_edit(cx);
@@ -147,7 +150,7 @@ impl Demo {
         let state = self.session.state();
         let text = state.displayed_cell(state.selected_column(), state.selected_row());
         self.cell_field
-            .update(cx, |field, cx| field.set_text(&text, window, cx));
+            .update(cx, |field, cx| field.set_text(text, window, cx));
     }
 
     /// Push the field's text into the session draft, then commit it through the backend.
@@ -205,9 +208,8 @@ impl Demo {
                                     this.note_field.read(cx).text().to_string();
                                 this.note_ix = ix;
                                 let text = this.notes[ix].clone();
-                                this.note_field.update(cx, |field, cx| {
-                                    field.set_text(&text, window, cx)
-                                });
+                                this.note_field
+                                    .update(cx, |field, cx| field.set_text(&text, window, cx));
                                 cx.notify();
                             })
                             .ok();
@@ -215,22 +217,17 @@ impl Demo {
                     }),
             )
             .child(self.note_field.clone())
-            .child(
-                div()
-                    .text_sm()
-                    .child(format!(
-                        "{} bytes in {}",
-                        self.notes[self.note_ix].len(),
-                        NOTE_TITLES[self.note_ix]
-                    )),
-            )
+            .child(div().text_sm().child(format!(
+                "{} bytes in {}",
+                self.notes[self.note_ix].len(),
+                NOTE_TITLES[self.note_ix]
+            )))
             .into_any_element()
     }
 
     fn sheet_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.session.state();
-        let (selected_col, selected_row) =
-            (state.selected_column(), state.selected_row());
+        let (selected_col, selected_row) = (state.selected_column(), state.selected_row());
         let border = cx.theme().colors.border;
         let primary = cx.theme().colors.primary;
         let columns = state.column_names.len();
@@ -260,7 +257,7 @@ impl Demo {
                             .child(format!("{}", r + 1)),
                     )
                     .children((0..columns).map(|c| {
-                        let text = state.displayed_cell(c as u32, r as u32);
+                        let text = state.displayed_cell(c as u32, r as u32).to_owned();
                         div()
                             .flex_1()
                             .h_10()
@@ -334,13 +331,9 @@ impl Demo {
                 .items_center()
                 .gap_2()
                 .child(div().flex_1().text_sm().child(table_name))
-                .child(
-                    Button::new("rename")
-                        .child("Rename")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.begin_table_rename(window, cx)
-                        })),
-                )
+                .child(Button::new("rename").child("Rename").on_click(
+                    cx.listener(|this, _, window, cx| this.begin_table_rename(window, cx)),
+                ))
         };
 
         div()
@@ -360,17 +353,17 @@ impl Demo {
                         Button::new("save")
                             .variant(ButtonVariant::Primary)
                             .child("Save")
-                            .on_click(cx.listener(|this, _, _window, cx| this.commit_cell_edit(cx))),
+                            .on_click(
+                                cx.listener(|this, _, _window, cx| this.commit_cell_edit(cx)),
+                            ),
                     )
-                    .child(
-                        Button::new("cancel")
-                            .child("Cancel")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.session.cancel_edit();
-                                this.sync_cell_field(window, cx);
-                                cx.notify();
-                            })),
-                    ),
+                    .child(Button::new("cancel").child("Cancel").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.session.cancel_edit();
+                            this.sync_cell_field(window, cx);
+                            cx.notify();
+                        },
+                    ))),
             )
             .child(rename_row)
             .child(nav_row)
@@ -414,9 +407,9 @@ impl Render for Demo {
                             } else {
                                 "Dark"
                             })
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.toggle_appearance(cx)
-                            })),
+                            .on_click(
+                                cx.listener(|this, _, _window, cx| this.toggle_appearance(cx)),
+                            ),
                     ),
             )
             .child(div().flex_1().min_h_0().child(content))
