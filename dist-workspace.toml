@@ -10,10 +10,10 @@ ci = "github"
 # Where to host releases
 hosting = "github"
 # `dispatch-releases` adds a manual "Run workflow" button (tag input, `dry-run`
-# default) instead of only tag-push triggers. `release-publish` dispatches
+# default) instead of only tag-push triggers. `publish` dispatches
 # this one after creating the GitHub Release + attaching .deb/.rpm.
 dispatch-releases = true
-# `release-publish` owns release creation; cargo-dist uploads binaries into
+# `publish` owns release creation; cargo-dist uploads binaries into
 # that existing release (`gh release upload` + `gh release edit`) instead of
 # racing to create it.
 create-release = false
