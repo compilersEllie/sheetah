@@ -92,6 +92,18 @@ and `10` compare numerically, and `item2` sorts before `item10` in natural order
 
 The second cycle sorts descending; blanks would still sort last in either direction.
 
+## GPUI view filters
+
+![GPUI column filter draft](screenshots/filter-draft.png)
+
+Press `/` or `⊂` beside a heading to open a column filter. The draft accepts case-insensitive
+substring text, `=text` for exact match, or `*` for non-blank cells; Enter applies, Esc cancels,
+and an empty draft clears that column's filter. The `⊂` heading marker shows an active filter.
+
+```bash
+scripts/capture-screenshot.sh filter-draft.png --state filter-draft
+```
+
 ## Terminal UI
 
 ![Sheetah TUI with the table list and edited cells](screenshots/tui.png)
