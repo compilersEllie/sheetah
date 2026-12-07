@@ -409,3 +409,27 @@ fn workspace_file_name_is_stable() {
         PathBuf::from("sheetah.settings.json")
     );
 }
+
+#[test]
+fn key_chord_edge_cases_are_defensive() {
+    // An empty key never matches a chord.
+    assert!(!KeyChord::plain("a").matches("", false, false, false));
+    // Alt is part of the chord identity and its display form.
+    let alt = KeyChord {
+        key: "x".to_string(),
+        ctrl: false,
+        shift: false,
+        alt: true,
+    };
+    assert_eq!(alt.to_string(), "alt+x");
+    assert_eq!("alt+x".parse::<KeyChord>(), Ok(alt));
+    // Multi-character text is not a chord key, so no command resolves.
+    assert_eq!(
+        Keybindings::default().command_for(
+            &SpreadsheetState::default(),
+            &Key::Text("ab".to_string()),
+            KeyModifiers::default()
+        ),
+        None
+    );
+}

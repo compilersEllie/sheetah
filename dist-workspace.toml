@@ -34,3 +34,6 @@ install-path = "CARGO_HOME"
 install-updater = true
 # Homebrew/Linux runtime needs the README "Linux Dependencies" GTK/WebKit stack;
 # `dist` declares build deps; runtime lists remain in README + cargo-deb `depends`.
+
+[dist.dependencies.apt]
+libxkbcommon-dev = "*"
