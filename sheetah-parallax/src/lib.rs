@@ -51,6 +51,9 @@ struct Demo {
     rename_field: Entity<TextField>,
     notes: Vec<String>,
     session: SpreadsheetSession<InMemoryBackend>,
+    behaviour: Option<parallax::platform::behaviour::Behaviour>,
+    /// Follows the OS light/dark setting until a manual toggle drops it.
+    _appearance: Option<Subscription>,
     _subs: Vec<Subscription>,
 }
 
@@ -82,6 +85,8 @@ impl Demo {
             rename_field,
             notes,
             session,
+            behaviour: None,
+            _appearance: None,
             _subs: Vec::new(),
         };
 
@@ -110,6 +115,31 @@ impl Demo {
         self.note_field
             .update(cx, |field, cx| field.set_text(&note, window, cx));
         self.sync_cell_field(window, cx);
+        match parallax::platform::behaviour::current_behaviour() {
+            Ok(row) => {
+                self.behaviour = Some(row);
+                self._appearance = Some(Theme::sync_system_appearance(
+                    window,
+                    cx,
+                    move |appearance| Theme::neutral(appearance, &row),
+                ));
+            }
+            Err(error) => log::error!("no behaviour row: {error}"),
+        }
+    }
+
+    /// Stop following the OS appearance and switch to the other one.
+    fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.behaviour else {
+            return;
+        };
+        self._appearance = None;
+        let next = match cx.theme().appearance {
+            Appearance::Dark => Appearance::Light,
+            Appearance::Light => Appearance::Dark,
+        };
+        Theme::neutral(next, &row).set(cx);
+        cx.notify();
     }
 
     /// Show the selected cell's value in the editing field.
@@ -373,7 +403,22 @@ impl Render for Demo {
             .flex_col()
             .bg(colors.background)
             .text_color(colors.foreground)
-            .child(AppBar::new("app-bar").title("Sheetah").safe_area(true))
+            .child(
+                AppBar::new("app-bar")
+                    .title("Sheetah")
+                    .safe_area(true)
+                    .action(
+                        Button::new("appearance")
+                            .child(if cx.theme().appearance == Appearance::Dark {
+                                "Light"
+                            } else {
+                                "Dark"
+                            })
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.toggle_appearance(cx)
+                            })),
+                    ),
+            )
             .child(div().flex_1().min_h_0().child(content))
             .child(
                 TabBar::new("nav")
@@ -397,10 +442,6 @@ impl Render for Demo {
 
 pub fn launch(cx: &mut App) {
     parallax::widgets::init(cx);
-    match parallax::platform::behaviour::current_behaviour() {
-        Ok(row) => Theme::neutral(Appearance::Light, &row).set(cx),
-        Err(error) => log::error!("no behaviour row: {error}"),
-    }
 }
 
 pub fn open_window(cx: &mut App) {
