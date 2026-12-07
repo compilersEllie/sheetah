@@ -1844,6 +1844,7 @@ enum ScreenshotState {
     SortAscending,
     SortDescending,
     FilterDraft,
+    CsvPathPrompt,
 }
 
 #[cfg(test)]
@@ -1857,6 +1858,7 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "sort" => ScreenshotState::SortAscending,
         "sort-desc" => ScreenshotState::SortDescending,
         "filter-draft" => ScreenshotState::FilterDraft,
+        "csv-path-prompt" => ScreenshotState::CsvPathPrompt,
         _ => ScreenshotState::Default,
     }
 }
@@ -2728,6 +2730,10 @@ mod tests {
             screenshot_state("filter-draft"),
             ScreenshotState::FilterDraft
         );
+        assert_eq!(
+            screenshot_state("csv-path-prompt"),
+            ScreenshotState::CsvPathPrompt
+        );
         assert_eq!(screenshot_state("default"), ScreenshotState::Default);
         assert_eq!(screenshot_state(""), ScreenshotState::Default);
         assert_eq!(screenshot_state("bogus"), ScreenshotState::Default);
@@ -3021,6 +3027,17 @@ mod tests {
                     this.session.begin_filter(0);
                     for character in "=0".chars() {
                         this.session.push_filter_char(character);
+                    }
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::CsvPathPrompt => {
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.session.begin_import_csv();
+                    for character in "leads.csv".chars() {
+                        this.session.push_path_char(character);
                     }
                     cx.notify();
                 });
