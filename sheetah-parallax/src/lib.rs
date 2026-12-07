@@ -1,10 +1,10 @@
-//! Sheetah's Parallax shell: a notes editor and a spreadsheet grid backed by
-//! the shared [`sheetah_model`] session.
+//! Sheetah's Parallax shell: notes, a spreadsheet grid and a vault tree backed
+//! by the shared [`sheetah_model`] sessions.
 //!
-//! The grid renders `SpreadsheetSession` state and drives cell selection and
-//! movement through the session, so the same domain model powers this shell and
-//! the GPUI desktop shell. Editing, table rename, tag filter and the column
-//! editor are the next parity slices.
+//! The spreadsheet grid renders `SpreadsheetSession` state and drives cell
+//! selection, editing, movement and table rename through the session, so the
+//! same domain model powers this shell and the GPUI desktop shell. Notes run on
+//! `NotesSession`; the vault tree is synthetic until storage is wired.
 
 use std::sync::Arc;
 
