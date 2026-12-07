@@ -2036,7 +2036,8 @@ impl SheetahApp {
         div().flex().flex_col().children(lines).into_any_element()
     }
 
-    /// One task line: a clickable checkbox plus the line text without its `[ ] ` marker.
+    /// One task line: a clickable checkbox plus the line text without its `[ ] ` marker or list
+    /// bullet.
     fn task_line_element(
         &self,
         mut line: MarkdownLine,
@@ -2046,15 +2047,32 @@ impl SheetahApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         strip_task_marker(&mut line);
+        line.prefix = task_prefix(&line.prefix);
+        let checked = task.checked;
         div()
             .flex()
             .items_center()
-            .gap_1()
+            .gap_2()
             .child(
                 div()
                     .id(format!("note-task-{}", task.index))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(14.))
+                    .h(px(14.))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if checked { theme.link } else { theme.border })
+                    .bg(if checked {
+                        theme.link
+                    } else {
+                        theme.editor_background
+                    })
+                    .text_color(theme.editor_background)
                     .cursor_pointer()
-                    .child(if task.checked { "[x]" } else { "[ ]" })
+                    .hover(|style| style.border_color(theme.link))
+                    .child(if checked { "✓" } else { "" })
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_task(task.index, cx))),
             )
             .child(note_line_element(line, theme, Some(state), true))
@@ -2083,6 +2101,11 @@ fn strip_task_marker(line: &mut MarkdownLine) {
     if matches!(first.text.as_str(), "[ ]" | "[x]" | "[X]") {
         first.text.clear();
     }
+}
+
+/// Drop a task line's list marker, keeping its indentation so nested tasks stay indented.
+fn task_prefix(prefix: &str) -> String {
+    " ".repeat(prefix.chars().take_while(|ch| *ch == ' ').count())
 }
 
 /// Byte-indexed text highlights for one editor line: a background over the selection's slice of
@@ -2883,6 +2906,14 @@ mod tests {
         );
         strip_task_marker(&mut line);
         assert_eq!(line.plain_text(), "done");
+    }
+
+    #[test]
+    fn task_prefix_drops_the_list_marker_but_keeps_indentation() {
+        assert_eq!(task_prefix("- "), "");
+        assert_eq!(task_prefix("  - "), "  ");
+        assert_eq!(task_prefix("    * "), "    ");
+        assert_eq!(task_prefix("1. "), "");
     }
 
     #[test]
