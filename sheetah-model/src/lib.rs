@@ -1,5 +1,10 @@
 pub mod backend;
 pub mod backends;
+pub mod command;
+
+#[cfg(test)]
+mod command_test;
+
 pub mod csv;
 pub mod cursor;
 

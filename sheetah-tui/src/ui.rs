@@ -62,6 +62,7 @@ pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
         );
     }
     draw_column_editor(frame, state, body[1]);
+    draw_command_palette(frame, state, body[1]);
 
     frame.render_widget(Paragraph::new(help_line()), vertical[2]);
 }
@@ -284,7 +285,7 @@ fn markdown_span_style(style: InlineStyle, base: Style) -> Style {
 }
 
 pub fn help_line() -> &'static str {
-    "↑↓←→ move  Enter edit  e column  o sort  / filter  n new  r rename  i import  w export  d delete  a row  c col  s save  [ ] switch  q quit"
+    "↑↓←→ move  Enter edit  e column  o sort  / filter  : commands  n new  r rename  i import  w export  d delete  a row  c col  s save  [ ] switch  q quit"
 }
 
 /// The line shown while a CSV path prompt is open: the operation, the typed draft, and how to
@@ -348,6 +349,49 @@ fn draw_column_editor(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
     );
 }
 
+/// Lines for the command palette popup: the query, the ranked entries, and the keys that drive it.
+pub fn command_palette_lines(state: &SpreadsheetState) -> Option<Vec<String>> {
+    let palette = state.command_palette.as_ref()?;
+    let mut lines = vec![format!("> {}", palette.query), String::new()];
+    if palette.entries.is_empty() {
+        lines.push("No matching commands".to_string());
+    } else {
+        lines.extend(palette.entries.iter().enumerate().map(|(index, entry)| {
+            let marker = if index == palette.selected { ">" } else { " " };
+            format!("{marker} {}", entry.label)
+        }));
+    }
+    lines.push("Type to filter  ↑↓ choose  Enter run  Esc close".to_string());
+    Some(lines)
+}
+
+fn draw_command_palette(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
+    let Some(lines) = command_palette_lines(state) else {
+        return;
+    };
+    let width = area.width.saturating_sub(4).min(52);
+    let height = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
+    if width < 20 || height == 0 {
+        return;
+    }
+    let popup = Rect {
+        x: area.x + (area.width.saturating_sub(width)) / 2,
+        y: area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines.join("\n")).block(
+            Block::default()
+                .title(" Commands ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Yellow)),
+        ),
+        popup,
+    );
+}
+
 pub fn delete_prompt(state: &SpreadsheetState) -> Option<String> {
     let id = state.pending_delete?;
     let name = state
@@ -364,6 +408,7 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
     use sheetah_model::{
         backend::TableSummary,
+        command::CommandPalette,
         editor::{Index, Pos},
         schema::{ColumnKind, ColumnSchema},
         session::{ColumnEditor, ColumnFilter, ColumnFilterDraft},
@@ -523,8 +568,8 @@ mod tests {
     fn help_line_documents_every_command() {
         let help = help_line();
         for key in [
-            "move", "edit", "column", "sort", "filter", "new", "rename", "import", "export",
-            "delete", "row", "col", "save", "switch", "quit",
+            "move", "edit", "column", "sort", "filter", "commands", "new", "rename", "import",
+            "export", "delete", "row", "col", "save", "switch", "quit",
         ] {
             assert!(help.contains(key), "missing {key} in help line");
         }
@@ -593,6 +638,71 @@ mod tests {
     #[test]
     fn column_editor_lines_returns_none_without_an_editor() {
         assert_eq!(column_editor_lines(&state()), None);
+    }
+
+    #[test]
+    fn command_palette_lines_show_query_entries_and_selection() {
+        assert_eq!(command_palette_lines(&state()), None);
+
+        let mut state = state();
+        state.command_palette = Some(sheetah_model::command::CommandPalette::open(&state));
+        let lines = command_palette_lines(&state).expect("palette lines");
+        assert_eq!(lines[0], "> ");
+        assert!(lines.iter().any(|line| line == "> New table"));
+        assert!(lines.last().expect("hint").contains("Enter run"));
+
+        let mut palette = sheetah_model::command::CommandPalette::open(&state);
+        palette.set_query("csv".to_string(), &state);
+        palette.move_selection(1);
+        state.command_palette = Some(palette);
+        let lines = command_palette_lines(&state).expect("palette lines");
+        assert!(lines.iter().any(|line| line == "> Export CSV"));
+        assert!(lines.iter().any(|line| line == "  Import CSV"));
+    }
+
+    #[test]
+    fn draw_renders_the_command_palette() {
+        let mut state = state();
+        state.command_palette = Some(sheetah_model::command::CommandPalette::open(&state));
+        let screen = render_text(&state, 80, 24);
+        assert!(screen.contains("Commands"));
+        assert!(screen.contains("New table"));
+        assert!(screen.contains("Type to filter"));
+    }
+
+    #[test]
+    fn command_palette_lines_mark_the_selection_and_empty_results() {
+        let mut state = state();
+        let mut palette = CommandPalette::open(&state);
+        palette.set_query("zzz".to_string(), &state);
+        state.command_palette = Some(palette);
+        let lines = command_palette_lines(&state).expect("palette lines");
+        assert!(lines.iter().any(|line| line == "No matching commands"));
+
+        let mut palette = CommandPalette::open(&state);
+        palette.move_selection(1);
+        state.command_palette = Some(palette);
+        let lines = command_palette_lines(&state).expect("palette lines");
+        assert_eq!(
+            lines.iter().filter(|line| line.starts_with("> ")).count(),
+            2
+        );
+        assert_eq!(
+            lines[1..]
+                .iter()
+                .filter(|line| line.starts_with('>'))
+                .count(),
+            1
+        );
+        assert!(lines.iter().any(|line| line == "> Rename table"));
+    }
+
+    #[test]
+    fn draw_skips_a_command_palette_that_cannot_fit() {
+        let mut state = state();
+        state.command_palette = Some(CommandPalette::open(&state));
+        let screen = render_text(&state, 30, 6);
+        assert!(!screen.contains("Commands"));
     }
 
     #[test]

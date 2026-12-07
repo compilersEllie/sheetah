@@ -7,27 +7,58 @@ cd "$workspace_root"
 
 usage() {
     cat <<'USAGE'
-Usage: scripts/capture-tui-screenshot.sh [NAME] [OUTPUT_DIR]
+Usage: scripts/capture-tui-screenshot.sh [NAME] [OUTPUT_DIR] [--state STATE]
 
 Capture the sheetah-tui spreadsheet in a fixed-size tmux pane and render it to PNG.
 
   NAME        PNG filename (default: tui.png)
   OUTPUT_DIR  Destination directory (default: docs/screenshots)
+  --state     Render a prepared UI state: default or commands (command palette).
 
 Requires tmux, python3, and Pillow. Uses a temporary working directory, so it never
 touches the sheetah.sqlite used by the running frontends.
 USAGE
 }
 
-case "${1:-}" in
-    -h|--help)
-        usage
-        exit 0
-        ;;
-esac
+name=tui.png
+output_dir=$workspace_root/docs/screenshots
+state=default
+positional=0
 
-name=${1:-tui.png}
-output_dir=${2:-$workspace_root/docs/screenshots}
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --state)
+            state=${2:-}
+            if [[ -z "$state" ]]; then
+                echo "error: --state requires a value" >&2
+                exit 1
+            fi
+            shift 2
+            ;;
+        -*)
+            echo "error: unknown option: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+        *)
+            if [[ $positional -eq 0 ]]; then
+                name=$1
+            elif [[ $positional -eq 1 ]]; then
+                output_dir=$1
+            else
+                echo "error: too many arguments" >&2
+                usage >&2
+                exit 1
+            fi
+            positional=$((positional + 1))
+            shift
+            ;;
+    esac
+done
 
 for tool in tmux python3; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -41,7 +72,7 @@ if ! python3 -c 'import PIL' >/dev/null 2>&1; then
 fi
 
 cargo build -p sheetah-tui --locked --quiet
-binary="$workspace_root/target/debug/sheetah-tui"
+binary="${CARGO_TARGET_DIR:-$workspace_root/target}/debug/sheetah-tui"
 work=$(mktemp -d)
 session="sheetah-shot-$$"
 
@@ -65,6 +96,14 @@ tmux send-keys -t "$session" Enter BSpace 4 2 Enter
 sleep 1
 tmux send-keys -t "$session" Right Enter BSpace h e l l o Enter
 sleep 1
+
+if [[ "$state" == "commands" ]]; then
+    # Open the shared command palette and filter it to the CSV commands.
+    tmux send-keys -t "$session" ':'
+    sleep 1
+    tmux send-keys -t "$session" c s v
+    sleep 1
+fi
 
 mkdir -p "$output_dir"
 tmux capture-pane -p -e -t "$session" > "$work/pane.ansi"
