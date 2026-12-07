@@ -19,11 +19,6 @@ A longer note in the preview, which scrolls by dragging:
 |---|---|---|
 | ![The spreadsheet grid in dark mode](docs/screenshots/sheet-dark.png) | ![The rename field open](docs/screenshots/rename-dark.png) | ![The table renamed to Budget](docs/screenshots/renamed-dark.png) |
 
-Column schema editing, from a tap on a column header:
-
-| Column editor |
-|---|
-| ![The column editor open on column A](docs/screenshots/column-editor-dark.png) |
 
 ## What it does
 
