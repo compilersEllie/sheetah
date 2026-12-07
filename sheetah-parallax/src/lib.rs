@@ -14,7 +14,7 @@ use parallax::widgets::text_field::{TextField, TextFieldEvent};
 use parallax::widgets::{AppBar, SegmentItem, SegmentedControl, TabBar, TabBarItem};
 use sheetah_model::backend::{Backend, BackendOptions};
 use sheetah_model::backends::in_memory::InMemoryBackend;
-use sheetah_model::markdown::{render_markdown_cached, InlineStyle, MarkdownLineKind};
+use sheetah_model::markdown::{InlineStyle, MarkdownLineKind, render_markdown_cached};
 use sheetah_model::session::{SpreadsheetSession, spreadsheet_column_name};
 
 /// Replace the session's edit draft with `text`, using the session's char-level
@@ -227,8 +227,7 @@ impl Demo {
                 if span.style.contains(InlineStyle::CODE) {
                     el = el.bg(colors.muted).px_1();
                 }
-                if span.style.contains(InlineStyle::LINK)
-                    || span.style.contains(InlineStyle::IMAGE)
+                if span.style.contains(InlineStyle::LINK) || span.style.contains(InlineStyle::IMAGE)
                 {
                     el = el.underline().text_color(colors.primary);
                 }
@@ -281,9 +280,8 @@ impl Demo {
                                     this.note_field.read(cx).text().to_string();
                                 this.note_ix = ix;
                                 let text = this.notes[ix].clone();
-                                this.note_field.update(cx, |field, cx| {
-                                    field.set_text(&text, window, cx)
-                                });
+                                this.note_field
+                                    .update(cx, |field, cx| field.set_text(&text, window, cx));
                                 cx.notify();
                             })
                             .ok();
@@ -296,13 +294,11 @@ impl Demo {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div().text_sm().child(format!(
-                            "{} bytes in {}",
-                            self.notes[self.note_ix].len(),
-                            NOTE_TITLES[self.note_ix]
-                        )),
-                    )
+                    .child(div().text_sm().child(format!(
+                        "{} bytes in {}",
+                        self.notes[self.note_ix].len(),
+                        NOTE_TITLES[self.note_ix]
+                    )))
                     .child(
                         Button::new("preview")
                             .child(if self.preview { "Edit" } else { "Preview" })
