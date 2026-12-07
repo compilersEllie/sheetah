@@ -68,12 +68,12 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 318 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 390 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
 markdown rendering, view sorting and view-definition storage, note parsing/store/session,
 media-embed path resolution, note transclusion, task-checkbox toggling, frontmatter property
-editing, fuzzy quick-switch ranking, full-text body search, and defensive no-op/error paths), 37
-`sheetah-gpui` tests, and 18 `sheetah-tui` tests. The frontend
+editing, fuzzy quick-switch ranking, full-text body search, and defensive no-op/error paths), 39
+`sheetah-gpui` tests, and 25 `sheetah-tui` tests. The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, and TUI rendering with `TestBackend`; GPUI window/render wiring
 remains covered by the opt-in screenshot harness. The coverage figures below predate the notes and
