@@ -149,6 +149,23 @@ fn node_mut<'a>(nodes: &'a mut [FileNode], path: &[usize]) -> &'a mut FileNode {
     }
 }
 
+/// A file opened from the tree.
+struct SelectedFile {
+    path: Vec<usize>,
+    content: &'static str,
+}
+
+fn path_label(nodes: &[FileNode], path: &[usize]) -> String {
+    let mut label = Vec::new();
+    let mut level = nodes;
+    for index in path {
+        let node = &level[*index];
+        label.push(node.name);
+        level = &node.children;
+    }
+    label.join(" / ")
+}
+
 /// Toggle a folder, or return a file's content.
 fn activate_node(node: &mut FileNode) -> Option<(&'static str, &'static str)> {
     match node.content {
@@ -178,7 +195,7 @@ struct Demo {
     notes: Vec<String>,
     /// The synthetic vault tree and the file opened from it.
     tree: Vec<FileNode>,
-    selected: Option<(String, &'static str)>,
+    selected: Option<SelectedFile>,
     session: SpreadsheetSession<InMemoryBackend>,
     behaviour: Option<parallax::platform::behaviour::Behaviour>,
     /// Follows the OS light/dark setting until a manual toggle drops it.
@@ -482,6 +499,8 @@ Drag the preview up and down to scroll it.
     fn files_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows = Vec::new();
         flatten_tree(&self.tree, 0, &mut Vec::new(), &mut rows);
+        let selected_path = self.selected.as_ref().map(|file| file.path.clone());
+        let primary = cx.theme().colors.primary;
 
         let tree: Vec<AnyElement> = rows
             .into_iter()
@@ -492,6 +511,7 @@ Drag the preview up and down to scroll it.
                 } else {
                     "·"
                 };
+                let is_selected = selected_path.as_deref() == Some(&row.path[..]);
                 let path = row.path;
                 div()
                     .flex()
@@ -499,13 +519,19 @@ Drag the preview up and down to scroll it.
                     .gap_2()
                     .py_1()
                     .pl(px(4. + row.depth as f32 * 16.))
+                    .when(is_selected, |line| {
+                        line.bg(primary).text_color(rgb(0xffffff))
+                    })
                     .child(div().text_sm().child(marker))
                     .child(div().text_sm().child(row.name))
                     .id(ElementId::named_usize("tree", ix))
                     .on_click(cx.listener(move |this, _, _window, cx| {
-                        if let Some((name, content)) = activate_node(node_mut(&mut this.tree, &path))
+                        if let Some((_, content)) = activate_node(node_mut(&mut this.tree, &path))
                         {
-                            this.selected = Some((name.to_string(), content));
+                            this.selected = Some(SelectedFile {
+                                path: path.clone(),
+                                content,
+                            });
                         }
                         cx.notify();
                     }))
@@ -514,17 +540,18 @@ Drag the preview up and down to scroll it.
             .collect();
 
         let preview: AnyElement = match &self.selected {
-            Some((name, content)) => {
-                let body: AnyElement = if sheetah_model::markdown::looks_like_markdown(content) {
-                    self.markdown_view(content, cx).into_any_element()
+            Some(file) => {
+                let label = path_label(&self.tree, &file.path);
+                let body: AnyElement = if sheetah_model::markdown::looks_like_markdown(file.content) {
+                    self.markdown_view(file.content, cx).into_any_element()
                 } else {
-                    div().text_sm().child(*content).into_any_element()
+                    div().text_sm().child(file.content).into_any_element()
                 };
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_sm().child(format!("Selected: {name}")))
+                    .child(div().text_sm().child(format!("Selected: {label}")))
                     .child(body)
                     .into_any_element()
             }
@@ -847,6 +874,12 @@ mod tests {
         assert!(!tree[0].expanded, "a folder toggles closed");
         let opened = activate_node(node_mut(&mut tree, &[0, 0, 0]));
         assert_eq!(opened.map(|(name, _)| name), Some("inbox.md"));
+    }
+
+    #[test]
+    fn path_label_names_each_level() {
+        let tree = synthetic_tree();
+        assert_eq!(path_label(&tree, &[0, 0, 0]), "vault / notes / inbox.md");
     }
 
     #[test]
