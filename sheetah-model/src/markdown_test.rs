@@ -1,5 +1,6 @@
 use crate::markdown::{
-    InlineStyle, MarkdownLine, MarkdownLineKind, render_markdown, render_markdown_cached,
+    InlineStyle, MarkdownLine, MarkdownLineKind, TaskMarker, render_markdown,
+    render_markdown_cached, toggle_task_marker,
 };
 
 #[test]
@@ -191,4 +192,42 @@ fn image_spans_carry_their_destination() {
             .filter(|span| !span.style.contains(InlineStyle::IMAGE))
             .all(|span| span.image.is_none())
     );
+}
+
+#[test]
+fn task_lines_carry_their_ordinal_and_checked_state() {
+    let doc = render_markdown("- [ ] one\n- [x] two\n- plain\n");
+    let tasks: Vec<_> = doc.lines.iter().filter_map(|line| line.task).collect();
+    assert_eq!(
+        tasks,
+        vec![
+            TaskMarker {
+                index: 0,
+                checked: false,
+            },
+            TaskMarker {
+                index: 1,
+                checked: true,
+            },
+        ]
+    );
+}
+
+#[test]
+fn toggles_the_nth_task_marker_outside_fences() {
+    let source = "- [ ] one\n\n```\n- [ ] not a task\n```\n\n  * [x] two\n> 1. [ ] three\n";
+
+    let toggled = toggle_task_marker(source, 1).expect("second task");
+    assert_eq!(
+        toggled,
+        "- [ ] one\n\n```\n- [ ] not a task\n```\n\n  * [ ] two\n> 1. [ ] three\n"
+    );
+
+    let toggled = toggle_task_marker(&toggled, 0).expect("first task");
+    assert!(toggled.starts_with("- [x] one"));
+
+    let toggled = toggle_task_marker(&toggled, 2).expect("third task");
+    assert!(toggled.contains("> 1. [x] three"));
+
+    assert_eq!(toggle_task_marker(source, 3), None);
 }

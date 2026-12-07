@@ -1191,6 +1191,42 @@ async fn transcludes_embedded_note_bodies_by_id_and_alias() {
 }
 
 #[tokio::test]
+async fn toggling_a_task_writes_back_to_the_note_source() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    store
+        .write()
+        .await
+        .put_note(
+            NoteId::new("Trip").unwrap(),
+            "---\ntitle: Trip\n---\n\n- [ ] tent\n- [x] stove\n".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    session.toggle_task(1).await.expect("toggle saves");
+
+    let state = session.state();
+    assert!(state.source.contains("- [ ] stove"));
+    assert!(state.draft.contains("- [ ] stove"));
+    assert_eq!(state.status, "saved");
+    let stored = store
+        .read()
+        .await
+        .get_note(&NoteId::new("Trip").unwrap())
+        .await
+        .unwrap();
+    assert!(stored.source.contains("- [ ] stove"));
+
+    session
+        .toggle_task(99)
+        .await
+        .expect("out-of-range is a no-op");
+}
+
+#[tokio::test]
 async fn skips_self_and_missing_transclusions() {
     let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
     store
