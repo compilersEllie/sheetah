@@ -43,6 +43,13 @@ fn replace_rename_draft<B: Backend>(session: &SpreadsheetSession<B>, text: &str)
 
 const NOTE_TITLES: [&str; 3] = ["Inbox", "Ideas", "Journal"];
 
+/// A small text-glyph icon. Parallax exposes no general icon element yet, and
+/// `parallax::run` has no GPUI `AssetSource` hook for Sheetah's SVG icon pack, so
+/// this PR uses themed glyphs. Swap this helper when an asset hook lands.
+fn glyph(icon: &'static str) -> impl IntoElement {
+    div().text_sm().child(icon)
+}
+
 struct Demo {
     tab: usize,
     note_ix: usize,
@@ -294,10 +301,10 @@ impl Demo {
             div()
                 .flex()
                 .gap_2()
-                .child(nav("<", "nav-left", -1, 0))
-                .child(nav("^", "nav-up", 0, -1))
-                .child(nav("v", "nav-down", 0, 1))
-                .child(nav(">", "nav-right", 1, 0))
+                .child(nav("◀", "nav-left", -1, 0))
+                .child(nav("▲", "nav-up", 0, -1))
+                .child(nav("▼", "nav-down", 0, 1))
+                .child(nav("▶", "nav-right", 1, 0))
         };
 
         let address = format!(
@@ -417,8 +424,8 @@ impl Render for Demo {
                 TabBar::new("nav")
                     .safe_area(true)
                     .selected(self.tab)
-                    .item(TabBarItem::new("Notes"))
-                    .item(TabBarItem::new("Sheet"))
+                    .item(TabBarItem::new("Notes").icon(glyph("▤")))
+                    .item(TabBarItem::new("Sheet").icon(glyph("▦")))
                     .on_select({
                         let demo = cx.entity().downgrade();
                         move |ix, _window, cx| {
