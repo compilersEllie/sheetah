@@ -171,11 +171,17 @@ pub fn column_widths(state: &SpreadsheetState, available: u16) -> Vec<u16> {
     if columns == 0 {
         return Vec::new();
     }
-    let mut widths: Vec<u16> = (0..columns)
-        .map(|column| state.desired_column_width(column as u32) as u16)
+    let widths: Vec<u16> = state
+        .desired_column_widths()
+        .into_iter()
+        .map(|width| width as u16)
         .collect();
     let minimum = (available / columns as u16).max(1);
-    let mut excess = widths.iter().sum::<u16>().saturating_sub(available);
+    let excess = widths.iter().sum::<u16>().saturating_sub(available);
+    shrink_column_widths(widths, minimum, excess)
+}
+
+fn shrink_column_widths(mut widths: Vec<u16>, minimum: u16, mut excess: u16) -> Vec<u16> {
     while excess > 0 {
         let Some(widest) = widths
             .iter()
@@ -459,6 +465,44 @@ mod tests {
         state.cells[0][1] = "x".repeat(60);
         assert_eq!(column_widths(&state, 100), vec![15, 32]);
         assert_eq!(column_widths(&state, 15), vec![8, 7]);
+    }
+
+    #[test]
+    fn column_widths_shrinking_matches_one_character_at_a_time() {
+        fn baseline(mut widths: Vec<u16>, minimum: u16, mut excess: u16) -> Vec<u16> {
+            while excess > 0 {
+                let Some(widest) = widths
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, width)| **width > minimum)
+                    .max_by_key(|(_, width)| **width)
+                    .map(|(index, _)| index)
+                else {
+                    break;
+                };
+                widths[widest] -= 1;
+                excess -= 1;
+            }
+            widths
+        }
+
+        let cases = [
+            vec![32, 32, 32, 32],
+            vec![32, 10, 32, 11, 32],
+            vec![15, 32, 10, 32],
+            vec![10, 10, 10, 32, 32, 32],
+            vec![32, 31, 30, 29, 28, 27],
+        ];
+        for original in cases {
+            for minimum in [1, 3, 5, 8, 10] {
+                for excess in [0, 1, 2, 5, 10, 20, 50, 100] {
+                    assert_eq!(
+                        shrink_column_widths(original.clone(), minimum, excess),
+                        baseline(original.clone(), minimum, excess)
+                    );
+                }
+            }
+        }
     }
 
     #[test]
