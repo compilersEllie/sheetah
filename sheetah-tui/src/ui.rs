@@ -203,6 +203,7 @@ fn markdown_cell_text(
         .lines
         .into_iter()
         .map(|line| {
+            let line_style = markdown_line_style(line.kind, base);
             let mut spans = Vec::new();
             if !line.prefix.is_empty() {
                 spans.push(Span::styled(
@@ -213,7 +214,7 @@ fn markdown_cell_text(
             for span in line.spans {
                 spans.push(Span::styled(
                     span.text,
-                    markdown_span_style(span.style, base),
+                    markdown_span_style(span.style, line_style),
                 ));
             }
             Line::from(spans)
@@ -231,6 +232,18 @@ fn markdown_prefix_style(kind: MarkdownLineKind, base: Style) -> Style {
         MarkdownLineKind::CodeBlock => style.fg(Color::Magenta),
         MarkdownLineKind::TableRow => style.fg(Color::Blue),
         MarkdownLineKind::Paragraph => style,
+    }
+}
+
+/// The style of a line's content. Headings and tables carry their visual weight here because
+/// they no longer emit source prefixes.
+fn markdown_line_style(kind: MarkdownLineKind, base: Style) -> Style {
+    match kind {
+        MarkdownLineKind::Heading(_) => base.fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        MarkdownLineKind::BlockQuote => base.fg(Color::Green),
+        MarkdownLineKind::CodeBlock => base.fg(Color::Magenta),
+        MarkdownLineKind::TableRow => base.fg(Color::Blue),
+        MarkdownLineKind::ListItem | MarkdownLineKind::Paragraph => base,
     }
 }
 
@@ -488,5 +501,84 @@ mod tests {
         });
         let screen = render_text(&state, 30, 6);
         assert!(!screen.contains("Type options:"));
+    }
+
+    fn markdown_line_texts(text: &str) -> Vec<String> {
+        markdown_cell_text(&state(), 1, text, Style::default())
+            .lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn markdown_headings_render_without_their_source_prefix() {
+        let text = markdown_cell_text(&state(), 1, "# Title\n", Style::default());
+        let line = &text.lines[0];
+        let content: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(content, "Title");
+        assert!(
+            line.spans
+                .iter()
+                .all(|span| span.style.fg == Some(Color::Cyan)
+                    && span.style.add_modifier.contains(Modifier::BOLD))
+        );
+    }
+
+    #[test]
+    fn markdown_lists_render_with_bullets() {
+        let text = markdown_cell_text(&state(), 1, "- item\n", Style::default());
+        let line = &text.lines[0];
+        assert_eq!(line.spans[0].content.as_ref(), "• ");
+        assert_eq!(line.spans[0].style.fg, Some(Color::Yellow));
+    }
+
+    #[test]
+    fn markdown_tables_render_their_text_rows_with_table_style() {
+        let text = markdown_cell_text(
+            &state(),
+            1,
+            "| a | b |\n| --- | --- |\n| 1 | 2 |\n",
+            Style::default(),
+        );
+        let rows: Vec<_> = text
+            .lines
+            .iter()
+            .filter(|line| {
+                line.spans
+                    .iter()
+                    .any(|span| span.content.trim_start().starts_with('|'))
+            })
+            .collect();
+        assert_eq!(rows.len(), 3);
+        let header: String = rows[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(header, "| a | b |");
+        assert!(
+            rows[0]
+                .spans
+                .iter()
+                .all(|span| span.style.fg == Some(Color::Blue))
+        );
+    }
+
+    #[test]
+    fn markdown_task_markers_render_with_their_state() {
+        assert_eq!(
+            markdown_line_texts("- [x] done\n- [ ] todo\n"),
+            vec!["• [x] done", "• [ ] todo"]
+        );
     }
 }
