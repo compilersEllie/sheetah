@@ -19,10 +19,16 @@ client-side decoration layout. Colors come from the active theme
 ![GPUI notes view with the file tree and rendered Markdown](screenshots/notes-view.png)
 
 Selecting a note in the file tree renders its body as Markdown: headings scale with their
-level, GFM tables render as aligned columns honoring the `:---` / `--:` divider, fenced code
+level without their `#` source markers, unordered lists render with bullets, GFM tables render
+as real aligned cells honoring the `:---` / `--:` divider, fenced code
 blocks go monospace on a tinted background, strikethrough is drawn, wiki links
-(`[[Note|Label]]`) render as styled links, and image embeds keep their alt text as a distinct
-asset reference. The frontmatter stays in the editor buffer. The tree also carries the note
+(`[[Note|Label]]`) render as styled links, and media embeds (`![[map.png]]`,
+`![alt](path)`) render the actual bitmap when the vault holds the file, keeping their alt
+text as a distinct asset reference otherwise. Note embeds (`![[Other Note]]`) render the
+target note's body inline, one level deep, and task-list checkboxes are clickable and write the
+toggled marker back to the note file. Frontmatter renders as a properties panel above the body
+(Title, Tags, Aliases); clicking a row edits it inline, Enter saves, and Esc cancels. The
+frontmatter stays in the editor buffer when editing raw source. The tree also carries the note
 `#tag` filter, the selected note's outgoing links and embeds, and its backlinks; clicking a
 link or backlink selects that note. Edit switches the pane to the raw source, Delete asks for
 confirmation before removing the file, and Quick switch / Find open the navigation overlays
