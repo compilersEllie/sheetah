@@ -6,10 +6,10 @@
 
 use crate::error::{Result, SheetahError};
 use crate::value::{Blank, Value};
-use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use std::any::Any;
+use time::Date;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum NumberKind {
@@ -179,8 +179,11 @@ impl ColumnKind {
             },
             Self::Number(kind) => kind.parse(text),
             Self::Date => {
-                let date = NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d")
-                    .map_err(|_| invalid_value(self.name(), text))?;
+                let date = Date::parse(
+                    text.trim(),
+                    &time::macros::format_description!("[year]-[month]-[day]"),
+                )
+                .map_err(|_| invalid_value(self.name(), text))?;
                 Ok(Box::new(date))
             }
         }
@@ -335,7 +338,7 @@ pub fn infer_column(values: &[&dyn Value]) -> ColumnKind {
             has_f64 |= is_f64(*value);
         } else if downcast::<bool>(*value).is_some() {
             has_bool = true;
-        } else if downcast::<NaiveDate>(*value).is_some() {
+        } else if downcast::<Date>(*value).is_some() {
             has_date = true;
         } else {
             has_text = true;

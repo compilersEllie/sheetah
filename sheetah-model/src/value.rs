@@ -1,11 +1,11 @@
 use crate::editor::{Index, Pos};
 use crate::error::{Result, SheetahError};
 use crate::optic::OpticId;
-use chrono::NaiveDate;
 use smol_str::SmolStr;
 use stable_hash::{StableHash, StableHasher, impl_stable_hash};
 use std::any::{Any, TypeId};
 use std::fmt::Debug;
+use time::Date;
 
 #[typetag::serde(tag = "type")]
 pub trait Value: Debug + Sync + Send + Any + 'static {
@@ -234,7 +234,7 @@ impl Value for SmolStr {
 
 // TODO(feat): Support larger documents with a rope-backed text value.
 #[typetag::serde]
-impl Value for NaiveDate {
+impl Value for Date {
     fn name(&self) -> String {
         "date".to_string()
     }
@@ -251,7 +251,7 @@ impl Value for NaiveDate {
     }
 
     fn to_text(&self) -> String {
-        self.format("%Y-%m-%d").to_string()
+        self.to_string()
     }
 }
 

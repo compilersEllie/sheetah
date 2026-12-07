@@ -1198,7 +1198,7 @@ mod tests {
     use crate::table::TableName;
     use crate::value::{Blank, ValueInfo};
     use crate::view::{Predicate, ViewFilter};
-    use chrono::NaiveDate;
+    use time::Date;
 
     fn options(path: &Path) -> BackendOptions {
         BackendOptions {
@@ -1821,7 +1821,7 @@ mod tests {
         backend
             .set_column_schema(id, 1, ColumnSchema::manual(ColumnKind::Date))
             .await?;
-        let date = NaiveDate::from_ymd_opt(2026, 1, 2).expect("valid date");
+        let date = Date::from_calendar_date(2026, time::Month::January, 2).expect("valid date");
         backend
             .set_data(
                 id,
