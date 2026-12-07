@@ -338,12 +338,13 @@ Drag the preview up and down to scroll it.
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div().text_sm().child({
-                            let (chars, lines) = note_counts(&self.notes[self.note_ix]);
-                            format!("{chars} chars · {lines} lines in {}", NOTE_TITLES[self.note_ix])
-                        }),
-                    )
+                    .child(div().text_sm().child({
+                        let (chars, lines) = note_counts(&self.notes[self.note_ix]);
+                        format!(
+                            "{chars} chars · {lines} lines in {}",
+                            NOTE_TITLES[self.note_ix]
+                        )
+                    }))
                     .child(
                         Button::new("preview")
                             .child(if self.preview { "Edit" } else { "Preview" })
@@ -654,9 +655,17 @@ mod tests {
         use sheetah_model::schema::ColumnKind;
         let session = session();
         session.begin_column_editor(0);
-        let before = session.state().column_editor.expect("open editor").kind_index;
+        let before = session
+            .state()
+            .column_editor
+            .expect("open editor")
+            .kind_index;
         session.cycle_column_editor_kind(1);
-        let after = session.state().column_editor.expect("open editor").kind_index;
+        let after = session
+            .state()
+            .column_editor
+            .expect("open editor")
+            .kind_index;
         assert_eq!(after, (before + 1) % ColumnKind::OPTIONS.len());
     }
 }
