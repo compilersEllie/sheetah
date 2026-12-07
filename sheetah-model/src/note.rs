@@ -121,14 +121,17 @@ pub struct NoteSummary {
 }
 
 impl ParsedNote {
+    pub fn title(&self) -> &str {
+        self.frontmatter
+            .title
+            .as_deref()
+            .unwrap_or(self.id.as_str())
+    }
+
     pub fn summary(&self) -> NoteSummary {
         NoteSummary {
             id: self.id.clone(),
-            title: self
-                .frontmatter
-                .title
-                .clone()
-                .unwrap_or_else(|| self.id.as_str().to_owned()),
+            title: self.title().to_owned(),
             tags: self.frontmatter.tags.clone(),
             aliases: self.frontmatter.aliases.clone(),
         }

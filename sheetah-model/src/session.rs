@@ -163,24 +163,23 @@ impl SpreadsheetState {
 
     /// The text a cell should display: the in-progress draft for the selected cell while editing,
     /// otherwise the saved value. Shared by every frontend so renderers cannot drift.
-    pub fn displayed_cell(&self, column: u32, row: u32) -> String {
+    pub fn displayed_cell(&self, column: u32, row: u32) -> &str {
         if self.is_selected(column, row) && self.editing {
-            self.draft.clone()
+            &self.draft
         } else {
             self.cells
                 .get(self.stored_row(row) as usize)
                 .and_then(|values| values.get(column as usize))
-                .cloned()
-                .unwrap_or_default()
+                .map_or("", String::as_str)
         }
     }
 
     /// Display name for a column, falling back to a spreadsheet-style label for unnamed fields.
-    pub fn column_name(&self, column: u32) -> String {
-        self.column_names
-            .get(column as usize)
-            .cloned()
-            .unwrap_or_else(|| spreadsheet_column_name(column as usize))
+    pub fn column_name(&self, column: u32) -> std::borrow::Cow<'_, str> {
+        self.column_names.get(column as usize).map_or_else(
+            || std::borrow::Cow::Owned(spreadsheet_column_name(column as usize)),
+            |name| std::borrow::Cow::Borrowed(name.as_str()),
+        )
     }
 
     /// Effective type metadata for a displayed column.
@@ -882,7 +881,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                 .unwrap_or(0);
             state.column_editor = Some(ColumnEditor {
                 column,
-                name,
+                name: name.into_owned(),
                 kind_index,
             });
             if state.status.starts_with("error:") {
@@ -1192,7 +1191,14 @@ impl<B: Backend> SpreadsheetSession<B> {
 
         let result = async {
             let mut guard = self.backend.write().await;
-            let column = column_values(&*guard, id, pos.column.raw(), rows).await?;
+            let needs_column = !text.is_empty()
+                && schema.source != SchemaSource::Manual
+                && matches!(schema.kind, ColumnKind::Text | ColumnKind::Number(_));
+            let column = if needs_column {
+                column_values(&*guard, id, pos.column.raw(), rows).await?
+            } else {
+                Vec::new()
+            };
             let value = value_for_edit(schema, &text, &column)?;
             let display = value.to_text();
             guard.set_cell(id, &stored_pos, value).await?;

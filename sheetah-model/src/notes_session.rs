@@ -13,7 +13,7 @@ use crate::note_search::{SearchHit, body_search_hits, quick_switch_hits};
 use crate::note_store::NoteStore;
 use crate::session::error_status;
 use crate::tags::parse_tag_query;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
 
@@ -170,8 +170,8 @@ pub struct NotesSession<S: NoteStore> {
     store: Arc<RwLock<S>>,
     state: Arc<Mutex<NotesState>>,
     version: Arc<Mutex<u64>>,
-    undo_stack: Arc<Mutex<Vec<EditorSnapshot>>>,
-    redo_stack: Arc<Mutex<Vec<EditorSnapshot>>>,
+    undo_stack: Arc<Mutex<VecDeque<EditorSnapshot>>>,
+    redo_stack: Arc<Mutex<VecDeque<EditorSnapshot>>>,
 }
 
 /// One restorable point of an edit session.
@@ -202,15 +202,15 @@ impl EditorSnapshot {
 const HISTORY_LIMIT: usize = 100;
 
 fn push_undo(
-    undo: &Mutex<Vec<EditorSnapshot>>,
-    redo: &Mutex<Vec<EditorSnapshot>>,
+    undo: &Mutex<VecDeque<EditorSnapshot>>,
+    redo: &Mutex<VecDeque<EditorSnapshot>>,
     snapshot: EditorSnapshot,
 ) {
     let mut undo = undo.lock().expect("undo lock");
-    undo.push(snapshot);
-    if undo.len() > HISTORY_LIMIT {
-        undo.remove(0);
+    if undo.len() == HISTORY_LIMIT {
+        undo.pop_front();
     }
+    undo.push_back(snapshot);
     drop(undo);
     redo.lock().expect("redo lock").clear();
 }
@@ -238,8 +238,8 @@ impl<S: NoteStore> NotesSession<S> {
                 ..NotesState::default()
             })),
             version: Arc::new(Mutex::new(0)),
-            undo_stack: Arc::new(Mutex::new(Vec::new())),
-            redo_stack: Arc::new(Mutex::new(Vec::new())),
+            undo_stack: Arc::new(Mutex::new(VecDeque::new())),
+            redo_stack: Arc::new(Mutex::new(VecDeque::new())),
         }
     }
 
@@ -496,12 +496,15 @@ impl<S: NoteStore> NotesSession<S> {
         if !state.editing {
             return false;
         }
-        let Some(previous) = self.undo_stack.lock().expect("undo lock").pop() else {
+        let Some(previous) = self.undo_stack.lock().expect("undo lock").pop_back() else {
             return false;
         };
         let current = EditorSnapshot::of(&state);
         previous.apply(&mut state);
-        self.redo_stack.lock().expect("redo lock").push(current);
+        self.redo_stack
+            .lock()
+            .expect("redo lock")
+            .push_back(current);
         true
     }
 
@@ -511,12 +514,15 @@ impl<S: NoteStore> NotesSession<S> {
         if !state.editing {
             return false;
         }
-        let Some(next) = self.redo_stack.lock().expect("redo lock").pop() else {
+        let Some(next) = self.redo_stack.lock().expect("redo lock").pop_back() else {
             return false;
         };
         let current = EditorSnapshot::of(&state);
         next.apply(&mut state);
-        self.undo_stack.lock().expect("undo lock").push(current);
+        self.undo_stack
+            .lock()
+            .expect("undo lock")
+            .push_back(current);
         true
     }
 
@@ -690,6 +696,7 @@ impl<S: NoteStore> NotesSession<S> {
         };
         let results = match mode {
             NotesSearchMode::QuickSwitch => quick_switch_hits(&query, &notes),
+            NotesSearchMode::FullText if query.trim().is_empty() => Vec::new(),
             NotesSearchMode::FullText => {
                 let store = Arc::clone(&self.store);
                 let store = store.read().await;

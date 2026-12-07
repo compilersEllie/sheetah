@@ -148,7 +148,7 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
             } else {
                 Style::default()
             };
-            let content = markdown_cell_text(state, column as u32, &text, cell_style);
+            let content = markdown_cell_text(state, column as u32, text, cell_style);
             Cell::from(content).style(cell_style)
         }))
     });

@@ -1231,7 +1231,7 @@ impl SheetahApp {
                     .py_1()
                     .rounded_sm()
                     .bg(theme.surface)
-                    .child(markdown_cell_text(state, column, &text, &theme));
+                    .child(markdown_cell_text(state, column, text, &theme));
                 if selected {
                     cell = cell.bg(theme.selected);
                 }
