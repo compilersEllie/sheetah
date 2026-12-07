@@ -1,0 +1,191 @@
+name: Release publish
+
+# Runs after a `release/vX.Y.Z` PR is merged. Kick off `publish.yml` to open it.
+# Publishing is intentionally NOT in the kickoff workflow, so nothing blocks on
+# PR checks + merge + this workflow within a single job/timeout.
+
+on:
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (blank = read from sheetah-model, e.g. 1.2.3-pre-alpha)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write # push tag + create GitHub Release
+  actions: write  # dispatch cargo-dist `release.yml`
+
+concurrency:
+  group: release-publish-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "10"
+  RUSTUP_MAX_RETRIES: "10"
+  LINUX_BUILD_DEPS: >-
+    libfontconfig-dev librust-xkbcommon-dev libglib2.0-dev libgtk-3-dev
+    libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libwebkit2gtk-4.1-dev
+
+jobs:
+  version:
+    name: Determine version + tag
+    runs-on: ubuntu-latest
+    # Conditional: only merged release PRs, or explicit manual dispatch.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.pull_request.merged == true &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.event.pull_request.head.ref, 'release/v')
+      )
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Determine + verify version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version || '' }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref || '' }}
+        run: |
+          set -euo pipefail
+          CRATE_VERSION=$(sed -n -E 's/^version = "([^"]+)".*/\1/p' sheetah-model/Cargo.toml | head -n1)
+
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          elif [[ "$HEAD_REF" == release/v* ]]; then
+            VERSION="${HEAD_REF#release/v}"
+          elif [ -n "$CRATE_VERSION" ]; then
+            VERSION="$CRATE_VERSION"
+          else
+            echo "::error::could not determine version"; exit 1
+          fi
+
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::invalid version '$VERSION'"; exit 1
+          fi
+          if [ -n "$CRATE_VERSION" ] && [ "$CRATE_VERSION" != "$VERSION" ]; then
+            echo "::error::sheetah-model version ($CRATE_VERSION) != release version ($VERSION)"
+            echo "::error::was the release PR for this version merged, or wrong ref checked out?"
+            exit 1
+          fi
+          if [[ "$HEAD_REF" == release/v* ]]; then
+            BRANCH_VERSION="${HEAD_REF#release/v}"
+            if [ "$BRANCH_VERSION" != "$VERSION" ]; then
+              echo "::error::branch version ($BRANCH_VERSION) != release version ($VERSION)"; exit 1
+            fi
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release publish"
+            echo ""
+            echo "- version: \`$VERSION\`"
+            echo "- merged commit: \`$(git rev-parse HEAD)\`"
+            echo "- head ref: \`${HEAD_REF:-<manual>}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create + push tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse HEAD)"
+          EXISTING=$(git ls-remote origin "refs/tags/${VERSION}" | awk '{print $1}' | head -n1 || true)
+          if [ -n "$EXISTING" ]; then
+            if [ "$EXISTING" = "$SHA" ]; then
+              echo "Tag $VERSION already points at merged commit $SHA; continuing."
+              exit 0
+            fi
+            echo "::error::tag $VERSION already exists at $EXISTING, refusing to move it (merged commit is $SHA)"
+            exit 1
+          fi
+          git tag "$VERSION" "$SHA"
+          git push origin "refs/tags/${VERSION}"
+
+  publish:
+    name: Publish crates + Linux packages
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ needs.version.outputs.version }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - name: Install Linux build dependencies (GPUI/WebKit)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y $LINUX_BUILD_DEPS
+      - name: Publish crates to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          publish() {
+            local pkg="$1"
+            for attempt in 1 2 3 4 5 6; do
+              if cargo publish --locked -p "$pkg"; then return 0; fi
+              echo "publish $pkg attempt $attempt failed; waiting for the registry index..."
+              sleep 20
+            done
+            return 1
+          }
+          publish sheetah-model
+          publish sheetah-tui
+          publish sheetah-gpui
+      - name: Install packaging tools
+        run: cargo install cargo-deb cargo-generate-rpm --locked
+      - name: Build release binaries
+        run: cargo build --release --locked
+      - name: Build Linux packages
+        run: |
+          cargo deb -p sheetah-tui
+          cargo deb -p sheetah-gpui
+          cargo generate-rpm -p sheetah-tui
+      - name: Create/update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          target="$(git rev-parse HEAD)"
+          prerelease=()
+          case "$TAG" in *-*) prerelease=(--prerelease --latest=false) ;; esac
+          files=(target/debian/*.deb target/generate-rpm/*.rpm)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" --target "$target" --title "$TAG" \
+              --generate-notes "${prerelease[@]}" "${files[@]}"
+          fi
+
+  dist:
+    name: Dispatch cargo-dist
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger the cargo-dist Release workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.version }}
+          REF: ${{ github.event.pull_request.base.ref || github.ref_name }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if gh workflow run release.yml --ref "$REF" -f "tag=$TAG"; then
+              exit 0
+            fi
+            echo "dispatch attempt $attempt failed; retrying..."
+            sleep 10
+          done
+          exit 1

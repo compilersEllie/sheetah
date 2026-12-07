@@ -1,19 +1,11 @@
 name: Release (manual)
 
-# The one manual button for a full release:
-#   Actions -> "Release (manual)" -> Run workflow
-#   gh workflow run publish.yml --ref main -f bump=auto -f channel=stable
+# Kick off a release. This workflow only creates the version-bump PR and exits;
+# `release-publish.yml` runs after the release PR merges. Splitting it this way
+# avoids holding one job open for PR checks + merge (timeouts / failure).
 #
-#   1. derive the version from conventional commits (cocogitto `cog`)
-#   2. sync crate versions, open a release PR (auto-merge) and wait for merge
-#   3. tag the merged commit on main, publish crates to crates.io
-#   4. build .deb/.rpm, create the GitHub Release, then dispatch cargo-dist
-#      (`release.yml`) to build/upload the platform binaries + installers.
-#
-# `workflow_dispatch` only appears once this file is on the default branch.
-# main is protected, so the bump lands via PR (not a direct push).
-# A tag pushed with GITHUB_TOKEN does not trigger other workflows, so the
-# cargo-dist build is dispatched explicitly with `gh workflow run`.
+# Actions -> "Release (manual)" -> Run workflow
+# gh workflow run publish.yml --ref main -f bump=auto -f channel=stable
 on:
   workflow_dispatch:
     inputs:
@@ -28,41 +20,35 @@ on:
         options: [stable, pre-alpha, alpha, rc]
         default: stable
       dry_run:
-        description: "Checks + version only; do not commit, tag, push or publish"
+        description: "Checks + version only; do not commit, branch, push or PR"
         type: boolean
         default: false
 
 permissions:
   contents: write
-  actions: write # dispatch the cargo-dist "Release" workflow
   pull-requests: write # open the release PR
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-start-${{ github.ref }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_NET_RETRY: "10"
-  RUSTUP_MAX_RETRIES: "10"
-  LINUX_BUILD_DEPS: >-
-    libfontconfig-dev librust-xkbcommon-dev libglib2.0-dev libgtk-3-dev
-    libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libwebkit2gtk-4.1-dev
 
 jobs:
-  # ----------------------------------------------------------------------
-  # Version + tag. No build here, so no GTK/WebKit packages are needed.
-  # ----------------------------------------------------------------------
   version:
-    name: Version + tag
+    name: Version + release PR
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      branch: ${{ steps.version.outputs.branch }}
+      pr_url: ${{ steps.release-pr.outputs.pr_url }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          # Optional PAT secret: makes release-PR checks run + auto-merge reliably.
+          token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Install cocogitto
         env:
@@ -106,13 +92,16 @@ jobs:
             echo "::error::cog produced an unexpected version: '$VERSION'"
             exit 1
           fi
+          BRANCH="release/v${VERSION}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
           {
             echo "### Release (manual)"
             echo ""
             echo "- bump: \`$BUMP\`"
             echo "- channel: \`$CHANNEL\`"
             echo "- version: \`$VERSION\`"
+            echo "- release branch: \`$BRANCH\`"
             echo "- dry run: \`$DRY_RUN\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -131,27 +120,27 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          # In cargo-workspaces 0.4.x, --no-git-commit conflicts with --allow-branch and
-          # --no-git-tag/--no-git-push. It alone means "only edit files" (no commit/tag/push).
+          # cargo-workspaces 0.4.x: --no-git-commit = only edit version files.
           cargo workspaces version --no-git-commit --yes custom "$VERSION"
 
-      - name: Open release PR, automerge, then tag
+      - name: Open release PR (automerge) and exit
+        id: release-pr
         if: ${{ !inputs.dry_run }}
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          BRANCH: ${{ steps.version.outputs.branch }}
           BASE: ${{ github.ref_name }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           # Fold version-sync file edits into the cog bump commit, then drop the
-          # local tag (we tag the merged commit on main after the PR lands).
+          # local tag. The merged commit is tagged by `release-publish.yml`.
           if ! git diff --quiet || ! git diff --cached --quiet; then
             git add -A
             git commit --amend --no-edit
           fi
           git tag -d "$VERSION" >/dev/null 2>&1 || true
 
-          BRANCH="release/v${VERSION}"
           git checkout -b "$BRANCH"
           git push -f origin "HEAD:refs/heads/${BRANCH}"
 
@@ -159,127 +148,14 @@ jobs:
           if [ -z "$PR_URL" ]; then
             PR_URL=$(gh pr create --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base "$BASE" \
               --title "chore(release): v${VERSION}" \
-              --body "Automated release bump for \\`${VERSION}\\`.
-
-          - bumps crate versions + changelog via cocogitto
-          - merge this PR to let the release workflow tag \\`${VERSION}\\` on main and publish
-
-          This PR was opened by the **Release (manual)** workflow.")
+              --body "Automated release bump for ${VERSION}. Merge to tag + publish. Opened by Release (manual).")
           fi
-          echo "Release PR: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
-          echo "Release PR: $PR_URL"
 
           # Enable auto-merge (rebase). If auto-merge is disabled or the token
-          # cannot enable it, we still wait for a manual merge below.
-          gh pr merge --auto --rebase "$PR_URL" || echo "::warning::Could not enable auto-merge; merge the PR manually to continue."
+          # cannot enable it, merge this PR manually; release-publish will still run.
+          gh pr merge --auto --rebase "$PR_URL" || echo "::warning::Could not enable auto-merge; merge the release PR manually."
 
-          echo "Waiting for release PR to merge..."
-          for i in $(seq 1 120); do
-            STATE=$(gh pr view "$PR_URL" --repo "$GITHUB_REPOSITORY" --json state,mergeCommit --jq '.state')
-            if [ "$STATE" = "MERGED" ]; then
-              MERGE_SHA=$(gh pr view "$PR_URL" --repo "$GITHUB_REPOSITORY" --json mergeCommit --jq '.mergeCommit.oid')
-              echo "Merged as $MERGE_SHA"
-              git fetch origin "$BASE"
-              git tag -f "$VERSION" "$MERGE_SHA"
-              git push -f origin "refs/tags/${VERSION}"
-              exit 0
-            fi
-            if [ "$STATE" = "CLOSED" ]; then
-              echo "::error::Release PR was closed without merging: $PR_URL"
-              exit 1
-            fi
-            sleep 30
-          done
-          echo "::error::Timed out waiting for release PR to merge: $PR_URL"
-          exit 1
-
-  # ----------------------------------------------------------------------
-  # crates.io + Linux packages + GitHub Release.
-  # cargo-dist does not publish crates or build .deb/.rpm.
-  # ----------------------------------------------------------------------
-  publish:
-    name: Publish crates + Linux packages
-    needs: version
-    if: ${{ !inputs.dry_run }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: refs/tags/${{ needs.version.outputs.version }}
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: swatinem/rust-cache@v2
-      - name: Install Linux build dependencies (GPUI/WebKit)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y $LINUX_BUILD_DEPS
-      - name: Publish crates to crates.io
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          set -euo pipefail
-          publish() {
-            local pkg="$1"
-            for attempt in 1 2 3 4 5 6; do
-              if cargo publish --locked -p "$pkg"; then return 0; fi
-              echo "publish $pkg attempt $attempt failed; waiting for the registry index..."
-              sleep 20
-            done
-            return 1
-          }
-          publish sheetah-model
-          publish sheetah-tui
-          publish sheetah-gpui
-      - name: Install packaging tools
-        run: cargo install cargo-deb cargo-generate-rpm --locked
-      - name: Build release binaries
-        run: cargo build --release --locked
-      - name: Build Linux packages
-        run: |
-          cargo deb -p sheetah-tui
-          cargo deb -p sheetah-gpui
-          cargo generate-rpm -p sheetah-tui
-      - name: Create/update GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          target="$(git rev-parse HEAD)"
-          prerelease=()
-          case "$TAG" in *-*) prerelease=(--prerelease --latest=false) ;; esac
-          files=(target/debian/*.deb target/generate-rpm/*.rpm)
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${files[@]}" --clobber
-          else
-            gh release create "$TAG" --target "$target" --title "$TAG" \
-              --generate-notes "${prerelease[@]}" "${files[@]}"
-          fi
-
-  # ----------------------------------------------------------------------
-  # cargo-dist builds/uploads binaries + installers + Homebrew into the
-  # release created above (`create-release = false` in dist-workspace.toml).
-  # ----------------------------------------------------------------------
-  dist:
-    name: Dispatch cargo-dist
-    needs: [version, publish]
-    if: ${{ !inputs.dry_run }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Trigger the cargo-dist Release workflow
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.version.outputs.version }}
-          REF: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          # The workflow file is already on REF (just pushed). Retry briefly in
-          # case GitHub has not indexed the new head yet.
-          for attempt in 1 2 3 4 5; do
-            if gh workflow run release.yml --ref "$REF" -f "tag=$TAG"; then
-              exit 0
-            fi
-            echo "dispatch attempt $attempt failed; retrying..."
-            sleep 10
-          done
-          exit 1
+          echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
+          echo "Release PR: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release PR opened; kicking off complete."
+          echo "$PR_URL"
