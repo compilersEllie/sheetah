@@ -9,10 +9,11 @@ branch_whitelist = []
 skip_ci = ""
 skip_untracked = false
 
-pre_bump_hooks = []
-post_bump_hooks = [
-    "git add CHANGELOG.md",
+pre_bump_hooks = [
+    # Runs before `cog` creates its version commit; {{version}} is the new X.Y.Z.
+    "cargo workspaces version --force '*' --no-git-commit --yes custom {{version}}",
 ]
+post_bump_hooks = []
 
 pre_package_bump_hooks = []
 post_package_bump_hooks = []
