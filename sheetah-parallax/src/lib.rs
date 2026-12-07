@@ -12,9 +12,22 @@ use parallax::gpui::Subscription;
 use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent};
 use parallax::widgets::{AppBar, SegmentItem, SegmentedControl, TabBar, TabBarItem};
-use sheetah_model::backend::BackendOptions;
+use sheetah_model::backend::{Backend, BackendOptions};
 use sheetah_model::backends::in_memory::InMemoryBackend;
 use sheetah_model::session::{spreadsheet_column_name, SpreadsheetSession};
+
+/// Replace the session's edit draft with `text`, using the session's char-level
+/// edit API (there is no whole-text setter).
+fn replace_draft<B: Backend>(session: &SpreadsheetSession<B>, text: &str) {
+    session.start_edit();
+    let draft = session.state().draft;
+    for _ in draft.chars() {
+        session.pop_edit_char();
+    }
+    for ch in text.chars() {
+        session.push_edit_char(ch);
+    }
+}
 
 const NOTE_TITLES: [&str; 3] = ["Inbox", "Ideas", "Journal"];
 
@@ -90,14 +103,7 @@ impl Demo {
     /// Push the field's text into the session draft, then commit it through the backend.
     fn commit_cell_edit(&mut self, cx: &mut Context<Self>) {
         let text = self.cell_field.read(cx).text().to_string();
-        self.session.start_edit();
-        let draft = self.session.state().draft;
-        for _ in draft.chars() {
-            self.session.pop_edit_char();
-        }
-        for ch in text.chars() {
-            self.session.push_edit_char(ch);
-        }
+        replace_draft(&self.session, &text);
         match pollster::block_on(self.session.commit_edit()) {
             Ok(()) => log::info!("cell committed"),
             Err(error) => log::error!("cell commit failed: {error}"),
@@ -330,3 +336,38 @@ pub fn open_window(cx: &mut App) {
 }
 
 parallax::android_main!(launch, open_window);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session() -> SpreadsheetSession<InMemoryBackend> {
+        let backend = Arc::new(tokio::sync::RwLock::new(InMemoryBackend::new(
+            BackendOptions {
+                name: "test".to_string(),
+                version: "0".to_string(),
+                relative_path: "test".into(),
+            },
+        )));
+        let session = SpreadsheetSession::new(backend);
+        pollster::block_on(session.open()).expect("open the in-memory session");
+        session
+    }
+
+    #[test]
+    fn replacing_the_draft_keeps_only_the_new_text() {
+        let session = session();
+        session.select_cell(0, 0);
+        replace_draft(&session, "123");
+        assert_eq!(session.state().draft, "123");
+    }
+
+    #[test]
+    fn committing_a_cell_writes_it_through_the_session() {
+        let session = session();
+        session.select_cell(0, 0);
+        replace_draft(&session, "42");
+        pollster::block_on(session.commit_edit()).expect("commit the edit");
+        assert_eq!(session.state().displayed_cell(0, 0), "42");
+    }
+}
