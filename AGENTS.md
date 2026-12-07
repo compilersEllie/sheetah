@@ -74,6 +74,7 @@ CI additionally installs GTK/WebKit development packages for the gpui shell.
 - **Test-Driven Implementation**: When adding features or increasing coverage, prioritize writing tests that reflect the intended behavior and use `proptest` where appropriate.
 - **Build Integrity**: Always ensure `cargo test` passes before concluding a task.
 - **Consistency**: Adhere to existing patterns (errors, optics, persistence) to maintain codebase harmony.
+- **Always target `main`**: Open every pull request against `main`; never stack a PR on another feature branch. Rebase onto `main`, resolve conflicts, and keep the branch mergeable before merging.
 
 ## Commit conventions
 
