@@ -8,12 +8,16 @@ use crate::cursor::{
     selection_range,
 };
 use crate::error::{Result, SheetahError};
-use crate::note::{NoteId, NoteLink, NoteSummary, ParsedNote, retitle_source, rewrite_note_links};
+use crate::note::{
+    NoteId, NoteLink, NoteSummary, ParsedNote, resolve_media_path, retitle_source,
+    rewrite_note_links,
+};
 use crate::note_search::{SearchHit, body_search_hits, quick_switch_hits};
 use crate::note_store::NoteStore;
 use crate::session::error_status;
 use crate::tags::parse_tag_query;
 use std::collections::{BTreeSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
 
@@ -51,6 +55,8 @@ pub struct NotesState {
     pub backlinks: Vec<NoteSummary>,
     /// Internal links and embeds parsed from the selected note's body.
     pub links: Vec<NoteLink>,
+    /// Root directory media embeds resolve against, when the store is backed by a vault.
+    pub media_root: Option<PathBuf>,
     /// Every tag used by a note, sorted and deduplicated.
     pub available_tags: Vec<String>,
     pub tag_filter: Option<String>,
@@ -71,6 +77,12 @@ pub struct NotesState {
 }
 
 impl NotesState {
+    /// Filesystem path for an embedded media target, when the note store has a vault root. Targets
+    /// that escape the vault or are URLs do not resolve.
+    pub fn media_path(&self, target: &str) -> Option<PathBuf> {
+        resolve_media_path(self.media_root.as_deref()?, target)
+    }
+
     /// True while an edit session has changes the note does not yet have on disk.
     pub fn is_dirty(&self) -> bool {
         self.editing && self.draft != self.source
@@ -144,12 +156,13 @@ impl NotesState {
     }
 
     /// Show a freshly loaded note: selection, saved source, draft, body, and parsed links.
-    fn load_note(&mut self, note: &ParsedNote) {
+    fn load_note(&mut self, note: &ParsedNote, media_root: Option<PathBuf>) {
         self.selected = Some(note.id.clone());
         self.source.clone_from(&note.source);
         self.body.clone_from(&note.body);
         self.draft.clone_from(&note.source);
         self.links = note.links.clone();
+        self.media_root = media_root;
         self.editing = false;
     }
 
@@ -257,22 +270,23 @@ impl<S: NoteStore> NotesSession<S> {
 
         let result = async move {
             let store = store.read().await;
+            let media_root = store.media_root();
             let notes = store.list_notes().await?;
             let Some(first) = notes.first().map(|note| note.id.clone()) else {
-                return Ok::<_, SheetahError>((notes, None, Vec::new()));
+                return Ok::<_, SheetahError>((notes, None, Vec::new(), media_root));
             };
             let note = store.get_note(&first).await?;
             let backlinks = store.backlinks(&first).await?;
-            Ok((notes, Some(note), backlinks))
+            Ok((notes, Some(note), backlinks, media_root))
         }
         .await;
 
         match result {
-            Ok((notes, note, backlinks)) => {
+            Ok((notes, note, backlinks, media_root)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
                     match &note {
-                        Some(note) => state.load_note(note),
+                        Some(note) => state.load_note(note, media_root),
                         None => state.clear_note(),
                     }
                     state.backlinks = backlinks;
@@ -319,14 +333,15 @@ impl<S: NoteStore> NotesSession<S> {
             let store = store.read().await;
             let note = store.get_note(&selected).await?;
             let backlinks = store.backlinks(&selected).await?;
-            Ok::<_, SheetahError>((note, backlinks))
+            let media_root = store.media_root();
+            Ok::<_, SheetahError>((note, backlinks, media_root))
         }
         .await;
 
         match result {
-            Ok((note, backlinks)) => {
+            Ok((note, backlinks, media_root)) => {
                 self.try_apply(expected, |state| {
-                    state.load_note(&note);
+                    state.load_note(&note, media_root);
                     state.backlinks = backlinks;
                     state.status = "ready".to_owned();
                 });
@@ -776,18 +791,19 @@ impl<S: NoteStore> NotesSession<S> {
             let note = store.put_note(note_id.clone(), source).await?;
             let notes = store.list_notes().await?;
             let backlinks = store.backlinks(&note_id).await?;
-            Ok::<_, SheetahError>((note, notes, backlinks))
+            let media_root = store.media_root();
+            Ok::<_, SheetahError>((note, notes, backlinks, media_root))
         }
         .await;
 
         match result {
-            Ok((note, notes, backlinks)) => {
+            Ok((note, notes, backlinks, media_root)) => {
                 self.try_apply(expected, |state| {
                     if state.selected.as_ref() != Some(&id) {
                         return;
                     }
                     state.replace_notes(notes);
-                    state.load_note(&note);
+                    state.load_note(&note, media_root);
                     state.backlinks = backlinks;
                     state.status = "saved".to_owned();
                 });
@@ -811,15 +827,16 @@ impl<S: NoteStore> NotesSession<S> {
             let note = store.put_note(id, source).await?;
             let notes = store.list_notes().await?;
             let backlinks = store.backlinks(&note.id).await?;
-            Ok::<_, SheetahError>((note, notes, backlinks))
+            let media_root = store.media_root();
+            Ok::<_, SheetahError>((note, notes, backlinks, media_root))
         }
         .await;
 
         match result {
-            Ok((note, notes, backlinks)) => {
+            Ok((note, notes, backlinks, media_root)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
-                    state.load_note(&note);
+                    state.load_note(&note, media_root);
                     state.backlinks = backlinks;
                     state.status = "saved".to_owned();
                 });
@@ -859,16 +876,17 @@ impl<S: NoteStore> NotesSession<S> {
                 }
                 None => (None, Vec::new()),
             };
-            Ok::<_, SheetahError>((notes, note, backlinks))
+            let media_root = store.media_root();
+            Ok::<_, SheetahError>((notes, note, backlinks, media_root))
         }
         .await;
 
         match result {
-            Ok((notes, note, backlinks)) => {
+            Ok((notes, note, backlinks, media_root)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
                     match &note {
-                        Some(note) => state.load_note(note),
+                        Some(note) => state.load_note(note, media_root),
                         None => state.clear_note(),
                     }
                     state.backlinks = backlinks;
@@ -923,15 +941,16 @@ impl<S: NoteStore> NotesSession<S> {
             store.remove_note(&old_id).await?;
             let notes = store.list_notes().await?;
             let backlinks = store.backlinks(&renamed.id).await?;
-            Ok::<_, SheetahError>((renamed, notes, backlinks))
+            let media_root = store.media_root();
+            Ok::<_, SheetahError>((renamed, notes, backlinks, media_root))
         }
         .await;
 
         match result {
-            Ok((note, notes, backlinks)) => {
+            Ok((note, notes, backlinks, media_root)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
-                    state.load_note(&note);
+                    state.load_note(&note, media_root);
                     state.backlinks = backlinks;
                     state.status = "saved".to_owned();
                 });

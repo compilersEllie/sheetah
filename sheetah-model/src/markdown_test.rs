@@ -172,3 +172,23 @@ fn cached_rendering_matches_uncached_and_returns_cloned_documents() {
     second.lines.clear();
     assert_eq!(render_markdown_cached(source), uncached);
 }
+
+#[test]
+fn image_spans_carry_their_destination() {
+    let doc = render_markdown("Packed ![a map](assets/map.png) and ![[map.png]].");
+    let images: Vec<_> = doc.lines[0]
+        .spans
+        .iter()
+        .filter(|span| span.style.contains(InlineStyle::IMAGE))
+        .collect();
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0].image.as_deref(), Some("assets/map.png"));
+    assert_eq!(images[1].image.as_deref(), Some("map.png"));
+    assert!(
+        doc.lines[0]
+            .spans
+            .iter()
+            .filter(|span| !span.style.contains(InlineStyle::IMAGE))
+            .all(|span| span.image.is_none())
+    );
+}
