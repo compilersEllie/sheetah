@@ -12,6 +12,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+/// Default on-disk database for the shipped frontends, relative to the working directory.
+pub const DEFAULT_DATABASE_PATH: &str = "sheetah.sqlite";
+
 #[derive(
     Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -25,10 +28,15 @@ pub struct BackendOptions {
 impl BackendOptions {
     /// Options for the local SQLite store used by the shipped desktop and TUI frontends.
     pub fn local_sqlite() -> Self {
+        Self::local_sqlite_at(DEFAULT_DATABASE_PATH)
+    }
+
+    /// The local SQLite store at an explicit path (from user settings).
+    pub fn local_sqlite_at(path: impl Into<PathBuf>) -> Self {
         Self {
             name: "local".to_string(),
             version: "0".to_string(),
-            relative_path: PathBuf::from("sheetah.sqlite"),
+            relative_path: path.into(),
         }
     }
 }

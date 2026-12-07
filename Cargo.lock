@@ -5464,6 +5464,7 @@ dependencies = [
  "async-trait",
  "byteorder",
  "chrono",
+ "dirs",
  "futures",
  "inventory",
  "proptest",

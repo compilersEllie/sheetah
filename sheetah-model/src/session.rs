@@ -4,6 +4,7 @@
 //! persistence, and the resulting UI state live here so the GPUI shell and TUI cannot drift.
 
 use crate::backend::{Backend, BackendSummary, TableSummary};
+use crate::command::{Command, CommandOutcome};
 use crate::csv::csv_error;
 use crate::editor::{Index, Pos, Rect, View};
 use crate::error::{Result, SheetahError};
@@ -61,6 +62,9 @@ pub struct SpreadsheetState {
     pub rename_draft: String,
     pub renaming: bool,
     pub pending_delete: Option<TableId>,
+    /// Open command palette, if any. A Grid sub-mode: Enter runs the highlighted entry, Escape
+    /// closes it.
+    pub command_palette: Option<crate::command::CommandPalette>,
     /// User-visible command result: `loading`, `ready`, `saved`, or `error: ...`. Frontends render
     /// this instead of interpreting command `Result`s.
     pub status: String,
@@ -119,6 +123,7 @@ impl ColumnEditor {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InputMode {
     ConfirmDelete,
+    CommandPalette,
     ColumnEditor,
     Renaming,
     PathPrompt,
@@ -252,6 +257,8 @@ impl SpreadsheetState {
     pub fn input_mode(&self) -> InputMode {
         if self.pending_delete.is_some() {
             InputMode::ConfirmDelete
+        } else if self.command_palette.is_some() {
+            InputMode::CommandPalette
         } else if self.column_editor.is_some() {
             InputMode::ColumnEditor
         } else if self.renaming {
@@ -333,6 +340,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                 rename_draft: String::new(),
                 renaming: false,
                 pending_delete: None,
+                command_palette: None,
                 status: "loading".to_string(),
                 available_tags: Vec::new(),
                 selected_table_tags: Vec::new(),
@@ -1654,6 +1662,225 @@ impl<B: Backend> SpreadsheetSession<B> {
         }
         Ok(())
     }
+
+    /// Open the command palette in Grid mode. Every other mode already owns input.
+    pub fn begin_command_palette(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        if state.input_mode() != InputMode::Grid {
+            return;
+        }
+        state.command_palette = Some(crate::command::CommandPalette::open(&state));
+    }
+
+    pub fn push_palette_char(&self, character: char) {
+        let mut state = self.state.lock().expect("session state lock");
+        let Some(palette) = state.command_palette.as_mut() else {
+            return;
+        };
+        palette.query.push(character);
+        refresh_command_palette(&mut state);
+    }
+
+    pub fn pop_palette_char(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        let Some(palette) = state.command_palette.as_mut() else {
+            return;
+        };
+        palette.query.pop();
+        refresh_command_palette(&mut state);
+    }
+
+    pub fn move_palette_selection(&self, delta: i32) {
+        if let Some(palette) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .command_palette
+            .as_mut()
+        {
+            palette.move_selection(delta);
+        }
+    }
+
+    /// Highlight one palette row, ignoring out-of-range clicks.
+    pub fn select_palette_entry(&self, index: usize) {
+        let mut state = self.state.lock().expect("session state lock");
+        if let Some(palette) = state.command_palette.as_mut()
+            && index < palette.entries.len()
+        {
+            palette.selected = index;
+        }
+    }
+
+    pub fn cancel_command_palette(&self) {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .command_palette = None;
+    }
+
+    /// Close the palette and return the highlighted command, if any.
+    fn take_palette_command(&self) -> Option<Command> {
+        let mut state = self.state.lock().expect("session state lock");
+        let palette = state.command_palette.take()?;
+        palette.selected_entry().map(|entry| entry.command.clone())
+    }
+
+    /// Run one platform-neutral command against this session. Frontends map native input to
+    /// [`Command`]s and render [`SpreadsheetState`]; mode arbitration and persistence live here.
+    pub async fn dispatch(&self, command: Command) -> Result<CommandOutcome> {
+        let mut pending = Some(command);
+        while let Some(command) = pending.take() {
+            if command == Command::Quit {
+                return Ok(CommandOutcome::Quit);
+            }
+            pending = self.dispatch_one(command).await?;
+        }
+        Ok(CommandOutcome::Continue)
+    }
+
+    /// Run one command. Returns a follow-up command when the palette selection should run next;
+    /// [`Self::dispatch`] loops so no async recursion is needed.
+    async fn dispatch_one(&self, command: Command) -> Result<Option<Command>> {
+        let (mode, filter_open, tag_filter_open) = {
+            let state = self.state.lock().expect("session state lock");
+            (
+                state.input_mode(),
+                state.filter_draft.is_some(),
+                state.tag_filter_editing,
+            )
+        };
+        match command {
+            Command::InsertText(text) => match mode {
+                InputMode::Editing => {
+                    for character in text.chars() {
+                        self.push_edit_char(character);
+                    }
+                }
+                InputMode::Renaming => {
+                    for character in text.chars() {
+                        self.push_rename_char(character);
+                    }
+                }
+                InputMode::ColumnEditor => {
+                    for character in text.chars() {
+                        self.push_column_editor_char(character);
+                    }
+                }
+                InputMode::PathPrompt => {
+                    for character in text.chars() {
+                        self.push_path_char(character);
+                    }
+                }
+                InputMode::CommandPalette => {
+                    for character in text.chars() {
+                        self.push_palette_char(character);
+                    }
+                }
+                InputMode::Grid if filter_open => {
+                    for character in text.chars() {
+                        self.push_filter_char(character);
+                    }
+                }
+                InputMode::Grid if tag_filter_open => {
+                    for character in text.chars() {
+                        self.push_tag_filter_char(character);
+                    }
+                }
+                _ => {}
+            },
+            Command::Backspace => match mode {
+                InputMode::Editing => self.pop_edit_char(),
+                InputMode::Renaming => self.pop_rename_char(),
+                InputMode::ColumnEditor => self.pop_column_editor_char(),
+                InputMode::PathPrompt => self.pop_path_char(),
+                InputMode::CommandPalette => self.pop_palette_char(),
+                InputMode::Grid if filter_open => self.pop_filter_char(),
+                InputMode::Grid if tag_filter_open => self.pop_tag_filter_char(),
+                _ => {}
+            },
+            Command::Commit => match mode {
+                InputMode::ConfirmDelete => self.confirm_delete().await?,
+                InputMode::CommandPalette => return Ok(self.take_palette_command()),
+                InputMode::ColumnEditor => self.commit_column_editor().await?,
+                InputMode::Renaming => self.commit_rename().await?,
+                InputMode::PathPrompt => self.commit_path_prompt().await?,
+                InputMode::Editing => self.commit_edit().await?,
+                InputMode::Grid if filter_open => self.apply_filter().await?,
+                InputMode::Grid if tag_filter_open => self.apply_tag_filter().await?,
+                _ => {}
+            },
+            Command::Cancel => match mode {
+                InputMode::ConfirmDelete => self.cancel_delete(),
+                InputMode::CommandPalette => self.cancel_command_palette(),
+                InputMode::ColumnEditor => self.cancel_column_editor(),
+                InputMode::Renaming => self.cancel_rename(),
+                InputMode::PathPrompt => self.cancel_path_prompt(),
+                InputMode::Editing => self.cancel_edit(),
+                InputMode::Grid if filter_open => self.cancel_filter(),
+                InputMode::Grid if tag_filter_open => self.cancel_tag_filter(),
+                _ => {}
+            },
+            Command::MoveSelection { columns, rows } => self.move_selection(columns, rows),
+            Command::CycleColumnKind(delta) => self.cycle_column_editor_kind(delta),
+            Command::SelectAdjacentTable(direction) => {
+                self.select_adjacent_table(direction).await?
+            }
+            Command::StartEdit => self.start_edit(),
+            Command::BeginColumnEditor => {
+                let column = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .selected_column();
+                self.begin_column_editor(column);
+            }
+            Command::CycleSort => {
+                let column = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .selected_column();
+                self.cycle_sort(column).await;
+            }
+            Command::BeginFilter => {
+                let column = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .selected_column();
+                self.begin_filter(column);
+            }
+            Command::BeginTagFilter => self.begin_tag_filter(),
+            Command::CreateTable => self.create_table().await?,
+            Command::BeginRename => self.begin_rename(),
+            Command::BeginImportCsv => self.begin_import_csv(),
+            Command::BeginExportCsv => self.begin_export_csv(),
+            Command::RequestDelete => self.request_delete(),
+            Command::ConfirmDelete => self.confirm_delete().await?,
+            Command::AddRow => self.add_row().await?,
+            Command::AddColumn => self.add_column().await?,
+            Command::Save => self.save().await?,
+            Command::BeginCommandPalette => self.begin_command_palette(),
+            Command::MovePaletteSelection(delta) => self.move_palette_selection(delta),
+            // `dispatch` handles Quit before a command reaches this point.
+            Command::Quit => {}
+        }
+        Ok(None)
+    }
+}
+
+/// Re-rank the open palette after its query changed.
+fn refresh_command_palette(state: &mut SpreadsheetState) {
+    let Some(palette) = state.command_palette.as_ref() else {
+        return;
+    };
+    let query = palette.query.clone();
+    let entries = crate::command::matching_palette_entries(&query, state);
+    if let Some(palette) = state.command_palette.as_mut() {
+        palette.entries = entries;
+        palette.selected = 0;
+    }
 }
 
 /// Wholesale draft setters used only by model tests. Frontends drive drafts through the public
@@ -1774,6 +2001,7 @@ fn apply_loaded(
     state.path_prompt = None;
     state.path_draft.clear();
     state.pending_delete = None;
+    state.command_palette = None;
     state.selected_table_tags.clear();
     state.status = status.to_string();
 }
@@ -2601,6 +2829,7 @@ mod tests {
     fn input_mode_uses_one_priority_order_for_every_frontend() {
         let mut state = SpreadsheetState {
             pending_delete: Some(TableId::new(1)),
+            command_palette: Some(crate::command::CommandPalette::default()),
             column_editor: Some(ColumnEditor {
                 column: 0,
                 name: "Amount".to_string(),
@@ -2613,6 +2842,8 @@ mod tests {
         assert_eq!(state.input_mode(), InputMode::ConfirmDelete);
 
         state.pending_delete = None;
+        assert_eq!(state.input_mode(), InputMode::CommandPalette);
+        state.command_palette = None;
         assert_eq!(state.input_mode(), InputMode::ColumnEditor);
         state.column_editor = None;
         assert_eq!(state.input_mode(), InputMode::Renaming);

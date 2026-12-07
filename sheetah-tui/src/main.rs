@@ -1,3 +1,4 @@
+mod cli;
 mod ui;
 
 use crossterm::{
@@ -9,15 +10,36 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use sheetah_model::{
     backend::BackendOptions,
     backends::sqlite::SqliteBackend,
-    session::{InputMode, SpreadsheetSession},
+    command::{CommandOutcome, Key},
+    session::SpreadsheetSession,
+    settings::{KeyModifiers as ChordModifiers, Settings},
 };
 use std::{error::Error, io, sync::Arc};
 use tokio::sync::RwLock;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        return match cli::parse(&args) {
+            Ok(command) => cli::run(command).await,
+            Err(message) => {
+                eprintln!("{message}\n\n{}", cli::HELP);
+                std::process::exit(2);
+            }
+        };
+    }
+    run_tui().await
+}
+
+/// Open the interactive terminal UI on the local database.
+async fn run_tui() -> Result<(), Box<dyn Error>> {
+    let settings = Settings::load().unwrap_or_else(|error| {
+        eprintln!("sheetah: {error}; using default settings");
+        Settings::default()
+    });
     let backend = Arc::new(RwLock::new(SqliteBackend::new(
-        BackendOptions::local_sqlite(),
+        BackendOptions::local_sqlite_at(settings.database.path.clone()),
     )));
     let session = SpreadsheetSession::new(backend);
     session.open().await?;
@@ -27,7 +49,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     execute!(stdout, EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let result = run_loop(&session, &mut terminal).await;
+    let result = run_loop(&session, &mut terminal, &settings).await;
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -38,6 +60,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 async fn run_loop(
     session: &SpreadsheetSession<SqliteBackend>,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    settings: &Settings,
 ) -> Result<(), Box<dyn Error>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -52,7 +75,7 @@ async fn run_loop(
         terminal.draw(|frame| ui::draw(frame, &session.state()))?;
         match receiver.recv()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
-                if handle_key(session, key).await? {
+                if handle_key(session, key, settings).await? {
                     break;
                 }
             }
@@ -63,115 +86,76 @@ async fn run_loop(
     Ok(())
 }
 
-/// Map a key press onto the shared session. Every domain mutation lives in `sheetah-model`; this
-/// function only decides which command a key means. Mode arbitration comes from the shared state
-/// so the terminal cannot send a key to the wrong editor.
+/// Map a key press onto the shared command layer. Every domain mutation lives in
+/// `sheetah-model`; this function only translates the terminal's key event into the
+/// platform-neutral key the shared keymap understands.
 async fn handle_key(
     session: &SpreadsheetSession<SqliteBackend>,
     key: KeyEvent,
+    settings: &Settings,
 ) -> Result<bool, Box<dyn Error>> {
-    if key.modifiers.intersects(
-        KeyModifiers::CONTROL
-            | KeyModifiers::ALT
-            | KeyModifiers::SUPER
-            | KeyModifiers::HYPER
-            | KeyModifiers::META,
-    ) {
+    // Super/Hyper/Meta have no bindings; Ctrl/Alt are arbitrated by the keymap (they only act
+    // where a configured chord matches).
+    if key
+        .modifiers
+        .intersects(KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META)
+    {
         return Ok(false);
     }
-    let code = key.code;
-    let state = session.state();
+    let modifiers = ChordModifiers {
+        ctrl: key.modifiers.contains(KeyModifiers::CONTROL),
+        shift: key.modifiers.contains(KeyModifiers::SHIFT),
+        alt: key.modifiers.contains(KeyModifiers::ALT),
+    };
+    let Some(key) = translate_key(key) else {
+        return Ok(false);
+    };
+    let Some(command) = settings
+        .keybindings
+        .command_for(&session.state(), &key, modifiers)
+    else {
+        return Ok(false);
+    };
+    Ok(session.dispatch(command).await? == CommandOutcome::Quit)
+}
 
-    match state.input_mode() {
-        InputMode::ConfirmDelete => match code {
-            KeyCode::Char('q') => return Ok(true),
-            KeyCode::Char('y') | KeyCode::Char('Y') => session.confirm_delete().await?,
-            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => session.cancel_delete(),
-            _ => {}
-        },
-        InputMode::ColumnEditor => match code {
-            KeyCode::Enter => session.commit_column_editor().await?,
-            KeyCode::Esc => session.cancel_column_editor(),
-            KeyCode::Backspace => session.pop_column_editor_char(),
-            KeyCode::Up => session.cycle_column_editor_kind(-1),
-            KeyCode::Down => session.cycle_column_editor_kind(1),
-            KeyCode::Char(character) => session.push_column_editor_char(character),
-            _ => {}
-        },
-        InputMode::Renaming => match code {
-            KeyCode::Enter => session.commit_rename().await?,
-            KeyCode::Esc => session.cancel_rename(),
-            KeyCode::Backspace => session.pop_rename_char(),
-            KeyCode::Char(character) => session.push_rename_char(character),
-            _ => {}
-        },
-        InputMode::PathPrompt => match code {
-            KeyCode::Enter => session.commit_path_prompt().await?,
-            KeyCode::Esc => session.cancel_path_prompt(),
-            KeyCode::Backspace => session.pop_path_char(),
-            KeyCode::Char(character) => session.push_path_char(character),
-            _ => {}
-        },
-        InputMode::Editing => match code {
-            KeyCode::Enter => session.commit_edit().await?,
-            KeyCode::Esc => session.cancel_edit(),
-            KeyCode::Backspace => session.pop_edit_char(),
-            KeyCode::Char(character) => session.push_edit_char(character),
-            _ => {}
-        },
-        InputMode::Grid if state.filter_draft.is_some() => match code {
-            KeyCode::Enter => session.apply_filter().await?,
-            KeyCode::Esc => session.cancel_filter(),
-            KeyCode::Backspace => session.pop_filter_char(),
-            KeyCode::Char(character) => session.push_filter_char(character),
-            _ => {}
-        },
-        InputMode::Grid if state.tag_filter_editing => match code {
-            KeyCode::Enter => session.apply_tag_filter().await?,
-            KeyCode::Esc => session.cancel_tag_filter(),
-            KeyCode::Backspace => session.pop_tag_filter_char(),
-            KeyCode::Char(character) => session.push_tag_filter_char(character),
-            _ => {}
-        },
-        InputMode::Grid => match code {
-            KeyCode::Up => session.move_selection(0, -1),
-            KeyCode::Down => session.move_selection(0, 1),
-            KeyCode::Left => session.move_selection(-1, 0),
-            KeyCode::Right => session.move_selection(1, 0),
-            KeyCode::Char('[') | KeyCode::Char(']') => {
-                let direction = if code == KeyCode::Char(']') { 1 } else { -1 };
-                session.select_adjacent_table(direction).await?;
-            }
-            KeyCode::Enter => session.start_edit(),
-            KeyCode::Char('e') => session.begin_column_editor(state.selected_column()),
-            KeyCode::Char('o') => session.cycle_sort(state.selected_column()).await,
-            KeyCode::Char('/') => session.begin_filter(state.selected_column()),
-            KeyCode::Char('t') => session.begin_tag_filter(),
-            KeyCode::Char('n') => session.create_table().await?,
-            KeyCode::Char('r') => session.begin_rename(),
-            KeyCode::Char('i') => session.begin_import_csv(),
-            KeyCode::Char('w') => session.begin_export_csv(),
-            KeyCode::Char('d') => session.request_delete(),
-            KeyCode::Char('a') => session.add_row().await?,
-            KeyCode::Char('c') => session.add_column().await?,
-            KeyCode::Char('s') => session.save().await?,
-            KeyCode::Char('q') => return Ok(true),
-            _ => {}
-        },
+/// Translate a crossterm key event into the platform-neutral key.
+fn translate_key(key: KeyEvent) -> Option<Key> {
+    match key.code {
+        KeyCode::Char(character) => Some(Key::char(character)),
+        KeyCode::Enter => Some(Key::Enter),
+        KeyCode::Esc => Some(Key::Escape),
+        KeyCode::Backspace => Some(Key::Backspace),
+        KeyCode::Up => Some(Key::Up),
+        KeyCode::Down => Some(Key::Down),
+        KeyCode::Left => Some(Key::Left),
+        KeyCode::Right => Some(Key::Right),
+        KeyCode::Home => Some(Key::Home),
+        KeyCode::End => Some(Key::End),
+        KeyCode::Tab => Some(Key::Tab),
+        _ => None,
     }
-    Ok(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sheetah_model::session::PathPrompt;
+    use sheetah_model::session::{InputMode, PathPrompt};
     use sheetah_model::shape::SortOrder;
     use std::{
         error::Error,
         path::PathBuf,
         sync::atomic::{AtomicUsize, Ordering},
     };
+
+    /// The interactive tests exercise the default bindings; keymap-specific behavior is covered
+    /// in `sheetah-model`'s settings tests.
+    async fn handle_key(
+        session: &SpreadsheetSession<SqliteBackend>,
+        key: KeyEvent,
+    ) -> Result<bool, Box<dyn Error>> {
+        super::handle_key(session, key, &Settings::default()).await
+    }
 
     static NEXT_DB: AtomicUsize = AtomicUsize::new(0);
 
@@ -475,6 +459,67 @@ mod tests {
         assert_eq!(session.state().input_mode(), InputMode::Grid);
 
         std::fs::remove_dir_all(directory).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn command_palette_keys_open_filter_run_and_cancel() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+
+        assert!(!handle_key(&session, key(KeyCode::Char(':'))).await?);
+        assert_eq!(session.state().input_mode(), InputMode::CommandPalette);
+
+        // Down/Up move the highlight while the full registry is listed.
+        let selected = session.state().command_palette.expect("palette").selected;
+        assert!(!handle_key(&session, key(KeyCode::Down)).await?);
+        assert_ne!(
+            session.state().command_palette.expect("palette").selected,
+            selected
+        );
+        assert!(!handle_key(&session, key(KeyCode::Up)).await?);
+        assert_eq!(
+            session.state().command_palette.expect("palette").selected,
+            selected
+        );
+
+        for character in "add row".chars() {
+            assert!(!handle_key(&session, key(KeyCode::Char(character))).await?);
+        }
+        assert_eq!(
+            session.state().command_palette.expect("palette").query,
+            "add row"
+        );
+
+        // Backspace edits the query.
+        assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
+        assert_eq!(
+            session.state().command_palette.expect("palette").query,
+            "add ro"
+        );
+
+        let rows = session.state().cells.len();
+        assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
+        assert_eq!(session.state().cells.len(), rows + 1);
+        assert_eq!(session.state().input_mode(), InputMode::Grid);
+
+        assert!(!handle_key(&session, key(KeyCode::Char(':'))).await?);
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        assert_eq!(session.state().input_mode(), InputMode::Grid);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn colon_opens_the_palette_only_from_the_grid() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+
+        session.start_edit();
+        assert!(!handle_key(&session, key(KeyCode::Char(':'))).await?);
+        assert_eq!(session.state().draft, "0:");
+        assert!(session.state().command_palette.is_none());
+        session.cancel_edit();
+
+        assert!(!handle_key(&session, key(KeyCode::Char(':'))).await?);
+        assert!(session.state().command_palette.is_some());
         Ok(())
     }
 

@@ -49,6 +49,9 @@ pub enum SheetahError {
     #[error("Note store error: {0}")]
     NoteStoreError(String),
 
+    #[error("Settings error: {0}")]
+    SettingsError(String),
+
     #[error("Internal error: {0}")]
     InternalError(String),
 
