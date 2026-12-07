@@ -5470,6 +5470,7 @@ dependencies = [
  "pulldown-cmark",
  "rusqlite",
  "serde",
+ "serde_json",
  "serde_yaml",
  "smol_str",
  "stable-hash",

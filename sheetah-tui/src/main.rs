@@ -105,11 +105,25 @@ async fn handle_key(
             KeyCode::Char(character) => session.push_rename_char(character),
             _ => {}
         },
+        InputMode::PathPrompt => match code {
+            KeyCode::Enter => session.commit_path_prompt().await?,
+            KeyCode::Esc => session.cancel_path_prompt(),
+            KeyCode::Backspace => session.pop_path_char(),
+            KeyCode::Char(character) => session.push_path_char(character),
+            _ => {}
+        },
         InputMode::Editing => match code {
             KeyCode::Enter => session.commit_edit().await?,
             KeyCode::Esc => session.cancel_edit(),
             KeyCode::Backspace => session.pop_edit_char(),
             KeyCode::Char(character) => session.push_edit_char(character),
+            _ => {}
+        },
+        InputMode::Grid if state.filter_draft.is_some() => match code {
+            KeyCode::Enter => session.apply_filter().await?,
+            KeyCode::Esc => session.cancel_filter(),
+            KeyCode::Backspace => session.pop_filter_char(),
+            KeyCode::Char(character) => session.push_filter_char(character),
             _ => {}
         },
         InputMode::Grid if state.tag_filter_editing => match code {
@@ -130,9 +144,13 @@ async fn handle_key(
             }
             KeyCode::Enter => session.start_edit(),
             KeyCode::Char('e') => session.begin_column_editor(state.selected_column()),
+            KeyCode::Char('o') => session.cycle_sort(state.selected_column()).await,
+            KeyCode::Char('/') => session.begin_filter(state.selected_column()),
             KeyCode::Char('t') => session.begin_tag_filter(),
             KeyCode::Char('n') => session.create_table().await?,
             KeyCode::Char('r') => session.begin_rename(),
+            KeyCode::Char('i') => session.begin_import_csv(),
+            KeyCode::Char('w') => session.begin_export_csv(),
             KeyCode::Char('d') => session.request_delete(),
             KeyCode::Char('a') => session.add_row().await?,
             KeyCode::Char('c') => session.add_column().await?,
@@ -147,6 +165,8 @@ async fn handle_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sheetah_model::session::PathPrompt;
+    use sheetah_model::shape::SortOrder;
     use std::{
         error::Error,
         path::PathBuf,
@@ -213,6 +233,19 @@ mod tests {
         assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
         assert!(session.state().column_editor.is_none());
 
+        assert!(!handle_key(&session, key(KeyCode::Char('o'))).await?);
+        assert_eq!(
+            session.state().sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Ascending)
+        );
+        assert!(!handle_key(&session, key(KeyCode::Char('o'))).await?);
+        assert_eq!(
+            session.state().sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Descending)
+        );
+        assert!(!handle_key(&session, key(KeyCode::Char('o'))).await?);
+        assert!(session.state().sort.is_none());
+
         assert!(!handle_key(&session, key(KeyCode::Char('r'))).await?);
         assert!(session.state().renaming);
         assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
@@ -234,6 +267,49 @@ mod tests {
         assert_eq!(session.state().status, "saved");
         assert!(!handle_key(&session, key(KeyCode::Char('?'))).await?);
         assert!(handle_key(&session, key(KeyCode::Char('q'))).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn filter_keys_open_type_apply_and_clear() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+
+        // '/' opens a filter draft for the selected column.
+        assert!(!handle_key(&session, key(KeyCode::Char('/'))).await?);
+        let draft = session.state().filter_draft.expect("filter draft");
+        assert_eq!(draft.column, session.state().selected_column());
+        assert_eq!(draft.text, "");
+
+        // Typed characters and backspace edit the draft.
+        assert!(!handle_key(&session, key(KeyCode::Char('9'))).await?);
+        assert_eq!(session.state().filter_draft.expect("draft").text, "9");
+        assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
+        assert_eq!(session.state().filter_draft.expect("draft").text, "");
+
+        // Enter applies: every seeded cell is "0", so "9" hides every row.
+        assert!(!handle_key(&session, key(KeyCode::Char('9'))).await?);
+        assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
+        let state = session.state();
+        assert!(state.filter_draft.is_none());
+        assert_eq!(state.filters.len(), 1);
+        assert!(state.row_order.is_empty());
+
+        // '/' again seeds the draft with the current filter; emptying it and applying clears.
+        assert!(!handle_key(&session, key(KeyCode::Char('/'))).await?);
+        assert_eq!(session.state().filter_draft.expect("draft").text, "9");
+        assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
+        assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
+        let state = session.state();
+        assert!(state.filters.is_empty());
+        assert_eq!(state.row_order.len(), state.cells.len());
+
+        // Escape cancels without changing the filter.
+        assert!(!handle_key(&session, key(KeyCode::Char('/'))).await?);
+        assert!(!handle_key(&session, key(KeyCode::Char('7'))).await?);
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        let state = session.state();
+        assert!(state.filter_draft.is_none());
+        assert!(state.filters.is_empty());
         Ok(())
     }
 
@@ -346,6 +422,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn path_prompt_keys_import_and_export_csv() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("sheetah-tui-csv-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&directory)?;
+        let csv = directory.join("leads.csv");
+        std::fs::write(&csv, "a,b\r\n1,2\r\n")?;
+
+        assert!(!handle_key(&session, key(KeyCode::Char('i'))).await?);
+        assert_eq!(session.state().input_mode(), InputMode::PathPrompt);
+        for character in csv.to_string_lossy().chars() {
+            assert!(!handle_key(&session, key(KeyCode::Char(character))).await?);
+        }
+        assert_eq!(session.state().path_draft, csv.to_string_lossy());
+        assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
+        assert_eq!(
+            session.state().path_draft,
+            csv.to_string_lossy().trim_end_matches('v').to_string()
+        );
+        assert!(!handle_key(&session, key(KeyCode::Char('v'))).await?);
+        assert_eq!(session.state().path_draft, csv.to_string_lossy());
+
+        assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
+        let state = session.state();
+        assert_eq!(state.status, "saved");
+        assert_eq!(state.active_table_name(), "leads");
+        assert_eq!(state.path_prompt, None);
+        assert_eq!(state.input_mode(), InputMode::Grid);
+        let expected = vec![
+            vec!["a".to_string(), "b".to_string()],
+            vec!["1".to_string(), "2".to_string()],
+        ];
+        assert_eq!(state.cells, expected);
+
+        let out = directory.join("out.csv");
+        assert!(!handle_key(&session, key(KeyCode::Char('w'))).await?);
+        assert_eq!(session.state().path_prompt, Some(PathPrompt::ExportCsv));
+        for character in out.to_string_lossy().chars() {
+            assert!(!handle_key(&session, key(KeyCode::Char(character))).await?);
+        }
+        assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
+        assert_eq!(session.state().status, "saved");
+        assert_eq!(std::fs::read_to_string(&out)?, "a,b\r\n1,2\r\n");
+
+        assert!(!handle_key(&session, key(KeyCode::Char('i'))).await?);
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
+        assert_eq!(session.state().input_mode(), InputMode::Grid);
+
+        std::fs::remove_dir_all(directory).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn unhandled_keys_are_ignored_in_every_mode() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
         let unsupported = key(KeyCode::F(1));
@@ -371,6 +504,11 @@ mod tests {
         assert!(!handle_key(&session, unsupported).await?);
         assert!(session.state().column_editor.is_some());
         session.cancel_column_editor();
+
+        session.begin_import_csv();
+        assert!(!handle_key(&session, unsupported).await?);
+        assert!(session.state().path_prompt.is_some());
+        session.cancel_path_prompt();
         Ok(())
     }
 }

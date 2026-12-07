@@ -22,7 +22,9 @@ use sheetah_model::note::{LinkKind, NoteId, NoteLink, NoteSummary};
 use sheetah_model::note_store::FileNoteStore;
 use sheetah_model::notes_session::{NotesInputMode, NotesSearchMode, NotesSession, NotesState};
 use sheetah_model::schema::ColumnKind;
-use sheetah_model::session::{ColumnEditor, InputMode, SpreadsheetSession, SpreadsheetState};
+use sheetah_model::session::{
+    ColumnEditor, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
+};
 use sheetah_model::table::TableId;
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -68,12 +70,24 @@ enum KeyAction {
     CancelRename,
     PopRenameChar,
     InsertRename(String),
+    BeginImportCsv,
+    BeginExportCsv,
+    CommitPathPrompt,
+    CancelPathPrompt,
+    PopPathChar,
+    InsertPath(String),
     CommitEdit,
     CancelEdit,
     PopEditChar,
     InsertEdit(String),
     StartEdit,
     BeginColumnEditor,
+    CycleSort,
+    BeginFilter,
+    ApplyFilter,
+    CancelFilter,
+    PopFilterChar,
+    InsertFilter(String),
     ApplyTagFilter,
     CancelTagFilter,
     PopTagFilterChar,
@@ -115,6 +129,12 @@ fn key_action(
             "backspace" => KeyAction::PopRenameChar,
             _ => KeyAction::InsertRename(typed),
         },
+        InputMode::PathPrompt => match key {
+            "enter" => KeyAction::CommitPathPrompt,
+            "escape" => KeyAction::CancelPathPrompt,
+            "backspace" => KeyAction::PopPathChar,
+            _ => KeyAction::InsertPath(typed),
+        },
         InputMode::Editing => match key {
             "enter" => KeyAction::CommitEdit,
             "escape" => KeyAction::CancelEdit,
@@ -123,6 +143,16 @@ fn key_action(
             _ => KeyAction::InsertEdit(typed),
         },
         InputMode::Grid => {
+            if state.filter_draft.is_some() {
+                return match key {
+                    "enter" => KeyAction::ApplyFilter,
+                    "escape" => KeyAction::CancelFilter,
+                    "backspace" => KeyAction::PopFilterChar,
+                    // Navigation keys are not text while a filter draft is open.
+                    "up" | "down" | "left" | "right" => KeyAction::Ignore,
+                    _ => KeyAction::InsertFilter(typed),
+                };
+            }
             if state.tag_filter_editing {
                 return match key {
                     "enter" => KeyAction::ApplyTagFilter,
@@ -137,6 +167,10 @@ fn key_action(
             match key {
                 "enter" => KeyAction::StartEdit,
                 "e" => KeyAction::BeginColumnEditor,
+                "o" => KeyAction::CycleSort,
+                "/" => KeyAction::BeginFilter,
+                "i" => KeyAction::BeginImportCsv,
+                "w" => KeyAction::BeginExportCsv,
                 "escape" => KeyAction::CancelEdit,
                 "up" => KeyAction::MoveSelection(0, -1),
                 "down" => KeyAction::MoveSelection(0, 1),
@@ -475,6 +509,25 @@ impl SheetahApp {
         .detach();
     }
 
+    fn begin_import_csv(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.session.begin_import_csv();
+        cx.notify();
+    }
+
+    fn begin_export_csv(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.session.begin_export_csv();
+        cx.notify();
+    }
+
+    fn commit_path_prompt(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.commit_path_prompt().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
     fn request_delete(&mut self, cx: &mut Context<Self>) {
         self.session.request_delete();
         cx.notify();
@@ -629,6 +682,19 @@ impl SheetahApp {
                             self.session.push_rename_char(character);
                         }
                     }
+                    KeyAction::BeginImportCsv => self.session.begin_import_csv(),
+                    KeyAction::BeginExportCsv => self.session.begin_export_csv(),
+                    KeyAction::CommitPathPrompt => {
+                        self.commit_path_prompt(cx);
+                        return;
+                    }
+                    KeyAction::CancelPathPrompt => self.session.cancel_path_prompt(),
+                    KeyAction::PopPathChar => self.session.pop_path_char(),
+                    KeyAction::InsertPath(text) => {
+                        for character in text.chars() {
+                            self.session.push_path_char(character);
+                        }
+                    }
                     KeyAction::CommitEdit => {
                         self.commit_edit(cx);
                         return;
@@ -643,6 +709,19 @@ impl SheetahApp {
                     KeyAction::StartEdit => self.session.start_edit(),
                     KeyAction::BeginColumnEditor => {
                         self.begin_column_editor(state.selected_column(), cx)
+                    }
+                    KeyAction::CycleSort => self.cycle_sort(state.selected_column(), cx),
+                    KeyAction::BeginFilter => self.begin_filter(state.selected_column(), cx),
+                    KeyAction::ApplyFilter => {
+                        self.apply_filter(cx);
+                        return;
+                    }
+                    KeyAction::CancelFilter => self.session.cancel_filter(),
+                    KeyAction::PopFilterChar => self.session.pop_filter_char(),
+                    KeyAction::InsertFilter(text) => {
+                        for character in text.chars() {
+                            self.session.push_filter_char(character);
+                        }
                     }
                     KeyAction::ApplyTagFilter => {
                         self.apply_tag_filter(cx);
@@ -677,6 +756,30 @@ impl SheetahApp {
         self.column_dropdown_open = false;
         self.session.begin_column_editor(column);
         cx.notify();
+    }
+
+    fn cycle_sort(&mut self, column: u32, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            session.cycle_sort(column).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// Open a filter draft for `column` (the `⊂` affordance on the heading and the `/` key).
+    fn begin_filter(&mut self, column: u32, cx: &mut Context<Self>) {
+        self.session.begin_filter(column);
+        cx.notify();
+    }
+
+    fn apply_filter(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.apply_filter().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
     }
 
     fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
@@ -893,6 +996,16 @@ impl SheetahApp {
                 .child(button(&theme, "Rename", cx.listener(Self::begin_rename)))
                 .child(button(
                     &theme,
+                    "Import CSV",
+                    cx.listener(Self::begin_import_csv),
+                ))
+                .child(button(
+                    &theme,
+                    "Export CSV",
+                    cx.listener(Self::begin_export_csv),
+                ))
+                .child(button(
+                    &theme,
                     "Delete",
                     cx.listener(|this: &mut Self, _, _, cx| {
                         this.request_delete(cx);
@@ -908,6 +1021,17 @@ impl SheetahApp {
                     .rounded_sm()
                     .bg(theme.surface)
                     .child(state.rename_draft.clone()),
+            );
+        }
+        if state.path_prompt.is_some() {
+            tree = tree.child(
+                div()
+                    .id("path-draft")
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(theme.surface)
+                    .child(path_prompt_label(state)),
             );
         }
 
@@ -1044,6 +1168,8 @@ impl SheetahApp {
         for column in 0..column_count {
             let column = column as u32;
             let width = px(grid_column_width_px(state, column));
+            // The heading's name cycles the sort; the `⊂` chip beside it opens a filter draft
+            // for the column. Sibling targets, so one click cannot trigger both.
             let mut header = div()
                 .id(format!("column-{column}"))
                 .w(width)
@@ -1051,10 +1177,29 @@ impl SheetahApp {
                 .py_1()
                 .rounded_sm()
                 .bg(theme.surface_hover)
-                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                    this.begin_column_editor(column, cx);
-                }))
-                .child(div().text_sm().child(state.column_heading(column)));
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .id(format!("column-name-{column}"))
+                        .flex_1()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            this.cycle_sort(column, cx);
+                        }))
+                        .child(div().text_sm().child(state.column_heading(column))),
+                )
+                .child(
+                    div()
+                        .id(format!("column-filter-{column}"))
+                        .text_xs()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            this.begin_filter(column, cx);
+                        }))
+                        .child("⊂"),
+                );
             if state.selected_column() == column {
                 header = header.bg(theme.selected);
             }
@@ -1066,7 +1211,9 @@ impl SheetahApp {
                 .flex_col()
                 .gap_1()
                 .child(header);
-            for row in 0..state.cells.len() {
+            // `row_order` is the list of visible rows after sorts and filters; `displayed_cell`
+            // maps each display row back to its stored row.
+            for row in 0..state.row_order.len() {
                 let row = row as u32;
                 let selected = state.is_selected(column, row);
                 let text = state.displayed_cell(column, row);
@@ -1108,6 +1255,9 @@ impl SheetahApp {
                     .child(button(&theme, "Save", cx.listener(Self::save))),
             )
             .child(div().px_4().py_1().text_sm().child(status_line(state)))
+            .children(
+                filter_draft_line(state).map(|line| div().px_4().py_1().text_sm().child(line)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -1650,6 +1800,17 @@ fn column_editor_heading(state: &SpreadsheetState, editor: &ColumnEditor) -> Str
     format!("Edit column {}", state.column_name(editor.column))
 }
 
+/// The one-line filter draft prompt, shown while a column filter is being typed. `None` when no
+/// draft is open.
+fn filter_draft_line(state: &SpreadsheetState) -> Option<String> {
+    let draft = state.filter_draft.as_ref()?;
+    Some(format!(
+        "Filter {} — {} (Enter apply, Esc cancel, empty clears)",
+        state.column_name(draft.column),
+        draft.text
+    ))
+}
+
 fn pending_delete_name(state: &SpreadsheetState) -> String {
     let Some(id) = state.pending_delete else {
         return String::new();
@@ -1662,6 +1823,15 @@ fn pending_delete_name(state: &SpreadsheetState) -> String {
         .to_string()
 }
 
+/// The label shown while a CSV path prompt is open: the operation and the typed draft.
+fn path_prompt_label(state: &SpreadsheetState) -> String {
+    match state.path_prompt {
+        Some(PathPrompt::ImportCsv) => format!("Import CSV from: {}", state.path_draft),
+        Some(PathPrompt::ExportCsv) => format!("Export CSV to: {}", state.path_draft),
+        None => String::new(),
+    }
+}
+
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScreenshotState {
@@ -1671,6 +1841,10 @@ enum ScreenshotState {
     NotesEditing,
     NotesQuickSwitch,
     NotesSearch,
+    SortAscending,
+    SortDescending,
+    FilterDraft,
+    CsvPathPrompt,
 }
 
 #[cfg(test)]
@@ -1681,6 +1855,10 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "notes-editing" => ScreenshotState::NotesEditing,
         "notes-quick-switch" => ScreenshotState::NotesQuickSwitch,
         "notes-search" => ScreenshotState::NotesSearch,
+        "sort" => ScreenshotState::SortAscending,
+        "sort-desc" => ScreenshotState::SortDescending,
+        "filter-draft" => ScreenshotState::FilterDraft,
+        "csv-path-prompt" => ScreenshotState::CsvPathPrompt,
         _ => ScreenshotState::Default,
     }
 }
@@ -2128,6 +2306,7 @@ mod tests {
         backend::TableSummary,
         editor::{Index, Pos},
         schema::{ColumnKind, ColumnSchema},
+        session::ColumnFilterDraft,
     };
 
     #[test]
@@ -2357,6 +2536,37 @@ mod tests {
     }
 
     #[test]
+    fn key_action_maps_path_prompt_keys() {
+        let mut state = state();
+        state.path_prompt = Some(PathPrompt::ImportCsv);
+
+        assert_eq!(
+            key_action(&state, false, "enter", None),
+            KeyAction::CommitPathPrompt
+        );
+        assert_eq!(
+            key_action(&state, false, "escape", None),
+            KeyAction::CancelPathPrompt
+        );
+        assert_eq!(
+            key_action(&state, false, "backspace", None),
+            KeyAction::PopPathChar
+        );
+        assert_eq!(
+            key_action(&state, false, "x", Some("ab")),
+            KeyAction::InsertPath("ab".to_string())
+        );
+
+        state.path_prompt = Some(PathPrompt::ExportCsv);
+        assert_eq!(
+            key_action(&state, false, "enter", None),
+            KeyAction::CommitPathPrompt
+        );
+        // Blocked modifiers never reach the prompt.
+        assert_eq!(key_action(&state, true, "enter", None), KeyAction::Ignore);
+    }
+
+    #[test]
     fn key_action_maps_edit_keys() {
         let mut state = state();
         state.editing = true;
@@ -2394,6 +2604,16 @@ mod tests {
             key_action(&state, false, "e", None),
             KeyAction::BeginColumnEditor
         );
+        assert_eq!(key_action(&state, false, "o", None), KeyAction::CycleSort);
+        assert_eq!(key_action(&state, false, "/", None), KeyAction::BeginFilter);
+        assert_eq!(
+            key_action(&state, false, "i", None),
+            KeyAction::BeginImportCsv
+        );
+        assert_eq!(
+            key_action(&state, false, "w", None),
+            KeyAction::BeginExportCsv
+        );
         assert_eq!(
             key_action(&state, false, "escape", None),
             KeyAction::CancelEdit
@@ -2418,6 +2638,34 @@ mod tests {
     }
 
     #[test]
+    fn key_action_maps_filter_draft_keys() {
+        let mut state = state();
+        state.filter_draft = Some(ColumnFilterDraft {
+            column: 1,
+            text: String::new(),
+        });
+
+        assert_eq!(
+            key_action(&state, false, "enter", None),
+            KeyAction::ApplyFilter
+        );
+        assert_eq!(
+            key_action(&state, false, "escape", None),
+            KeyAction::CancelFilter
+        );
+        assert_eq!(
+            key_action(&state, false, "backspace", None),
+            KeyAction::PopFilterChar
+        );
+        // Navigation keys are not text while a filter draft is open.
+        assert_eq!(key_action(&state, false, "up", None), KeyAction::Ignore);
+        assert_eq!(
+            key_action(&state, false, "x", Some("ab")),
+            KeyAction::InsertFilter("ab".to_string())
+        );
+    }
+
+    #[test]
     fn presentation_helpers_render_the_shared_state() {
         let mut state = state();
         assert_eq!(status_line(&state), "Sheet1 — ready");
@@ -2429,7 +2677,25 @@ mod tests {
         };
         assert_eq!(column_editor_heading(&state, &editor), "Edit column Note");
 
+        assert_eq!(filter_draft_line(&state), None);
+        state.filter_draft = Some(ColumnFilterDraft {
+            column: 1,
+            text: "ell".to_string(),
+        });
+        assert_eq!(
+            filter_draft_line(&state),
+            Some("Filter Note — ell (Enter apply, Esc cancel, empty clears)".to_string())
+        );
+        state.filter_draft = None;
+
         assert_eq!(pending_delete_name(&state), "");
+        assert_eq!(path_prompt_label(&state), "");
+        state.path_prompt = Some(PathPrompt::ImportCsv);
+        state.path_draft = "leads.csv".to_string();
+        assert_eq!(path_prompt_label(&state), "Import CSV from: leads.csv");
+        state.path_prompt = Some(PathPrompt::ExportCsv);
+        assert_eq!(path_prompt_label(&state), "Export CSV to: leads.csv");
+        state.path_prompt = None;
         state.pending_delete = Some(TableId::new(1));
         assert_eq!(pending_delete_name(&state), "Sheet1");
         state.pending_delete = Some(TableId::new(999));
@@ -2454,6 +2720,19 @@ mod tests {
         assert_eq!(
             screenshot_state("notes-search"),
             ScreenshotState::NotesSearch
+        );
+        assert_eq!(screenshot_state("sort"), ScreenshotState::SortAscending);
+        assert_eq!(
+            screenshot_state("sort-desc"),
+            ScreenshotState::SortDescending
+        );
+        assert_eq!(
+            screenshot_state("filter-draft"),
+            ScreenshotState::FilterDraft
+        );
+        assert_eq!(
+            screenshot_state("csv-path-prompt"),
+            ScreenshotState::CsvPathPrompt
         );
         assert_eq!(screenshot_state("default"), ScreenshotState::Default);
         assert_eq!(screenshot_state(""), ScreenshotState::Default);
@@ -2699,6 +2978,67 @@ mod tests {
                     this.spawn_notes_work(cx, async move {
                         let _ = notes.run_search().await;
                     });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::SortAscending | ScreenshotState::SortDescending => {
+                let cycles = match screenshot_state(&state) {
+                    ScreenshotState::SortDescending => 2,
+                    _ => 1,
+                };
+                let spreadsheet = window.entity(&cx).expect("screenshot entity");
+                let session = spreadsheet.update(&mut cx, |this, _| this.session.clone());
+                let weak = spreadsheet.downgrade();
+                cx.update(|app| {
+                    app.spawn(async move |cx| {
+                        session.begin_column_editor(0);
+                        session.set_column_editor_name("Item");
+                        session.select_column_editor_kind(0);
+                        session
+                            .commit_column_editor()
+                            .await
+                            .expect("set demo column schema");
+                        for (row, text) in ["item10", "item2", "10", "2"].into_iter().enumerate() {
+                            session.select_cell(0, row as u32);
+                            session.start_edit();
+                            session.pop_edit_char();
+                            for character in text.chars() {
+                                session.push_edit_char(character);
+                            }
+                            session
+                                .commit_edit()
+                                .await
+                                .expect("commit demo cell for screenshot");
+                        }
+                        for _ in 0..cycles {
+                            session.cycle_sort(0).await;
+                        }
+                        session.select_cell(0, 0);
+                        weak.update(cx, |_, cx| cx.notify()).ok();
+                    })
+                    .detach();
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::FilterDraft => {
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.session.begin_filter(0);
+                    for character in "=0".chars() {
+                        this.session.push_filter_char(character);
+                    }
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::CsvPathPrompt => {
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.session.begin_import_csv();
+                    for character in "leads.csv".chars() {
+                        this.session.push_path_char(character);
+                    }
                     cx.notify();
                 });
                 cx.run_until_parked();

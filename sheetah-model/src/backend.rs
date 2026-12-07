@@ -5,6 +5,7 @@ use crate::shape::FieldId;
 use crate::table::{Table, TableId};
 use crate::tags::{TagSummary, TaggedItem};
 use crate::value::{Values, Values2D, Values2DRef};
+use crate::view::ViewDefinition;
 use async_trait::async_trait;
 use std::fmt::Debug;
 use std::path::PathBuf;
@@ -85,6 +86,17 @@ pub trait Backend: Debug + Send + Sync {
     /// Items directly carrying a tag, without traversing the backend tree.
     async fn items_with_tag(&self, _tag: &str) -> Result<Vec<TaggedItem>> {
         Ok(Vec::new())
+    }
+
+    /// Stored view definitions for a table, ordered by (ordinal, id). Backends that do not
+    /// persist views report an empty list and callers fall back to an implicit view.
+    async fn list_views(&self, _table_id: TableId) -> Result<Vec<ViewDefinition>> {
+        Ok(Vec::new())
+    }
+
+    /// Upsert one view definition for its base table.
+    async fn set_view(&mut self, _view: &ViewDefinition) -> Result<()> {
+        Ok(())
     }
 
     /// Set the effective type for a column. Manual overrides are preserved by inference.

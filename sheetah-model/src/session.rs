@@ -4,18 +4,48 @@
 //! persistence, and the resulting UI state live here so the GPUI shell and TUI cannot drift.
 
 use crate::backend::{Backend, BackendSummary, TableSummary};
+use crate::csv::csv_error;
 use crate::editor::{Index, Pos, Rect, View};
 use crate::error::{Result, SheetahError};
 use crate::schema::{
     ColumnKind, ColumnSchema, NumberKind, SchemaSource, infer_column, is_blank, parse_for,
     parse_value,
 };
-use crate::shape::{FieldId, FieldInfo};
+use crate::shape::{FieldId, FieldInfo, SortOrder};
 use crate::table::{Table, TableId, TableName};
 use crate::tags::{TaggedItem, parse_tag_query};
 use crate::value::{Value, Values, Values2D};
+use crate::view::{Predicate, ViewFilter, parse_filter_text};
+use std::cmp::Ordering;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
+
+/// The active view's display sort. It reorders rows for display only; the stored row order is
+/// never rewritten, so edits still target the original row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnSort {
+    pub column: u32,
+    pub field_id: FieldId,
+    pub order: SortOrder,
+}
+
+/// The active view's display filter for one column. Rows whose displayed value fails the
+/// predicate are hidden; the stored cells are never rewritten.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnFilter {
+    pub column: u32,
+    pub field_id: FieldId,
+    pub predicate: Predicate,
+}
+
+/// Draft state for the column filter being typed. Opening one is a Grid sub-mode, like the
+/// tag-filter draft.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ColumnFilterDraft {
+    pub column: u32,
+    pub text: String,
+}
 
 /// All state a frontend needs in order to render the spreadsheet and handle input.
 #[derive(Clone, Debug, Default)]
@@ -40,11 +70,28 @@ pub struct SpreadsheetState {
     pub tag_filter_editing: bool,
     pub tag_filter: Option<String>,
     pub tag_results: Vec<TableSummary>,
+    /// Open path prompt, if any: the user is typing a file path for that CSV operation.
+    pub path_prompt: Option<PathPrompt>,
+    /// Draft file path while a path prompt is open.
+    pub path_draft: String,
     pub next_field_id: u32,
     pub column_field_ids: Vec<FieldId>,
     pub column_names: Vec<String>,
     pub column_schemas: Vec<ColumnSchema>,
     pub column_editor: Option<ColumnEditor>,
+    /// Stored view definitions for the active table, ordered by (ordinal, id). The first entry is
+    /// the active view; it starts as an implicit per-table view until something is stored.
+    pub views: Vec<crate::view::ViewDefinition>,
+    /// Active display sort for this view, if any.
+    pub sort: Option<ColumnSort>,
+    /// Active display filters for this view, at most one per column. A row is visible only when
+    /// it passes every filter.
+    pub filters: Vec<ColumnFilter>,
+    /// The column filter being typed, if any. A Grid sub-mode, like the tag-filter draft.
+    pub filter_draft: Option<ColumnFilterDraft>,
+    /// Display row index -> stored row index in `cells`: the list of visible rows, sorted then
+    /// filtered. Identity when no sort or filter is active.
+    pub row_order: Vec<u32>,
 }
 
 /// Draft state for the column-heading editor. The type index points into `ColumnKind::OPTIONS`.
@@ -53,6 +100,13 @@ pub struct ColumnEditor {
     pub column: u32,
     pub name: String,
     pub kind_index: usize,
+}
+
+/// The CSV operation a path prompt is collecting a file path for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PathPrompt {
+    ImportCsv,
+    ExportCsv,
 }
 
 impl ColumnEditor {
@@ -67,6 +121,7 @@ pub enum InputMode {
     ConfirmDelete,
     ColumnEditor,
     Renaming,
+    PathPrompt,
     Editing,
     Grid,
 }
@@ -81,9 +136,17 @@ impl SpreadsheetState {
 
     pub fn current_cell(&self) -> &str {
         self.cells
-            .get(self.selected.row.raw() as usize)
+            .get(self.stored_row(self.selected.row.raw()) as usize)
             .and_then(|row| row.get(self.selected.column.raw() as usize))
             .map_or("", String::as_str)
+    }
+
+    /// Map a display row index to the index of the row in `cells`.
+    pub fn stored_row(&self, display_row: u32) -> u32 {
+        self.row_order
+            .get(display_row as usize)
+            .copied()
+            .unwrap_or(display_row)
     }
 
     pub fn is_selected(&self, column: u32, row: u32) -> bool {
@@ -105,7 +168,7 @@ impl SpreadsheetState {
             self.draft.clone()
         } else {
             self.cells
-                .get(row as usize)
+                .get(self.stored_row(row) as usize)
                 .and_then(|values| values.get(column as usize))
                 .cloned()
                 .unwrap_or_default()
@@ -125,10 +188,24 @@ impl SpreadsheetState {
         self.column_schemas.get(column as usize).copied()
     }
 
-    /// Heading containing the column's name and effective type on one line.
+    /// Heading containing the column's name, effective type, and view markers: `▲`/`▼` for the
+    /// active sort and `⊂` when the column's filter hides rows from this view.
     pub fn column_heading(&self, column: u32) -> String {
+        let sort_marker = self
+            .sort
+            .as_ref()
+            .filter(|sort| sort.column == column)
+            .map_or("", |sort| match sort.order {
+                SortOrder::Ascending => " ▲",
+                SortOrder::Descending => " ▼",
+            });
+        let filter_marker = if self.filters.iter().any(|filter| filter.column == column) {
+            " ⊂"
+        } else {
+            ""
+        };
         format!(
-            "{} · {}",
+            "{} · {}{sort_marker}{filter_marker}",
             self.column_name(column),
             self.column_schema(column)
                 .map_or_else(|| "no schema".to_string(), |schema| schema.compact_label())
@@ -156,6 +233,8 @@ impl SpreadsheetState {
             InputMode::ColumnEditor
         } else if self.renaming {
             InputMode::Renaming
+        } else if self.path_prompt.is_some() {
+            InputMode::PathPrompt
         } else if self.editing {
             InputMode::Editing
         } else {
@@ -172,6 +251,9 @@ pub struct LoadedTable {
     pub column_field_ids: Vec<FieldId>,
     pub column_names: Vec<String>,
     pub column_schemas: Vec<ColumnSchema>,
+    /// Stored views for the table, ordered by (ordinal, id). Never empty: an implicit view is
+    /// synthesized when nothing has been stored yet.
+    pub views: Vec<crate::view::ViewDefinition>,
 }
 
 /// Independent guards for the kinds of async work a frontend can start. A table-changing command
@@ -235,11 +317,18 @@ impl<B: Backend> SpreadsheetSession<B> {
                 tag_filter_editing: false,
                 tag_filter: None,
                 tag_results: Vec::new(),
+                path_prompt: None,
+                path_draft: String::new(),
                 next_field_id: 100,
                 column_field_ids: (1..=4).collect(),
                 column_names: (0..4).map(spreadsheet_column_name).collect(),
                 column_schemas: vec![ColumnSchema::default(); 4],
                 column_editor: None,
+                views: Vec::new(),
+                sort: None,
+                filters: Vec::new(),
+                filter_draft: None,
+                row_order: (0..4).collect(),
             })),
             epochs: Arc::new(Mutex::new(Epochs::default())),
         }
@@ -369,6 +458,191 @@ impl<B: Backend> SpreadsheetSession<B> {
         state.draft.clear();
     }
 
+    /// Cycle this view's sort for `column`: unsorted -> ascending -> descending -> unsorted, then
+    /// store the active view's updated spec so the order survives a reload. Sorting stays
+    /// display-only: the stored row order and cell values are never rewritten.
+    pub async fn cycle_sort(&self, column: u32) {
+        let view = {
+            let mut state = self.state.lock().expect("session state lock");
+            if state.table_id.is_none() {
+                return;
+            }
+            let Some(field_id) = state.column_field_ids.get(column as usize).copied() else {
+                return;
+            };
+            let next = match state
+                .sort
+                .as_ref()
+                .filter(|sort| sort.column == column)
+                .map(|sort| sort.order.clone())
+            {
+                Some(SortOrder::Ascending) => Some(SortOrder::Descending),
+                Some(SortOrder::Descending) => None,
+                None => Some(SortOrder::Ascending),
+            };
+            state.sort = next.map(|order| ColumnSort {
+                column,
+                field_id,
+                order,
+            });
+
+            // Keep the selection on the same underlying row across the reorder.
+            let selected_stored = state.stored_row(state.selected.row.raw());
+            recompute_row_order(&mut state);
+            state.selected.row = Index::new(
+                state
+                    .row_order
+                    .iter()
+                    .position(|row| *row == selected_stored)
+                    .unwrap_or(0) as u32,
+            );
+            state.editing = false;
+            state.draft.clear();
+
+            // Mirror the change into the active view's stored spec.
+            let sorts = state
+                .sort
+                .as_ref()
+                .map(|sort| vec![(sort.field_id, sort.order.clone())])
+                .unwrap_or_default();
+            match state.views.first_mut() {
+                Some(view) => view.spec.sorts = sorts,
+                None => {
+                    let id = state.table_id.expect("active table id");
+                    let mut implicit = crate::view::ViewDefinition::implicit(id);
+                    implicit.spec.sorts = sorts;
+                    state.views.push(implicit);
+                }
+            }
+            state.views[0].clone()
+        };
+
+        // Persist the updated definition; the display state is already applied above.
+        self.persist_view(view).await;
+    }
+
+    /// Persist an updated view definition and flush, reporting `saved` or the error. The display
+    /// state is already applied; this only makes the change durable, exactly like a sort cycle.
+    async fn persist_view(&self, view: crate::view::ViewDefinition) {
+        let result = async {
+            let mut guard = self.backend.write().await;
+            guard.set_view(&view).await?;
+            guard.flush().await?;
+            Ok::<_, SheetahError>(())
+        }
+        .await;
+        match result {
+            Ok(()) => self.set_status("saved"),
+            Err(error) => self.set_status(error_status(&error)),
+        }
+    }
+
+    /// Open a filter draft for `column`, seeded with the column's current filter text. The draft
+    /// is a Grid sub-mode, like the tag filter: Enter applies it, Escape cancels.
+    pub fn begin_filter(&self, column: u32) {
+        let mut state = self.state.lock().expect("session state lock");
+        if state.table_id.is_none() || state.column_field_ids.get(column as usize).is_none() {
+            return;
+        }
+        let text = state
+            .filters
+            .iter()
+            .find(|filter| filter.column == column)
+            .map_or_else(String::new, |filter| filter.predicate.to_draft_text());
+        state.filter_draft = Some(ColumnFilterDraft { column, text });
+        state.editing = false;
+        state.draft.clear();
+        if state.status.starts_with("error:") {
+            state.status = "ready".to_string();
+        }
+    }
+
+    pub fn push_filter_char(&self, character: char) {
+        if let Some(draft) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .filter_draft
+            .as_mut()
+        {
+            draft.text.push(character);
+        }
+    }
+
+    pub fn pop_filter_char(&self) {
+        if let Some(draft) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .filter_draft
+            .as_mut()
+        {
+            draft.text.pop();
+        }
+    }
+
+    pub fn cancel_filter(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        if state.filter_draft.take().is_none() {
+            return;
+        }
+        if state.status.starts_with("error:") {
+            state.status = "ready".to_string();
+        }
+    }
+
+    /// Apply the filter draft: a row stays visible only when the column's displayed value passes
+    /// the predicate. An empty draft clears the column's filter instead. The active view's
+    /// stored definition is updated immediately, like a sort, so the filter survives a reload.
+    pub async fn apply_filter(&self) -> Result<()> {
+        let view = {
+            let mut state = self.state.lock().expect("session state lock");
+            let Some(draft) = state.filter_draft.clone() else {
+                return Ok(());
+            };
+            if state.table_id.is_none() {
+                return Ok(());
+            }
+            let Some(field_id) = state.column_field_ids.get(draft.column as usize).copied() else {
+                return Ok(());
+            };
+            state.filter_draft = None;
+            set_column_filter(
+                &mut state,
+                draft.column,
+                field_id,
+                parse_filter_text(&draft.text),
+            );
+            mirror_view_filters(&mut state)
+        };
+        if let Some(view) = view {
+            self.persist_view(view).await;
+        }
+        Ok(())
+    }
+
+    /// Remove `column`'s filter and restore every row, persisting the updated definition. A
+    /// column without a filter is left untouched.
+    pub async fn clear_filter(&self, column: u32) -> Result<()> {
+        let view = {
+            let mut state = self.state.lock().expect("session state lock");
+            if state.table_id.is_none()
+                || !state.filters.iter().any(|filter| filter.column == column)
+            {
+                return Ok(());
+            }
+            let Some(field_id) = state.column_field_ids.get(column as usize).copied() else {
+                return Ok(());
+            };
+            set_column_filter(&mut state, column, field_id, None);
+            mirror_view_filters(&mut state)
+        };
+        if let Some(view) = view {
+            self.persist_view(view).await;
+        }
+        Ok(())
+    }
+
     /// Move to the next or previous table, wrapping around. Table navigation is shared domain
     /// behavior so frontends do not implement different ordering rules.
     pub async fn select_adjacent_table(&self, direction: i32) -> Result<()> {
@@ -438,7 +712,7 @@ impl<B: Backend> SpreadsheetSession<B> {
             let tables = guard.list_tables().await?;
             let name = next_table_name(&tables);
             let id = next_table_id(&tables);
-            guard.insert(id, new_table(&name)?).await?;
+            guard.insert(id, new_table(&name, 4, 4)?).await?;
             guard.flush().await?;
             guard.set_active_table(Some(id)).await?;
             let loaded = load_table(&*guard, id).await?;
@@ -790,7 +1064,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                 Some(id) => id,
                 None => {
                     let id = next_table_id(&tables);
-                    guard.insert(id, new_table("Sheet1")?).await?;
+                    guard.insert(id, new_table("Sheet1", 4, 4)?).await?;
                     tables = guard.list_tables().await?;
                     id
                 }
@@ -852,7 +1126,9 @@ impl<B: Backend> SpreadsheetSession<B> {
     pub fn move_selection(&self, column_delta: i32, row_delta: i32) {
         let mut state = self.state.lock().expect("session state lock");
         let columns = state.cells.first().map_or(0, Vec::len) as i32;
-        let rows = state.cells.len() as i32;
+        // Rows clamp to the visible rows, not the stored ones: a filter can hide rows the
+        // selection must not move into.
+        let rows = state.row_order.len() as i32;
         state.selected = Pos {
             column: Index::new(clamp_axis(
                 state.selected.column.raw(),
@@ -866,21 +1142,27 @@ impl<B: Backend> SpreadsheetSession<B> {
     }
 
     pub async fn commit_edit(&self) -> Result<()> {
-        let (id, pos, text, schema, rows) = {
+        let (id, pos, stored_row, text, schema, rows) = {
             let state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
+            let pos = state.selected;
             (
                 id,
-                state.selected,
+                pos,
+                state.stored_row(pos.row.raw()),
                 state.draft.clone(),
-                state.column_schema(state.selected.column.raw()),
+                state.column_schema(pos.column.raw()),
                 state.cells.len() as u32,
             )
         };
         let Some(schema) = schema else {
             return Ok(());
+        };
+        let stored_pos = Pos {
+            column: pos.column,
+            row: Index::new(stored_row),
         };
         let expected = self.bump(Guard::Data);
 
@@ -892,7 +1174,7 @@ impl<B: Backend> SpreadsheetSession<B> {
             guard
                 .set_data(
                     id,
-                    &pos,
+                    &stored_pos,
                     Values2D::new(Index::new(1), Index::new(1), vec![value])?,
                 )
                 .await?;
@@ -909,12 +1191,21 @@ impl<B: Backend> SpreadsheetSession<B> {
                 }
                 if let Some(cell) = state
                     .cells
-                    .get_mut(pos.row.raw() as usize)
+                    .get_mut(stored_row as usize)
                     .and_then(|row| row.get_mut(pos.column.raw() as usize))
                 {
                     *cell = display;
                 }
                 state.column_schemas = schemas;
+                // The edited value may have moved the row within the active sort, or hidden it
+                // under the active filters; keep the selection on it, clamping into view.
+                recompute_row_order(state);
+                let display = state
+                    .row_order
+                    .iter()
+                    .position(|row| *row == stored_row)
+                    .unwrap_or(state.row_order.len().saturating_sub(1));
+                state.selected.row = Index::new(display as u32);
                 state.status = "saved".to_string();
                 state.editing = false;
                 state.draft.clear();
@@ -969,6 +1260,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                     return;
                 }
                 state.cells.push(vec![String::new(); columns]);
+                recompute_row_order(state);
                 state.column_schemas = schemas;
                 state.status = "saved".to_string();
             }),
@@ -1169,6 +1461,176 @@ impl<B: Backend> SpreadsheetSession<B> {
         }
         Ok(())
     }
+
+    /// Start typing a path to import a CSV file from. Any open editor or draft is discarded.
+    pub fn begin_import_csv(&self) {
+        self.begin_path_prompt(PathPrompt::ImportCsv);
+    }
+
+    /// Start typing a path to export the active table to as CSV. Any open editor or draft is
+    /// discarded.
+    pub fn begin_export_csv(&self) {
+        self.begin_path_prompt(PathPrompt::ExportCsv);
+    }
+
+    fn begin_path_prompt(&self, kind: PathPrompt) {
+        let mut state = self.state.lock().expect("session state lock");
+        if state.table_id.is_none() {
+            return;
+        }
+        state.pending_delete = None;
+        state.editing = false;
+        state.draft.clear();
+        state.renaming = false;
+        state.rename_draft.clear();
+        state.column_editor = None;
+        state.path_prompt = Some(kind);
+        state.path_draft.clear();
+        if state.status.starts_with("error:") {
+            state.status = "ready".to_string();
+        }
+    }
+
+    pub fn push_path_char(&self, character: char) {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .path_draft
+            .push(character);
+    }
+
+    pub fn pop_path_char(&self) {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .path_draft
+            .pop();
+    }
+
+    pub fn cancel_path_prompt(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        state.path_prompt = None;
+        state.path_draft.clear();
+        state.status = "ready".to_string();
+    }
+
+    /// Run the open path prompt: import or export the CSV file at the typed path. A blank path
+    /// reports an error and keeps the prompt open for correction, like a blank rename.
+    pub async fn commit_path_prompt(&self) -> Result<()> {
+        let (kind, path) = {
+            let mut state = self.state.lock().expect("session state lock");
+            let Some(kind) = state.path_prompt else {
+                return Ok(());
+            };
+            let path = state.path_draft.trim().to_string();
+            if path.is_empty() {
+                state.status = "error: enter a file path".to_string();
+                return Ok(());
+            }
+            (kind, path)
+        };
+        match kind {
+            PathPrompt::ImportCsv => self.import_csv(&path).await,
+            PathPrompt::ExportCsv => self.export_csv(&path).await,
+        }
+    }
+
+    /// Import a CSV file as a new table: parse the records, infer each column's kind from the
+    /// parsed values, name the table after the file stem (de-duplicated against existing names),
+    /// write the typed cells through the backend, and select the table. A parse failure reports
+    /// an error and commits nothing.
+    pub async fn import_csv(&self, path: impl AsRef<Path>) -> Result<()> {
+        {
+            let state = self.state.lock().expect("session state lock");
+            if state.table_id.is_none() {
+                return Ok(());
+            }
+        }
+        let path = path.as_ref().to_path_buf();
+        let expected = self.bump(Guard::All);
+        self.set_status("loading");
+
+        let result = async {
+            // Parse and infer before touching the backend: a malformed file changes nothing.
+            let text = std::fs::read_to_string(&path)
+                .map_err(|error| csv_io_error("read", &path, error))?;
+            let records = crate::csv::parse(&text)?;
+            if records.is_empty() {
+                return Err(csv_error(format!("no records in {}", path.display())));
+            }
+            let rows = records.len() as u32;
+            let columns = records[0].len() as u32;
+            let values = typed_values(&records)?;
+
+            let mut guard = self.backend.write().await;
+            let tables = guard.list_tables().await?;
+            let name = imported_table_name(&path, &tables)?;
+            let id = next_table_id(&tables);
+            guard
+                .insert(id, new_table(&name, columns as usize, rows as usize)?)
+                .await?;
+            guard
+                .set_data(
+                    id,
+                    &Pos::default(),
+                    Values2D::new(Index::new(columns), Index::new(rows), values)?,
+                )
+                .await?;
+            guard.flush().await?;
+            guard.set_active_table(Some(id)).await?;
+            let loaded = load_table(&*guard, id).await?;
+            let tables = guard.list_tables().await?;
+            let selected_table_tags = guard.tags_for(TaggedItem::Table(id)).await?;
+            let available_tags = available_tags_from_summaries(&guard.list_tags().await?);
+            Ok::<_, SheetahError>((tables, loaded, selected_table_tags, available_tags))
+        }
+        .await;
+
+        match result {
+            Ok((tables, loaded, selected_table_tags, available_tags)) => {
+                self.try_apply(Guard::All, expected, |state| {
+                    apply_loaded(state, tables, loaded, "saved");
+                    state.selected_table_tags = selected_table_tags;
+                    state.available_tags = available_tags;
+                })
+            }
+            Err(error) => self.apply_error(Guard::All, expected, error),
+        }
+        Ok(())
+    }
+
+    /// Write the active table's displayed values to `path` as RFC 4180 CSV text.
+    pub async fn export_csv(&self, path: impl AsRef<Path>) -> Result<()> {
+        let id = {
+            let state = self.state.lock().expect("session state lock");
+            let Some(id) = state.table_id else {
+                return Ok(());
+            };
+            id
+        };
+        let path = path.as_ref().to_path_buf();
+        let expected = self.bump(Guard::Data);
+        self.set_status("loading");
+
+        let result = async {
+            let guard = self.backend.read().await;
+            let records = guard.snapshot(&id).await?;
+            let text = crate::csv::write(&records);
+            std::fs::write(&path, text).map_err(|error| csv_io_error("write", &path, error))?;
+            Ok::<_, SheetahError>(())
+        }
+        .await;
+
+        match result {
+            Ok(()) => self.try_apply(Guard::Data, expected, |state| {
+                state.path_prompt = None;
+                state.path_draft.clear();
+                state.status = "saved".to_string();
+            }),
+            Err(error) => self.apply_error(Guard::Data, expected, error),
+        }
+        Ok(())
+    }
 }
 
 /// Wholesale draft setters used only by model tests. Frontends drive drafts through the public
@@ -1181,6 +1643,14 @@ impl<B: Backend> SpreadsheetSession<B> {
 
     fn set_edit_draft(&self, text: impl Into<String>) {
         self.state.lock().expect("session state lock").draft = text.into();
+    }
+
+    fn set_filter_draft(&self, column: u32, text: impl Into<String>) {
+        let mut state = self.state.lock().expect("session state lock");
+        state.filter_draft = Some(ColumnFilterDraft {
+            column,
+            text: text.into(),
+        });
     }
 }
 
@@ -1199,6 +1669,10 @@ async fn load_table<B: Backend>(backend: &B, id: TableId) -> Result<LoadedTable>
         .unwrap_or(0)
         .saturating_add(1);
     let (column_field_ids, column_names, column_schemas) = column_metadata(table);
+    let mut views = backend.list_views(id).await?;
+    if views.is_empty() {
+        views.push(crate::view::ViewDefinition::implicit(id));
+    }
     Ok(LoadedTable {
         id,
         cells,
@@ -1206,6 +1680,7 @@ async fn load_table<B: Backend>(backend: &B, id: TableId) -> Result<LoadedTable>
         column_field_ids,
         column_names,
         column_schemas,
+        views,
     })
 }
 
@@ -1255,16 +1730,26 @@ fn apply_loaded(
     state.tables = tables;
     state.table_id = Some(loaded.id);
     state.cells = loaded.cells;
+    state.views = loaded.views;
     state.next_field_id = loaded.next_field_id;
     state.column_field_ids = loaded.column_field_ids;
     state.column_names = loaded.column_names;
     state.column_schemas = loaded.column_schemas;
+    // Restore the view through the loaded table's field ids; keys for fields the table no
+    // longer has are ignored so a stored view can never fail a load.
+    state.sort = restored_sort(&state.views, &state.column_field_ids);
+    state.filters = restored_filters(&state.views, &state.column_field_ids);
+    state.row_order = (0..state.cells.len() as u32).collect();
+    recompute_row_order(state);
     state.column_editor = None;
+    state.filter_draft = None;
     state.selected = Pos::default();
     state.draft.clear();
     state.editing = false;
     state.rename_draft.clear();
     state.renaming = false;
+    state.path_prompt = None;
+    state.path_draft.clear();
     state.pending_delete = None;
     state.selected_table_tags.clear();
     state.status = status.to_string();
@@ -1274,6 +1759,233 @@ fn take_field_id(state: &mut SpreadsheetState) -> FieldId {
     let id = state.next_field_id;
     state.next_field_id += 1;
     id
+}
+
+/// The active view's first sort key, mapped back to a column. A stored key for a field the table
+/// no longer has is ignored: restoring a view must never fail a load.
+fn restored_sort(
+    views: &[crate::view::ViewDefinition],
+    column_field_ids: &[FieldId],
+) -> Option<ColumnSort> {
+    let view = views.first()?;
+    let (field_id, order) = view.spec.sorts.first()?.clone();
+    let column = column_field_ids.iter().position(|id| *id == field_id)? as u32;
+    Some(ColumnSort {
+        column,
+        field_id,
+        order,
+    })
+}
+
+/// The active view's row filters, mapped back to columns. A filter for a field the table no longer
+/// has is ignored: restoring a view must never fail a load. When a stored spec carries several
+/// filters for one field, the last one wins.
+fn restored_filters(
+    views: &[crate::view::ViewDefinition],
+    column_field_ids: &[FieldId],
+) -> Vec<ColumnFilter> {
+    let Some(view) = views.first() else {
+        return Vec::new();
+    };
+    let mut filters: Vec<ColumnFilter> = Vec::new();
+    for filter in &view.spec.filters {
+        let Some(column) = column_field_ids
+            .iter()
+            .position(|id| *id == filter.field)
+            .map(|column| column as u32)
+        else {
+            continue;
+        };
+        match filters
+            .iter_mut()
+            .find(|existing| existing.column == column)
+        {
+            Some(existing) => existing.predicate = filter.predicate.clone(),
+            None => filters.push(ColumnFilter {
+                column,
+                field_id: filter.field,
+                predicate: filter.predicate.clone(),
+            }),
+        }
+    }
+    filters
+}
+
+/// Replace (or remove, when `predicate` is `None`) one column's display filter, then recompute the
+/// visible rows. The selection stays on the same stored row when it is still visible and clamps
+/// to the last visible row otherwise.
+fn set_column_filter(
+    state: &mut SpreadsheetState,
+    column: u32,
+    field_id: FieldId,
+    predicate: Option<Predicate>,
+) {
+    state.filters.retain(|filter| filter.column != column);
+    if let Some(predicate) = predicate {
+        state.filters.push(ColumnFilter {
+            column,
+            field_id,
+            predicate,
+        });
+    }
+    let selected_stored = state.stored_row(state.selected.row.raw());
+    recompute_row_order(state);
+    state.selected.row = Index::new(
+        state
+            .row_order
+            .iter()
+            .position(|row| *row == selected_stored)
+            .unwrap_or(state.row_order.len().saturating_sub(1)) as u32,
+    );
+    state.editing = false;
+    state.draft.clear();
+}
+
+/// Mirror the active display filters into the active view's stored spec and return the definition
+/// to persist. Returns `None` only when there is no active table, which no command reaches.
+fn mirror_view_filters(state: &mut SpreadsheetState) -> Option<crate::view::ViewDefinition> {
+    let filters = state
+        .filters
+        .iter()
+        .map(|filter| ViewFilter {
+            field: filter.field_id,
+            predicate: filter.predicate.clone(),
+        })
+        .collect();
+    match state.views.first_mut() {
+        Some(view) => {
+            view.spec.filters = filters;
+            Some(view.clone())
+        }
+        None => {
+            let id = state.table_id?;
+            let mut implicit = crate::view::ViewDefinition::implicit(id);
+            implicit.spec.filters = filters;
+            state.views.push(implicit.clone());
+            Some(implicit)
+        }
+    }
+}
+
+/// Recompute the display row order from the active sort and filters: rows are sorted first, then
+/// reduced to the ones that pass every filter, so `row_order` is the list of visible rows. Ties
+/// fall back to stored row order so repeated sorts are stable.
+fn recompute_row_order(state: &mut SpreadsheetState) {
+    let rows = state.cells.len();
+    let mut order: Vec<u32> = (0..rows as u32).collect();
+    if let Some(sort) = state.sort.clone() {
+        let column = sort.column as usize;
+        let descending = sort.order == SortOrder::Descending;
+        order.sort_by(|left, right| {
+            let left_value = state
+                .cells
+                .get(*left as usize)
+                .and_then(|row| row.get(column))
+                .map_or("", String::as_str);
+            let right_value = state
+                .cells
+                .get(*right as usize)
+                .and_then(|row| row.get(column))
+                .map_or("", String::as_str);
+            compare_cell_values(left_value, right_value, descending).then(left.cmp(right))
+        });
+    }
+    if !state.filters.is_empty() {
+        order.retain(|stored| row_is_visible(state, *stored));
+    }
+    state.row_order = order;
+}
+
+/// Does a stored row pass every active filter? A missing cell reads as blank, which fails every
+/// predicate.
+fn row_is_visible(state: &SpreadsheetState, stored_row: u32) -> bool {
+    state.filters.iter().all(|filter| {
+        let value = state
+            .cells
+            .get(stored_row as usize)
+            .and_then(|row| row.get(filter.column as usize))
+            .map_or("", String::as_str);
+        filter.predicate.matches(value)
+    })
+}
+
+/// Compare two displayed cell values. Blanks sort last in both directions; two numeric values
+/// compare numerically; everything else uses natural order.
+fn compare_cell_values(left: &str, right: &str, descending: bool) -> Ordering {
+    let left = left.trim();
+    let right = right.trim();
+    match (left.is_empty(), right.is_empty()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => {
+            let ordering = compare_non_blank(left, right);
+            if descending {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        }
+    }
+}
+
+fn compare_non_blank(left: &str, right: &str) -> Ordering {
+    if let (Ok(left), Ok(right)) = (left.parse::<f64>(), right.parse::<f64>())
+        && let Some(ordering) = left.partial_cmp(&right)
+    {
+        return ordering;
+    }
+    natural_cmp(left, right)
+}
+
+/// Lexicographic comparison that treats runs of digits as numbers, so `item2` sorts before
+/// `item10`.
+fn natural_cmp(left: &str, right: &str) -> Ordering {
+    let mut left = left.chars().peekable();
+    let mut right = right.chars().peekable();
+    loop {
+        match (left.peek().copied(), right.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(left_char), Some(right_char)) => {
+                if left_char.is_ascii_digit() && right_char.is_ascii_digit() {
+                    let ordering =
+                        compare_digit_runs(&take_digits(&mut left), &take_digits(&mut right));
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                } else {
+                    let ordering = left_char
+                        .to_ascii_lowercase()
+                        .cmp(&right_char.to_ascii_lowercase());
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                    left.next();
+                    right.next();
+                }
+            }
+        }
+    }
+}
+
+fn take_digits(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    let mut run = String::new();
+    while let Some(character) = chars.peek().copied() {
+        if !character.is_ascii_digit() {
+            break;
+        }
+        run.push(character);
+        chars.next();
+    }
+    run
+}
+
+fn compare_digit_runs(left: &str, right: &str) -> Ordering {
+    let left = left.trim_start_matches('0');
+    let right = right.trim_start_matches('0');
+    left.len().cmp(&right.len()).then_with(|| left.cmp(right))
 }
 
 fn clamp_axis(current: u32, delta: i32, limit: i32) -> u32 {
@@ -1454,6 +2166,59 @@ pub fn next_table_name(tables: &[TableSummary]) -> String {
         .expect("table names are unbounded")
 }
 
+/// The table name for an imported CSV file: the trimmed file stem, de-duplicated against existing
+/// table names by appending a counter, mirroring `next_table_name`'s first-free-slot rule.
+fn imported_table_name(path: &Path, tables: &[TableSummary]) -> Result<String> {
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().trim().to_string())
+        .unwrap_or_default();
+    if stem.is_empty() {
+        return Err(csv_error(format!(
+            "cannot derive a table name from {}",
+            path.display()
+        )));
+    }
+    if tables.iter().all(|table| table.name != stem) {
+        return Ok(stem);
+    }
+    let name = (2..)
+        .map(|counter| format!("{stem} {counter}"))
+        .find(|name| tables.iter().all(|table| table.name != *name))
+        .expect("table names are unbounded");
+    Ok(name)
+}
+
+/// CSV file failures carry the path so the status line points at the file the user named.
+fn csv_io_error(operation: &str, path: &Path, error: std::io::Error) -> SheetahError {
+    csv_error(format!("cannot {operation} {}: {error}", path.display()))
+}
+
+/// Parse every record's fields into typed values: infer each column's kind from the values parsed
+/// out of its fields (mixed families fall back to text), then parse each field under its column's
+/// kind so the stored values always agree with the inferred schema.
+fn typed_values(records: &[Vec<String>]) -> Result<Vec<Box<dyn Value>>> {
+    let columns = records.first().map_or(0, Vec::len);
+    let kinds: Vec<ColumnKind> = (0..columns)
+        .map(|column| {
+            let candidates: Vec<Box<dyn Value>> = records
+                .iter()
+                .map(|record| parse_value(&record[column]))
+                .collect();
+            let references: Vec<&dyn Value> =
+                candidates.iter().map(|value| value.as_ref()).collect();
+            infer_column(&references)
+        })
+        .collect();
+    let mut values = Vec::with_capacity(records.len() * columns);
+    for record in records {
+        for (column, field) in record.iter().enumerate() {
+            values.push(parse_for(kinds[column], field)?);
+        }
+    }
+    Ok(values)
+}
+
 /// Storage ids are independent of table content: reusing a freed display name must not reuse the
 /// old stored id.
 pub fn next_table_id(tables: &[TableSummary]) -> TableId {
@@ -1476,23 +2241,29 @@ pub fn spreadsheet_column_name(index: usize) -> String {
     label
 }
 
-pub fn new_table(name: &str) -> Result<Table> {
+/// A named table with a `columns` x `rows` grid. Columns and rows draw field ids from one shared
+/// space, as the seeded 4x4 table does; ids beyond one axis's extent serve only the other axis.
+pub fn new_table(name: &str, columns: usize, rows: usize) -> Result<Table> {
     let mut table = Table::named(TableName {
         name: Some(name.to_string()),
         clash: 0,
     });
-    for field_id in 1..=4 {
+    for field_id in 1..=(columns.max(rows)) as u32 {
         table
             .shape
             .add_field(FieldInfo::new(field_id, None, Value::make_info(&0i32)))?;
-        table.shape.columns.add(None, field_id)?;
-        table.shape.rows.add(None, field_id)?;
+        if field_id as usize <= columns {
+            table.shape.columns.add(None, field_id)?;
+        }
+        if field_id as usize <= rows {
+            table.shape.rows.add(None, field_id)?;
+        }
     }
     Ok(table)
 }
 
 pub fn seed_table() -> Result<Table> {
-    new_table("Sheet1")
+    new_table("Sheet1", 4, 4)
 }
 
 #[cfg(test)]
@@ -1501,7 +2272,8 @@ mod tests {
     use crate::backend::BackendOptions;
     use crate::backends::in_memory::InMemoryBackend;
     use crate::backends::sqlite::SqliteBackend;
-    use crate::schema::{ColumnKind, ColumnSchema, NumberKind};
+    use crate::schema::{ColumnKind, ColumnSchema, NumberKind, SchemaSource};
+    use crate::view::{Predicate, ViewDefinition, ViewFilter, ViewSpec};
     use std::path::PathBuf;
 
     fn backend() -> Arc<RwLock<InMemoryBackend>> {
@@ -1822,6 +2594,9 @@ mod tests {
         state.column_editor = None;
         assert_eq!(state.input_mode(), InputMode::Renaming);
         state.renaming = false;
+        state.path_prompt = Some(PathPrompt::ImportCsv);
+        assert_eq!(state.input_mode(), InputMode::PathPrompt);
+        state.path_prompt = None;
         assert_eq!(state.input_mode(), InputMode::Editing);
         state.editing = false;
         assert_eq!(state.input_mode(), InputMode::Grid);
@@ -2674,6 +3449,12 @@ mod tests {
         session.commit_edit().await?;
         session.add_row().await?;
         session.add_column().await?;
+        session.begin_filter(0);
+        session.push_filter_char('x');
+        session.pop_filter_char();
+        session.cancel_filter();
+        session.apply_filter().await?;
+        session.clear_filter(0).await?;
         session
             .set_column_schema(0, ColumnSchema::manual(ColumnKind::Text))
             .await?;
@@ -2965,6 +3746,1035 @@ mod tests {
             .set_column_schema(99, ColumnSchema::manual(ColumnKind::Text))
             .await?;
         assert_eq!(session.state().status, "ready");
+        Ok(())
+    }
+
+    fn set_test_cells(session: &SpreadsheetSession<InMemoryBackend>, cells: Vec<Vec<&str>>) {
+        let mut state = session.state.lock().expect("session state lock");
+        let columns = cells.first().map_or(0, Vec::len);
+        state.cells = cells
+            .into_iter()
+            .map(|row| row.into_iter().map(str::to_owned).collect())
+            .collect();
+        state.column_field_ids = (1..=columns as u32).collect();
+        state.column_names = (0..columns).map(spreadsheet_column_name).collect();
+        state.column_schemas = vec![ColumnSchema::default(); columns];
+    }
+
+    #[test]
+    fn column_heading_shows_the_active_sort_direction() {
+        let mut state = SpreadsheetState {
+            column_names: vec!["Value".to_string(), "Other".to_string()],
+            column_schemas: vec![ColumnSchema::default(); 2],
+            ..SpreadsheetState::default()
+        };
+        assert_eq!(state.column_heading(0), "Value · text");
+        state.sort = Some(ColumnSort {
+            column: 0,
+            field_id: 1,
+            order: SortOrder::Ascending,
+        });
+        assert_eq!(state.column_heading(0), "Value · text ▲");
+        assert_eq!(state.column_heading(1), "Other · text");
+        state.sort = Some(ColumnSort {
+            column: 0,
+            field_id: 1,
+            order: SortOrder::Descending,
+        });
+        assert_eq!(state.column_heading(0), "Value · text ▼");
+    }
+
+    #[test]
+    fn natural_comparator_orders_numbers_and_digit_runs() {
+        assert_eq!(compare_cell_values("2", "10", false), Ordering::Less);
+        assert_eq!(
+            compare_cell_values("item2", "item10", false),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_cell_values("item10", "item2", false),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_cell_values("Item1", "item1", false),
+            Ordering::Equal
+        );
+        assert_eq!(compare_cell_values("", "a", false), Ordering::Greater);
+        assert_eq!(compare_cell_values("a", "", false), Ordering::Less);
+        // Blanks stay at the end in both directions.
+        assert_eq!(compare_cell_values("", "a", true), Ordering::Greater);
+        assert_eq!(compare_cell_values("2", "10", true), Ordering::Greater);
+    }
+
+    #[tokio::test]
+    async fn sorting_reorders_display_rows_without_touching_stored_order() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        set_test_cells(
+            &session,
+            vec![vec!["10"], vec!["2"], vec![""], vec!["item10"]],
+        );
+
+        session.cycle_sort(0).await;
+        let state = session.state();
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Ascending)
+        );
+        assert_eq!(state.row_order, vec![1, 0, 3, 2]);
+        assert_eq!(state.displayed_cell(0, 0), "2");
+        assert_eq!(state.displayed_cell(0, 2), "item10");
+        assert_eq!(state.displayed_cell(0, 3), "");
+        // Stored order is untouched.
+        assert_eq!(
+            state.cells,
+            vec![
+                vec!["10".to_string()],
+                vec!["2".to_string()],
+                vec!["".to_string()],
+                vec!["item10".to_string()],
+            ]
+        );
+
+        session.cycle_sort(0).await;
+        let state = session.state();
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Descending)
+        );
+        assert_eq!(state.row_order, vec![3, 0, 1, 2]);
+
+        session.cycle_sort(0).await;
+        let state = session.state();
+        assert_eq!(state.sort, None);
+        assert_eq!(state.row_order, vec![0, 1, 2, 3]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sorting_keeps_the_selected_stored_row_selected() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        set_test_cells(&session, vec![vec!["10"], vec!["2"]]);
+        session.select_cell(0, 0);
+
+        session.cycle_sort(0).await;
+        let state = session.state();
+        assert_eq!(state.row_order, vec![1, 0]);
+        assert_eq!(state.selected_row(), 1);
+        assert_eq!(state.current_cell(), "10");
+        assert_eq!(state.displayed_cell(0, 1), "10");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sorting_is_ignored_for_a_missing_column() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.cycle_sort(99).await;
+        let state = session.state();
+        assert_eq!(state.sort, None);
+        assert_eq!(state.row_order, vec![0, 1, 2, 3]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switching_tables_restores_each_tables_stored_view_sort() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let first = session.state().table_id.expect("opened table");
+        let values: Values = ["b", "a", "c", "d"]
+            .into_iter()
+            .map(|value| Box::new(value.to_string()) as Box<dyn Value>)
+            .collect();
+        store
+            .write()
+            .await
+            .set_data(
+                first,
+                &Pos {
+                    column: Index::new(0),
+                    row: Index::new(0),
+                },
+                Values2D::new(Index::new(1), Index::new(4), values)?,
+            )
+            .await?;
+        session.open().await?;
+
+        session.cycle_sort(0).await;
+        assert_eq!(session.state().row_order, vec![1, 0, 2, 3]);
+
+        // A freshly created table has no stored views, so it starts unsorted.
+        session.create_table().await?;
+        let state = session.state();
+        assert_eq!(state.sort, None);
+        assert_eq!(state.row_order.len(), state.cells.len());
+        assert_eq!(
+            state.row_order,
+            (0..state.cells.len() as u32).collect::<Vec<_>>()
+        );
+
+        // Switching back loads the first table's stored view sort.
+        session.select_table(first).await?;
+        let state = session.state();
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Ascending)
+        );
+        assert_eq!(state.row_order, vec![1, 0, 2, 3]);
+        assert_eq!(state.displayed_cell(0, 0), "a");
+        assert_eq!(state.column_heading(0), "A · text ▲");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sorted_edits_are_written_to_the_stored_row() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        let values: Values = ["b", "a", "c", "d"]
+            .into_iter()
+            .map(|value| Box::new(value.to_string()) as Box<dyn Value>)
+            .collect();
+        store
+            .write()
+            .await
+            .set_data(
+                id,
+                &Pos {
+                    column: Index::new(0),
+                    row: Index::new(0),
+                },
+                Values2D::new(Index::new(1), Index::new(4), values)?,
+            )
+            .await?;
+        session.open().await?;
+
+        session.cycle_sort(0).await;
+        let state = session.state();
+        assert_eq!(state.row_order, vec![1, 0, 2, 3]);
+        assert_eq!(state.displayed_cell(0, 0), "a");
+
+        // Display row 0 is stored row 1; commit the edit there, not at stored row 0.
+        session.select_cell(0, 0);
+        session.start_edit();
+        session.pop_edit_char();
+        session.push_edit_char('z');
+        session.commit_edit().await?;
+
+        let snapshot = store.read().await.snapshot(&id).await?;
+        assert_eq!(snapshot[0][0], "b");
+        assert_eq!(snapshot[1][0], "z");
+
+        let state = session.state();
+        assert_eq!(state.row_order, vec![0, 2, 3, 1]);
+        assert_eq!(state.selected_row(), 3);
+        assert_eq!(state.current_cell(), "z");
+        assert_eq!(state.displayed_cell(0, 3), "z");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cycling_a_sort_persists_the_active_view_definition() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        set_test_cells(&session, vec![vec!["10"], vec!["2"]]);
+        let id = session.state().table_id.expect("opened table");
+
+        session.cycle_sort(0).await;
+        let state = session.state();
+        let view = state.views.first().expect("active view");
+        assert_eq!(view.spec.sorts, vec![(1, SortOrder::Ascending)]);
+        assert_eq!(state.status, "saved");
+
+        let stored = store.read().await.list_views(id).await?;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].spec.sorts, vec![(1, SortOrder::Ascending)]);
+
+        // Cycling back to unsorted clears the stored sorts instead of resurrecting the old
+        // order on the next load.
+        session.cycle_sort(0).await;
+        session.cycle_sort(0).await;
+        let stored = store.read().await.list_views(id).await?;
+        assert_eq!(stored.len(), 1);
+        assert!(stored[0].spec.sorts.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn view_sorts_survive_a_full_restart() -> Result<()> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "sheetah-view-restart-{}-{unique}.sqlite",
+            std::process::id()
+        ));
+        let options = BackendOptions {
+            name: "view-restart".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let session =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
+                .await?;
+        session.start_edit();
+        session.set_edit_draft("2");
+        session.commit_edit().await?;
+        session.select_cell(0, 1);
+        session.start_edit();
+        session.set_edit_draft("10");
+        session.commit_edit().await?;
+
+        session.cycle_sort(0).await;
+        let state = session.state();
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Ascending)
+        );
+        // The seeded cells are "0"; ascending order is 0, 0, 2, 10.
+        assert_eq!(state.row_order, vec![2, 3, 0, 1]);
+
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        let state = reopened.state();
+        assert_eq!(
+            state.sort.as_ref().map(|sort| sort.order.clone()),
+            Some(SortOrder::Ascending)
+        );
+        assert_eq!(state.row_order, vec![2, 3, 0, 1]);
+        // An unnamed column round-trips as "unnamed"; the restored marker is what matters.
+        assert!(state.column_heading(0).ends_with("▲"));
+        let view = state.views.first().expect("restored view");
+        assert_eq!(view.spec.sorts, vec![(1, SortOrder::Ascending)]);
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_stored_sort_for_a_missing_column_is_ignored_on_load() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        let mut view = ViewDefinition::implicit(id);
+        view.spec.sorts = vec![(99, SortOrder::Ascending)];
+        store.write().await.set_view(&view).await?;
+
+        session.open().await?;
+        let state = session.state();
+        assert_eq!(state.sort, None);
+        assert_eq!(state.row_order, vec![0, 1, 2, 3]);
+        // The definition is still listed untouched; only the restored sort is skipped.
+        let loaded = state.views.first().expect("stored view");
+        assert_eq!(loaded.spec.sorts, vec![(99, SortOrder::Ascending)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn removing_a_table_drops_its_stored_views() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        session.create_table().await?;
+        let removed = session.state().table_id.expect("created table");
+        session.cycle_sort(0).await;
+        assert_eq!(store.read().await.list_views(removed).await?.len(), 1);
+
+        {
+            let mut state = session.state.lock().expect("session state lock");
+            state.pending_delete = Some(removed);
+        }
+        session.confirm_delete().await?;
+
+        assert!(store.read().await.list_views(removed).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stored_views_keep_their_identity_and_order() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        let mut first = ViewDefinition::implicit(id);
+        first.name = "first".to_string();
+        first.ordinal = 1;
+        first.spec.sorts = vec![(1, SortOrder::Ascending)];
+        let mut second = ViewDefinition::implicit(id);
+        second.id = crate::view::ViewId::new(2);
+        second.name = "second".to_string();
+        second.ordinal = 0;
+        store.write().await.set_view(&first).await?;
+        store.write().await.set_view(&second).await?;
+
+        let views = store.read().await.list_views(id).await?;
+        assert_eq!(
+            views
+                .iter()
+                .map(|view| view.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["second", "first"]
+        );
+
+        // Upserting by identity replaces instead of duplicating.
+        first.spec.sorts = vec![(2, SortOrder::Descending)];
+        store.write().await.set_view(&first).await?;
+        let views = store.read().await.list_views(id).await?;
+        assert_eq!(views.len(), 2);
+        assert_eq!(views[1].spec.sorts, vec![(2, SortOrder::Descending)]);
+
+        // Other tables are unaffected.
+        session.create_table().await?;
+        let other = session.state().table_id.expect("created table");
+        assert!(store.read().await.list_views(other).await?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn an_implicit_view_spec_stores_no_sorts_by_default() {
+        let view = ViewDefinition::implicit(TableId::new(1));
+        assert_eq!(view.spec, ViewSpec::default());
+        assert!(serde_json::to_string(&view.spec).is_ok());
+    }
+
+    #[test]
+    fn column_heading_marks_filtered_columns() {
+        let mut state = SpreadsheetState {
+            column_names: vec!["Value".to_string(), "Other".to_string()],
+            column_schemas: vec![ColumnSchema::default(); 2],
+            ..SpreadsheetState::default()
+        };
+        assert_eq!(state.column_heading(0), "Value · text");
+        state.filters = vec![ColumnFilter {
+            column: 0,
+            field_id: 1,
+            predicate: Predicate::Contains("x".to_string()),
+        }];
+        // The `⊂` marker sits next to the sort marker: the column shows a subset of the rows.
+        assert_eq!(state.column_heading(0), "Value · text ⊂");
+        assert_eq!(state.column_heading(1), "Other · text");
+    }
+
+    #[tokio::test]
+    async fn filtering_hides_rows_without_touching_stored_cells() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        set_test_cells(
+            &session,
+            vec![vec!["10"], vec!["2"], vec![""], vec!["item10"]],
+        );
+
+        session.begin_filter(0);
+        for ch in "1".chars() {
+            session.push_filter_char(ch);
+        }
+        session.apply_filter().await?;
+
+        let state = session.state();
+        assert_eq!(state.row_order, vec![0, 3]);
+        assert_eq!(state.displayed_cell(0, 0), "10");
+        assert_eq!(state.displayed_cell(0, 1), "item10");
+        assert_eq!(state.column_heading(0), "A · text ⊂");
+        // Stored cells and their order are untouched.
+        assert_eq!(
+            state.cells,
+            vec![
+                vec!["10".to_string()],
+                vec!["2".to_string()],
+                vec!["".to_string()],
+                vec!["item10".to_string()],
+            ]
+        );
+        assert_eq!(state.filters.len(), 1);
+        assert_eq!(state.status, "saved");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn equals_and_nonblank_predicates_trim_and_ignore_case() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        set_test_cells(
+            &session,
+            vec![vec!["abc"], vec![" ABC "], vec!["x"], vec![""]],
+        );
+
+        session.begin_filter(0);
+        for ch in "=abc".chars() {
+            session.push_filter_char(ch);
+        }
+        session.apply_filter().await?;
+        assert_eq!(session.state().row_order, vec![0, 1]);
+
+        // `*` keeps only rows whose cell is not blank.
+        session.clear_filter(0).await?;
+        session.begin_filter(0);
+        session.push_filter_char('*');
+        session.apply_filter().await?;
+        assert_eq!(session.state().row_order, vec![0, 1, 2]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sorting_and_filtering_compose_into_visible_order() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        set_test_cells(
+            &session,
+            vec![
+                vec!["10", "x"],
+                vec!["2", "y"],
+                vec!["7", "x"],
+                vec!["", "x"],
+            ],
+        );
+
+        session.cycle_sort(0).await;
+        session.begin_filter(1);
+        for ch in "x".chars() {
+            session.push_filter_char(ch);
+        }
+        session.apply_filter().await?;
+
+        let state = session.state();
+        // Sorted ascending (2, 7, 10, blank) and then filtered to rows whose column B has "x".
+        assert_eq!(state.row_order, vec![2, 0, 3]);
+        assert_eq!(state.displayed_cell(0, 0), "7");
+        assert_eq!(state.displayed_cell(0, 1), "10");
+        assert_eq!(state.displayed_cell(0, 2), "");
+        assert_eq!(state.column_heading(0), "A · text ▲");
+        assert_eq!(state.column_heading(1), "B · text ⊂");
+        // The active view stores both the sort and the filter.
+        let view = state.views.first().expect("active view");
+        assert_eq!(view.spec.sorts, vec![(1, SortOrder::Ascending)]);
+        assert_eq!(
+            view.spec.filters,
+            vec![ViewFilter {
+                field: 2,
+                predicate: Predicate::Contains("x".to_string()),
+            }]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clearing_a_filter_restores_every_row() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        set_test_cells(
+            &session,
+            vec![vec!["10"], vec!["2"], vec![""], vec!["item10"]],
+        );
+        let id = session.state().table_id.expect("opened table");
+
+        session.begin_filter(0);
+        session.push_filter_char('1');
+        session.apply_filter().await?;
+        assert_eq!(session.state().row_order, vec![0, 3]);
+
+        session.clear_filter(0).await?;
+        let state = session.state();
+        assert!(state.filters.is_empty());
+        assert_eq!(state.row_order, vec![0, 1, 2, 3]);
+        assert_eq!(state.column_heading(0), "A · text");
+
+        // The stored definition no longer carries the filter.
+        let stored = store.read().await.list_views(id).await?;
+        assert_eq!(stored.len(), 1);
+        assert!(stored[0].spec.filters.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn applying_a_filter_persists_the_active_view_definition() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        set_test_cells(&session, vec![vec!["10"], vec!["2"]]);
+        let id = session.state().table_id.expect("opened table");
+
+        session.set_filter_draft(0, "=10");
+        session.apply_filter().await?;
+        let state = session.state();
+        assert_eq!(state.row_order, vec![0]);
+        assert_eq!(state.status, "saved");
+
+        let stored = store.read().await.list_views(id).await?;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0].spec.filters,
+            vec![ViewFilter {
+                field: 1,
+                predicate: Predicate::Equals("10".to_string()),
+            }]
+        );
+
+        // An empty draft clears the stored filter instead of resurrecting it on the next load.
+        session.set_filter_draft(0, "");
+        session.apply_filter().await?;
+        let stored = store.read().await.list_views(id).await?;
+        assert!(stored[0].spec.filters.is_empty());
+        assert_eq!(session.state().row_order, vec![0, 1]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn filter_draft_helpers_edit_then_apply_or_cancel() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+
+        // Opening a filter for a missing column is a no-op.
+        session.begin_filter(99);
+        assert!(session.state().filter_draft.is_none());
+
+        session.begin_filter(1);
+        let draft = session.state().filter_draft.expect("filter draft");
+        assert_eq!(draft.column, 1);
+        assert_eq!(draft.text, "");
+
+        session.push_filter_char('!');
+        session.push_filter_char('x');
+        session.pop_filter_char();
+        assert_eq!(
+            session.state().filter_draft.expect("filter draft").text,
+            "!"
+        );
+
+        session.cancel_filter();
+        assert!(session.state().filter_draft.is_none());
+
+        // Re-opening seeds the draft with the column's current filter text.
+        session.set_filter_draft(0, "*");
+        session.apply_filter().await?;
+        session.begin_filter(0);
+        assert_eq!(
+            session.state().filter_draft.expect("filter draft").text,
+            "*"
+        );
+        session.cancel_filter();
+
+        // An error status clears when the draft opens.
+        session.set_status("error: stale");
+        session.begin_filter(0);
+        assert_eq!(session.state().status, "ready");
+        session.cancel_filter();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn selection_moves_within_the_visible_rows() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        set_test_cells(
+            &session,
+            vec![vec!["10"], vec!["2"], vec![""], vec!["item10"]],
+        );
+
+        session.begin_filter(0);
+        session.push_filter_char('1');
+        session.apply_filter().await?;
+        assert_eq!(session.state().row_order, vec![0, 3]);
+
+        session.select_cell(0, 0);
+        session.move_selection(0, 5);
+        assert_eq!(session.state().selected_row(), 1);
+        session.move_selection(0, -5);
+        assert_eq!(session.state().selected_row(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn filtered_edits_write_the_stored_row_and_clamp_the_selection() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        let values: Values = ["ab", "a", "c", "d"]
+            .into_iter()
+            .map(|value| Box::new(value.to_string()) as Box<dyn Value>)
+            .collect();
+        store
+            .write()
+            .await
+            .set_data(
+                id,
+                &Pos {
+                    column: Index::new(0),
+                    row: Index::new(0),
+                },
+                Values2D::new(Index::new(1), Index::new(4), values)?,
+            )
+            .await?;
+        session.open().await?;
+
+        session.begin_filter(0);
+        session.push_filter_char('a');
+        session.apply_filter().await?;
+        let state = session.state();
+        // Rows "ab" and "a" pass the "a" filter; display row 1 is stored row 1.
+        assert_eq!(state.row_order, vec![0, 1]);
+        assert_eq!(state.displayed_cell(0, 1), "a");
+
+        // Edit display row 1 until it no longer matches; the edit still writes stored row 1.
+        session.select_cell(0, 1);
+        session.start_edit();
+        session.pop_edit_char();
+        session.push_edit_char('z');
+        session.commit_edit().await?;
+
+        let snapshot = store.read().await.snapshot(&id).await?;
+        assert_eq!(snapshot[1][0], "z");
+        assert_eq!(snapshot[0][0], "ab");
+        // The edited row is now hidden; the selection clamps to the last visible row.
+        let state = session.state();
+        assert_eq!(state.row_order, vec![0]);
+        assert_eq!(state.selected_row(), 0);
+        assert_eq!(state.current_cell(), "ab");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_stored_filter_for_a_missing_column_is_ignored_on_load() -> Result<()> {
+        let store = backend();
+        let session = SpreadsheetSession::opened(store.clone()).await?;
+        let id = session.state().table_id.expect("opened table");
+        let mut view = ViewDefinition::implicit(id);
+        view.spec.filters = vec![
+            ViewFilter {
+                field: 99,
+                predicate: Predicate::NonBlank,
+            },
+            ViewFilter {
+                field: 1,
+                predicate: Predicate::Contains("0".to_string()),
+            },
+        ];
+        store.write().await.set_view(&view).await?;
+
+        session.open().await?;
+        let state = session.state();
+        // Every seeded cell is "0", so the surviving filter keeps all rows visible.
+        assert_eq!(
+            state.filters,
+            vec![ColumnFilter {
+                column: 0,
+                field_id: 1,
+                predicate: Predicate::Contains("0".to_string()),
+            }]
+        );
+        assert_eq!(state.row_order, vec![0, 1, 2, 3]);
+        // The definition is still listed untouched; only the restored filter is skipped.
+        let loaded = state.views.first().expect("stored view");
+        assert_eq!(loaded.spec.filters.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn view_filters_survive_a_full_restart() -> Result<()> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "sheetah-view-filter-restart-{}-{unique}.sqlite",
+            std::process::id()
+        ));
+        let options = BackendOptions {
+            name: "view-filter-restart".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let session =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
+                .await?;
+        session.start_edit();
+        session.set_edit_draft("2");
+        session.commit_edit().await?;
+        session.select_cell(0, 1);
+        session.start_edit();
+        session.set_edit_draft("10");
+        session.commit_edit().await?;
+
+        session.begin_filter(0);
+        session.push_filter_char('1');
+        session.apply_filter().await?;
+        let state = session.state();
+        // The cells are "2", "10", "0", "0"; only "10" contains "1".
+        assert_eq!(state.row_order, vec![1]);
+        assert_eq!(state.displayed_cell(0, 0), "10");
+
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        let state = reopened.state();
+        assert_eq!(state.row_order, vec![1]);
+        assert_eq!(state.filters.len(), 1);
+        assert_eq!(state.displayed_cell(0, 0), "10");
+        assert!(state.column_heading(0).ends_with("⊂"));
+        let view = state.views.first().expect("restored view");
+        assert_eq!(
+            view.spec.filters,
+            vec![ViewFilter {
+                field: 1,
+                predicate: Predicate::Contains("1".to_string()),
+            }]
+        );
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    /// A unique temp directory holding a CSV file with a short, known stem (the table name comes
+    /// from the file stem, so fixture names must stay stable across runs). The guard removes the
+    /// directory when the test ends.
+    fn csv_temp_file(name: &str, text: &str) -> (PathBuf, TempCsvDir) {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "sheetah-session-csv-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).expect("create csv fixture directory");
+        let path = directory.join(name);
+        if !text.is_empty() {
+            std::fs::write(&path, text).expect("write csv fixture");
+        }
+        (path, TempCsvDir(directory))
+    }
+
+    struct TempCsvDir(PathBuf);
+
+    impl Drop for TempCsvDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    async fn sqlite_session(name: &str) -> Result<(SpreadsheetSession<SqliteBackend>, PathBuf)> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "sheetah-session-csv-{name}-{}-{unique}.sqlite",
+            std::process::id()
+        ));
+        let options = BackendOptions {
+            name: format!("{name}-sqlite"),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let session =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        Ok((session, path))
+    }
+
+    #[tokio::test]
+    async fn import_csv_infers_column_kinds_and_selects_the_table() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let (path, _file) = csv_temp_file(
+            "kinds.csv",
+            "Widget,3,true,2026-01-02,b,false,3.5,1\r\nGadget,4,false,2026-02-03,c,true,2.5,x\r\n",
+        );
+
+        session.import_csv(&path).await?;
+        let state = session.state();
+        assert_eq!(state.status, "saved");
+        assert_eq!(state.active_table_name(), "kinds");
+        assert_eq!(state.table_id, Some(TableId::new(2)));
+        assert_eq!(state.cells.len(), 2);
+        assert_eq!(state.cells[0].len(), 8);
+        assert_eq!(
+            state.cells[0],
+            [
+                "Widget",
+                "3",
+                "true",
+                "2026-01-02",
+                "b",
+                "false",
+                "3.5",
+                "1"
+            ]
+        );
+        let kinds: Vec<(ColumnKind, SchemaSource)> = state
+            .column_schemas
+            .iter()
+            .map(|schema| (schema.kind, schema.source))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (ColumnKind::Text, SchemaSource::Inferred),
+                (ColumnKind::Number(NumberKind::I128), SchemaSource::Inferred),
+                (ColumnKind::Bool, SchemaSource::Inferred),
+                (ColumnKind::Date, SchemaSource::Inferred),
+                (ColumnKind::Text, SchemaSource::Inferred),
+                (ColumnKind::Bool, SchemaSource::Inferred),
+                (ColumnKind::Number(NumberKind::F64), SchemaSource::Inferred),
+                // A mixed family column falls back to text.
+                (ColumnKind::Text, SchemaSource::Inferred),
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn export_then_import_round_trips_quoted_commas_newlines_and_crlf() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let (path, _file) = csv_temp_file(
+            "source.csv",
+            "\"a,b\",\"say \"\"hi\"\"\",\"l\r\nine\",plain,2026-01-02\r\n\"c\r\nd\",\"\",x,also,2026-03-04\r\n",
+        );
+        session.import_csv(&path).await?;
+        let imported = session.state();
+        let first_id = imported.table_id;
+        let expected_cells = imported.cells.clone();
+        let expected_schemas = imported.column_schemas.clone();
+
+        let (export_path, _export) = csv_temp_file("round-trip.csv", "");
+        session.export_csv(&export_path).await?;
+        assert_eq!(session.state().status, "saved");
+        // The writer quotes only when a field requires it and ends each record with CRLF.
+        assert_eq!(
+            std::fs::read_to_string(&export_path).expect("exported csv"),
+            "\"a,b\",\"say \"\"hi\"\"\",\"l\r\nine\",plain,2026-01-02\r\n\"c\r\nd\",,x,also,2026-03-04\r\n"
+        );
+
+        session.import_csv(&export_path).await?;
+        let state = session.state();
+        assert_eq!(state.active_table_name(), "round-trip");
+        assert_ne!(state.table_id, first_id);
+        assert_eq!(state.cells, expected_cells);
+        assert_eq!(state.column_schemas, expected_schemas);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_malformed_csv_reports_an_error_and_changes_nothing() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let before = session.state();
+
+        let (path, _file) = csv_temp_file("broken.csv", "a,b\r\n1\r\n");
+        session.import_csv(&path).await?;
+        let state = session.state();
+        assert_eq!(
+            state.status,
+            "error: CSV error: record 2 has 1 field; expected 2"
+        );
+        assert_eq!(state.tables, before.tables);
+        assert_eq!(state.table_id, before.table_id);
+        assert_eq!(state.cells, before.cells);
+
+        let (missing, _absent) = csv_temp_file("missing.csv", "");
+        session.import_csv(&missing).await?;
+        let status = session.state().status;
+        assert!(
+            status.starts_with(&format!(
+                "error: CSV error: cannot read {}",
+                missing.display()
+            )),
+            "unexpected status {status}"
+        );
+        assert_eq!(session.state().tables, before.tables);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn import_csv_de_duplicates_table_names() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.begin_rename();
+        session.set_rename_draft("data");
+        session.commit_rename().await?;
+
+        let (path, _file) = csv_temp_file("data.csv", "1\r\n2\r\n");
+        session.import_csv(&path).await?;
+        assert_eq!(session.state().active_table_name(), "data 2");
+
+        session.import_csv(&path).await?;
+        assert_eq!(session.state().active_table_name(), "data 3");
+
+        let names: Vec<String> = session
+            .state()
+            .tables
+            .iter()
+            .map(|table| table.name.clone())
+            .collect();
+        assert_eq!(names, vec!["data", "data 2", "data 3"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn imported_tables_survive_a_full_restart() -> Result<()> {
+        let (path, _file) =
+            csv_temp_file("restart.csv", "1,true,2026-01-02\r\n2,false,2026-02-03\r\n");
+        let (session, database) = sqlite_session("import").await?;
+        session.import_csv(&path).await?;
+        let state = session.state();
+        assert_eq!(state.active_table_name(), "restart");
+        let expected_cells: Vec<Vec<String>> = vec![
+            vec![
+                "1".to_string(),
+                "true".to_string(),
+                "2026-01-02".to_string(),
+            ],
+            vec![
+                "2".to_string(),
+                "false".to_string(),
+                "2026-02-03".to_string(),
+            ],
+        ];
+        assert_eq!(state.cells, expected_cells);
+        let expected_schemas = state.column_schemas.clone();
+
+        let options = BackendOptions {
+            name: "import-sqlite".to_string(),
+            version: "1".to_string(),
+            relative_path: database.clone(),
+        };
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        let state = reopened.state();
+        assert_eq!(state.status, "ready");
+        assert_eq!(state.active_table_name(), "restart");
+        assert_eq!(state.cells, expected_cells);
+        assert_eq!(state.column_schemas, expected_schemas);
+        std::fs::remove_file(database).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn path_prompt_round_trips_import_and_export() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let (path, _file) = csv_temp_file("prompt.csv", "x,y\r\n1,2\r\n");
+
+        session.begin_import_csv();
+        assert_eq!(session.state().input_mode(), InputMode::PathPrompt);
+        for character in path.to_string_lossy().chars() {
+            session.push_path_char(character);
+        }
+        assert_eq!(session.state().path_draft, path.to_string_lossy());
+        session.commit_path_prompt().await?;
+        let state = session.state();
+        assert_eq!(state.status, "saved");
+        assert_eq!(state.active_table_name(), "prompt");
+        assert_eq!(state.path_prompt, None);
+        assert_eq!(state.input_mode(), InputMode::Grid);
+
+        // A blank path reports an error and keeps the prompt open for correction.
+        session.begin_export_csv();
+        session.commit_path_prompt().await?;
+        let state = session.state();
+        assert_eq!(state.status, "error: enter a file path");
+        assert_eq!(state.input_mode(), InputMode::PathPrompt);
+
+        session.cancel_path_prompt();
+        let state = session.state();
+        assert_eq!(state.input_mode(), InputMode::Grid);
+        assert_eq!(state.status, "ready");
+
+        let (export, _out) = csv_temp_file("prompt-out.csv", "");
+        session.begin_export_csv();
+        for character in export.to_string_lossy().chars() {
+            session.push_path_char(character);
+        }
+        session.commit_path_prompt().await?;
+        let state = session.state();
+        assert_eq!(state.status, "saved");
+        assert_eq!(state.path_prompt, None);
+        assert_eq!(
+            std::fs::read_to_string(&export).expect("exported csv"),
+            "x,y\r\n1,2\r\n"
+        );
         Ok(())
     }
 }

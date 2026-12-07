@@ -43,15 +43,23 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | Enter / Escape (in rename draft) | Commit the name / cancel without changing it. |
 | Delete | Show a confirmation bar; Confirm removes the table, Cancel dismisses it. |
 | Click a cell | Select it; discards any in-progress edit. |
-| Click a column heading | Open the column editor for that column. |
+| Click a column heading | Cycle this view's sort for that column: ascending, descending, unsorted. |
+| Click `⊂` beside a heading | Open a filter draft for that column. |
+| `/` | Open a filter draft for the selected column. |
+| Type / Backspace (in filter draft) | Append to / delete from the draft text. |
+| Enter / Escape (in filter draft) | Apply the filter / cancel without changing it; an empty draft clears the column's filter. |
 | Enter | Start editing the selected cell (draft starts as its current value); press again to commit. |
 | Type | Append a character to the draft while editing. |
 | Backspace | Delete the last draft character while editing. |
 | Escape | Discard the draft and leave edit mode. |
 | Arrow keys | Move the selection one cell within the grid; discards any in-progress edit. |
 | `e` | Open the column editor for the selected column. |
+| `o` | Cycle this view's sort for the selected column: ascending, descending, unsorted. |
 | Enter / Escape (in column editor) | Commit the name and manual type / cancel without changing them. |
 | Up / Down (in column editor) | Move the type dropdown selection; typed characters edit the name. |
+| Import CSV (button or `i`) | Open a path prompt; Enter imports that CSV file as a new table and switches to it. |
+| Export CSV (button or `w`) | Open a path prompt; Enter writes the active table to that file as CSV. |
+| Enter / Escape (in path prompt) | Run the import or export / cancel without changing anything. |
 | Add row | Append an empty row at the bottom. |
 | Add column | Append an empty column at the right. |
 | Save | Flush the backend to disk. |
@@ -68,8 +76,13 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | `n` | Create the next free `SheetN` and switch to it. |
 | `r` | Open a rename draft for the active table. |
 | `e` | Open the column editor for the selected column (name field and keyboard type list). |
+| `o` | Cycle this view's sort for the selected column: ascending, descending, unsorted. |
+| `/` | Open a filter draft for the selected column; Enter applies, Esc cancels, and an empty draft clears the column's filter. |
 | ↑ / ↓ (in column editor) | Change the selected type in the list; typed characters edit the name. |
 | `d` | Request deletion of the active table; `y` confirms, `n` or Esc cancels. |
+| `i` | Open an import path prompt; Enter imports the CSV file at the typed path as a new table and switches to it. |
+| `w` | Open an export path prompt; Enter writes the active table to the typed path as CSV. |
+| Enter / Esc / Backspace (in path prompt) | Run the prompt / cancel it / delete the last typed character. |
 | `a` | Append an empty row at the bottom. |
 | `c` | Append an empty column at the right. |
 | `s` | Flush the backend to disk. |
@@ -91,6 +104,41 @@ manual type from a dropdown. Column widths grow to fit headings and values, capp
 cannot hide the rest of the grid. A committed edit, column editor commit, add row, add column,
 create, rename, and delete also flush immediately. See [`auto_schema.md`](auto_schema.md) for the
 supported types and storage format.
+
+Sorting and filtering are per-view display state: the heading shows `▲` or `▼` for the active
+sort and `⊂` when the column's filter hides rows. Rows are ordered by the sort and then reduced
+to the ones that pass every filter, and the stored row order is never rewritten, so a sorted or
+filtered edit still updates the original row. Two numeric values compare numerically; other
+values compare in natural order (runs of digits are compared as numbers, so `item2` sorts before
+`item10`); blanks stay at the end. A filter draft is plain text for a case-insensitive substring
+match, `=text` for a trimmed case-insensitive exact match, or `*` for non-blank cells; each
+column carries at most one filter, and applying an empty draft clears it. The active view
+remembers its sort and filters: changing either stores the view definition immediately, loading
+or switching tables restores that table's stored view, and both survive a restart; a stored sort
+or filter whose field is gone is ignored on load.
+
+## CSV import and export
+
+Both frontends move tables through CSV files with one shared path prompt (there is no file
+picker): `i` / the Import CSV button starts an import, `w` / Export CSV starts an export, typed
+characters edit the path, Enter runs it, and Esc cancels. The path is used as typed, relative to
+the working directory.
+
+Import parses the file with the hand-rolled RFC 4180 codec in `sheetah-model/src/csv.rs`
+(quoted fields, doubled quotes, embedded commas/newlines, CRLF and LF records, rectangular
+records), infers each column's kind from the parsed values — integer, bool, date, and decimal
+columns keep their types and mixed families fall back to text, per
+[`auto_schema.md`](auto_schema.md) — creates a table named after the trimmed file stem
+(de-duplicated against existing names as `data 2`, `data 3`, …), writes the typed cells, flushes,
+and selects the table. Every record is a data row: the first row is not treated as a header, and
+column names fall back to the spreadsheet labels until renamed. A malformed or unreadable file
+reports `error: CSV error: …` and changes nothing.
+
+Export writes the active table's stored cells in stored row/column order as RFC 4180 text: CRLF
+records with a trailing terminator, and quotes only where a field contains a comma, quote, or line
+break. Active view sorts and filters do not rewrite or filter the export. Export→import round-trips
+commas, quotes, embedded newlines, and CRLF with identical cells, and an imported table survives a
+restart.
 
 ## Scope
 
@@ -117,9 +165,11 @@ supported types and storage format.
 - Forms, LoqSeq character sheets, Borg backup, packaging.
 - Full CLI (argument parsing and backup commands), additional backends or workspaces,
   schema/query console. The spreadsheet TUI itself is shipped.
-- CSV import/export and Postgres persistence (backend stubs only).
+- Postgres persistence (backend stubs only) and a registered CSV backend kind; the import and
+  export above work through the SQLite workspace instead.
 - Recomputing `TableId` after schema growth or rename; the stored identifier is preserved.
 - Rich text, cell formatting, undo/redo, deleting or resizing rows/columns.
+- Numeric comparison filter predicates, filter DSL parsing, per-cell conditional formats.
 
 ## Validation
 
@@ -137,8 +187,7 @@ the active table survive a restart, and backend/session round-trip tests cover i
 row/column growth, flush, reload, and multi-table listing, rename, removal, and active-table
 persistence. The `sheetah-gpui` suite also covers key mapping, presentation helpers, titlebar
 decisions, window options, element builders, and fonts; the `sheetah-tui` suite covers key handling
-and rendering with `TestBackend` (status, headings, widths, editor lines, help, and delete prompt).
-Screenshot capture is opt-in via `SHEETAH_SCREENSHOT_DIR` and documented in
+and rendering with `TestBackend` (status, headings, widths, editor lines, help, delete prompt, and
+the CSV path prompt). Screenshot capture is opt-in via `SHEETAH_SCREENSHOT_DIR` and documented in
 [`screenshots.md`](screenshots.md). The pty smoke test renders the table list, grid, and status and
-quits on `q`. Current counts are 230 model, 17 GPUI, and 18 TUI tests; they change as tests are
 added, so verify with `cargo test --locked -- --list` if needed.

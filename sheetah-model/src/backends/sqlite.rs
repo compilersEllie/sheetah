@@ -6,6 +6,7 @@ use crate::schema::{ColumnKind, ColumnSchema, SchemaSource, is_blank, parse_for}
 use crate::shape::{Dimension, FieldId, FieldInfo, SortOrder};
 use crate::table::{Table, TableId, TableName};
 use crate::value::{Value, ValueInfo, Values, Values2D, Values2DRef};
+use crate::view::{ViewDefinition, ViewSpec};
 use async_trait::async_trait;
 use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
 use std::any::Any;
@@ -72,6 +73,14 @@ CREATE TABLE IF NOT EXISTS sheetah_tags (
 );
 CREATE INDEX IF NOT EXISTS sheetah_tags_by_tag
     ON sheetah_tags(tag, owner_kind, owner_id);
+CREATE TABLE IF NOT EXISTS sheetah_views (
+    view_id INTEGER NOT NULL,
+    table_id BLOB NOT NULL,
+    name TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    definition TEXT NOT NULL,
+    PRIMARY KEY (table_id, view_id)
+);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -522,6 +531,46 @@ fn load_tags(
     Ok(tags)
 }
 
+/// Load every stored view definition, ordered by (ordinal, view id). The `definition` column is
+/// the serialized `ViewSpec`; rows with unparsable definitions are hard errors, not skipped,
+/// because silently dropping a view would change what the user sees on load.
+fn load_views(sqlite: &Connection) -> Result<Vec<ViewDefinition>> {
+    let mut statement = sqlite
+        .prepare(
+            "SELECT view_id, table_id, name, ordinal, definition
+             FROM sheetah_views
+             ORDER BY ordinal, view_id",
+        )
+        .map_err(|error| backend_error("prepare sqlite views", error))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })
+        .map_err(|error| backend_error("load sqlite views", error))?;
+    let mut views = Vec::new();
+    for row in rows {
+        let (view_id, table_id, name, ordinal, definition) =
+            row.map_err(|error| backend_error("read sqlite view", error))?;
+        let table_id = table_id_from_bytes(table_id)?;
+        let spec: ViewSpec = serde_json::from_str(&definition)
+            .map_err(|error| backend_error("read sqlite view definition", error))?;
+        views.push(ViewDefinition {
+            id: crate::view::ViewId::new(view_id.max(0) as u32),
+            table_id,
+            name,
+            ordinal: ordinal.max(0) as u32,
+            spec,
+        });
+    }
+    Ok(views)
+}
+
 fn load_cells(sqlite: &Connection, id: TableId, table: &Table) -> Result<Values2D> {
     let columns = table.shape.columns.order();
     let rows = table.shape.rows.order().len();
@@ -738,6 +787,14 @@ impl Backend for SqliteBackend {
         self.memory.items_with_tag(tag).await
     }
 
+    async fn list_views(&self, table_id: TableId) -> Result<Vec<ViewDefinition>> {
+        self.memory.list_views(table_id).await
+    }
+
+    async fn set_view(&mut self, view: &ViewDefinition) -> Result<()> {
+        self.memory.set_view(view).await
+    }
+
     async fn set_column_schema(
         &mut self,
         table: TableId,
@@ -853,13 +910,15 @@ impl Backend for SqliteBackend {
                 loaded.push((id, table, cells));
             }
             let tags = load_tags(sqlite)?;
-            (loaded, tags)
+            let views = load_views(sqlite)?;
+            (loaded, tags, views)
         };
 
         for (id, table, cells) in loaded.0 {
             self.memory.insert_with_data(id, table, cells)?;
         }
         self.memory.replace_tags(loaded.1);
+        self.memory.replace_views(loaded.2);
         Ok(())
     }
 
@@ -900,6 +959,7 @@ impl Backend for SqliteBackend {
                  DELETE FROM sheetah_dimensions;
                  DELETE FROM sheetah_fields;
                  DELETE FROM sheetah_tags;
+                 DELETE FROM sheetah_views;
                  DELETE FROM sheetah_tables;",
             )
             .map_err(|error| backend_error("clear sqlite metadata", error))?;
@@ -1074,6 +1134,24 @@ impl Backend for SqliteBackend {
             }
         }
 
+        for view in self.memory.views() {
+            let definition = serde_json::to_string(&view.spec)
+                .map_err(|error| backend_error("serialize sqlite view definition", error))?;
+            transaction
+                .execute(
+                    "INSERT INTO sheetah_views (view_id, table_id, name, ordinal, definition)
+                     VALUES (?, ?, ?, ?, ?)",
+                    params![
+                        view.id.raw() as i64,
+                        table_id_bytes(view.table_id),
+                        view.name,
+                        view.ordinal as i64,
+                        definition
+                    ],
+                )
+                .map_err(|error| backend_error("store sqlite view", error))?;
+        }
+
         transaction
             .commit()
             .map_err(|error| backend_error("commit sqlite transaction", error))
@@ -1119,6 +1197,7 @@ mod tests {
     use crate::shape::FieldInfo;
     use crate::table::TableName;
     use crate::value::{Blank, ValueInfo};
+    use crate::view::{Predicate, ViewFilter};
     use chrono::NaiveDate;
 
     fn options(path: &Path) -> BackendOptions {
@@ -1472,6 +1551,70 @@ mod tests {
         assert_eq!(snapshot[0].len(), 3);
         assert_eq!(snapshot[0][2], "new");
         assert_eq!(snapshot[1][2], "9");
+
+        reloaded.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_round_trips_view_definitions() -> Result<()> {
+        let path = test_path("view-roundtrip");
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        let table = sheet("Sheet1")?;
+        let id = table.id();
+        backend.insert(id, table).await?;
+        assert!(backend.list_views(id).await?.is_empty());
+
+        let mut view = ViewDefinition::implicit(id);
+        view.name = "sorted".to_string();
+        view.ordinal = 3;
+        view.spec.sorts = vec![(1, SortOrder::Ascending)];
+        view.spec.filters = vec![ViewFilter {
+            field: 1,
+            predicate: Predicate::Equals("done".to_string()),
+        }];
+        backend.set_view(&view).await?;
+        // Storing an empty sort and filter list must clear the definition, not resurrect the
+        // old order on the next load.
+        let mut cleared = view.clone();
+        cleared.spec.sorts = Vec::new();
+        cleared.spec.filters = Vec::new();
+        backend.set_view(&cleared).await?;
+        backend.flush().await?;
+
+        let mut reloaded = SqliteBackend::new(options(&path));
+        reloaded.setup().await?;
+        let views = reloaded.list_views(id).await?;
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].name, "sorted");
+        assert_eq!(views[0].ordinal, 3);
+        assert!(views[0].spec.sorts.is_empty());
+        assert!(views[0].spec.filters.is_empty());
+
+        // An upsert keeps a single row with the newest definition.
+        let mut updated = view;
+        updated.spec.sorts = vec![(2, SortOrder::Descending)];
+        updated.spec.filters = vec![ViewFilter {
+            field: 2,
+            predicate: Predicate::NonBlank,
+        }];
+        reloaded.set_view(&updated).await?;
+        reloaded.flush().await?;
+        let mut reopened = SqliteBackend::new(options(&path));
+        reopened.setup().await?;
+        let views = reopened.list_views(id).await?;
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].spec.sorts, vec![(2, SortOrder::Descending)]);
+        assert_eq!(
+            views[0].spec.filters,
+            vec![ViewFilter {
+                field: 2,
+                predicate: Predicate::NonBlank,
+            }]
+        );
 
         reloaded.destroy().await?;
         Ok(())

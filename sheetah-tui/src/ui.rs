@@ -12,7 +12,7 @@ use ratatui::{
 use sheetah_model::{
     markdown::{InlineStyle, MarkdownLineKind, render_markdown},
     schema::ColumnKind,
-    session::SpreadsheetState,
+    session::{PathPrompt, SpreadsheetState},
 };
 
 pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
@@ -40,12 +40,24 @@ pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
     if let Some(prompt) = delete_prompt(state) {
         let area = Rect {
             x: body[1].x,
-            y: body[1].bottom().saturating_sub(2),
+            y: body[1].bottom().saturating_sub(3),
             width: body[1].width,
             height: 1,
         };
         frame.render_widget(
             Paragraph::new(prompt).style(Style::default().fg(Color::Red)),
+            area,
+        );
+    }
+    if let Some(prompt) = path_prompt_line(state) {
+        let area = Rect {
+            x: body[1].x,
+            y: body[1].bottom().saturating_sub(2),
+            width: body[1].width,
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(prompt).style(Style::default().fg(Color::Yellow)),
             area,
         );
     }
@@ -122,8 +134,10 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
             cell.style(Style::default().fg(Color::Cyan))
         }
     }));
-    let rows = state.cells.iter().enumerate().map(|(row, values)| {
-        Row::new(values.iter().enumerate().map(|(column, _)| {
+    // `row_order` is the list of visible rows after sorts and filters, so hidden rows are never
+    // rendered; `displayed_cell` maps each display row back to its stored row.
+    let rows = (0..state.row_order.len()).map(|row| {
+        Row::new((0..columns).map(|column| {
             let text = state.displayed_cell(column as u32, row as u32);
             let selected = state.is_selected(column as u32, row as u32);
             let cell_style = if selected {
@@ -182,6 +196,13 @@ pub fn status_line(state: &SpreadsheetState) -> String {
     let mut line = format!("Sheetah — {} — {}", state.active_table_name(), state.status);
     if let Some(tag) = &state.tag_filter {
         line.push_str(&format!(" — #{}", tag));
+    }
+    if let Some(draft) = &state.filter_draft {
+        line.push_str(&format!(
+            " — filter {}: {}",
+            state.column_name(draft.column),
+            draft.text
+        ));
     }
     line
 }
@@ -257,7 +278,21 @@ fn markdown_span_style(style: InlineStyle, base: Style) -> Style {
 }
 
 pub fn help_line() -> &'static str {
-    "↑↓←→ move  Enter edit  e column  n new  r rename  d delete  a row  c col  s save  [ ] switch  q quit"
+    "↑↓←→ move  Enter edit  e column  o sort  / filter  n new  r rename  i import  w export  d delete  a row  c col  s save  [ ] switch  q quit"
+}
+
+/// The line shown while a CSV path prompt is open: the operation, the typed draft, and how to
+/// finish or abandon it.
+pub fn path_prompt_line(state: &SpreadsheetState) -> Option<String> {
+    let kind = state.path_prompt?;
+    let verb = match kind {
+        PathPrompt::ImportCsv => "Import CSV from",
+        PathPrompt::ExportCsv => "Export CSV to",
+    };
+    Some(format!(
+        "{verb}: {}  (Enter run, Esc cancel)",
+        state.path_draft
+    ))
 }
 
 /// The column-heading editor is a name text field plus a keyboard-driven type dropdown.
@@ -325,8 +360,9 @@ mod tests {
         backend::TableSummary,
         editor::{Index, Pos},
         schema::{ColumnKind, ColumnSchema},
-        session::ColumnEditor,
+        session::{ColumnEditor, ColumnFilter, ColumnFilterDraft},
         table::TableId,
+        view::Predicate,
     };
 
     fn state() -> SpreadsheetState {
@@ -356,6 +392,7 @@ mod tests {
                 ColumnSchema::manual(ColumnKind::Text),
             ],
             column_editor: None,
+            row_order: vec![0],
             ..SpreadsheetState::default()
         }
     }
@@ -375,6 +412,38 @@ mod tests {
     #[test]
     fn status_line_shows_active_table_and_status() {
         assert_eq!(status_line(&state()), "Sheetah — Budget — ready");
+    }
+
+    #[test]
+    fn status_line_shows_the_filter_draft_while_typing() {
+        let mut state = state();
+        state.filter_draft = Some(ColumnFilterDraft {
+            column: 1,
+            text: "ell".to_string(),
+        });
+        assert_eq!(
+            status_line(&state),
+            "Sheetah — Budget — ready — filter Note: ell"
+        );
+    }
+
+    #[test]
+    fn draw_hides_rows_filtered_out_of_the_view() {
+        let mut state = state();
+        state.cells = vec![
+            vec!["secret".to_string(), "hidden note".to_string()],
+            vec!["ok".to_string(), "shown note".to_string()],
+        ];
+        state.row_order = vec![1];
+        state.filters = vec![ColumnFilter {
+            column: 0,
+            field_id: 1,
+            predicate: Predicate::Contains("ok".to_string()),
+        }];
+        let screen = render_text(&state, 80, 24);
+        assert!(screen.contains("shown note"));
+        assert!(!screen.contains("secret"));
+        assert!(state.column_heading(0).contains("⊂"));
     }
 
     #[test]
@@ -410,10 +479,40 @@ mod tests {
     fn help_line_documents_every_command() {
         let help = help_line();
         for key in [
-            "move", "edit", "column", "new", "rename", "delete", "row", "col", "save", "quit",
+            "move", "edit", "column", "sort", "filter", "new", "rename", "import", "export",
+            "delete", "row", "col", "save", "switch", "quit",
         ] {
             assert!(help.contains(key), "missing {key} in help line");
         }
+    }
+
+    #[test]
+    fn path_prompt_line_names_the_operation_and_the_draft() {
+        let mut state = state();
+        assert_eq!(path_prompt_line(&state), None);
+
+        state.path_prompt = Some(PathPrompt::ImportCsv);
+        state.path_draft = "leads.csv".to_string();
+        assert_eq!(
+            path_prompt_line(&state),
+            Some("Import CSV from: leads.csv  (Enter run, Esc cancel)".to_string())
+        );
+
+        state.path_prompt = Some(PathPrompt::ExportCsv);
+        assert_eq!(
+            path_prompt_line(&state),
+            Some("Export CSV to: leads.csv  (Enter run, Esc cancel)".to_string())
+        );
+    }
+
+    #[test]
+    fn draw_renders_the_path_prompt_line() {
+        let mut state = state();
+        state.path_prompt = Some(PathPrompt::ExportCsv);
+        state.path_draft = "out.csv".to_string();
+        let screen = render_text(&state, 80, 24);
+        assert!(screen.contains("Export CSV to: out.csv"));
+        assert!(screen.contains("(Enter run, Esc cancel)"));
     }
 
     #[test]

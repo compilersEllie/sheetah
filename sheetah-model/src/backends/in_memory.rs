@@ -7,6 +7,7 @@ use crate::table::{Table, TableId, TableName};
 use crate::tags::{TagSummary, TaggedItem, normalize_tag};
 use crate::value::ValueInfo;
 use crate::value::{Value, Values, Values2D, Values2DRef};
+use crate::view::ViewDefinition;
 use async_trait::async_trait;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Debug;
@@ -21,6 +22,7 @@ pub struct InMemoryBackend {
     tables: HashMap<TableId, Table>,
     table_data: HashMap<TableId, InMemoryTable>,
     tags: HashMap<TaggedItem, BTreeSet<String>>,
+    views: Vec<ViewDefinition>,
     active_table: Option<TableId>,
 }
 
@@ -31,8 +33,18 @@ impl InMemoryBackend {
             tables: HashMap::new(),
             table_data: HashMap::new(),
             tags: HashMap::new(),
+            views: Vec::new(),
             active_table: None,
         }
+    }
+
+    pub(crate) fn views(&self) -> &[ViewDefinition] {
+        &self.views
+    }
+
+    /// Replace every stored view. Used when a persistent backend loads its mirror.
+    pub(crate) fn replace_views(&mut self, views: Vec<ViewDefinition>) {
+        self.views = views;
     }
 
     pub(crate) fn tables(&self) -> &HashMap<TableId, Table> {
@@ -128,6 +140,7 @@ inventory::submit!(BackendKind {
             tables: HashMap::new(),
             table_data: HashMap::new(),
             tags: HashMap::new(),
+            views: Vec::new(),
             active_table: None,
         }))
     },
@@ -230,6 +243,31 @@ impl Backend for InMemoryBackend {
         Ok(items)
     }
 
+    async fn list_views(&self, table_id: TableId) -> Result<Vec<ViewDefinition>> {
+        let mut views = self
+            .views
+            .iter()
+            .filter(|view| view.table_id == table_id)
+            .cloned()
+            .collect::<Vec<_>>();
+        views.sort_by(|left, right| {
+            (left.ordinal, left.id.raw()).cmp(&(right.ordinal, right.id.raw()))
+        });
+        Ok(views)
+    }
+
+    async fn set_view(&mut self, view: &ViewDefinition) -> Result<()> {
+        match self
+            .views
+            .iter_mut()
+            .find(|existing| existing.table_id == view.table_id && existing.id == view.id)
+        {
+            Some(existing) => *existing = view.clone(),
+            None => self.views.push(view.clone()),
+        }
+        Ok(())
+    }
+
     async fn rename_table(&mut self, table_id: TableId, name: String) -> Result<()> {
         TableName::validate(&name)?;
         let existing = self
@@ -262,6 +300,7 @@ impl Backend for InMemoryBackend {
         }
         self.table_data.remove(&table_id);
         self.tags.remove(&TaggedItem::Table(table_id));
+        self.views.retain(|view| view.table_id != table_id);
         if self.active_table == Some(table_id) {
             self.active_table = None;
         }
@@ -526,7 +565,9 @@ mod tests {
     use super::*;
     use crate::backend::TableSummary;
     use crate::editor::Rect;
+    use crate::shape::SortOrder;
     use crate::table::TableName;
+    use crate::view::{Predicate, ViewFilter};
     use std::path::PathBuf;
 
     fn setup_backend() -> InMemoryBackend {
@@ -778,6 +819,56 @@ mod tests {
             backend.remove_table(removed_id).await,
             Err(SheetahError::TableNotFound(_))
         ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn views_upsert_list_and_follow_their_table() -> Result<()> {
+        let mut backend = setup_backend();
+        let table_id = TableId::new(1);
+        backend.insert(table_id, Table::unnamed()).await?;
+        let other_id = TableId::new(2);
+        backend.insert(other_id, Table::unnamed()).await?;
+
+        assert!(backend.list_views(table_id).await?.is_empty());
+
+        let mut view = ViewDefinition::implicit(table_id);
+        view.name = "first".to_string();
+        view.spec.sorts = vec![(1, SortOrder::Ascending)];
+        view.spec.filters = vec![ViewFilter {
+            field: 1,
+            predicate: Predicate::NonBlank,
+        }];
+        backend.set_view(&view).await?;
+
+        let views = backend.list_views(table_id).await?;
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].name, "first");
+        assert_eq!(
+            views[0].spec.filters,
+            vec![ViewFilter {
+                field: 1,
+                predicate: Predicate::NonBlank,
+            }]
+        );
+
+        // Upserting by identity replaces rather than duplicating.
+        view.spec.sorts = vec![(2, SortOrder::Descending)];
+        view.spec.filters = Vec::new();
+        backend.set_view(&view).await?;
+        let views = backend.list_views(table_id).await?;
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].spec.sorts, vec![(2, SortOrder::Descending)]);
+        assert!(views[0].spec.filters.is_empty());
+
+        // Views are isolated per table and dropped with their table.
+        let mut other = ViewDefinition::implicit(other_id);
+        other.ordinal = 0;
+        backend.set_view(&other).await?;
+        assert_eq!(backend.list_views(other_id).await?.len(), 1);
+        backend.remove_table(other_id).await?;
+        assert!(backend.list_views(other_id).await?.is_empty());
+        assert_eq!(backend.list_views(table_id).await?.len(), 1);
         Ok(())
     }
 
