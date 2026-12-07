@@ -170,6 +170,7 @@ pub trait Backend: Debug + Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::SheetahError;
 
     #[test]
     fn local_sqlite_options_are_shared_by_frontends() {
@@ -196,5 +197,156 @@ mod tests {
         }
         assert!(names.contains(&"In Memory (volatile)"));
         assert!(names.contains(&"SQLite"));
+    }
+
+    /// Minimal backend that overrides nothing beyond the required methods, so the trait's
+    /// default tag, view, and cell helpers are exercised directly.
+    #[derive(Debug, Default)]
+    struct DefaultsBackend {
+        table: Option<Table>,
+        flushed: bool,
+    }
+
+    #[async_trait]
+    impl Backend for DefaultsBackend {
+        fn name(&self) -> &str {
+            "defaults"
+        }
+
+        fn kind(&self) -> &str {
+            "Defaults"
+        }
+
+        async fn get<'a>(&'a self, table_id: &TableId) -> Result<&'a Table> {
+            self.table
+                .as_ref()
+                .ok_or(SheetahError::TableNotFound(*table_id))
+        }
+
+        async fn get_mut<'a>(&'a mut self, table_id: &TableId) -> Result<&'a mut Table> {
+            self.table
+                .as_mut()
+                .ok_or(SheetahError::TableNotFound(*table_id))
+        }
+
+        async fn insert(&mut self, _table_id: TableId, table: Table) -> Result<()> {
+            self.table = Some(table);
+            Ok(())
+        }
+
+        async fn list_tables(&self) -> Result<Vec<TableSummary>> {
+            Ok(Vec::new())
+        }
+
+        async fn rename_table(&mut self, _table_id: TableId, _name: String) -> Result<()> {
+            Ok(())
+        }
+
+        async fn remove_table(&mut self, _table_id: TableId) -> Result<()> {
+            Ok(())
+        }
+
+        async fn set_column_schema(
+            &mut self,
+            _table: TableId,
+            _field_id: FieldId,
+            _schema: ColumnSchema,
+        ) -> Result<()> {
+            Ok(())
+        }
+
+        async fn rename_field(
+            &mut self,
+            _table: TableId,
+            _field_id: FieldId,
+            _name: String,
+        ) -> Result<()> {
+            Ok(())
+        }
+
+        async fn active_table(&self) -> Result<Option<TableId>> {
+            Ok(None)
+        }
+
+        async fn set_active_table(&mut self, _table_id: Option<TableId>) -> Result<()> {
+            Ok(())
+        }
+
+        async fn snapshot(&self, _table_id: &TableId) -> Result<Vec<Vec<String>>> {
+            Ok(Vec::new())
+        }
+
+        async fn get_data<'a>(&'a self, _view: &View) -> Result<Values2DRef<'a>> {
+            Values2DRef::new(Index::new(0), Index::new(0), Vec::new())
+        }
+
+        async fn set_data<'a, 'b>(
+            &'a mut self,
+            _table: TableId,
+            _pos: &Pos,
+            _data: Values2D,
+        ) -> Result<()> {
+            Ok(())
+        }
+
+        async fn add_row<'a>(
+            &'a mut self,
+            _table: TableId,
+            _field_id: FieldId,
+            _row_index: Index,
+            _row: Values,
+        ) -> Result<()> {
+            Ok(())
+        }
+
+        async fn add_column<'a>(
+            &'a mut self,
+            _table: TableId,
+            _field_id: FieldId,
+            _column_index: Index,
+            _column_transposed: Values,
+        ) -> Result<()> {
+            Ok(())
+        }
+
+        async fn setup(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn flush(&mut self) -> Result<()> {
+            self.flushed = true;
+            Ok(())
+        }
+
+        async fn destroy(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn backends_without_tag_or_view_support_get_empty_defaults() -> Result<()> {
+        let mut backend = DefaultsBackend::default();
+        let item = TaggedItem::Table(TableId::new(1));
+
+        assert!(backend.list_tags().await?.is_empty());
+        assert!(backend.tags_for(item).await?.is_empty());
+        backend.set_tags(item, vec!["sales".to_string()]).await?;
+        assert!(backend.items_with_tag("sales").await?.is_empty());
+
+        assert!(backend.list_views(TableId::new(1)).await?.is_empty());
+        backend
+            .set_view(&ViewDefinition::implicit(TableId::new(1)))
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_cell_writes_through_set_data_and_flush() -> Result<()> {
+        let mut backend = DefaultsBackend::default();
+        backend
+            .set_cell(TableId::new(1), &Pos::default(), Box::new(5i32))
+            .await?;
+        assert!(backend.flushed);
+        Ok(())
     }
 }

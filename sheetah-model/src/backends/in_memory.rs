@@ -1239,4 +1239,301 @@ mod tests {
         assert!(backend.get(&id).await.is_err());
         Ok(())
     }
+
+    #[tokio::test]
+    async fn get_mut_returns_the_table_or_reports_missing() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(1);
+        backend.insert(id, Table::unnamed()).await?;
+
+        assert!(backend.get_mut(&id).await.is_ok());
+        assert!(matches!(
+            backend.get_mut(&TableId::new(99)).await,
+            Err(SheetahError::TableNotFound(_))
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tags_reject_missing_tables_and_invalid_tags() -> Result<()> {
+        let mut backend = setup_backend();
+        assert!(matches!(
+            backend
+                .set_tags(
+                    TaggedItem::Table(TableId::new(99)),
+                    vec!["sales".to_string()]
+                )
+                .await,
+            Err(SheetahError::TableNotFound(_))
+        ));
+
+        let id = TableId::new(1);
+        backend.insert(id, Table::unnamed()).await?;
+        let item = TaggedItem::Table(id);
+        assert!(matches!(
+            backend.set_tags(item, vec!["   ".to_string()]).await,
+            Err(SheetahError::BackendError(_))
+        ));
+        assert!(matches!(
+            backend.items_with_tag("   ").await,
+            Err(SheetahError::BackendError(_))
+        ));
+
+        // Clearing tags removes the item from the index.
+        backend.set_tags(item, vec!["sales".to_string()]).await?;
+        backend.set_tags(item, Vec::new()).await?;
+        assert!(backend.tags_for(item).await?.is_empty());
+        assert!(backend.list_tags().await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn snapshot_reads_the_grid_and_reports_missing_tables() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(1);
+        backend
+            .insert(id, crate::session::new_table("Sheet1", 2, 2)?)
+            .await?;
+
+        assert_eq!(
+            backend.snapshot(&id).await?,
+            vec![vec!["0".to_string(); 2]; 2]
+        );
+        assert!(matches!(
+            backend.snapshot(&TableId::new(99)).await,
+            Err(SheetahError::TableNotFound(_))
+        ));
+
+        // A table whose cell grid is gone reports the backend error instead of panicking.
+        let orphan = TableId::new(2);
+        backend.insert(orphan, Table::unnamed()).await?;
+        backend.table_data.remove(&orphan);
+        assert!(matches!(
+            backend.snapshot(&orphan).await,
+            Err(SheetahError::BackendError(_))
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn get_data_reads_an_offset_window() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(1);
+        backend
+            .insert(id, crate::session::new_table("Sheet1", 3, 3)?)
+            .await?;
+        let values = Values2D::new(
+            Index::new(3),
+            Index::new(3),
+            (0..9)
+                .map(|value| Box::new(value) as Box<dyn Value>)
+                .collect(),
+        )?;
+        backend.set_data(id, &Pos::default(), values).await?;
+
+        let view = View {
+            table: id,
+            cursor: Pos::default(),
+            window: Rect {
+                start: Pos {
+                    column: Index::new(1),
+                    row: Index::new(1),
+                },
+                columns: Index::new(2),
+                rows: Index::new(2),
+            },
+            text_start: 0,
+            text_length: 0,
+            selected: Vec::new(),
+            shape: Default::default(),
+        };
+        let data = backend.get_data(&view).await?;
+        assert_eq!(data.columns(), Index::new(2));
+        assert_eq!(data.rows(), Index::new(2));
+        assert_eq!(data.get(Index::new(0), Index::new(0)).to_text(), "4");
+        assert_eq!(data.get(Index::new(1), Index::new(1)).to_text(), "8");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_data_rejects_writes_past_the_table_shape() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(1);
+        backend
+            .insert(id, crate::session::new_table("Sheet1", 2, 2)?)
+            .await?;
+
+        let too_wide = Values2D::new(
+            Index::new(3),
+            Index::new(1),
+            vec![Box::new(1i32), Box::new(1i32), Box::new(1i32)],
+        )?;
+        assert!(matches!(
+            backend.set_data(id, &Pos::default(), too_wide).await,
+            Err(SheetahError::DimensionMismatch { .. })
+        ));
+
+        let too_tall = Values2D::new(
+            Index::new(1),
+            Index::new(3),
+            vec![Box::new(1i32), Box::new(1i32), Box::new(1i32)],
+        )?;
+        assert!(matches!(
+            backend.set_data(id, &Pos::default(), too_tall).await,
+            Err(SheetahError::DimensionMismatch { .. })
+        ));
+
+        // A write at an offset lands in the addressed cells.
+        let value = Values2D::new(Index::new(1), Index::new(1), vec![Box::new(7i32)])?;
+        backend
+            .set_data(
+                id,
+                &Pos {
+                    column: Index::new(1),
+                    row: Index::new(1),
+                },
+                value,
+            )
+            .await?;
+        assert_eq!(
+            backend
+                .table_data()
+                .get(&id)
+                .expect("grid")
+                .get(Index::new(1), Index::new(1))?
+                .to_text(),
+            "7"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_data_reports_missing_grid_and_missing_fields() -> Result<()> {
+        let mut backend = setup_backend();
+
+        // A table whose cell grid is gone reports the backend error.
+        let orphan = TableId::new(1);
+        let mut table = Table::unnamed();
+        table.shape.columns.add(None, 1)?;
+        table.shape.rows.add(None, 2)?;
+        backend.insert_with_data(
+            orphan,
+            table,
+            Values2D::new(Index::new(1), Index::new(1), vec![Box::new(0i32)])?,
+        )?;
+        backend.table_data.remove(&orphan);
+        let value = Values2D::new(Index::new(1), Index::new(1), vec![Box::new(1i32)])?;
+        assert!(matches!(
+            backend.set_data(orphan, &Pos::default(), value).await,
+            Err(SheetahError::BackendError(_))
+        ));
+
+        // A column whose field metadata is missing is skipped when refreshing its schema.
+        let fieldless = TableId::new(2);
+        let mut table = Table::unnamed();
+        table.shape.columns.add(None, 42)?;
+        table.shape.rows.add(None, 43)?;
+        backend.insert_with_data(
+            fieldless,
+            table,
+            Values2D::new(Index::new(1), Index::new(1), vec![Box::new(0i32)])?,
+        )?;
+        let value = Values2D::new(Index::new(1), Index::new(1), vec![Box::new(1i32)])?;
+        backend.set_data(fieldless, &Pos::default(), value).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn add_row_and_column_grow_the_grid_and_register_fields() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(1);
+        backend
+            .insert(id, crate::session::new_table("Sheet1", 2, 2)?)
+            .await?;
+
+        backend
+            .add_row(id, 3, Index::new(2), vec![Box::new(1i32), Box::new(2i32)])
+            .await?;
+        backend
+            .add_column(
+                id,
+                4,
+                Index::new(2),
+                vec![Box::new(3i32), Box::new(3i32), Box::new(3i32)],
+            )
+            .await?;
+
+        let table = backend.get(&id).await?;
+        assert!(table.shape.rows.order().contains(&3));
+        assert!(table.shape.field(4).is_some());
+        assert_eq!(
+            backend.table_data().get(&id).expect("grid").rows(),
+            Index::new(3)
+        );
+        assert_eq!(
+            backend.table_data().get(&id).expect("grid").columns(),
+            Index::new(3)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn schema_and_field_updates_require_existing_tables_and_fields() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(1);
+        backend
+            .insert(id, crate::session::new_table("Sheet1", 2, 2)?)
+            .await?;
+
+        let schema = ColumnSchema::manual(crate::schema::ColumnKind::Text);
+        backend.set_column_schema(id, 1, schema).await?;
+        backend.rename_field(id, 1, "Amount".to_string()).await?;
+        let table = backend.get(&id).await?;
+        assert_eq!(table.shape.field(1).expect("field").schema(), schema);
+        assert_eq!(
+            table.shape.field(1).expect("field").stored_name(),
+            Some("Amount")
+        );
+
+        assert!(matches!(
+            backend.set_column_schema(id, 99, schema).await,
+            Err(SheetahError::BackendError(_))
+        ));
+        assert!(matches!(
+            backend.rename_field(id, 99, "x".to_string()).await,
+            Err(SheetahError::BackendError(_))
+        ));
+        assert!(matches!(
+            backend.set_column_schema(TableId::new(9), 1, schema).await,
+            Err(SheetahError::TableNotFound(_))
+        ));
+        assert!(matches!(
+            backend
+                .rename_field(TableId::new(9), 1, "x".to_string())
+                .await,
+            Err(SheetahError::TableNotFound(_))
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn active_table_round_trips_and_clears_on_remove_and_destroy() -> Result<()> {
+        let mut backend = setup_backend();
+        let id = TableId::new(1);
+        backend.insert(id, Table::unnamed()).await?;
+
+        assert_eq!(backend.active_table().await?, None);
+        backend.set_active_table(Some(id)).await?;
+        assert_eq!(backend.active_table().await?, Some(id));
+
+        backend.remove_table(id).await?;
+        assert_eq!(backend.active_table().await?, None);
+
+        let other = TableId::new(2);
+        backend.insert(other, Table::unnamed()).await?;
+        backend.set_active_table(Some(other)).await?;
+        backend.destroy().await?;
+        assert_eq!(backend.active_table().await?, None);
+        Ok(())
+    }
 }
