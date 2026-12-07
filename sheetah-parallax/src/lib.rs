@@ -721,12 +721,15 @@ Drag the preview up and down to scroll it.
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().flex_1().text_sm().child(format!("Delete {table_name}?")))
                 .child(
-                    Button::new("delete-confirm").child("Delete").on_click(
-                        cx.listener(|this, _, window, cx| this.confirm_table_delete(window, cx)),
-                    ),
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .child(format!("Delete {table_name}?")),
                 )
+                .child(Button::new("delete-confirm").child("Delete").on_click(
+                    cx.listener(|this, _, window, cx| this.confirm_table_delete(window, cx)),
+                ))
                 .child(
                     Button::new("delete-cancel")
                         .child("Cancel")
@@ -738,17 +741,13 @@ Drag the preview up and down to scroll it.
                 .items_center()
                 .gap_2()
                 .child(div().flex_1().text_sm().child(table_name))
+                .child(Button::new("rename").child("Rename").on_click(
+                    cx.listener(|this, _, window, cx| this.begin_table_rename(window, cx)),
+                ))
                 .child(
-                    Button::new("rename")
-                        .child("Rename")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.begin_table_rename(window, cx)
-                        })),
-                )
-                .child(
-                    Button::new("delete")
-                        .child("Delete")
-                        .on_click(cx.listener(|this, _, _window, cx| this.request_table_delete(cx))),
+                    Button::new("delete").child("Delete").on_click(
+                        cx.listener(|this, _, _window, cx| this.request_table_delete(cx)),
+                    ),
                 )
         };
 
@@ -962,7 +961,10 @@ mod tests {
         pollster::block_on(session.confirm_delete()).expect("delete the table");
         let state = session.state();
         assert!(state.pending_delete.is_none());
-        assert!(state.table_id.is_some(), "the session seeds a replacement table");
+        assert!(
+            state.table_id.is_some(),
+            "the session seeds a replacement table"
+        );
     }
 
     #[test]
