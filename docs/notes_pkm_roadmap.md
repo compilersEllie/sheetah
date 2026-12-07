@@ -49,7 +49,7 @@ The plan's Phase 2 line item ("Implement search") and Obsidian's most-used surfa
 - [x] Media embeds render the actual bitmap (async load + GPUI `img()`).
 - [x] `![[Other Note]]` transcludes the target note's body inline.
 - [x] Task-list checkboxes are clickable in the rendered view and write back to the source.
-- [ ] Frontmatter shows as an editable properties panel instead of raw YAML.
+- [x] Frontmatter shows as an editable properties panel instead of raw YAML.
 
 ## Slice E — Vault and polish (`feat/notes-vault-polish`)
 
