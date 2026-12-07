@@ -25,8 +25,9 @@ blocks go monospace on a tinted background, strikethrough is drawn, wiki links
 `![alt](path)`) render the actual bitmap when the vault holds the file, keeping their alt
 text as a distinct asset reference otherwise. Note embeds (`![[Other Note]]`) render the
 target note's body inline, one level deep, and task-list checkboxes are clickable and write the
-toggled marker back to the note file. The frontmatter stays in the editor buffer. The
-tree also carries the note
+toggled marker back to the note file. Frontmatter renders as a properties panel above the body
+(Title, Tags, Aliases); clicking a row edits it inline, Enter saves, and Esc cancels. The
+frontmatter stays in the editor buffer when editing raw source. The tree also carries the note
 `#tag` filter, the selected note's outgoing links and embeds, and its backlinks; clicking a
 link or backlink selects that note. Edit switches the pane to the raw source, Delete asks for
 confirmation before removing the file, and Quick switch / Find open the navigation overlays
