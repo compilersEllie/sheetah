@@ -22,6 +22,10 @@ pub trait NoteStore: Debug + Send + Sync {
     /// Resolve a normalized link target to the note it points at, matching note ids and
     /// frontmatter aliases.
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>>;
+    /// Root directory media embeds resolve against, for stores backed by a vault directory.
+    fn media_root(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Volatile note store used by tests and previews.
@@ -291,6 +295,10 @@ impl NoteStore for FileNoteStore {
             .iter()
             .find(|note| note_names(note).iter().any(|name| name == target))
             .map(|note| note.id.clone()))
+    }
+
+    fn media_root(&self) -> Option<PathBuf> {
+        Some(self.root.clone())
     }
 }
 

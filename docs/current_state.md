@@ -13,11 +13,14 @@ are historical/future targets; the shipped thin slice is described in
   `Workspace`, and `SheetahError`. The `schema` module defines `ColumnKind`, `NumberKind`,
   `SchemaSource`, `ColumnSchema`, `infer_column`, `parse_for`, and `parse_value`. `tags` provides
   normalized `#tag` parsing and `TaggedItem`/`TagSummary` ownership; `markdown` renders `Text` cells
-  into frontend-neutral styled spans via `pulldown-cmark` without changing persistence.
+  into frontend-neutral styled spans via `pulldown-cmark` without changing persistence, and
+  exposes structured table rows alongside their monospace text form.
   `note` parses Markdown notes, frontmatter (title/tags/aliases), links, and embeds; `note_store`
   provides the `NoteStore` seam (`InMemoryNoteStore`, `FileNoteStore`); `notes_session` owns note
-  selection, editing, links/backlinks, tag filtering, and the find overlays; `note_search` ranks
-  fuzzy quick-switch matches and full-text body hits.
+  selection, editing, links/backlinks, tag filtering, the find overlays, media-embed path
+  resolution against the vault root, one-level note transclusion, task-checkbox toggling, and
+  frontmatter property editing; `note_search` ranks fuzzy quick-switch matches and full-text body
+  hits.
   `SpreadsheetState` also exposes `InputMode`, backend/tree metadata, tag filter/results,
   `displayed_cell`, `column_schema`, `desired_column_width`, and `column_schemas`, so both frontends
   use the same mode priority, draft/saved-cell rule, column metadata, and sizing rule.
@@ -65,12 +68,16 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 303 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 390 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
-markdown rendering, view sorting and view-definition storage, note parsing/store/session, fuzzy quick-switch ranking, full-text body search,
-and defensive no-op/error paths), 32 `sheetah-gpui` tests, and 18 `sheetah-tui` tests. The frontend
-tests cover key mapping, presentation helpers, titlebar/window options, fonts, and TUI rendering
-with `TestBackend`; GPUI window/render wiring remains covered by the opt-in screenshot harness.
+markdown rendering, view sorting and view-definition storage, note parsing/store/session,
+media-embed path resolution, note transclusion, task-checkbox toggling, frontmatter property
+editing, fuzzy quick-switch ranking, full-text body search, and defensive no-op/error paths), 39
+`sheetah-gpui` tests, and 25 `sheetah-tui` tests. The frontend
+tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
+titlebar/window options, fonts, and TUI rendering with `TestBackend`; GPUI window/render wiring
+remains covered by the opt-in screenshot harness. The coverage figures below predate the notes and
+search work; regenerate rather than quoting them as current.
 Coverage of `sheetah-model` is 2096/2237 lines (93.70%) with the ptrace engine and 1914/2120
 lines (90.28%) with the documented LLVM engine. Frontend ptrace coverage is
 `sheetah-gpui/src/main.rs` 109/507 (21.50%) plus `fonts.rs` 1/1, and `sheetah-tui/src/main.rs`

@@ -1,7 +1,7 @@
 use crate::cursor::{Cursor, CursorMovement};
 use crate::error::Result;
-use crate::note::{LinkKind, NoteId, NoteSummary, ParsedNote};
-use crate::note_store::{InMemoryNoteStore, NoteStore};
+use crate::note::{FrontmatterKey, LinkKind, NoteId, NoteSummary, ParsedNote};
+use crate::note_store::{FileNoteStore, InMemoryNoteStore, NoteStore};
 use crate::notes_session::{NotesInputMode, NotesSearchMode, NotesSession};
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -1106,4 +1106,200 @@ async fn inserting_text_splits_only_at_utf8_boundaries() -> Result<()> {
     session.backspace();
     assert_eq!(session.state().draft, "aéx");
     Ok(())
+}
+
+#[tokio::test]
+async fn resolves_media_embeds_under_the_file_store_root() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "sheetah-notes-media-{}-{nanos}",
+        std::process::id()
+    ));
+    let mut store = FileNoteStore::new(root.clone());
+    store
+        .put_note(
+            NoteId::new("Trip").unwrap(),
+            "---\ntitle: Trip\n---\n\n![[map.png]] ![photo](assets/photo.jpg)\n".to_owned(),
+        )
+        .await
+        .expect("trip should be stored");
+
+    let session = NotesSession::opened(Arc::new(RwLock::new(store)))
+        .await
+        .expect("session opens");
+    let state = session.state();
+    assert_eq!(state.media_root, Some(root.clone()));
+    assert_eq!(state.media_path("map.png"), Some(root.join("map.png")));
+    assert_eq!(
+        state.media_path("./assets/photo.jpg"),
+        Some(root.join("assets/photo.jpg"))
+    );
+    assert_eq!(state.media_path("../secret.png"), None);
+    assert_eq!(state.media_path("/etc/passwd"), None);
+
+    tokio::fs::remove_dir_all(root)
+        .await
+        .expect("temp directory should clean up");
+}
+
+#[tokio::test]
+async fn transcludes_embedded_note_bodies_by_id_and_alias() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    {
+        let mut notes = store.write().await;
+        notes
+            .put_note(
+                NoteId::new("Trip").unwrap(),
+                "---\ntitle: Trip\n---\n\nBefore\n\n![[Packing]]\n\n![[Getaway]]\n\n![[map.png]]\n"
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        notes
+            .put_note(
+                NoteId::new("Packing").unwrap(),
+                "---\ntitle: Packing\n---\n\nSocks and stove.\n".to_owned(),
+            )
+            .await
+            .unwrap();
+        notes
+            .put_note(
+                NoteId::new("Weekend Away").unwrap(),
+                "---\ntitle: Weekend Away\naliases: [Getaway]\n---\n\nBring tea.\n".to_owned(),
+            )
+            .await
+            .unwrap();
+    }
+
+    let session = NotesSession::opened(store).await.expect("session opens");
+    session
+        .select_note(NoteId::new("Trip").unwrap())
+        .await
+        .expect("trip loads");
+
+    let state = session.state();
+    assert_eq!(state.transclusions.len(), 2);
+    assert_eq!(state.transclusions["packing"].title, "Packing");
+    assert_eq!(state.transclusions["packing"].body, "Socks and stove.\n");
+    assert_eq!(state.transclusions["weekend-away"].title, "Weekend Away");
+    assert_eq!(state.transclusions["weekend-away"].body, "Bring tea.\n");
+}
+
+#[tokio::test]
+async fn edits_a_frontmatter_property_from_the_panel() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    store
+        .write()
+        .await
+        .put_note(
+            NoteId::new("Trip").unwrap(),
+            "---\ntitle: Trip\ntags: [travel]\n---\n\nBody.\n".to_owned(),
+        )
+        .await
+        .unwrap();
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.begin_property_edit(FrontmatterKey::Title);
+    let edit = session.state().property_edit.expect("property edit starts");
+    assert_eq!(edit.key, FrontmatterKey::Title);
+    assert_eq!(edit.draft, "Trip");
+    assert_eq!(session.state().input_mode(), NotesInputMode::Property);
+
+    session.set_property_draft("Spring");
+    session.push_property_text(" Trip");
+    session.pop_property_char();
+    session.push_property_text("p");
+    session
+        .commit_property_edit()
+        .await
+        .expect("property saves");
+
+    let state = session.state();
+    assert_eq!(state.frontmatter.title.as_deref(), Some("Spring Trip"));
+    assert!(state.property_edit.is_none());
+    assert_eq!(state.status, "saved");
+    let stored = store
+        .read()
+        .await
+        .get_note(&NoteId::new("Trip").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(stored.frontmatter.title.as_deref(), Some("Spring Trip"));
+    assert_eq!(stored.frontmatter.tags, vec!["travel"]);
+}
+
+#[tokio::test]
+async fn cancelling_a_property_edit_keeps_the_note_unchanged() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(store).await.expect("session opens");
+
+    session.begin_property_edit(FrontmatterKey::Tags);
+    session.push_property_text("new");
+    session.cancel_property_edit();
+
+    let state = session.state();
+    assert!(state.property_edit.is_none());
+    assert!(state.frontmatter.tags.is_empty());
+}
+
+#[tokio::test]
+async fn toggling_a_task_writes_back_to_the_note_source() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    store
+        .write()
+        .await
+        .put_note(
+            NoteId::new("Trip").unwrap(),
+            "---\ntitle: Trip\n---\n\n- [ ] tent\n- [x] stove\n".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    session.toggle_task(1).await.expect("toggle saves");
+
+    let state = session.state();
+    assert!(state.source.contains("- [ ] stove"));
+    assert!(state.draft.contains("- [ ] stove"));
+    assert_eq!(state.status, "saved");
+    let stored = store
+        .read()
+        .await
+        .get_note(&NoteId::new("Trip").unwrap())
+        .await
+        .unwrap();
+    assert!(stored.source.contains("- [ ] stove"));
+
+    session
+        .toggle_task(99)
+        .await
+        .expect("out-of-range is a no-op");
+}
+
+#[tokio::test]
+async fn skips_self_and_missing_transclusions() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    store
+        .write()
+        .await
+        .put_note(
+            NoteId::new("Trip").unwrap(),
+            "---\ntitle: Trip\n---\n\n![[Trip]]\n\n![[Missing]]\n".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    let session = NotesSession::opened(store).await.expect("session opens");
+
+    let state = session.state();
+    assert!(state.transclusions.is_empty());
 }

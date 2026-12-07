@@ -7,8 +7,8 @@ mod theme;
 use crate::icons::{icon, Assets, IconName};
 use crate::theme::{ActiveTheme, Theme};
 use gpui::{
-    div, prelude::*, px, size, App, Bounds, ClickEvent, Context, Decorations, Div, FocusHandle,
-    Focusable, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
+    div, img, prelude::*, px, size, AnyElement, App, Bounds, ClickEvent, Context, Decorations, Div,
+    FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Render, Stateful, StyledText, TitlebarOptions, Window,
     WindowBounds, WindowButton, WindowButtonLayout, WindowControlArea, WindowControls,
     WindowDecorations, WindowOptions, MAX_BUTTONS_PER_SIDE,
@@ -17,10 +17,15 @@ use gpui_platform::application;
 use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
 use sheetah_model::cursor::{selection_range, CursorMovement};
-use sheetah_model::markdown::{render_markdown_cached, InlineStyle, MarkdownLineKind};
-use sheetah_model::note::{LinkKind, NoteId, NoteLink, NoteSummary};
+use sheetah_model::markdown::{
+    render_markdown_cached, ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind,
+    MarkdownTableRow, TaskMarker,
+};
+use sheetah_model::note::{FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary};
 use sheetah_model::note_store::FileNoteStore;
-use sheetah_model::notes_session::{NotesInputMode, NotesSearchMode, NotesSession, NotesState};
+use sheetah_model::notes_session::{
+    NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState,
+};
 use sheetah_model::schema::ColumnKind;
 use sheetah_model::session::{
     ColumnEditor, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
@@ -216,6 +221,10 @@ enum NotesKeyAction {
     Redo,
     Paste,
     MoveNoteSelection(i32),
+    CommitProperty,
+    CancelProperty,
+    PopPropertyChar,
+    InsertPropertyChar(String),
 }
 
 fn notes_key_action(
@@ -231,6 +240,9 @@ fn notes_key_action(
     }
     // Ctrl shortcuts work in every notes mode; Ctrl+S saves from wherever you are.
     if ctrl {
+        if state.property_edit.is_some() && key == "s" {
+            return NotesKeyAction::CommitProperty;
+        }
         let editing = state.input_mode() == NotesInputMode::Editing;
         return match (editing, key) {
             (_, "s") => NotesKeyAction::CommitEdit,
@@ -267,6 +279,15 @@ fn notes_key_action(
             "escape" => NotesKeyAction::CancelTagFilter,
             "backspace" => NotesKeyAction::PopTagFilterChar,
             _ => NotesKeyAction::InsertTagFilter(typed),
+        },
+        NotesInputMode::Property => match key {
+            "enter" => NotesKeyAction::CommitProperty,
+            "escape" => NotesKeyAction::CancelProperty,
+            "backspace" => NotesKeyAction::PopPropertyChar,
+            _ => match key_char {
+                Some(text) => NotesKeyAction::InsertPropertyChar(text.to_owned()),
+                None => NotesKeyAction::Ignore,
+            },
         },
         NotesInputMode::Editing => match key {
             "enter" => NotesKeyAction::InsertEdit("\n".to_owned()),
@@ -644,6 +665,15 @@ impl SheetahApp {
                     }
                     NotesKeyAction::MoveNoteSelection(direction) => {
                         self.move_note_selection(direction, cx)
+                    }
+                    NotesKeyAction::CommitProperty => {
+                        self.commit_property(cx);
+                        return;
+                    }
+                    NotesKeyAction::CancelProperty => self.notes.cancel_property_edit(),
+                    NotesKeyAction::PopPropertyChar => self.notes.pop_property_char(),
+                    NotesKeyAction::InsertPropertyChar(text) => {
+                        self.notes.push_property_text(&text)
                     }
                 }
             }
@@ -1476,11 +1506,17 @@ impl SheetahApp {
                     .child(notes_status_line(state)),
             )
             .child(if state.search_mode.is_some() {
-                self.note_search_panel(state, &theme, cx)
+                self.note_search_panel(state, &theme, cx).into_any_element()
             } else if state.editing {
-                self.editor_pane(state, &theme, cx)
+                self.editor_pane(state, &theme, cx).into_any_element()
             } else {
-                note_body_element(state, &theme)
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .child(self.note_properties_panel(state, &theme, cx))
+                    .child(self.note_body_element(state, &theme, cx))
+                    .into_any_element()
             });
         if state.pending_delete.is_some() {
             main = main.child(
@@ -1699,87 +1735,263 @@ fn markdown_cell_text(
 /// to their visual form: headings scale by level, code blocks and table rows go monospace, and
 /// blockquotes get a muted bar.
 fn rendered_markdown(text: &str, theme: &Theme) -> Div {
-    let document = render_markdown_cached(text);
-    let mut lines = Vec::new();
-    for line in document.lines {
-        let mut highlights = Vec::new();
-        let mut full = String::new();
-        if !line.prefix.is_empty() {
-            let start = full.len();
-            full.push_str(&line.prefix);
-            let end = full.len();
-            highlights.push((start..end, prefix_style(line.kind, theme)));
-        }
-        for span in line.spans {
-            let start = full.len();
-            full.push_str(&span.text);
-            let end = full.len();
-            let mut style = HighlightStyle::default();
-            if span.style.contains(InlineStyle::BOLD) {
-                style.font_weight = Some(FontWeight::BOLD);
-            }
-            if span.style.contains(InlineStyle::ITALIC) {
-                style.font_style = Some(gpui::FontStyle::Italic);
-            }
-            if span.style.contains(InlineStyle::STRIKETHROUGH) {
-                style.strikethrough = Some(gpui::StrikethroughStyle {
-                    thickness: px(1.0),
-                    color: Some(theme.muted_foreground),
-                });
-            }
-            if span.style.contains(InlineStyle::CODE) {
-                style.background_color = Some(theme.code_background);
-            }
-            if span.style.contains(InlineStyle::LINK) {
-                style.underline = Some(gpui::UnderlineStyle {
-                    thickness: px(1.0),
-                    color: Some(theme.link),
-                    wavy: false,
-                });
-            }
-            if span.style.contains(InlineStyle::IMAGE) {
-                style.color = Some(theme.muted_foreground);
-                style.font_style = Some(gpui::FontStyle::Italic);
-                style.underline = Some(gpui::UnderlineStyle {
-                    thickness: px(1.0),
-                    color: Some(theme.link),
-                    wavy: false,
-                });
-            }
-            if style != HighlightStyle::default() {
-                highlights.push((start..end, style));
-            }
-        }
-        let text_element = div().child(StyledText::new(full).with_highlights(highlights));
-        let line_element = match line.kind {
-            MarkdownLineKind::Heading(level) => {
-                let heading = text_element.font_weight(FontWeight::BOLD);
-                match level {
-                    1 => heading.text_2xl(),
-                    2 => heading.text_xl(),
-                    3 => heading.text_lg(),
-                    _ => heading.text_base(),
-                }
-            }
-            MarkdownLineKind::CodeBlock => text_element
-                .font_family("monospace")
-                .px_2()
-                .bg(theme.code_background),
-            MarkdownLineKind::TableRow => text_element.font_family("monospace"),
-            MarkdownLineKind::BlockQuote => text_element
-                .border_l_2()
-                .border_color(theme.border)
-                .pl_2()
-                .text_color(theme.muted_foreground),
-            _ => text_element,
-        };
-        lines.push(line_element);
+    rendered_markdown_lines(text, theme, None, false)
+}
+
+/// What an image embed in Markdown resolves to.
+#[derive(Debug)]
+enum NoteEmbed<'a> {
+    Media(PathBuf),
+    Note(&'a NoteTransclusion),
+}
+
+/// Resolve an image embed target: an existing media file in the vault wins, then a note
+/// transclusion when allowed.
+fn note_embed<'a>(state: &'a NotesState, target: &str, transclude: bool) -> Option<NoteEmbed<'a>> {
+    if let Some(path) = state.media_path(target).filter(|path| path.is_file()) {
+        return Some(NoteEmbed::Media(path));
     }
+    if !transclude {
+        return None;
+    }
+    let id = NoteId::new(target).ok()?;
+    state.transclusions.get(id.as_str()).map(NoteEmbed::Note)
+}
+
+/// Render Markdown source as styled lines. Image embeds resolve to a bitmap or, when
+/// `transclude` is set, to an inline note body; unresolvable embeds keep their styled alt text.
+fn rendered_markdown_lines(
+    text: &str,
+    theme: &Theme,
+    state: Option<&NotesState>,
+    transclude: bool,
+) -> Div {
+    let document = render_markdown_cached(text);
+    let lines: Vec<AnyElement> = document
+        .lines
+        .into_iter()
+        .map(|line| note_line_element(line, theme, state, transclude))
+        .collect();
     div().flex().flex_col().children(lines)
 }
 
-/// Prefix markers (`## `, `- `, `> `) read as chrome, not content: bold for headings, muted for
-/// every other marker.
+/// One Markdown line with embeds resolved to bitmaps or inline note bodies.
+fn note_line_element(
+    line: MarkdownLine,
+    theme: &Theme,
+    state: Option<&NotesState>,
+    transclude: bool,
+) -> AnyElement {
+    let kind = line.kind;
+    let mut pending = MarkdownLine {
+        kind,
+        prefix: line.prefix,
+        spans: Vec::new(),
+        task: line.task,
+        table: line.table,
+    };
+    let mut segments: Vec<AnyElement> = Vec::new();
+    for span in line.spans {
+        let embed = span
+            .image
+            .as_deref()
+            .and_then(|target| state.and_then(|state| note_embed(state, target, transclude)));
+        match embed {
+            Some(NoteEmbed::Media(path)) => {
+                flush_pending(&mut pending, &mut segments, theme);
+                segments.push(img(path).max_w(px(360.)).max_h(px(240.)).into_any_element());
+            }
+            Some(NoteEmbed::Note(note)) => {
+                flush_pending(&mut pending, &mut segments, theme);
+                segments.push(note_transclusion_element(note, theme, state).into_any_element());
+            }
+            None => pending.spans.push(span),
+        }
+    }
+    if !pending.spans.is_empty() {
+        segments.push(line_text_element(pending, theme).into_any_element());
+    }
+    match segments.len() {
+        0 => div().into_any_element(),
+        1 => segments.pop().expect("one segment"),
+        _ => div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .children(segments)
+            .into_any_element(),
+    }
+}
+
+/// Emit the text pending before an embed as its own styled element.
+fn flush_pending(pending: &mut MarkdownLine, segments: &mut Vec<AnyElement>, theme: &Theme) {
+    if pending.spans.is_empty() {
+        return;
+    }
+    let kind = pending.kind;
+    let task = pending.task;
+    let table = pending.table.take();
+    let line = std::mem::replace(
+        pending,
+        MarkdownLine {
+            kind,
+            prefix: String::new(),
+            spans: Vec::new(),
+            task,
+            table,
+        },
+    );
+    segments.push(line_text_element(line, theme).into_any_element());
+}
+
+/// An embedded note: its title plus its body rendered inline. Nested note embeds are not
+/// expanded, so cycles cannot recurse.
+fn note_transclusion_element(
+    note: &NoteTransclusion,
+    theme: &Theme,
+    state: Option<&NotesState>,
+) -> Div {
+    let body = rendered_markdown_lines(&note.body, theme, state, false);
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .my_1()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .border_l_2()
+        .border_color(theme.link)
+        .bg(theme.surface)
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.muted_foreground)
+                .child(note.title.clone()),
+        )
+        .child(body)
+}
+
+/// One Markdown line as a styled text element: prefix markers highlighted separately, spans
+/// styled by their inline style, and line kinds mapped to their visual form.
+fn line_text_element(line: MarkdownLine, theme: &Theme) -> Div {
+    if let Some(table) = line.table {
+        return table_row_element(&table, theme);
+    }
+    let mut highlights = Vec::new();
+    let mut full = String::new();
+    if !line.prefix.is_empty() {
+        let start = full.len();
+        full.push_str(&line.prefix);
+        let end = full.len();
+        highlights.push((start..end, prefix_style(line.kind, theme)));
+    }
+    for span in line.spans {
+        let start = full.len();
+        full.push_str(&span.text);
+        let end = full.len();
+        let mut style = HighlightStyle::default();
+        if span.style.contains(InlineStyle::BOLD) {
+            style.font_weight = Some(FontWeight::BOLD);
+        }
+        if span.style.contains(InlineStyle::ITALIC) {
+            style.font_style = Some(gpui::FontStyle::Italic);
+        }
+        if span.style.contains(InlineStyle::STRIKETHROUGH) {
+            style.strikethrough = Some(gpui::StrikethroughStyle {
+                thickness: px(1.0),
+                color: Some(theme.muted_foreground),
+            });
+        }
+        if span.style.contains(InlineStyle::CODE) {
+            style.background_color = Some(theme.code_background);
+        }
+        if span.style.contains(InlineStyle::LINK) {
+            style.underline = Some(gpui::UnderlineStyle {
+                thickness: px(1.0),
+                color: Some(theme.link),
+                wavy: false,
+            });
+        }
+        if span.style.contains(InlineStyle::IMAGE) {
+            style.color = Some(theme.muted_foreground);
+            style.font_style = Some(gpui::FontStyle::Italic);
+            style.underline = Some(gpui::UnderlineStyle {
+                thickness: px(1.0),
+                color: Some(theme.link),
+                wavy: false,
+            });
+        }
+        if style != HighlightStyle::default() {
+            highlights.push((start..end, style));
+        }
+    }
+    let text_element = div().child(StyledText::new(full).with_highlights(highlights));
+    match line.kind {
+        MarkdownLineKind::Heading(level) => {
+            let heading = text_element.font_weight(FontWeight::BOLD);
+            match level {
+                1 => heading.text_2xl(),
+                2 => heading.text_xl(),
+                3 => heading.text_lg(),
+                _ => heading.text_base(),
+            }
+        }
+        MarkdownLineKind::CodeBlock => text_element
+            .font_family("monospace")
+            .px_2()
+            .bg(theme.code_background),
+        MarkdownLineKind::TableRow => text_element.font_family("monospace"),
+        MarkdownLineKind::BlockQuote => text_element
+            .border_l_2()
+            .border_color(theme.border)
+            .pl_2()
+            .text_color(theme.muted_foreground),
+        _ => text_element,
+    }
+}
+
+/// One table row laid out as real cells, sized from the model's column widths. The divider row
+/// carries no content and is skipped.
+fn table_row_element(table: &MarkdownTableRow, theme: &Theme) -> Div {
+    if table.divider {
+        return div();
+    }
+    let mut row = div()
+        .flex()
+        .w_full()
+        .border_b_1()
+        .border_color(theme.border);
+    if table.header {
+        row = row.bg(theme.surface).font_weight(FontWeight::BOLD);
+    }
+    for (column, width) in table.widths.iter().enumerate() {
+        let cell_line = MarkdownLine {
+            kind: MarkdownLineKind::Paragraph,
+            prefix: String::new(),
+            spans: table.cells.get(column).cloned().unwrap_or_default(),
+            task: None,
+            table: None,
+        };
+        let mut cell = div()
+            .w(px((*width).max(1) as f32 * 8.0 + 32.0))
+            .px_2()
+            .py_1()
+            .child(line_text_element(cell_line, theme));
+        cell = match table.alignment.get(column).copied().unwrap_or_default() {
+            ColumnAlignment::Right => cell.text_right(),
+            ColumnAlignment::Center => cell.text_center(),
+            ColumnAlignment::Left | ColumnAlignment::None => cell.text_left(),
+        };
+        row = row.child(cell);
+    }
+    row
+}
+
+/// Prefix markers (`> `) read as chrome, not content: bold for headings, muted for every other
+/// marker.
 fn prefix_style(kind: MarkdownLineKind, theme: &Theme) -> HighlightStyle {
     match kind {
         MarkdownLineKind::Heading(_) => HighlightStyle {
@@ -1870,7 +2082,7 @@ fn seed_notes_screenshot_dir() -> PathBuf {
     std::fs::create_dir_all(&root).expect("create notes screenshot directory");
     std::fs::write(
         root.join("spring-trip.md"),
-        "---\ntitle: Spring Trip\ntags: [travel, photo]\naliases: [Falls]\n---\n\n# Spring Trip\n\nPacking for the falls. See [[Packing|the full list]]; the ~~old plan~~ is cancelled.\n\n## Checklist\n\n- Tent and sleeping bag\n- Camera *and* a spare battery\n\n## Gear\n\n| Item | Qty |\n| :--- | --: |\n| Tent | 2 |\n| Stove | 10 |\n\nPacked ![[map.png]] for the trail.\n\n```text\nroute: falls -> basecamp\n```\n",
+        "---\ntitle: Spring Trip\ntags: [travel, photo]\naliases: [Falls]\n---\n\n# Spring Trip\n\nPacking for the falls. See [[Packing|the full list]]; the ~~old plan~~ is cancelled.\n\n## Checklist\n\n- [ ] Tent and sleeping bag\n- [x] Camera *and* a spare battery\n\n## Gear\n\n| Item | Qty |\n| :--- | --: |\n| Tent | 2 |\n| Stove | 10 |\n\nPacked ![[map.png]] for the trail.\n\n## Embedded\n\n![[Packing]]\n\n```text\nroute: falls -> basecamp\n```\n",
     )
     .expect("seed spring trip note");
     std::fs::write(
@@ -1878,6 +2090,10 @@ fn seed_notes_screenshot_dir() -> PathBuf {
         "---\ntitle: Packing\ntags: [travel]\n---\n\nSee [[Spring Trip]] for the itinerary.\n",
     )
     .expect("seed packing note");
+    let map = image::RgbImage::from_fn(240, 135, |x, y| {
+        image::Rgb([(x / 2) as u8, (y * 3 / 2) as u8, 160])
+    });
+    map.save(root.join("map.png")).expect("seed map image");
     root
 }
 
@@ -1921,26 +2137,194 @@ fn field_label(theme: &Theme, label: &'static str) -> impl IntoElement {
         .child(label)
 }
 
-/// The selected note's document in view mode: the body rendered as Markdown. Frontmatter stays
-/// in the editor buffer and is not part of the rendered page; the editing pane is
-/// [`SheetahApp::editor_pane`].
-fn note_body_element(state: &NotesState, theme: &Theme) -> Stateful<Div> {
-    let body = if state.body.trim().is_empty() {
-        div().child("Empty note")
-    } else {
-        rendered_markdown(&state.body, theme)
+/// The selected note's document in view mode: the body rendered as Markdown with clickable task
+/// checkboxes. Frontmatter stays in the editor buffer and is not part of the rendered page; the
+/// editing pane is [`SheetahApp::editor_pane`].
+impl SheetahApp {
+    /// Frontmatter as editable property rows; clicking a row starts an inline edit.
+    fn note_properties_panel(
+        &self,
+        state: &NotesState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut panel = div()
+            .id("note-properties")
+            .mx_4()
+            .mb_2()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .flex()
+            .flex_col()
+            .gap_1();
+        for key in FrontmatterKey::ALL {
+            let saved = key.display_value(&state.frontmatter);
+            let editing = state.property_edit.as_ref().filter(|edit| edit.key == key);
+            let (value, muted) = match editing {
+                Some(edit) => (format!("{}▏", edit.draft), false),
+                None if saved.is_empty() => ("empty".to_owned(), true),
+                None => (saved, false),
+            };
+            panel = panel.child(
+                div()
+                    .id(format!("note-property-{}", key.label()))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_sm()
+                    .px_2()
+                    .py_1()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.surface_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| this.begin_property_edit(key, cx)))
+                    .child(
+                        div()
+                            .w(px(56.))
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(key.label()),
+                    )
+                    .child(
+                        div()
+                            .text_color(if muted {
+                                theme.muted_foreground
+                            } else {
+                                theme.foreground
+                            })
+                            .child(value),
+                    ),
+            );
+        }
+        panel
+    }
+
+    fn begin_property_edit(&mut self, key: FrontmatterKey, cx: &mut Context<Self>) {
+        self.notes.begin_property_edit(key);
+        cx.notify();
+    }
+
+    fn commit_property(&mut self, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.commit_property_edit().await;
+        });
+    }
+
+    fn note_body_element(
+        &self,
+        state: &NotesState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let body = if state.body.trim().is_empty() {
+            div().child("Empty note").into_any_element()
+        } else {
+            self.note_document(state, theme, cx)
+        };
+        div()
+            .id("note-body")
+            .flex_1()
+            .mx_4()
+            .mb_4()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.editor_background)
+            .child(body)
+    }
+
+    /// The note body line by line: task lines get a clickable checkbox, everything else goes
+    /// through the shared embed renderer.
+    fn note_document(
+        &self,
+        state: &NotesState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let document = render_markdown_cached(&state.body);
+        let mut lines: Vec<AnyElement> = Vec::new();
+        for line in document.lines {
+            match line.task {
+                Some(task) => lines.push(self.task_line_element(line, task, theme, state, cx)),
+                None => lines.push(note_line_element(line, theme, Some(state), true)),
+            }
+        }
+        div().flex().flex_col().children(lines).into_any_element()
+    }
+
+    /// One task line: a clickable checkbox plus the line text without its `[ ] ` marker or list
+    /// bullet.
+    fn task_line_element(
+        &self,
+        mut line: MarkdownLine,
+        task: TaskMarker,
+        theme: &Theme,
+        state: &NotesState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        strip_task_marker(&mut line);
+        line.prefix = task_prefix(&line.prefix);
+        let checked = task.checked;
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .id(format!("note-task-{}", task.index))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(14.))
+                    .h(px(14.))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if checked { theme.link } else { theme.border })
+                    .bg(if checked {
+                        theme.link
+                    } else {
+                        theme.editor_background
+                    })
+                    .text_color(theme.editor_background)
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(theme.link))
+                    .child(if checked { "✓" } else { "" })
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_task(task.index, cx))),
+            )
+            .child(note_line_element(line, theme, Some(state), true))
+            .into_any_element()
+    }
+
+    fn toggle_task(&mut self, index: usize, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.toggle_task(index).await;
+        });
+    }
+}
+
+/// Remove the leading `[ ] ` / `[x] ` marker text from a task line.
+fn strip_task_marker(line: &mut MarkdownLine) {
+    let Some(first) = line.spans.first_mut() else {
+        return;
     };
-    div()
-        .id("note-body")
-        .flex_1()
-        .mx_4()
-        .mb_4()
-        .p_3()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.editor_background)
-        .child(body)
+    for marker in ["[ ] ", "[x] ", "[X] "] {
+        if let Some(rest) = first.text.strip_prefix(marker) {
+            first.text = rest.to_owned();
+            return;
+        }
+    }
+    if matches!(first.text.as_str(), "[ ]" | "[x]" | "[X]") {
+        first.text.clear();
+    }
+}
+
+/// Drop a task line's list marker, keeping its indentation so nested tasks stay indented.
+fn task_prefix(prefix: &str) -> String {
+    " ".repeat(prefix.chars().take_while(|ch| *ch == ' ').count())
 }
 
 /// Byte-indexed text highlights for one editor line: a background over the selection's slice of
@@ -2299,9 +2683,11 @@ pub fn start() {
 mod tests {
     use super::*;
     use gpui::Tiling;
+    use sheetah_model::markdown::render_markdown;
     use sheetah_model::{
         backend::TableSummary,
         editor::{Index, Pos},
+        notes_session::PropertyEdit,
         schema::{ColumnKind, ColumnSchema},
         session::ColumnFilterDraft,
     };
@@ -2826,8 +3212,92 @@ mod tests {
             "## Scaled heading\n\n~~struck~~\n\n> quoted\n\n```text\nplain code\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |",
             &theme,
         );
-        let _ = note_body_element(&notes_state(), &theme).into_element();
+        let notes = notes_state();
+        let _ = rendered_markdown_lines(&notes.body, &theme, Some(&notes), true);
+        for line in render_markdown("| Name | Qty |\n| --- | --: |\n| Tent | 2 |\n").lines {
+            let _ = line_text_element(line, &theme);
+        }
         let _ = icon(IconName::Note, theme.foreground, 16.0);
+    }
+
+    #[test]
+    fn task_marker_is_stripped_from_rendered_task_lines() {
+        let mut line = render_markdown_cached("- [x] done\n").lines.remove(0);
+        assert_eq!(
+            line.task,
+            Some(TaskMarker {
+                index: 0,
+                checked: true,
+            })
+        );
+        strip_task_marker(&mut line);
+        assert_eq!(line.plain_text(), "done");
+    }
+
+    #[test]
+    fn task_prefix_drops_the_list_marker_but_keeps_indentation() {
+        assert_eq!(task_prefix("- "), "");
+        assert_eq!(task_prefix("  - "), "  ");
+        assert_eq!(task_prefix("    * "), "    ");
+        assert_eq!(task_prefix("1. "), "");
+    }
+
+    #[test]
+    fn note_media_embeds_render_as_images_when_the_target_exists() {
+        let theme = Theme::default_theme();
+        let root = std::env::temp_dir().join(format!("sheetah-note-media-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("create media directory");
+        std::fs::write(root.join("map.png"), b"placeholder").expect("write media file");
+        let state = NotesState {
+            body: "Packed ![[map.png]] for the trail.".to_string(),
+            media_root: Some(root.clone()),
+            ..notes_state()
+        };
+
+        let _ = rendered_markdown_lines(&state.body, &theme, Some(&state), true);
+
+        std::fs::remove_dir_all(root).expect("remove media directory");
+    }
+
+    #[test]
+    fn note_embeds_prefer_media_files_and_skip_nested_transclusions() {
+        let root = std::env::temp_dir().join(format!("sheetah-note-embed-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("create media directory");
+        std::fs::write(root.join("map.png"), b"placeholder").expect("write media file");
+        let mut transclusions = std::collections::BTreeMap::new();
+        transclusions.insert(
+            "packing".to_string(),
+            NoteTransclusion {
+                id: NoteId::new("Packing").unwrap(),
+                title: "Packing".to_string(),
+                body: "Socks.\n".to_string(),
+            },
+        );
+        let state = NotesState {
+            media_root: Some(root.clone()),
+            transclusions,
+            ..notes_state()
+        };
+
+        assert!(matches!(
+            note_embed(&state, "map.png", true),
+            Some(NoteEmbed::Media(path)) if path == root.join("map.png")
+        ));
+        assert!(matches!(
+            note_embed(&state, "Packing", true),
+            Some(NoteEmbed::Note(note)) if note.title == "Packing"
+        ));
+        assert!(note_embed(&state, "Packing", false).is_none());
+        assert!(note_embed(&state, "Missing", true).is_none());
+
+        let body = NotesState {
+            body: "![[Packing]]".to_string(),
+            ..state
+        };
+        let theme = Theme::default_theme();
+        let _ = rendered_markdown_lines(&body.body, &theme, Some(&body), true);
+
+        std::fs::remove_dir_all(root).expect("remove media directory");
     }
 
     #[test]
@@ -3172,6 +3642,30 @@ mod tests {
         assert_eq!(
             notes_key_action(&state, false, false, false, "x", None),
             NotesKeyAction::Ignore
+        );
+    }
+
+    #[test]
+    fn notes_key_action_maps_property_editing() {
+        let mut state = notes_state();
+        state.property_edit = Some(PropertyEdit {
+            key: FrontmatterKey::Title,
+            draft: "Trip".to_string(),
+        });
+        let action = |key: &str, key_char: Option<&str>| {
+            notes_key_action(&state, false, false, false, key, key_char)
+        };
+
+        assert_eq!(action("enter", None), NotesKeyAction::CommitProperty);
+        assert_eq!(action("escape", None), NotesKeyAction::CancelProperty);
+        assert_eq!(action("backspace", None), NotesKeyAction::PopPropertyChar);
+        assert_eq!(
+            action("a", Some("a")),
+            NotesKeyAction::InsertPropertyChar("a".to_string())
+        );
+        assert_eq!(
+            notes_key_action(&state, false, true, false, "s", None),
+            NotesKeyAction::CommitProperty
         );
     }
 

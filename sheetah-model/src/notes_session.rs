@@ -8,12 +8,16 @@ use crate::cursor::{
     selection_range,
 };
 use crate::error::{Result, SheetahError};
-use crate::note::{NoteId, NoteLink, NoteSummary, ParsedNote, retitle_source, rewrite_note_links};
+use crate::note::{
+    Frontmatter, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary, ParsedNote,
+    resolve_media_path, retitle_source, rewrite_note_links, set_frontmatter_property,
+};
 use crate::note_search::{SearchHit, body_search_hits, quick_switch_hits};
 use crate::note_store::NoteStore;
 use crate::session::error_status;
 use crate::tags::parse_tag_query;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
 
@@ -24,6 +28,7 @@ pub enum NotesInputMode {
     ConfirmDelete,
     Search,
     TagFilter,
+    Property,
     Editing,
     List,
 }
@@ -34,6 +39,30 @@ pub enum NotesInputMode {
 pub enum NotesSearchMode {
     QuickSwitch,
     FullText,
+}
+
+/// One embedded note shown inline by the selected note.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NoteTransclusion {
+    pub id: NoteId,
+    pub title: String,
+    /// Rendered-document text of the embedded note, excluding frontmatter.
+    pub body: String,
+}
+
+/// An in-progress edit of one frontmatter property.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PropertyEdit {
+    pub key: FrontmatterKey,
+    pub draft: String,
+}
+
+/// Everything a frontend renders alongside the selected note, derived from the note store.
+#[derive(Clone, Debug, Default)]
+struct NoteView {
+    backlinks: Vec<NoteSummary>,
+    media_root: Option<PathBuf>,
+    transclusions: BTreeMap<String, NoteTransclusion>,
 }
 
 /// All state a frontend needs in order to render the notes view.
@@ -51,6 +80,10 @@ pub struct NotesState {
     pub backlinks: Vec<NoteSummary>,
     /// Internal links and embeds parsed from the selected note's body.
     pub links: Vec<NoteLink>,
+    /// Embedded notes shown inline, keyed by the normalized target id.
+    pub transclusions: BTreeMap<String, NoteTransclusion>,
+    /// Root directory media embeds resolve against, when the store is backed by a vault.
+    pub media_root: Option<PathBuf>,
     /// Every tag used by a note, sorted and deduplicated.
     pub available_tags: Vec<String>,
     pub tag_filter: Option<String>,
@@ -62,6 +95,10 @@ pub struct NotesState {
     pub search_results: Vec<SearchHit>,
     pub search_selected: usize,
     pub pending_delete: Option<NoteId>,
+    /// Parsed frontmatter of the selected note, shown in the properties panel.
+    pub frontmatter: Frontmatter,
+    /// Inline property edit in progress, if any.
+    pub property_edit: Option<PropertyEdit>,
     /// Editing cursor: line and character column within the draft.
     pub cursor: Cursor,
     /// Selection anchor; the selection runs from here to [`NotesState::cursor`].
@@ -71,6 +108,12 @@ pub struct NotesState {
 }
 
 impl NotesState {
+    /// Filesystem path for an embedded media target, when the note store has a vault root. Targets
+    /// that escape the vault or are URLs do not resolve.
+    pub fn media_path(&self, target: &str) -> Option<PathBuf> {
+        resolve_media_path(self.media_root.as_deref()?, target)
+    }
+
     /// True while an edit session has changes the note does not yet have on disk.
     pub fn is_dirty(&self) -> bool {
         self.editing && self.draft != self.source
@@ -127,6 +170,8 @@ impl NotesState {
             NotesInputMode::Search
         } else if self.tag_filter_editing {
             NotesInputMode::TagFilter
+        } else if self.property_edit.is_some() {
+            NotesInputMode::Property
         } else if self.editing {
             NotesInputMode::Editing
         } else {
@@ -143,13 +188,19 @@ impl NotesState {
         self.notes = notes;
     }
 
-    /// Show a freshly loaded note: selection, saved source, draft, body, and parsed links.
-    fn load_note(&mut self, note: &ParsedNote) {
+    /// Show a freshly loaded note: selection, saved source, draft, body, parsed links, and the
+    /// store-derived view (backlinks, media root, transclusions).
+    fn load_note(&mut self, note: &ParsedNote, view: NoteView) {
         self.selected = Some(note.id.clone());
         self.source.clone_from(&note.source);
         self.body.clone_from(&note.body);
         self.draft.clone_from(&note.source);
         self.links = note.links.clone();
+        self.frontmatter = note.frontmatter.clone();
+        self.property_edit = None;
+        self.backlinks = view.backlinks;
+        self.media_root = view.media_root;
+        self.transclusions = view.transclusions;
         self.editing = false;
     }
 
@@ -160,8 +211,47 @@ impl NotesState {
         self.body.clear();
         self.draft.clear();
         self.links.clear();
+        self.frontmatter = Frontmatter::default();
+        self.property_edit = None;
+        self.backlinks.clear();
+        self.transclusions.clear();
+        self.media_root = None;
         self.editing = false;
     }
+}
+
+/// Load everything derived from a note's stored context: backlinks, the media root, and the
+/// bodies of embedded notes. Transclusion is one level deep; embedded notes' own embeds are not
+/// expanded, which also makes cycles impossible.
+async fn load_note_view<S: NoteStore>(store: &S, note: &ParsedNote) -> Result<NoteView> {
+    let backlinks = store.backlinks(&note.id).await?;
+    let media_root = store.media_root();
+    let mut transclusions = BTreeMap::new();
+    for link in &note.links {
+        if !link.embed || link.kind != LinkKind::Note {
+            continue;
+        }
+        let Some(target) = store.resolve_link(&link.target).await? else {
+            continue;
+        };
+        if target == note.id || transclusions.contains_key(target.as_str()) {
+            continue;
+        }
+        let embedded = store.get_note(&target).await?;
+        transclusions.insert(
+            target.as_str().to_owned(),
+            NoteTransclusion {
+                id: target,
+                title: embedded.summary().title,
+                body: embedded.body,
+            },
+        );
+    }
+    Ok(NoteView {
+        backlinks,
+        media_root,
+        transclusions,
+    })
 }
 
 /// A cloneable handle to one notes session. State is shared so async commands can run while the
@@ -259,23 +349,22 @@ impl<S: NoteStore> NotesSession<S> {
             let store = store.read().await;
             let notes = store.list_notes().await?;
             let Some(first) = notes.first().map(|note| note.id.clone()) else {
-                return Ok::<_, SheetahError>((notes, None, Vec::new()));
+                return Ok::<_, SheetahError>((notes, None, NoteView::default()));
             };
             let note = store.get_note(&first).await?;
-            let backlinks = store.backlinks(&first).await?;
-            Ok((notes, Some(note), backlinks))
+            let view = load_note_view(&*store, &note).await?;
+            Ok((notes, Some(note), view))
         }
         .await;
 
         match result {
-            Ok((notes, note, backlinks)) => {
+            Ok((notes, note, view)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
                     match &note {
-                        Some(note) => state.load_note(note),
+                        Some(note) => state.load_note(note, view),
                         None => state.clear_note(),
                     }
-                    state.backlinks = backlinks;
                     state.tag_filter = None;
                     state.tag_filter_editing = false;
                     state.tag_filter_draft.clear();
@@ -318,16 +407,15 @@ impl<S: NoteStore> NotesSession<S> {
         let result = async move {
             let store = store.read().await;
             let note = store.get_note(&selected).await?;
-            let backlinks = store.backlinks(&selected).await?;
-            Ok::<_, SheetahError>((note, backlinks))
+            let view = load_note_view(&*store, &note).await?;
+            Ok::<_, SheetahError>((note, view))
         }
         .await;
 
         match result {
-            Ok((note, backlinks)) => {
+            Ok((note, view)) => {
                 self.try_apply(expected, |state| {
-                    state.load_note(&note);
-                    state.backlinks = backlinks;
+                    state.load_note(&note, view);
                     state.status = "ready".to_owned();
                 });
                 Ok(())
@@ -767,6 +855,90 @@ impl<S: NoteStore> NotesSession<S> {
             };
             (id, state.draft.clone())
         };
+        self.save_source(id, source).await
+    }
+
+    /// Toggle the `index`-th task checkbox in the selected note and persist the result. The
+    /// rendered view and the source stay in sync without entering the editor.
+    pub async fn toggle_task(&self, index: usize) -> Result<()> {
+        let (id, source) = {
+            let state = self.state.lock().expect("notes state lock");
+            let Some(id) = state.selected.clone() else {
+                return Ok(());
+            };
+            (id, state.source.clone())
+        };
+        let Some(toggled) = crate::markdown::toggle_task_marker(&source, index) else {
+            return Ok(());
+        };
+        self.save_source(id, toggled).await
+    }
+
+    /// Start editing one frontmatter property inline, seeding the draft from its current value.
+    pub fn begin_property_edit(&self, key: FrontmatterKey) {
+        let mut state = self.state.lock().expect("notes state lock");
+        let draft = key.display_value(&state.frontmatter);
+        state.property_edit = Some(PropertyEdit { key, draft });
+    }
+
+    pub fn set_property_draft(&self, value: impl Into<String>) {
+        if let Some(edit) = self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .property_edit
+            .as_mut()
+        {
+            edit.draft = value.into();
+        }
+    }
+
+    pub fn push_property_text(&self, text: &str) {
+        if let Some(edit) = self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .property_edit
+            .as_mut()
+        {
+            edit.draft.push_str(text);
+        }
+    }
+
+    pub fn pop_property_char(&self) {
+        if let Some(edit) = self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .property_edit
+            .as_mut()
+        {
+            edit.draft.pop();
+        }
+    }
+
+    pub fn cancel_property_edit(&self) {
+        self.state.lock().expect("notes state lock").property_edit = None;
+    }
+
+    /// Persist the in-progress property edit through the selected note.
+    pub async fn commit_property_edit(&self) -> Result<()> {
+        let (id, source, key, draft) = {
+            let state = self.state.lock().expect("notes state lock");
+            let Some(edit) = state.property_edit.clone() else {
+                return Ok(());
+            };
+            let Some(id) = state.selected.clone() else {
+                return Ok(());
+            };
+            (id, state.source.clone(), edit.key, edit.draft)
+        };
+        let source = set_frontmatter_property(&id, &source, key, &draft)?;
+        self.save_source(id, source).await
+    }
+
+    /// Write `source` for note `id`, reload the note list, and refresh the selected view.
+    async fn save_source(&self, id: NoteId, source: String) -> Result<()> {
         let expected = self.bump();
         let store = Arc::clone(&self.store);
         let note_id = id.clone();
@@ -775,20 +947,19 @@ impl<S: NoteStore> NotesSession<S> {
             let mut store = store.write().await;
             let note = store.put_note(note_id.clone(), source).await?;
             let notes = store.list_notes().await?;
-            let backlinks = store.backlinks(&note_id).await?;
-            Ok::<_, SheetahError>((note, notes, backlinks))
+            let view = load_note_view(&*store, &note).await?;
+            Ok::<_, SheetahError>((note, notes, view))
         }
         .await;
 
         match result {
-            Ok((note, notes, backlinks)) => {
+            Ok((note, notes, view)) => {
                 self.try_apply(expected, |state| {
                     if state.selected.as_ref() != Some(&id) {
                         return;
                     }
                     state.replace_notes(notes);
-                    state.load_note(&note);
-                    state.backlinks = backlinks;
+                    state.load_note(&note, view);
                     state.status = "saved".to_owned();
                 });
                 Ok(())
@@ -810,17 +981,16 @@ impl<S: NoteStore> NotesSession<S> {
             let mut store = store.write().await;
             let note = store.put_note(id, source).await?;
             let notes = store.list_notes().await?;
-            let backlinks = store.backlinks(&note.id).await?;
-            Ok::<_, SheetahError>((note, notes, backlinks))
+            let view = load_note_view(&*store, &note).await?;
+            Ok::<_, SheetahError>((note, notes, view))
         }
         .await;
 
         match result {
-            Ok((note, notes, backlinks)) => {
+            Ok((note, notes, view)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
-                    state.load_note(&note);
-                    state.backlinks = backlinks;
+                    state.load_note(&note, view);
                     state.status = "saved".to_owned();
                 });
                 Ok(())
@@ -851,27 +1021,26 @@ impl<S: NoteStore> NotesSession<S> {
             store.remove_note(&id).await?;
             let notes = store.list_notes().await?;
             let next = notes.first().map(|note| note.id.clone());
-            let (note, backlinks) = match &next {
+            let (note, view) = match &next {
                 Some(next) => {
                     let note = store.get_note(next).await?;
-                    let backlinks = store.backlinks(next).await?;
-                    (Some(note), backlinks)
+                    let view = load_note_view(&*store, &note).await?;
+                    (Some(note), view)
                 }
-                None => (None, Vec::new()),
+                None => (None, NoteView::default()),
             };
-            Ok::<_, SheetahError>((notes, note, backlinks))
+            Ok::<_, SheetahError>((notes, note, view))
         }
         .await;
 
         match result {
-            Ok((notes, note, backlinks)) => {
+            Ok((notes, note, view)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
                     match &note {
-                        Some(note) => state.load_note(note),
+                        Some(note) => state.load_note(note, view),
                         None => state.clear_note(),
                     }
-                    state.backlinks = backlinks;
                     state.pending_delete = None;
                     state.status = "saved".to_owned();
                 });
@@ -922,17 +1091,16 @@ impl<S: NoteStore> NotesSession<S> {
             }
             store.remove_note(&old_id).await?;
             let notes = store.list_notes().await?;
-            let backlinks = store.backlinks(&renamed.id).await?;
-            Ok::<_, SheetahError>((renamed, notes, backlinks))
+            let view = load_note_view(&*store, &renamed).await?;
+            Ok::<_, SheetahError>((renamed, notes, view))
         }
         .await;
 
         match result {
-            Ok((note, notes, backlinks)) => {
+            Ok((note, notes, view)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
-                    state.load_note(&note);
-                    state.backlinks = backlinks;
+                    state.load_note(&note, view);
                     state.status = "saved".to_owned();
                 });
                 Ok(())

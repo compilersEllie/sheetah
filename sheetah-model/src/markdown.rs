@@ -37,6 +37,8 @@ impl InlineStyle {
 pub struct MarkdownSpan {
     pub text: String,
     pub style: InlineStyle,
+    /// Destination of a Markdown image span (`![alt](destination)`), if the span came from one.
+    pub image: Option<String>,
 }
 
 impl MarkdownSpan {
@@ -44,6 +46,7 @@ impl MarkdownSpan {
         Self {
             text: text.into(),
             style: InlineStyle::PLAIN,
+            image: None,
         }
     }
 }
@@ -61,11 +64,97 @@ pub enum MarkdownLineKind {
     TableRow,
 }
 
+/// A GFM task-list marker on a rendered line.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TaskMarker {
+    /// Zero-based ordinal among the document's task items, in source order.
+    pub index: usize,
+    pub checked: bool,
+}
+
+/// Horizontal alignment of a GFM table column.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ColumnAlignment {
+    #[default]
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+impl From<Alignment> for ColumnAlignment {
+    fn from(alignment: Alignment) -> Self {
+        match alignment {
+            Alignment::Left => Self::Left,
+            Alignment::Center => Self::Center,
+            Alignment::Right => Self::Right,
+            Alignment::None => Self::None,
+        }
+    }
+}
+
+/// One GFM table row, structured so frontends can lay out real cells.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MarkdownTableRow {
+    /// The header row, i.e. the first row of the table.
+    pub header: bool,
+    /// The divider under the header; frontends with real cells skip it.
+    pub divider: bool,
+    pub cells: Vec<Vec<MarkdownSpan>>,
+    /// Display width of each column in characters.
+    pub widths: Vec<usize>,
+    pub alignment: Vec<ColumnAlignment>,
+}
+
+impl MarkdownTableRow {
+    /// The monospace text form: `| cell | cell |`, padded and aligned to the column widths.
+    pub fn plain_text(&self) -> String {
+        let mut out = String::from("| ");
+        for (column, width) in self.widths.iter().enumerate() {
+            if column > 0 {
+                out.push_str(" | ");
+            }
+            let alignment = self.alignment.get(column).copied().unwrap_or_default();
+            if self.divider {
+                out.push_str(&divider_cell(*width, alignment));
+                continue;
+            }
+            let cell = self.cells.get(column);
+            let text_width: usize = cell
+                .map(|spans| spans.iter().map(|span| span.text.chars().count()).sum())
+                .unwrap_or(0);
+            let pad = width.saturating_sub(text_width);
+            let (left, right) = match alignment {
+                ColumnAlignment::Right => (pad, 0),
+                ColumnAlignment::Center => (pad / 2, pad - pad / 2),
+                ColumnAlignment::Left | ColumnAlignment::None => (0, pad),
+            };
+            if left > 0 {
+                out.push_str(&" ".repeat(left));
+            }
+            if let Some(cell) = cell {
+                for span in cell {
+                    out.push_str(&span.text);
+                }
+            }
+            if right > 0 {
+                out.push_str(&" ".repeat(right));
+            }
+        }
+        out.push_str(" |");
+        out
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MarkdownLine {
     pub kind: MarkdownLineKind,
     pub prefix: String,
     pub spans: Vec<MarkdownSpan>,
+    /// The task-list marker this line starts with, if any.
+    pub task: Option<TaskMarker>,
+    /// Structured cells when this line is one row of a GFM table.
+    pub table: Option<MarkdownTableRow>,
 }
 
 impl MarkdownLine {
@@ -90,6 +179,8 @@ impl MarkdownDocument {
                     kind: MarkdownLineKind::Paragraph,
                     prefix: String::new(),
                     spans: vec![MarkdownSpan::plain(line)],
+                    task: None,
+                    table: None,
                 })
                 .collect()
         };
@@ -143,6 +234,77 @@ pub fn render_markdown_cached(source: &str) -> MarkdownDocument {
     rendered
 }
 
+/// Byte range of the checkbox character and its checked state for one GFM task-list line.
+fn task_marker(line: &str) -> Option<(std::ops::Range<usize>, bool)> {
+    let mut offset = line.len() - line.trim_start().len();
+    let mut rest = &line[offset..];
+    while let Some(after) = rest.strip_prefix("> ") {
+        offset += 2;
+        rest = after;
+    }
+    let marker = if rest.starts_with("- ") || rest.starts_with("* ") || rest.starts_with("+ ") {
+        2
+    } else {
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        let after = &rest[digits..];
+        if after.starts_with(". ") || after.starts_with(") ") {
+            digits + 2
+        } else {
+            return None;
+        }
+    };
+    let mut chars = rest[marker..].chars();
+    if chars.next()? != '[' {
+        return None;
+    }
+    let checked = match chars.next()? {
+        ' ' => false,
+        'x' | 'X' => true,
+        _ => return None,
+    };
+    if chars.next()? != ']' {
+        return None;
+    }
+    let start = offset + marker + 1;
+    Some((start..start + 1, checked))
+}
+
+/// Toggle the checkbox of the `index`-th GFM task item in `source`, leaving fenced code blocks
+/// untouched. Returns `None` when the source has fewer task items.
+pub fn toggle_task_marker(source: &str, index: usize) -> Option<String> {
+    let mut seen = 0usize;
+    let mut toggled = false;
+    let mut in_fence = false;
+    let mut out = String::with_capacity(source.len());
+    for (line_index, line) in source.split('\n').enumerate() {
+        if line_index > 0 {
+            out.push('\n');
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            out.push_str(line);
+            continue;
+        }
+        if !in_fence && let Some((range, checked)) = task_marker(line) {
+            if seen == index {
+                out.push_str(&line[..range.start]);
+                out.push(if checked { ' ' } else { 'x' });
+                out.push_str(&line[range.end..]);
+                toggled = true;
+                seen += 1;
+                continue;
+            }
+            seen += 1;
+        }
+        out.push_str(line);
+    }
+    toggled.then_some(out)
+}
+
 /// Render Markdown source into styled lines. The renderer is intentionally conservative: it keeps
 /// source-readable prefixes for headings/lists/quotes and treats unsupported constructs as text.
 /// Wiki links (`[[Note|Label]]`) are expanded to standard links first so they render styled like
@@ -153,6 +315,7 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_TASKLISTS);
     let parser = Parser::new_ext(source, options);
 
     let mut lines = vec![MarkdownLine::default()];
@@ -161,11 +324,13 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
     let mut _pending_list_prefix: Option<String> = None;
     let mut blockquote_depth = 0usize;
     let mut in_code_block = false;
+    let mut image_destination: Option<String> = None;
     let mut table_alignment: Vec<Alignment> = Vec::new();
     let mut table_rows: Vec<Vec<Vec<MarkdownSpan>>> = Vec::new();
     let mut table_row: Vec<Vec<MarkdownSpan>> = Vec::new();
     let mut table_cell: Vec<MarkdownSpan> = Vec::new();
     let mut in_table = false;
+    let mut task_index = 0usize;
 
     for event in parser {
         match event {
@@ -175,7 +340,6 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                     start_block(&mut lines);
                     let line = lines.last_mut().expect("line");
                     line.kind = MarkdownLineKind::Heading(heading_level(level));
-                    line.prefix = format!("{} ", "#".repeat(heading_level(level) as usize));
                 }
                 Tag::BlockQuote(_) => {
                     blockquote_depth += 1;
@@ -197,7 +361,7 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                             }
                             format!("{}. ", n)
                         }
-                        None => "- ".to_string(),
+                        None => "• ".to_string(),
                     };
                     line.prefix = format!("{}{}", "  ".repeat(depth), marker);
                     _pending_list_prefix = None;
@@ -206,7 +370,10 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 Tag::Strong => style.insert(InlineStyle::BOLD),
                 Tag::Strikethrough => style.insert(InlineStyle::STRIKETHROUGH),
                 Tag::Link { .. } => style.insert(InlineStyle::LINK),
-                Tag::Image { .. } => style.insert(InlineStyle::IMAGE),
+                Tag::Image { dest_url, .. } => {
+                    style.insert(InlineStyle::IMAGE);
+                    image_destination = Some(dest_url.into_string());
+                }
                 Tag::Table(alignment) => {
                     in_table = true;
                     table_alignment = alignment;
@@ -241,7 +408,10 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 TagEnd::Strong => style.remove(InlineStyle::BOLD),
                 TagEnd::Strikethrough => style.remove(InlineStyle::STRIKETHROUGH),
                 TagEnd::Link => style.remove(InlineStyle::LINK),
-                TagEnd::Image => style.remove(InlineStyle::IMAGE),
+                TagEnd::Image => {
+                    style.remove(InlineStyle::IMAGE);
+                    image_destination = None;
+                }
                 TagEnd::TableCell => {
                     table_row.push(std::mem::take(&mut table_cell));
                 }
@@ -262,35 +432,48 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
             },
             Event::Text(text) => {
                 if in_table {
-                    push_span(&mut table_cell, &text, style);
+                    push_span(&mut table_cell, &text, style, image_destination.as_deref());
                 } else {
-                    push_text(&mut lines, &text, style, in_code_block);
+                    push_text(
+                        &mut lines,
+                        &text,
+                        style,
+                        in_code_block,
+                        image_destination.as_deref(),
+                    );
                 }
             }
             Event::Code(text) => {
                 let mut code_style = style;
                 code_style.insert(InlineStyle::CODE);
                 if in_table {
-                    push_span(&mut table_cell, &text, code_style);
+                    push_span(&mut table_cell, &text, code_style, None);
                 } else {
-                    push_text(&mut lines, &text, code_style, false);
+                    push_text(&mut lines, &text, code_style, false, None);
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
                 if in_table {
-                    push_span(&mut table_cell, " ", style);
+                    push_span(&mut table_cell, " ", style, None);
                 } else {
-                    push_text(&mut lines, "\n", style, in_code_block)
+                    push_text(&mut lines, "\n", style, in_code_block, None)
                 }
             }
             Event::Rule => {
                 start_block(&mut lines);
-                push_text(&mut lines, "---", style, false);
+                push_text(&mut lines, "---", style, false, None);
                 push_blank_line(&mut lines);
             }
             Event::TaskListMarker(checked) => {
+                if let Some(line) = lines.last_mut() {
+                    line.task = Some(TaskMarker {
+                        index: task_index,
+                        checked,
+                    });
+                }
+                task_index += 1;
                 let prefix = if checked { "[x] " } else { "[ ] " };
-                push_text(&mut lines, prefix, InlineStyle::PLAIN, false);
+                push_text(&mut lines, prefix, InlineStyle::PLAIN, false, None);
             }
             _ => {}
         }
@@ -314,9 +497,9 @@ fn heading_level(level: HeadingLevel) -> u8 {
     }
 }
 
-/// Emit buffered table rows as `| cell |` lines, padding every column to its widest cell and
-/// aligning per the divider. The divider is emitted after the head row and encodes the
-/// alignment GFM-style (`:---` / `---:` / `:---:`), so monospace frontends show true columns.
+/// Emit buffered table rows as structured rows plus their monospace text form. The text form pads
+/// every column to its widest cell and aligns per the divider, so frontends that cannot lay out
+/// cells still show true columns; frontends with real cells read [`MarkdownTableRow`].
 fn flush_table(
     lines: &mut Vec<MarkdownLine>,
     rows: &[Vec<Vec<MarkdownSpan>>],
@@ -326,6 +509,15 @@ fn flush_table(
     if columns == 0 {
         return;
     }
+    let alignment: Vec<ColumnAlignment> = (0..columns)
+        .map(|column| {
+            alignment
+                .get(column)
+                .copied()
+                .map(ColumnAlignment::from)
+                .unwrap_or_default()
+        })
+        .collect();
     let mut widths = vec![0usize; columns];
     for row in rows {
         for (column, cell) in row.iter().enumerate() {
@@ -337,52 +529,37 @@ fn flush_table(
         }
     }
     for (index, row) in rows.iter().enumerate() {
-        let mut spans = vec![MarkdownSpan::plain("| ")];
-        for (column, cell_width) in widths.iter().enumerate() {
-            if column > 0 {
-                spans.push(MarkdownSpan::plain(" | "));
-            }
-            let cell = row.get(column).cloned().unwrap_or_default();
-            let width = cell
-                .iter()
-                .map(|span| span.text.chars().count())
-                .sum::<usize>();
-            let pad = cell_width.saturating_sub(width);
-            let (left, right) = match alignment.get(column).copied() {
-                Some(Alignment::Right) => (pad, 0),
-                Some(Alignment::Center) => (pad / 2, pad - pad / 2),
-                Some(Alignment::Left) | None | Some(Alignment::None) => (0, pad),
-            };
-            if left > 0 {
-                spans.push(MarkdownSpan::plain(" ".repeat(left)));
-            }
-            spans.extend(cell);
-            if right > 0 {
-                spans.push(MarkdownSpan::plain(" ".repeat(right)));
-            }
-        }
-        spans.push(MarkdownSpan::plain(" |"));
+        let cells: Vec<Vec<MarkdownSpan>> = (0..columns)
+            .map(|column| row.get(column).cloned().unwrap_or_default())
+            .collect();
+        let table = MarkdownTableRow {
+            header: index == 0,
+            divider: false,
+            cells,
+            widths: widths.clone(),
+            alignment: alignment.clone(),
+        };
         lines.push(MarkdownLine {
             kind: MarkdownLineKind::TableRow,
             prefix: String::new(),
-            spans,
+            spans: vec![MarkdownSpan::plain(table.plain_text())],
+            task: None,
+            table: Some(table),
         });
         if index == 0 {
-            let mut divider = String::from("| ");
-            for (column, cell_width) in widths.iter().enumerate() {
-                if column > 0 {
-                    divider.push_str(" | ");
-                }
-                divider.push_str(&divider_cell(
-                    *cell_width,
-                    alignment.get(column).copied().unwrap_or(Alignment::None),
-                ));
-            }
-            divider.push_str(" |");
+            let divider = MarkdownTableRow {
+                header: false,
+                divider: true,
+                cells: Vec::new(),
+                widths: widths.clone(),
+                alignment: alignment.clone(),
+            };
             lines.push(MarkdownLine {
                 kind: MarkdownLineKind::TableRow,
                 prefix: String::new(),
-                spans: vec![MarkdownSpan::plain(divider)],
+                spans: vec![MarkdownSpan::plain(divider.plain_text())],
+                task: None,
+                table: Some(divider),
             });
         }
     }
@@ -390,32 +567,35 @@ fn flush_table(
 }
 
 /// One divider cell, GFM-style, matching the column width.
-fn divider_cell(width: usize, alignment: Alignment) -> String {
+fn divider_cell(width: usize, alignment: ColumnAlignment) -> String {
     match alignment {
-        Alignment::Left => format!(":{}", "-".repeat(width.saturating_sub(1))),
-        Alignment::Right => format!("{}:", "-".repeat(width.saturating_sub(1))),
-        Alignment::Center => {
+        ColumnAlignment::Left => format!(":{}", "-".repeat(width.saturating_sub(1))),
+        ColumnAlignment::Right => format!("{}:", "-".repeat(width.saturating_sub(1))),
+        ColumnAlignment::Center => {
             let dashes = width.saturating_sub(2);
             let left = dashes / 2 + dashes % 2;
             format!(":{}{}:", "-".repeat(left), "-".repeat(dashes / 2))
         }
-        Alignment::None => "-".repeat(width),
+        ColumnAlignment::None => "-".repeat(width),
     }
 }
 
-/// Append text to a span list, merging into the last span when the style matches.
-fn push_span(spans: &mut Vec<MarkdownSpan>, text: &str, style: InlineStyle) {
+/// Append text to a span list, merging into the last span when the style and image destination
+/// match.
+fn push_span(spans: &mut Vec<MarkdownSpan>, text: &str, style: InlineStyle, image: Option<&str>) {
     if text.is_empty() {
         return;
     }
     if let Some(last) = spans.last_mut()
         && last.style == style
+        && last.image.as_deref() == image
     {
         last.text.push_str(text);
     } else {
         spans.push(MarkdownSpan {
             text: text.to_string(),
             style,
+            image: image.map(str::to_owned),
         });
     }
 }
@@ -519,7 +699,13 @@ fn trim_trailing_blank_lines(lines: &mut Vec<MarkdownLine>) {
     }
 }
 
-fn push_text(lines: &mut Vec<MarkdownLine>, text: &str, style: InlineStyle, in_code_block: bool) {
+fn push_text(
+    lines: &mut Vec<MarkdownLine>,
+    text: &str,
+    style: InlineStyle,
+    in_code_block: bool,
+    image: Option<&str>,
+) {
     ensure_line(lines);
     for (index, part) in text.split('\n').enumerate() {
         if index > 0 {
@@ -536,12 +722,14 @@ fn push_text(lines: &mut Vec<MarkdownLine>, text: &str, style: InlineStyle, in_c
                 kind,
                 prefix,
                 spans: Vec::new(),
+                task: None,
+                table: None,
             });
         }
         if part.is_empty() {
             continue;
         }
         let line = lines.last_mut().expect("line");
-        push_span(&mut line.spans, part, style);
+        push_span(&mut line.spans, part, style, image);
     }
 }
