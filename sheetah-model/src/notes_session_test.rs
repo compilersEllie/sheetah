@@ -1,6 +1,6 @@
 use crate::cursor::{Cursor, CursorMovement};
 use crate::error::Result;
-use crate::note::{LinkKind, NoteId, NoteSummary, ParsedNote};
+use crate::note::{FrontmatterKey, LinkKind, NoteId, NoteSummary, ParsedNote};
 use crate::note_store::{FileNoteStore, InMemoryNoteStore, NoteStore};
 use crate::notes_session::{NotesInputMode, NotesSearchMode, NotesSession};
 use async_trait::async_trait;
@@ -1188,6 +1188,65 @@ async fn transcludes_embedded_note_bodies_by_id_and_alias() {
     assert_eq!(state.transclusions["packing"].body, "Socks and stove.\n");
     assert_eq!(state.transclusions["weekend-away"].title, "Weekend Away");
     assert_eq!(state.transclusions["weekend-away"].body, "Bring tea.\n");
+}
+
+#[tokio::test]
+async fn edits_a_frontmatter_property_from_the_panel() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    store
+        .write()
+        .await
+        .put_note(
+            NoteId::new("Trip").unwrap(),
+            "---\ntitle: Trip\ntags: [travel]\n---\n\nBody.\n".to_owned(),
+        )
+        .await
+        .unwrap();
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.begin_property_edit(FrontmatterKey::Title);
+    let edit = session.state().property_edit.expect("property edit starts");
+    assert_eq!(edit.key, FrontmatterKey::Title);
+    assert_eq!(edit.draft, "Trip");
+    assert_eq!(session.state().input_mode(), NotesInputMode::Property);
+
+    session.set_property_draft("Spring");
+    session.push_property_text(" Trip");
+    session.pop_property_char();
+    session.push_property_text("p");
+    session
+        .commit_property_edit()
+        .await
+        .expect("property saves");
+
+    let state = session.state();
+    assert_eq!(state.frontmatter.title.as_deref(), Some("Spring Trip"));
+    assert!(state.property_edit.is_none());
+    assert_eq!(state.status, "saved");
+    let stored = store
+        .read()
+        .await
+        .get_note(&NoteId::new("Trip").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(stored.frontmatter.title.as_deref(), Some("Spring Trip"));
+    assert_eq!(stored.frontmatter.tags, vec!["travel"]);
+}
+
+#[tokio::test]
+async fn cancelling_a_property_edit_keeps_the_note_unchanged() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(store).await.expect("session opens");
+
+    session.begin_property_edit(FrontmatterKey::Tags);
+    session.push_property_text("new");
+    session.cancel_property_edit();
+
+    let state = session.state();
+    assert!(state.property_edit.is_none());
+    assert!(state.frontmatter.tags.is_empty());
 }
 
 #[tokio::test]
