@@ -29,6 +29,18 @@ fn replace_draft<B: Backend>(session: &SpreadsheetSession<B>, text: &str) {
     }
 }
 
+/// Replace the session's rename draft with `text`, using the session's
+/// char-level rename API (call `begin_rename` first).
+fn replace_rename_draft<B: Backend>(session: &SpreadsheetSession<B>, text: &str) {
+    let draft = session.state().rename_draft;
+    for _ in draft.chars() {
+        session.pop_rename_char();
+    }
+    for ch in text.chars() {
+        session.push_rename_char(ch);
+    }
+}
+
 const NOTE_TITLES: [&str; 3] = ["Inbox", "Ideas", "Journal"];
 
 struct Demo {
@@ -36,6 +48,7 @@ struct Demo {
     note_ix: usize,
     note_field: Entity<TextField>,
     cell_field: Entity<TextField>,
+    rename_field: Entity<TextField>,
     notes: Vec<String>,
     session: SpreadsheetSession<InMemoryBackend>,
     _subs: Vec<Subscription>,
@@ -45,6 +58,7 @@ impl Demo {
     fn new(cx: &mut Context<Self>) -> Self {
         let note_field = cx.new(|cx| TextField::new("note", cx).multi_line(6, None, None));
         let cell_field = cx.new(|cx| TextField::new("cell", cx));
+        let rename_field = cx.new(|cx| TextField::new("rename", cx));
         let notes = vec![
             "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie".to_string(),
             "# Ideas\n\nA grid that edits cells inline".to_string(),
@@ -65,6 +79,7 @@ impl Demo {
             note_ix: 0,
             note_field,
             cell_field,
+            rename_field,
             notes,
             session,
             _subs: Vec::new(),
@@ -80,7 +95,12 @@ impl Demo {
                 this.commit_cell_edit(cx);
             }
         });
-        demo._subs = vec![note_sub, cell_sub];
+        let rename_sub = cx.subscribe(&demo.rename_field, |this, _, event: &TextFieldEvent, cx| {
+            if matches!(event, TextFieldEvent::Submit) {
+                this.commit_table_rename(cx);
+            }
+        });
+        demo._subs = vec![note_sub, cell_sub, rename_sub];
         demo
     }
 
@@ -108,6 +128,31 @@ impl Demo {
             Ok(()) => log::info!("cell committed"),
             Err(error) => log::error!("cell commit failed: {error}"),
         }
+        cx.notify();
+    }
+
+    /// Start renaming the active table and show its name in the rename field.
+    fn begin_table_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.session.begin_rename();
+        let draft = self.session.state().rename_draft;
+        self.rename_field
+            .update(cx, |field, cx| field.set_text(&draft, window, cx));
+        cx.notify();
+    }
+
+    /// Push the field's text into the rename draft, then commit it.
+    fn commit_table_rename(&mut self, cx: &mut Context<Self>) {
+        let text = self.rename_field.read(cx).text().to_string();
+        replace_rename_draft(&self.session, &text);
+        match pollster::block_on(self.session.commit_rename()) {
+            Ok(()) => log::info!("table renamed"),
+            Err(error) => log::error!("table rename failed: {error}"),
+        }
+        cx.notify();
+    }
+
+    fn cancel_table_rename(&mut self, cx: &mut Context<Self>) {
+        self.session.cancel_rename();
         cx.notify();
     }
 
@@ -234,6 +279,39 @@ impl Demo {
             selected_row + 1
         );
         let status = state.status.clone();
+        let renaming = state.renaming;
+        let table_name = state.active_table_name().to_string();
+        let rename_row = if renaming {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().child(self.rename_field.clone()))
+                .child(
+                    Button::new("rename-save")
+                        .variant(ButtonVariant::Primary)
+                        .child("Save")
+                        .on_click(cx.listener(|this, _, _window, cx| this.commit_table_rename(cx))),
+                )
+                .child(
+                    Button::new("rename-cancel")
+                        .child("Cancel")
+                        .on_click(cx.listener(|this, _, _window, cx| this.cancel_table_rename(cx))),
+                )
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().text_sm().child(table_name))
+                .child(
+                    Button::new("rename")
+                        .child("Rename")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.begin_table_rename(window, cx)
+                        })),
+                )
+        };
 
         div()
             .size_full()
@@ -264,6 +342,7 @@ impl Demo {
                             })),
                     ),
             )
+            .child(rename_row)
             .child(nav_row)
             .child(header)
             .child(
@@ -369,5 +448,14 @@ mod tests {
         replace_draft(&session, "42");
         pollster::block_on(session.commit_edit()).expect("commit the edit");
         assert_eq!(session.state().displayed_cell(0, 0), "42");
+    }
+
+    #[test]
+    fn renaming_a_table_writes_it_through_the_session() {
+        let session = session();
+        session.begin_rename();
+        replace_rename_draft(&session, "Renamed");
+        pollster::block_on(session.commit_rename()).expect("commit the rename");
+        assert_eq!(session.state().active_table_name(), "Renamed");
     }
 }
