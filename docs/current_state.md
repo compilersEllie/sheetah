@@ -13,7 +13,8 @@ are historical/future targets; the shipped thin slice is described in
   `Workspace`, and `SheetahError`. The `schema` module defines `ColumnKind`, `NumberKind`,
   `SchemaSource`, `ColumnSchema`, `infer_column`, `parse_for`, and `parse_value`. `tags` provides
   normalized `#tag` parsing and `TaggedItem`/`TagSummary` ownership; `markdown` renders `Text` cells
-  into frontend-neutral styled spans via `pulldown-cmark` without changing persistence.
+  into frontend-neutral styled spans via `pulldown-cmark` without changing persistence, and
+  exposes structured table rows alongside their monospace text form.
   `note` parses Markdown notes, frontmatter (title/tags/aliases), links, and embeds; `note_store`
   provides the `NoteStore` seam (`InMemoryNoteStore`, `FileNoteStore`); `notes_session` owns note
   selection, editing, links/backlinks, tag filtering, the find overlays, media-embed path
@@ -67,11 +68,11 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 315 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 318 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
 markdown rendering, view sorting and view-definition storage, note parsing/store/session,
 media-embed path resolution, note transclusion, task-checkbox toggling, frontmatter property
-editing, fuzzy quick-switch ranking, full-text body search, and defensive no-op/error paths), 36
+editing, fuzzy quick-switch ranking, full-text body search, and defensive no-op/error paths), 37
 `sheetah-gpui` tests, and 18 `sheetah-tui` tests. The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, and TUI rendering with `TestBackend`; GPUI window/render wiring
