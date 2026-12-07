@@ -15,6 +15,9 @@ use parallax::widgets::{AppBar, ScrollView, SegmentItem, SegmentedControl, TabBa
 use sheetah_model::backend::{Backend, BackendOptions};
 use sheetah_model::backends::in_memory::InMemoryBackend;
 use sheetah_model::markdown::{InlineStyle, MarkdownLineKind, render_markdown_cached};
+use sheetah_model::note::NoteId;
+use sheetah_model::note_store::InMemoryNoteStore;
+use sheetah_model::notes_session::NotesSession;
 use sheetah_model::session::{SpreadsheetSession, spreadsheet_column_name};
 
 /// Replace the session's edit draft with `text`, using the session's char-level
@@ -41,8 +44,6 @@ fn replace_rename_draft<B: Backend>(session: &SpreadsheetSession<B>, text: &str)
         session.push_rename_char(ch);
     }
 }
-
-const NOTE_TITLES: [&str; 3] = ["Inbox", "Ideas", "Guide"];
 
 /// Character and line counts for the notes footer (not bytes).
 fn note_counts(text: &str) -> (usize, usize) {
@@ -195,13 +196,12 @@ fn glyph(icon: &'static str) -> impl IntoElement {
 
 struct Demo {
     tab: usize,
-    note_ix: usize,
     /// Show the selected note rendered as Markdown instead of in the editor.
     preview: bool,
     note_field: Entity<TextField>,
     cell_field: Entity<TextField>,
     rename_field: Entity<TextField>,
-    notes: Vec<String>,
+    notes: NotesSession<InMemoryNoteStore>,
     /// The synthetic vault tree and the file opened from it.
     tree: Vec<FileNode>,
     selected: Option<SelectedFile>,
@@ -217,10 +217,15 @@ impl Demo {
         let note_field = cx.new(|cx| TextField::new("note", cx).multi_line(6, Some(12), None));
         let cell_field = cx.new(|cx| TextField::new("cell", cx));
         let rename_field = cx.new(|cx| TextField::new("rename", cx));
-        let notes = vec![
-            "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie".to_string(),
-            "# Ideas\n\nA grid that edits cells inline".to_string(),
-            "# Sheetah guide
+        let notes_store = Arc::new(tokio::sync::RwLock::new(InMemoryNoteStore::new()));
+        let notes = NotesSession::new(notes_store);
+        pollster::block_on(notes.open()).expect("open the notes session");
+        for (id, source) in [
+            ("inbox", "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie"),
+            ("ideas", "# Ideas\n\nA grid that edits cells inline"),
+            (
+                "guide",
+                "# Sheetah guide
 
 A local-first **notes and spreadsheet** app.
 
@@ -254,9 +259,14 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
 3. press Preview
 
 Drag the preview up and down to scroll it.
-"
-            .to_string(),
-        ];
+",
+            ),
+        ] {
+            let id = NoteId::new(id).expect("a valid note id");
+            pollster::block_on(notes.create_note(id, source)).expect("seed a note");
+        }
+        let first = NoteId::new("inbox").expect("a valid note id");
+        pollster::block_on(notes.select_note(first)).expect("select the first note");
         let backend = Arc::new(tokio::sync::RwLock::new(InMemoryBackend::new(
             BackendOptions {
                 name: "demo".to_string(),
@@ -269,7 +279,6 @@ Drag the preview up and down to scroll it.
 
         let mut demo = Self {
             tab: 0,
-            note_ix: 0,
             preview: false,
             note_field,
             cell_field,
@@ -283,14 +292,26 @@ Drag the preview up and down to scroll it.
             _subs: Vec::new(),
         };
 
-        let note_sub = cx.subscribe(
-            &demo.note_field,
-            |this, field, event: &TextFieldEvent, cx| {
-                if matches!(event, TextFieldEvent::Change) {
-                    this.notes[this.note_ix] = field.read(cx).text().to_string();
+        let note_sub = cx.subscribe(&demo.note_field, |this, field, event: &TextFieldEvent, cx| {
+            match event {
+                TextFieldEvent::Change => {
+                    let text = field.read(cx).text().to_string();
+                    let state = this.notes.state();
+                    // Skip the echo from programmatic set_text.
+                    if text != state.displayed_source() {
+                        if !state.editing {
+                            this.notes.start_edit();
+                        }
+                        this.notes.set_draft(text);
+                    }
                 }
-            },
-        );
+                TextFieldEvent::Submit => match pollster::block_on(this.notes.commit_edit()) {
+                    Ok(()) => log::info!("note committed"),
+                    Err(error) => log::error!("note commit failed: {error}"),
+                },
+                _ => {}
+            }
+        });
         let cell_sub = cx.subscribe(&demo.cell_field, |this, _, event: &TextFieldEvent, cx| {
             if matches!(event, TextFieldEvent::Submit) {
                 this.commit_cell_edit(cx);
@@ -307,7 +328,7 @@ Drag the preview up and down to scroll it.
 
     /// Seed the text fields; needs a window, so it runs after the view exists.
     fn init(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let note = self.notes[self.note_ix].clone();
+        let note = self.notes.state().displayed_source().to_string();
         self.note_field
             .update(cx, |field, cx| field.set_text(&note, window, cx));
         self.sync_cell_field(window, cx);
@@ -404,7 +425,7 @@ Drag the preview up and down to scroll it.
 
     /// Renders the selected note with sheetah-model's Markdown document.
     fn markdown_preview(&mut self, cx: &mut Context<Self>) -> Div {
-        let source = self.notes[self.note_ix].clone();
+        let source = self.notes.state().displayed_source().to_string();
         self.markdown_view(&source, cx)
     }
 
@@ -465,6 +486,12 @@ Drag the preview up and down to scroll it.
     }
 
     fn notes_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.notes.state();
+        let visible = state.visible_notes();
+        let selected = visible
+            .iter()
+            .position(|note| Some(&note.id) == state.selected.as_ref());
+        let (chars, lines) = note_counts(state.displayed_source());
         let body: AnyElement = if self.preview {
             ScrollView::new("preview-scroll")
                 .flex_1()
@@ -482,18 +509,25 @@ Drag the preview up and down to scroll it.
             .p_4()
             .child(
                 SegmentedControl::new("notes")
-                    .segments(NOTE_TITLES.map(SegmentItem::new))
-                    .selected(self.note_ix)
+                    .segments(visible.iter().map(|note| SegmentItem::new(note.title.clone())))
+                    .selected(selected)
                     .on_change({
                         let demo = cx.entity().downgrade();
                         move |ix, window, cx| {
                             demo.update(cx, |this, cx| {
-                                this.notes[this.note_ix] =
-                                    this.note_field.read(cx).text().to_string();
-                                this.note_ix = ix;
-                                let text = this.notes[ix].clone();
-                                this.note_field
-                                    .update(cx, |field, cx| field.set_text(&text, window, cx));
+                                let notes = this.notes.state().visible_notes();
+                                if let Some(summary) = notes.get(ix) {
+                                    if let Err(error) = pollster::block_on(
+                                        this.notes.select_note(summary.id.clone()),
+                                    ) {
+                                        log::error!("select note failed: {error}");
+                                    }
+                                    let source =
+                                        this.notes.state().displayed_source().to_string();
+                                    this.note_field.update(cx, |field, cx| {
+                                        field.set_text(&source, window, cx)
+                                    });
+                                }
                                 cx.notify();
                             })
                             .ok();
@@ -506,23 +540,59 @@ Drag the preview up and down to scroll it.
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm().child({
-                        let (chars, lines) = note_counts(&self.notes[self.note_ix]);
-                        format!(
-                            "{chars} chars · {lines} lines in {}",
-                            NOTE_TITLES[self.note_ix]
-                        )
-                    }))
+                    .child(div().text_sm().child(format!("{chars} chars · {lines} lines")))
                     .child(
-                        Button::new("preview")
-                            .child(if self.preview { "Edit" } else { "Preview" })
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.preview = !this.preview;
-                                cx.notify();
-                            })),
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(Button::new("new-note").child("New").on_click(
+                                cx.listener(|this, _, window, cx| this.new_note(window, cx)),
+                            ))
+                            .child(
+                                Button::new("save-note")
+                                    .variant(ButtonVariant::Primary)
+                                    .child("Save")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.commit_note(window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("preview")
+                                    .child(if self.preview { "Edit" } else { "Preview" })
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.preview = !this.preview;
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
             .into_any_element()
+    }
+
+    /// Create a note and show it in the editor.
+    fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {        let count = self.notes.state().notes.len();
+        let Ok(id) = NoteId::new(format!("note-{}", count + 1)) else {
+            return;
+        };
+        if let Err(error) = pollster::block_on(self.notes.create_note(id, "# New note\n\n")) {
+            log::error!("new note failed: {error}");
+        }
+        let source = self.notes.state().displayed_source().to_string();
+        self.note_field
+            .update(cx, |field, cx| field.set_text(&source, window, cx));
+        cx.notify();
+    }
+
+    /// Save the editor draft, then show the committed source.
+    fn commit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match pollster::block_on(self.notes.commit_edit()) {
+            Ok(()) => log::info!("note committed"),
+            Err(error) => log::error!("note commit failed: {error}"),
+        }
+        let source = self.notes.state().displayed_source().to_string();
+        self.note_field
+            .update(cx, |field, cx| field.set_text(&source, window, cx));
+        cx.notify();
     }
 
     fn files_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -984,6 +1054,20 @@ mod tests {
         flatten_tree(&tree, 0, &mut Vec::new(), &mut rows);
         assert_eq!(rows.len(), 1);
         assert!(expanded > 1);
+    }
+
+    #[test]
+    fn editing_a_note_commits_through_the_session() {
+        let store = Arc::new(tokio::sync::RwLock::new(InMemoryNoteStore::new()));
+        let notes = NotesSession::new(store);
+        pollster::block_on(notes.open()).expect("open the notes session");
+        let id = NoteId::new("n1").expect("a valid note id");
+        pollster::block_on(notes.create_note(id.clone(), "hello")).expect("create");
+        pollster::block_on(notes.select_note(id)).expect("select");
+        notes.start_edit();
+        notes.set_draft("hello world");
+        pollster::block_on(notes.commit_edit()).expect("commit");
+        assert_eq!(notes.state().source, "hello world");
     }
 
     #[test]
