@@ -37,6 +37,8 @@ impl InlineStyle {
 pub struct MarkdownSpan {
     pub text: String,
     pub style: InlineStyle,
+    /// Destination of a Markdown image span (`![alt](destination)`), if the span came from one.
+    pub image: Option<String>,
 }
 
 impl MarkdownSpan {
@@ -44,6 +46,7 @@ impl MarkdownSpan {
         Self {
             text: text.into(),
             style: InlineStyle::PLAIN,
+            image: None,
         }
     }
 }
@@ -161,6 +164,7 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
     let mut _pending_list_prefix: Option<String> = None;
     let mut blockquote_depth = 0usize;
     let mut in_code_block = false;
+    let mut image_destination: Option<String> = None;
     let mut table_alignment: Vec<Alignment> = Vec::new();
     let mut table_rows: Vec<Vec<Vec<MarkdownSpan>>> = Vec::new();
     let mut table_row: Vec<Vec<MarkdownSpan>> = Vec::new();
@@ -206,7 +210,10 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 Tag::Strong => style.insert(InlineStyle::BOLD),
                 Tag::Strikethrough => style.insert(InlineStyle::STRIKETHROUGH),
                 Tag::Link { .. } => style.insert(InlineStyle::LINK),
-                Tag::Image { .. } => style.insert(InlineStyle::IMAGE),
+                Tag::Image { dest_url, .. } => {
+                    style.insert(InlineStyle::IMAGE);
+                    image_destination = Some(dest_url.into_string());
+                }
                 Tag::Table(alignment) => {
                     in_table = true;
                     table_alignment = alignment;
@@ -241,7 +248,10 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 TagEnd::Strong => style.remove(InlineStyle::BOLD),
                 TagEnd::Strikethrough => style.remove(InlineStyle::STRIKETHROUGH),
                 TagEnd::Link => style.remove(InlineStyle::LINK),
-                TagEnd::Image => style.remove(InlineStyle::IMAGE),
+                TagEnd::Image => {
+                    style.remove(InlineStyle::IMAGE);
+                    image_destination = None;
+                }
                 TagEnd::TableCell => {
                     table_row.push(std::mem::take(&mut table_cell));
                 }
@@ -262,35 +272,41 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
             },
             Event::Text(text) => {
                 if in_table {
-                    push_span(&mut table_cell, &text, style);
+                    push_span(&mut table_cell, &text, style, image_destination.as_deref());
                 } else {
-                    push_text(&mut lines, &text, style, in_code_block);
+                    push_text(
+                        &mut lines,
+                        &text,
+                        style,
+                        in_code_block,
+                        image_destination.as_deref(),
+                    );
                 }
             }
             Event::Code(text) => {
                 let mut code_style = style;
                 code_style.insert(InlineStyle::CODE);
                 if in_table {
-                    push_span(&mut table_cell, &text, code_style);
+                    push_span(&mut table_cell, &text, code_style, None);
                 } else {
-                    push_text(&mut lines, &text, code_style, false);
+                    push_text(&mut lines, &text, code_style, false, None);
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
                 if in_table {
-                    push_span(&mut table_cell, " ", style);
+                    push_span(&mut table_cell, " ", style, None);
                 } else {
-                    push_text(&mut lines, "\n", style, in_code_block)
+                    push_text(&mut lines, "\n", style, in_code_block, None)
                 }
             }
             Event::Rule => {
                 start_block(&mut lines);
-                push_text(&mut lines, "---", style, false);
+                push_text(&mut lines, "---", style, false, None);
                 push_blank_line(&mut lines);
             }
             Event::TaskListMarker(checked) => {
                 let prefix = if checked { "[x] " } else { "[ ] " };
-                push_text(&mut lines, prefix, InlineStyle::PLAIN, false);
+                push_text(&mut lines, prefix, InlineStyle::PLAIN, false, None);
             }
             _ => {}
         }
@@ -403,19 +419,22 @@ fn divider_cell(width: usize, alignment: Alignment) -> String {
     }
 }
 
-/// Append text to a span list, merging into the last span when the style matches.
-fn push_span(spans: &mut Vec<MarkdownSpan>, text: &str, style: InlineStyle) {
+/// Append text to a span list, merging into the last span when the style and image destination
+/// match.
+fn push_span(spans: &mut Vec<MarkdownSpan>, text: &str, style: InlineStyle, image: Option<&str>) {
     if text.is_empty() {
         return;
     }
     if let Some(last) = spans.last_mut()
         && last.style == style
+        && last.image.as_deref() == image
     {
         last.text.push_str(text);
     } else {
         spans.push(MarkdownSpan {
             text: text.to_string(),
             style,
+            image: image.map(str::to_owned),
         });
     }
 }
@@ -519,7 +538,13 @@ fn trim_trailing_blank_lines(lines: &mut Vec<MarkdownLine>) {
     }
 }
 
-fn push_text(lines: &mut Vec<MarkdownLine>, text: &str, style: InlineStyle, in_code_block: bool) {
+fn push_text(
+    lines: &mut Vec<MarkdownLine>,
+    text: &str,
+    style: InlineStyle,
+    in_code_block: bool,
+    image: Option<&str>,
+) {
     ensure_line(lines);
     for (index, part) in text.split('\n').enumerate() {
         if index > 0 {
@@ -542,6 +567,6 @@ fn push_text(lines: &mut Vec<MarkdownLine>, text: &str, style: InlineStyle, in_c
             continue;
         }
         let line = lines.last_mut().expect("line");
-        push_span(&mut line.spans, part, style);
+        push_span(&mut line.spans, part, style, image);
     }
 }

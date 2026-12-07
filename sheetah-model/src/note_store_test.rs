@@ -150,6 +150,13 @@ async fn file_store_resolves_ids_and_aliases() {
 }
 
 #[tokio::test]
+async fn media_root_is_the_file_store_root_only() {
+    let root = PathBuf::from("vault");
+    assert_eq!(FileNoteStore::new(root.clone()).media_root(), Some(root));
+    assert_eq!(InMemoryNoteStore::new().media_root(), None);
+}
+
+#[tokio::test]
 async fn session_writes_invalidate_cached_parsed_notes() {
     let root = temp_dir("session-cache-invalidation");
     let _ = tokio::fs::remove_dir_all(&root).await;
@@ -221,3 +228,4 @@ async fn get_note_does_not_fail_on_an_invalid_unrelated_markdown_file() {
 
     let _ = tokio::fs::remove_dir_all(root).await;
 }
+
