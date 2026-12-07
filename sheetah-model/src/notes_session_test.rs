@@ -1075,6 +1075,24 @@ async fn full_text_search_is_empty_until_a_query_is_typed_and_cancels_cleanly() 
 }
 
 #[tokio::test]
+async fn history_at_capacity_discards_oldest_snapshot() -> Result<()> {
+    let session = NotesSession::opened(Arc::new(RwLock::new(InMemoryNoteStore::new()))).await?;
+    session
+        .create_note(NoteId::new("History").unwrap(), String::new())
+        .await?;
+    session.start_edit();
+    for _ in 0..101 {
+        session.insert_text("x");
+    }
+    for _ in 0..100 {
+        assert!(session.undo());
+    }
+    assert_eq!(session.state().draft, "x");
+    assert!(!session.undo());
+    Ok(())
+}
+
+#[tokio::test]
 async fn inserting_text_splits_only_at_utf8_boundaries() -> Result<()> {
     let session = NotesSession::opened(Arc::new(RwLock::new(InMemoryNoteStore::new()))).await?;
     session
