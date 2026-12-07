@@ -148,3 +148,10 @@ async fn file_store_resolves_ids_and_aliases() {
         .await
         .expect("temp directory should clean up");
 }
+
+#[test]
+fn media_root_is_the_file_store_root_only() {
+    let root = PathBuf::from("vault");
+    assert_eq!(FileNoteStore::new(root.clone()).media_root(), Some(root));
+    assert_eq!(InMemoryNoteStore::new().media_root(), None);
+}
