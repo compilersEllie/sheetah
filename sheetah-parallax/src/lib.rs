@@ -11,7 +11,7 @@ use std::sync::Arc;
 use parallax::gpui::{FontWeight, Subscription};
 use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent};
-use parallax::widgets::{AppBar, SegmentItem, SegmentedControl, TabBar, TabBarItem};
+use parallax::widgets::{AppBar, ScrollView, SegmentItem, SegmentedControl, TabBar, TabBarItem};
 use sheetah_model::backend::{Backend, BackendOptions};
 use sheetah_model::backends::in_memory::InMemoryBackend;
 use sheetah_model::markdown::{InlineStyle, MarkdownLineKind, render_markdown_cached};
@@ -42,7 +42,7 @@ fn replace_rename_draft<B: Backend>(session: &SpreadsheetSession<B>, text: &str)
     }
 }
 
-const NOTE_TITLES: [&str; 3] = ["Inbox", "Ideas", "Journal"];
+const NOTE_TITLES: [&str; 3] = ["Inbox", "Ideas", "Guide"];
 
 /// A small text-glyph icon. Parallax exposes no general icon element yet, and
 /// `parallax::run` has no GPUI `AssetSource` hook for Sheetah's SVG icon pack, so
@@ -69,13 +69,48 @@ struct Demo {
 
 impl Demo {
     fn new(cx: &mut Context<Self>) -> Self {
-        let note_field = cx.new(|cx| TextField::new("note", cx).multi_line(6, None, None));
+        let note_field = cx.new(|cx| TextField::new("note", cx).multi_line(6, Some(12), None));
         let cell_field = cx.new(|cx| TextField::new("cell", cx));
         let rename_field = cx.new(|cx| TextField::new("rename", cx));
         let notes = vec![
             "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie".to_string(),
             "# Ideas\n\nA grid that edits cells inline".to_string(),
-            "# Journal\n\nToday: Parallax demo on Android".to_string(),
+            "# Sheetah guide
+
+A local-first **notes and spreadsheet** app.
+
+## Moving around
+
+- `Enter` edits the selected cell
+- `Esc` cancels an edit
+- the arrow pad moves the selection
+- tap a column header to edit its schema
+
+## Storage
+
+| Layer | Crate |
+|---|---|
+| model | sheetah-model |
+| shell | sheetah-parallax |
+
+> Everything is stored locally.
+
+```rust
+let session = SpreadsheetSession::new(backend);
+```
+
+## Notes
+
+Notes are Markdown, so headings, **bold**, *italic*, `code`,
+[links](https://example.com) and lists all render.
+
+1. open the notes tab
+2. pick a note
+3. press Preview
+
+Drag the preview up and down to scroll it.
+"
+            .to_string(),
         ];
         let backend = Arc::new(tokio::sync::RwLock::new(InMemoryBackend::new(
             BackendOptions {
@@ -258,7 +293,11 @@ impl Demo {
 
     fn notes_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let body: AnyElement = if self.preview {
-            self.markdown_preview(cx).into_any_element()
+            ScrollView::new("preview-scroll")
+                .flex_1()
+                .min_h_0()
+                .child(self.markdown_preview(cx))
+                .into_any_element()
         } else {
             self.note_field.clone().into_any_element()
         };
@@ -455,12 +494,10 @@ impl Demo {
             .child(nav_row)
             .child(header)
             .child(
-                div()
-                    .id("grid-scroll")
+                ScrollView::new("grid-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
+                    .child(div().children(rows)),
             )
             .child(div().text_sm().child(status))
             .into_any_element()
