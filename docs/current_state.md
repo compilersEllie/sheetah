@@ -54,8 +54,8 @@ are historical/future targets; the shipped thin slice is described in
   `crossterm` 0.28. It uses the same `SqliteBackend` and `SpreadsheetSession`, plus `NotesSession`
   over `FileNoteStore` for the notes tab; `main.rs` translates key presses into the shared command
   layer and switches tabs, `ui.rs` contains pure rendering helpers for the spreadsheet, the
-  rendered notes view, and the Markdown cell renderer, and `cli.rs` is the headless frontend
-  (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`).
+  rendered notes view, the notes editor, and the Markdown cell renderer, and `cli.rs` is the
+  headless frontend (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`).
 - `sheetah-parallax`: the Parallax (GPUI) Android shell (`src/lib.rs`), built with
   `cargo parallax`. It renders `SpreadsheetSession<InMemoryBackend>` and
   `NotesSession<InMemoryNoteStore>`, with a synthetic vault tree and on-device screenshots under
@@ -87,13 +87,13 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 435 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 477 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
 markdown rendering, view sorting and view-definition storage, note parsing/store/session,
 media-embed path resolution, note transclusion, task-checkbox toggling, frontmatter property
 editing, fuzzy quick-switch ranking, full-text body search, layered settings with global/workspace
 overlays and key chords, and defensive no-op/error paths), 35
-`sheetah-gpui` tests, and 43 `sheetah-tui` tests. The `sheetah-parallax` suite adds 11 tests
+`sheetah-gpui` tests, and 46 `sheetah-tui` tests. The `sheetah-parallax` suite adds 11 tests
 (session edit bridge, table rename/delete, column schema, note counts, note commit and the vault
 tree). The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,

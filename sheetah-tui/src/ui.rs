@@ -11,12 +11,13 @@ use ratatui::{
     },
 };
 use sheetah_model::{
+    cursor::selection_range,
     markdown::{
         ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind, MarkdownTableRow,
         render_markdown_cached,
     },
     note::{FrontmatterKey, NoteId},
-    notes_session::NotesState,
+    notes_session::{NotesInputMode, NotesState},
     schema::ColumnKind,
     session::{PathPrompt, SpreadsheetState},
 };
@@ -445,14 +446,25 @@ pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16) {
         .constraints([Constraint::Length(28), Constraint::Min(0)])
         .split(vertical[1]);
     draw_notes_sidebar(frame, state, body[0]);
+    let visible = body[1].height as usize;
+    let scroll = if state.editing {
+        state.cursor.line.saturating_sub(visible / 2) as u16
+    } else {
+        scroll
+    };
+    let lines = if state.editing {
+        note_editor_lines(state)
+    } else {
+        note_view_lines(state)
+    };
     frame.render_widget(
-        Paragraph::new(Text::from(note_view_lines(state)))
+        Paragraph::new(Text::from(lines))
             .wrap(Wrap { trim: false })
             .scroll((scroll, 0)),
         body[1],
     );
 
-    frame.render_widget(Paragraph::new(notes_help_line()), vertical[2]);
+    frame.render_widget(Paragraph::new(notes_help_line(state)), vertical[2]);
 }
 
 pub fn notes_status_line(state: &NotesState) -> String {
@@ -463,8 +475,15 @@ pub fn notes_status_line(state: &NotesState) -> String {
     line
 }
 
-pub fn notes_help_line() -> &'static str {
-    "↑↓ note  PgUp/PgDn scroll  t tag  d delete  Tab tables  q quit"
+pub fn notes_help_line(state: &NotesState) -> &'static str {
+    match state.input_mode() {
+        NotesInputMode::Editing => {
+            "type to edit  ←↑↓→ move  Shift select  Ctrl+S save  Ctrl+Z/Y undo/redo  Esc cancel"
+        }
+        NotesInputMode::TagFilter => "type #tag  Enter apply  Esc cancel",
+        NotesInputMode::ConfirmDelete => "y confirm  n/Esc cancel",
+        _ => "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  d delete  Tab tables  q quit",
+    }
 }
 
 fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect) {
@@ -553,6 +572,75 @@ pub fn note_view_lines(state: &NotesState) -> Vec<Line<'static>> {
     lines.push(Line::default());
     lines.extend(note_markdown_lines(&state.body, state, true));
     lines
+}
+
+/// The editing buffer as terminal lines, with the selection highlighted and a block cursor.
+pub fn note_editor_lines(state: &NotesState) -> Vec<Line<'static>> {
+    let selection = state
+        .selection_anchor
+        .map(|anchor| selection_range(&state.draft, anchor, state.cursor));
+    let mut char_offset = 0usize;
+    let mut lines = Vec::new();
+    for (line_index, line) in state.draft.split('\n').enumerate() {
+        let line_start = char_offset;
+        let length = line.chars().count();
+        char_offset += length + 1;
+        let selected = selection.as_ref().and_then(|range| {
+            let start = range.start.max(line_start);
+            let end = range.end.min(line_start + length);
+            (start < end).then_some(start - line_start..end - line_start)
+        });
+        let cursor = (state.cursor.line == line_index).then_some(state.cursor.column.min(length));
+        lines.push(editor_line(line, selected, cursor));
+    }
+    lines
+}
+
+fn editor_line(
+    line: &str,
+    selected: Option<std::ops::Range<usize>>,
+    cursor: Option<usize>,
+) -> Line<'static> {
+    let mut spans: Vec<(String, Style)> = Vec::new();
+    for (index, character) in line.chars().enumerate() {
+        let is_cursor = cursor == Some(index);
+        let in_selection = selected
+            .as_ref()
+            .is_some_and(|range| range.contains(&index));
+        let style = if is_cursor {
+            Style::default().bg(Color::White).fg(Color::Black)
+        } else if in_selection {
+            Style::default().bg(Color::DarkGray)
+        } else {
+            Style::default()
+        };
+        push_styled(&mut spans, character.to_string(), style);
+    }
+    if let Some(cursor) = cursor
+        && cursor == line.chars().count()
+    {
+        push_styled(
+            &mut spans,
+            " ".to_owned(),
+            Style::default().bg(Color::White).fg(Color::Black),
+        );
+    }
+    Line::from(
+        spans
+            .into_iter()
+            .map(|(text, style)| Span::styled(text, style))
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn push_styled(spans: &mut Vec<(String, Style)>, text: String, style: Style) {
+    if let Some((last_text, last_style)) = spans.last_mut()
+        && *last_style == style
+    {
+        last_text.push_str(&text);
+    } else {
+        spans.push((text, style));
+    }
 }
 
 /// Render a Markdown body for the terminal, expanding note transclusions one level deep.
@@ -714,6 +802,7 @@ mod tests {
     use sheetah_model::{
         backend::TableSummary,
         command::CommandPalette,
+        cursor::Cursor,
         editor::{Index, Pos},
         note::{Frontmatter, NoteId, NoteSummary},
         notes_session::NoteTransclusion,
@@ -1208,5 +1297,58 @@ mod tests {
         assert!(screen.contains("Trip"));
         assert!(screen.contains("Heading"));
         assert!(screen.contains("• bullet"));
+    }
+
+    #[test]
+    fn note_editor_lines_show_the_cursor_and_selection() {
+        let mut state = notes_state("");
+        state.editing = true;
+        state.draft = "hello\nworld".to_owned();
+        state.cursor = Cursor { line: 1, column: 2 };
+        state.selection_anchor = Some(Cursor { line: 0, column: 0 });
+
+        let lines = note_editor_lines(&state);
+        assert_eq!(lines.len(), 2);
+        let first: String = lines[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(first, "hello");
+        assert!(
+            lines[0]
+                .spans
+                .iter()
+                .all(|span| span.style.bg == Some(Color::DarkGray))
+        );
+        assert!(
+            lines[1]
+                .spans
+                .iter()
+                .any(|span| { span.content == "r" && span.style.bg == Some(Color::White) })
+        );
+    }
+
+    #[test]
+    fn draw_notes_renders_the_editor_when_editing() {
+        let mut state = notes_state("");
+        state.editing = true;
+        state.draft = "draft text".to_owned();
+        state.cursor = Cursor { line: 0, column: 0 };
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).expect("test terminal");
+        terminal
+            .draw(|frame| draw_notes(frame, &state, 0))
+            .expect("draw");
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+
+        assert!(screen.contains("draft text"));
+        assert!(screen.contains("Ctrl+S save"));
     }
 }

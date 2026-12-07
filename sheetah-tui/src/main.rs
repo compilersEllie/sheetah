@@ -11,6 +11,7 @@ use sheetah_model::{
     backend::BackendOptions,
     backends::sqlite::SqliteBackend,
     command::{CommandOutcome, Key},
+    cursor::CursorMovement,
     note_store::{FileNoteStore, NoteStore},
     notes_session::{NotesInputMode, NotesSession},
     session::{InputMode, SpreadsheetSession},
@@ -145,16 +146,38 @@ async fn handle_notes_key<S: NoteStore>(
     app: &mut App<S>,
     key: KeyEvent,
 ) -> Result<bool, Box<dyn Error>> {
-    if key.modifiers.intersects(
+    let mode = app.notes.state().input_mode();
+    let control = key.modifiers.intersects(
         KeyModifiers::CONTROL
             | KeyModifiers::ALT
             | KeyModifiers::SUPER
             | KeyModifiers::HYPER
             | KeyModifiers::META,
-    ) {
+    );
+    if control {
+        let plain_control = key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.intersects(
+                KeyModifiers::ALT | KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META,
+            );
+        if plain_control && mode == NotesInputMode::Editing {
+            match key.code {
+                KeyCode::Char('s') => app.notes.commit_edit().await?,
+                KeyCode::Char('z') => {
+                    app.notes.undo();
+                }
+                KeyCode::Char('y') => {
+                    app.notes.redo();
+                }
+                KeyCode::Char('a') => {
+                    app.notes.select_all();
+                }
+                _ => {}
+            }
+        }
         return Ok(false);
     }
-    match app.notes.state().input_mode() {
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    match mode {
         NotesInputMode::ConfirmDelete => match key.code {
             KeyCode::Char('q') => return Ok(true),
             KeyCode::Char('y') | KeyCode::Char('Y') => app.notes.confirm_delete().await?,
@@ -168,7 +191,21 @@ async fn handle_notes_key<S: NoteStore>(
             KeyCode::Char(character) => app.notes.push_tag_filter_char(character),
             _ => {}
         },
+        NotesInputMode::Editing => match key.code {
+            KeyCode::Enter => app.notes.insert_text("\n"),
+            KeyCode::Esc => app.notes.cancel_edit(),
+            KeyCode::Backspace => app.notes.backspace(),
+            KeyCode::Left => app.notes.move_cursor(CursorMovement::Left, shift),
+            KeyCode::Right => app.notes.move_cursor(CursorMovement::Right, shift),
+            KeyCode::Up => app.notes.move_cursor(CursorMovement::Up, shift),
+            KeyCode::Down => app.notes.move_cursor(CursorMovement::Down, shift),
+            KeyCode::Home => app.notes.move_cursor(CursorMovement::LineStart, shift),
+            KeyCode::End => app.notes.move_cursor(CursorMovement::LineEnd, shift),
+            KeyCode::Char(character) => app.notes.insert_text(&character.to_string()),
+            _ => {}
+        },
         NotesInputMode::List => match key.code {
+            KeyCode::Enter => app.notes.start_edit(),
             KeyCode::Up => app.notes.select_adjacent_note(-1).await?,
             KeyCode::Down => app.notes.select_adjacent_note(1).await?,
             KeyCode::PageUp => app.notes_scroll = app.notes_scroll.saturating_sub(5),
@@ -754,6 +791,43 @@ mod tests {
         handle_app_key(&mut app, key(KeyCode::Char('d'))).await?;
         handle_app_key(&mut app, key(KeyCode::Char('y'))).await?;
         assert_eq!(app.notes.state().notes.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_editor_keys_type_move_save_and_cancel() -> Result<(), Box<dyn Error>> {
+        let mut store = InMemoryNoteStore::new();
+        store
+            .put_note(
+                NoteId::new("Alpha").unwrap(),
+                "---\ntitle: Alpha\n---\n\nhello\n".to_owned(),
+            )
+            .await?;
+        let (mut app, _db) = opened_app(store).await?;
+
+        handle_app_key(&mut app, key(KeyCode::Tab)).await?;
+        handle_app_key(&mut app, key(KeyCode::Enter)).await?;
+        assert!(app.notes.state().editing);
+
+        handle_app_key(&mut app, key(KeyCode::Char('X'))).await?;
+        assert!(app.notes.state().draft.starts_with('X'));
+        handle_app_key(&mut app, key(KeyCode::Backspace)).await?;
+        assert!(!app.notes.state().draft.starts_with('X'));
+
+        handle_app_key(&mut app, key(KeyCode::Right)).await?;
+        handle_app_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        )
+        .await?;
+        assert!(!app.notes.state().editing);
+        assert_eq!(app.notes.state().status, "saved");
+
+        handle_app_key(&mut app, key(KeyCode::Enter)).await?;
+        handle_app_key(&mut app, key(KeyCode::Char('Y'))).await?;
+        handle_app_key(&mut app, key(KeyCode::Esc)).await?;
+        assert!(!app.notes.state().editing);
+        assert!(!app.notes.state().draft.contains('Y'));
         Ok(())
     }
 }
