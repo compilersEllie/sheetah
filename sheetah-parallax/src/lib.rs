@@ -49,6 +49,117 @@ fn note_counts(text: &str) -> (usize, usize) {
     (text.chars().count(), text.lines().count())
 }
 
+/// One node of the synthetic vault tree. `content` is `Some` for files.
+struct FileNode {
+    name: &'static str,
+    expanded: bool,
+    content: Option<&'static str>,
+    children: Vec<FileNode>,
+}
+
+impl FileNode {
+    fn dir(name: &'static str, children: Vec<FileNode>) -> Self {
+        Self {
+            name,
+            expanded: true,
+            content: None,
+            children,
+        }
+    }
+
+    fn file(name: &'static str, content: &'static str) -> Self {
+        Self {
+            name,
+            expanded: false,
+            content: Some(content),
+            children: Vec::new(),
+        }
+    }
+}
+
+/// A synthetic local vault, until Sheetah's storage runs on Android.
+fn synthetic_tree() -> Vec<FileNode> {
+    vec![FileNode::dir(
+        "vault",
+        vec![
+            FileNode::dir(
+                "notes",
+                vec![
+                    FileNode::file("inbox.md", "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie"),
+                    FileNode::file("ideas.md", "# Ideas\n\n- a grid that edits cells inline\n- drag to scroll"),
+                    FileNode::file(
+                        "guide.md",
+                        "# Guide\n\nEverything is **local-first**.\n\n> No server needed.",
+                    ),
+                ],
+            ),
+            FileNode::dir(
+                "sheets",
+                vec![
+                    FileNode::file("budget.csv", "item,amount\nrent,1200\nfood,400"),
+                    FileNode::file("inventory.csv", "sku,count\nA-1,4\nB-2,7"),
+                ],
+            ),
+            FileNode::dir(
+                "archive",
+                vec![FileNode::dir(
+                    "2025",
+                    vec![FileNode::file("q4.md", "# Q4\n\nClosed the year.")],
+                )],
+            ),
+            FileNode::file("README.md", "# Vault\n\nA synthetic tree for the Parallax shell."),
+        ],
+    )]
+}
+
+/// One visible line of the tree: index path, depth, label, and whether it is an
+/// expanded folder.
+struct TreeRow {
+    path: Vec<usize>,
+    depth: usize,
+    name: &'static str,
+    is_dir: bool,
+    expanded: bool,
+}
+
+fn flatten_tree(nodes: &[FileNode], depth: usize, prefix: &mut Vec<usize>, out: &mut Vec<TreeRow>) {
+    for (index, node) in nodes.iter().enumerate() {
+        prefix.push(index);
+        let is_dir = node.content.is_none();
+        out.push(TreeRow {
+            path: prefix.clone(),
+            depth,
+            name: node.name,
+            is_dir,
+            expanded: node.expanded,
+        });
+        if is_dir && node.expanded {
+            flatten_tree(&node.children, depth + 1, prefix, out);
+        }
+        prefix.pop();
+    }
+}
+
+fn node_mut<'a>(nodes: &'a mut [FileNode], path: &[usize]) -> &'a mut FileNode {
+    let (first, rest) = path.split_first().expect("a non-empty path");
+    if rest.is_empty() {
+        &mut nodes[*first]
+    } else {
+        node_mut(&mut nodes[*first].children, rest)
+    }
+}
+
+/// Toggle a folder, or return a file's content.
+fn activate_node(node: &mut FileNode) -> Option<(&'static str, &'static str)> {
+    match node.content {
+        Some(content) => Some((node.name, content)),
+        None => {
+            node.expanded = !node.expanded;
+            None
+        }
+    }
+}
+
 /// A small text-glyph icon. Parallax exposes no general icon element yet, and
 /// `parallax::run` has no GPUI `AssetSource` hook for Sheetah's SVG icon pack, so
 /// this PR uses themed glyphs. Swap this helper when an asset hook lands.
@@ -66,6 +177,9 @@ struct Demo {
     rename_field: Entity<TextField>,
     column_field: Entity<TextField>,
     notes: Vec<String>,
+    /// The synthetic vault tree and the file opened from it.
+    tree: Vec<FileNode>,
+    selected: Option<(String, &'static str)>,
     session: SpreadsheetSession<InMemoryBackend>,
     behaviour: Option<parallax::platform::behaviour::Behaviour>,
     /// Follows the OS light/dark setting until a manual toggle drops it.
@@ -138,6 +252,8 @@ Drag the preview up and down to scroll it.
             rename_field,
             column_field,
             notes,
+            tree: synthetic_tree(),
+            selected: None,
             session,
             behaviour: None,
             _appearance: None,
@@ -284,8 +400,14 @@ Drag the preview up and down to scroll it.
 
     /// Renders the selected note with sheetah-model's Markdown document.
     fn markdown_preview(&mut self, cx: &mut Context<Self>) -> Div {
+        let source = self.notes[self.note_ix].clone();
+        self.markdown_view(&source, cx)
+    }
+
+    /// Renders `source` with sheetah-model's Markdown document.
+    fn markdown_view(&self, source: &str, cx: &mut Context<Self>) -> Div {
         let colors = cx.theme().colors;
-        let document = render_markdown_cached(&self.notes[self.note_ix]);
+        let document = render_markdown_cached(source);
         let lines = document.lines.into_iter().map(move |line| {
             let mut row = div().flex().flex_wrap();
             if !line.prefix.is_empty() {
@@ -396,6 +518,80 @@ Drag the preview up and down to scroll it.
                                 cx.notify();
                             })),
                     ),
+            )
+            .into_any_element()
+    }
+
+    fn files_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = Vec::new();
+        flatten_tree(&self.tree, 0, &mut Vec::new(), &mut rows);
+
+        let tree: Vec<AnyElement> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(ix, row)| {
+                let marker = if row.is_dir {
+                    if row.expanded { "▾" } else { "▸" }
+                } else {
+                    "·"
+                };
+                let path = row.path;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .py_1()
+                    .pl(px(4. + row.depth as f32 * 16.))
+                    .child(div().text_sm().child(marker))
+                    .child(div().text_sm().child(row.name))
+                    .id(ElementId::named_usize("tree", ix))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        if let Some((name, content)) = activate_node(node_mut(&mut this.tree, &path))
+                        {
+                            this.selected = Some((name.to_string(), content));
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        let preview: AnyElement = match &self.selected {
+            Some((name, content)) => {
+                let body: AnyElement = if sheetah_model::markdown::looks_like_markdown(content) {
+                    self.markdown_view(content, cx).into_any_element()
+                } else {
+                    div().text_sm().child(*content).into_any_element()
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_sm().child(format!("Selected: {name}")))
+                    .child(body)
+                    .into_any_element()
+            }
+            None => div().text_sm().child("Select a file").into_any_element(),
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .child(
+                ScrollView::new("file-tree")
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex().flex_col().children(tree)),
+            )
+            .child(div().h(px(1.)).bg(cx.theme().colors.border))
+            .child(
+                ScrollView::new("file-preview")
+                    .flex_1()
+                    .min_h_0()
+                    .child(preview),
             )
             .into_any_element()
     }
@@ -631,10 +827,10 @@ Drag the preview up and down to scroll it.
 impl Render for Demo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors;
-        let content = if self.tab == 0 {
-            self.notes_tab(cx)
-        } else {
-            self.sheet_tab(cx)
+        let content = match self.tab {
+            0 => self.notes_tab(cx),
+            1 => self.sheet_tab(cx),
+            _ => self.files_tab(cx),
         };
 
         div()
@@ -677,6 +873,7 @@ impl Render for Demo {
                     .selected(self.tab)
                     .item(TabBarItem::new("Notes").icon(glyph("▤")))
                     .item(TabBarItem::new("Sheet").icon(glyph("▦")))
+                    .item(TabBarItem::new("Files").icon(glyph("▥")))
                     .on_select({
                         let demo = cx.entity().downgrade();
                         move |ix, _window, cx| {
@@ -758,6 +955,28 @@ mod tests {
         session.set_column_editor_name("Amount");
         pollster::block_on(session.commit_column_editor()).expect("commit the column");
         assert_eq!(session.state().column_names[0], "Amount");
+    }
+
+    #[test]
+    fn file_tree_activation_toggles_folders_and_opens_files() {
+        let mut tree = synthetic_tree();
+        assert!(activate_node(node_mut(&mut tree, &[0])).is_none());
+        assert!(!tree[0].expanded, "a folder toggles closed");
+        let opened = activate_node(node_mut(&mut tree, &[0, 0, 0]));
+        assert_eq!(opened.map(|(name, _)| name), Some("inbox.md"));
+    }
+
+    #[test]
+    fn flatten_tree_hides_collapsed_children() {
+        let mut tree = synthetic_tree();
+        let mut rows = Vec::new();
+        flatten_tree(&tree, 0, &mut Vec::new(), &mut rows);
+        let expanded = rows.len();
+        tree[0].expanded = false;
+        rows.clear();
+        flatten_tree(&tree, 0, &mut Vec::new(), &mut rows);
+        assert_eq!(rows.len(), 1);
+        assert!(expanded > 1);
     }
 
     #[test]
