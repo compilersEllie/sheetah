@@ -1164,10 +1164,11 @@ impl SheetahApp {
     fn tables_main(&self, state: &SpreadsheetState, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
         let column_count = state.cells.first().map_or(0, Vec::len);
+        let column_widths = state.desired_column_widths();
         let mut columns: Vec<Stateful<Div>> = Vec::new();
         for column in 0..column_count {
             let column = column as u32;
-            let width = px(grid_column_width_px(state, column));
+            let width = px(column_widths[column as usize] as f32 * 8.0);
             // The heading's name cycles the sort; the `⊂` chip beside it opens a filter draft
             // for the column. Sibling targets, so one click cannot trigger both.
             let mut header = div()
@@ -1669,10 +1670,6 @@ impl SheetahApp {
             .flex_col()
             .children(lines)
     }
-}
-
-fn grid_column_width_px(state: &SpreadsheetState, column: u32) -> f32 {
-    state.desired_column_width(column) as f32 * 8.0
 }
 
 fn status_line(state: &SpreadsheetState) -> String {
@@ -2329,11 +2326,13 @@ mod tests {
             ..SpreadsheetState::default()
         };
 
-        assert_eq!(grid_column_width_px(&state, 0), 120.0);
-        assert_eq!(grid_column_width_px(&state, 1), 176.0);
+        let widths = state.desired_column_widths();
+        assert_eq!(widths[0] * 8, 120);
+        assert_eq!(widths[1] * 8, 176);
 
         state.cells[0][1] = "x".repeat(64);
-        assert_eq!(grid_column_width_px(&state, 1), 256.0);
+        let widths = state.desired_column_widths();
+        assert_eq!(widths[1] * 8, 256);
     }
 
     #[test]

@@ -226,6 +226,30 @@ impl SpreadsheetState {
         (heading.max(value) + 2).clamp(10, 32)
     }
 
+    /// Desired widths for every column in one scan of the displayed cells.
+    pub fn desired_column_widths(&self) -> Vec<usize> {
+        let columns = self.cells.first().map_or(0, Vec::len);
+        let rows = self.cells.len();
+        let mut value_widths = vec![0usize; columns];
+        for row in 0..rows {
+            for (column, widest) in value_widths.iter_mut().enumerate() {
+                let width = self
+                    .displayed_cell(column as u32, row as u32)
+                    .chars()
+                    .count();
+                *widest = (*widest).max(width);
+            }
+        }
+        value_widths
+            .into_iter()
+            .enumerate()
+            .map(|(column, value)| {
+                let heading = self.column_heading(column as u32).chars().count();
+                (heading.max(value) + 2).clamp(10, 32)
+            })
+            .collect()
+    }
+
     pub fn input_mode(&self) -> InputMode {
         if self.pending_delete.is_some() {
             InputMode::ConfirmDelete
@@ -2628,6 +2652,54 @@ mod tests {
         };
         assert_eq!(state.desired_column_width(0), 15);
         assert_eq!(state.desired_column_width(1), 32);
+    }
+
+    #[test]
+    fn desired_column_widths_match_per_column() {
+        let mut state = SpreadsheetState {
+            cells: vec![
+                vec!["0".to_string(), "x".repeat(64), "a".to_string()],
+                vec!["long value".to_string(), "y".to_string(), "bb".to_string()],
+                vec!["3".to_string(), "z".to_string(), "hidden".to_string()],
+            ],
+            column_names: vec![
+                "Amount".to_string(),
+                "Note".to_string(),
+                "Other".to_string(),
+            ],
+            column_schemas: vec![
+                ColumnSchema::default(),
+                ColumnSchema::manual(ColumnKind::Text),
+                ColumnSchema::default(),
+            ],
+            ..SpreadsheetState::default()
+        };
+        state.row_order = vec![1]; // exclude stored rows to exercise displayed-row mapping.
+        let expected = (0..state.cells.first().map_or(0, Vec::len))
+            .map(|column| state.desired_column_width(column as u32))
+            .collect::<Vec<_>>();
+        let actual = state.desired_column_widths();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn desired_column_widths_handles_empty_grids_selection_and_caps() {
+        let empty = SpreadsheetState::default();
+        assert!(empty.desired_column_widths().is_empty());
+
+        let mut state = SpreadsheetState {
+            cells: vec![vec!["short".to_string(), "x".to_string()]],
+            column_names: vec!["A".to_string(), "B".to_string()],
+            column_schemas: vec![ColumnSchema::default(), ColumnSchema::default()],
+            ..SpreadsheetState::default()
+        };
+        state.selected.column = Index::new(0);
+        state.selected.row = Index::new(0);
+        state.editing = true;
+        state.draft = "x".repeat(80);
+        let widths = state.desired_column_widths();
+        assert_eq!(widths[0], 32);
+        assert_eq!(widths[1], 10);
     }
 
     #[test]
