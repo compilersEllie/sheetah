@@ -134,10 +134,11 @@ and selects the table. Every record is a data row: the first row is not treated 
 column names fall back to the spreadsheet labels until renamed. A malformed or unreadable file
 reports `error: CSV error: …` and changes nothing.
 
-Export writes the active table's displayed values as RFC 4180 text: CRLF records with a trailing
-terminator, and quotes only where a field contains a comma, quote, or line break. Export→import
-round-trips commas, quotes, embedded newlines, and CRLF with identical cells, and an imported
-table survives a restart.
+Export writes the active table's stored cells in stored row/column order as RFC 4180 text: CRLF
+records with a trailing terminator, and quotes only where a field contains a comma, quote, or line
+break. Active view sorts and filters do not rewrite or filter the export. Export→import round-trips
+commas, quotes, embedded newlines, and CRLF with identical cells, and an imported table survives a
+restart.
 
 ## Scope
 
