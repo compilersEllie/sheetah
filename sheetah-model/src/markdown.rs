@@ -72,6 +72,80 @@ pub struct TaskMarker {
     pub checked: bool,
 }
 
+/// Horizontal alignment of a GFM table column.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ColumnAlignment {
+    #[default]
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+impl From<Alignment> for ColumnAlignment {
+    fn from(alignment: Alignment) -> Self {
+        match alignment {
+            Alignment::Left => Self::Left,
+            Alignment::Center => Self::Center,
+            Alignment::Right => Self::Right,
+            Alignment::None => Self::None,
+        }
+    }
+}
+
+/// One GFM table row, structured so frontends can lay out real cells.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MarkdownTableRow {
+    /// The header row, i.e. the first row of the table.
+    pub header: bool,
+    /// The divider under the header; frontends with real cells skip it.
+    pub divider: bool,
+    pub cells: Vec<Vec<MarkdownSpan>>,
+    /// Display width of each column in characters.
+    pub widths: Vec<usize>,
+    pub alignment: Vec<ColumnAlignment>,
+}
+
+impl MarkdownTableRow {
+    /// The monospace text form: `| cell | cell |`, padded and aligned to the column widths.
+    pub fn plain_text(&self) -> String {
+        let mut out = String::from("| ");
+        for (column, width) in self.widths.iter().enumerate() {
+            if column > 0 {
+                out.push_str(" | ");
+            }
+            let alignment = self.alignment.get(column).copied().unwrap_or_default();
+            if self.divider {
+                out.push_str(&divider_cell(*width, alignment));
+                continue;
+            }
+            let cell = self.cells.get(column);
+            let text_width: usize = cell
+                .map(|spans| spans.iter().map(|span| span.text.chars().count()).sum())
+                .unwrap_or(0);
+            let pad = width.saturating_sub(text_width);
+            let (left, right) = match alignment {
+                ColumnAlignment::Right => (pad, 0),
+                ColumnAlignment::Center => (pad / 2, pad - pad / 2),
+                ColumnAlignment::Left | ColumnAlignment::None => (0, pad),
+            };
+            if left > 0 {
+                out.push_str(&" ".repeat(left));
+            }
+            if let Some(cell) = cell {
+                for span in cell {
+                    out.push_str(&span.text);
+                }
+            }
+            if right > 0 {
+                out.push_str(&" ".repeat(right));
+            }
+        }
+        out.push_str(" |");
+        out
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MarkdownLine {
     pub kind: MarkdownLineKind,
@@ -79,6 +153,8 @@ pub struct MarkdownLine {
     pub spans: Vec<MarkdownSpan>,
     /// The task-list marker this line starts with, if any.
     pub task: Option<TaskMarker>,
+    /// Structured cells when this line is one row of a GFM table.
+    pub table: Option<MarkdownTableRow>,
 }
 
 impl MarkdownLine {
@@ -104,6 +180,7 @@ impl MarkdownDocument {
                     prefix: String::new(),
                     spans: vec![MarkdownSpan::plain(line)],
                     task: None,
+                    table: None,
                 })
                 .collect()
         };
@@ -263,7 +340,6 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                     start_block(&mut lines);
                     let line = lines.last_mut().expect("line");
                     line.kind = MarkdownLineKind::Heading(heading_level(level));
-                    line.prefix = format!("{} ", "#".repeat(heading_level(level) as usize));
                 }
                 Tag::BlockQuote(_) => {
                     blockquote_depth += 1;
@@ -285,7 +361,7 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                             }
                             format!("{}. ", n)
                         }
-                        None => "- ".to_string(),
+                        None => "• ".to_string(),
                     };
                     line.prefix = format!("{}{}", "  ".repeat(depth), marker);
                     _pending_list_prefix = None;
@@ -421,9 +497,9 @@ fn heading_level(level: HeadingLevel) -> u8 {
     }
 }
 
-/// Emit buffered table rows as `| cell |` lines, padding every column to its widest cell and
-/// aligning per the divider. The divider is emitted after the head row and encodes the
-/// alignment GFM-style (`:---` / `---:` / `:---:`), so monospace frontends show true columns.
+/// Emit buffered table rows as structured rows plus their monospace text form. The text form pads
+/// every column to its widest cell and aligns per the divider, so frontends that cannot lay out
+/// cells still show true columns; frontends with real cells read [`MarkdownTableRow`].
 fn flush_table(
     lines: &mut Vec<MarkdownLine>,
     rows: &[Vec<Vec<MarkdownSpan>>],
@@ -433,6 +509,15 @@ fn flush_table(
     if columns == 0 {
         return;
     }
+    let alignment: Vec<ColumnAlignment> = (0..columns)
+        .map(|column| {
+            alignment
+                .get(column)
+                .copied()
+                .map(ColumnAlignment::from)
+                .unwrap_or_default()
+        })
+        .collect();
     let mut widths = vec![0usize; columns];
     for row in rows {
         for (column, cell) in row.iter().enumerate() {
@@ -444,54 +529,37 @@ fn flush_table(
         }
     }
     for (index, row) in rows.iter().enumerate() {
-        let mut spans = vec![MarkdownSpan::plain("| ")];
-        for (column, cell_width) in widths.iter().enumerate() {
-            if column > 0 {
-                spans.push(MarkdownSpan::plain(" | "));
-            }
-            let cell = row.get(column).cloned().unwrap_or_default();
-            let width = cell
-                .iter()
-                .map(|span| span.text.chars().count())
-                .sum::<usize>();
-            let pad = cell_width.saturating_sub(width);
-            let (left, right) = match alignment.get(column).copied() {
-                Some(Alignment::Right) => (pad, 0),
-                Some(Alignment::Center) => (pad / 2, pad - pad / 2),
-                Some(Alignment::Left) | None | Some(Alignment::None) => (0, pad),
-            };
-            if left > 0 {
-                spans.push(MarkdownSpan::plain(" ".repeat(left)));
-            }
-            spans.extend(cell);
-            if right > 0 {
-                spans.push(MarkdownSpan::plain(" ".repeat(right)));
-            }
-        }
-        spans.push(MarkdownSpan::plain(" |"));
+        let cells: Vec<Vec<MarkdownSpan>> = (0..columns)
+            .map(|column| row.get(column).cloned().unwrap_or_default())
+            .collect();
+        let table = MarkdownTableRow {
+            header: index == 0,
+            divider: false,
+            cells,
+            widths: widths.clone(),
+            alignment: alignment.clone(),
+        };
         lines.push(MarkdownLine {
             kind: MarkdownLineKind::TableRow,
             prefix: String::new(),
-            spans,
+            spans: vec![MarkdownSpan::plain(table.plain_text())],
             task: None,
+            table: Some(table),
         });
         if index == 0 {
-            let mut divider = String::from("| ");
-            for (column, cell_width) in widths.iter().enumerate() {
-                if column > 0 {
-                    divider.push_str(" | ");
-                }
-                divider.push_str(&divider_cell(
-                    *cell_width,
-                    alignment.get(column).copied().unwrap_or(Alignment::None),
-                ));
-            }
-            divider.push_str(" |");
+            let divider = MarkdownTableRow {
+                header: false,
+                divider: true,
+                cells: Vec::new(),
+                widths: widths.clone(),
+                alignment: alignment.clone(),
+            };
             lines.push(MarkdownLine {
                 kind: MarkdownLineKind::TableRow,
                 prefix: String::new(),
-                spans: vec![MarkdownSpan::plain(divider)],
+                spans: vec![MarkdownSpan::plain(divider.plain_text())],
                 task: None,
+                table: Some(divider),
             });
         }
     }
@@ -499,16 +567,16 @@ fn flush_table(
 }
 
 /// One divider cell, GFM-style, matching the column width.
-fn divider_cell(width: usize, alignment: Alignment) -> String {
+fn divider_cell(width: usize, alignment: ColumnAlignment) -> String {
     match alignment {
-        Alignment::Left => format!(":{}", "-".repeat(width.saturating_sub(1))),
-        Alignment::Right => format!("{}:", "-".repeat(width.saturating_sub(1))),
-        Alignment::Center => {
+        ColumnAlignment::Left => format!(":{}", "-".repeat(width.saturating_sub(1))),
+        ColumnAlignment::Right => format!("{}:", "-".repeat(width.saturating_sub(1))),
+        ColumnAlignment::Center => {
             let dashes = width.saturating_sub(2);
             let left = dashes / 2 + dashes % 2;
             format!(":{}{}:", "-".repeat(left), "-".repeat(dashes / 2))
         }
-        Alignment::None => "-".repeat(width),
+        ColumnAlignment::None => "-".repeat(width),
     }
 }
 
@@ -655,6 +723,7 @@ fn push_text(
                 prefix,
                 spans: Vec::new(),
                 task: None,
+                table: None,
             });
         }
         if part.is_empty() {
