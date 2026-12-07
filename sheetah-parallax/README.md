@@ -25,10 +25,18 @@ Column schema editing, from a tap on a column header:
 |---|
 | ![The column editor open on column A](docs/screenshots/column-editor-dark.png) |
 
+The synthetic vault tree, with a Markdown file selected:
+
+| File tree |
+|---|
+| ![The vault tree with inbox.md previewed](docs/screenshots/files-tree-dark.png) |
+
 ## What it does
 
 - **Notes**: a multi-line text field with a segmented note switcher (still on
   local state, not yet `NotesSession`).
+- **Files**: a synthetic vault tree with collapsible folders; selecting a file
+  previews it, rendering Markdown files as Markdown.
 - **Sheet**: the `SpreadsheetSession` grid. Tap a cell to select it, the
   `< ^ v >` pad moves the selection, and the field above the grid edits and
   commits the selected cell through the backend.
