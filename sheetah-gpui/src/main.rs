@@ -1699,7 +1699,6 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "sort-desc" => ScreenshotState::SortDescending,
         _ => ScreenshotState::Default,
     }
-    }
 }
 
 /// Seed a throwaway notes directory for the notes screenshot: two tagged notes that link to each
@@ -2739,7 +2738,10 @@ mod tests {
                         session.begin_column_editor(0);
                         session.set_column_editor_name("Item");
                         session.select_column_editor_kind(0);
-                        session.commit_column_editor().await.expect("set demo column schema");
+                        session
+                            .commit_column_editor()
+                            .await
+                            .expect("set demo column schema");
                         for (row, text) in ["item10", "item2", "10", "2"].into_iter().enumerate() {
                             session.select_cell(0, row as u32);
                             session.start_edit();
@@ -2754,7 +2756,6 @@ mod tests {
                         }
                         for _ in 0..cycles {
                             session.cycle_sort(0).await;
-                        }
                         }
                         session.select_cell(0, 0);
                         weak.update(cx, |_, cx| cx.notify()).ok();
