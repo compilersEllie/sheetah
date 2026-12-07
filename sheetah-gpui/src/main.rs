@@ -1976,7 +1976,7 @@ fn table_row_element(table: &MarkdownTableRow, theme: &Theme) -> Div {
             table: None,
         };
         let mut cell = div()
-            .w(px((*width).max(1) as f32 * 8.0))
+            .w(px((*width).max(1) as f32 * 8.0 + 32.0))
             .px_2()
             .py_1()
             .child(line_text_element(cell_line, theme));
@@ -2682,8 +2682,8 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sheetah_model::markdown::render_markdown;
     use gpui::Tiling;
+    use sheetah_model::markdown::render_markdown;
     use sheetah_model::{
         backend::TableSummary,
         editor::{Index, Pos},

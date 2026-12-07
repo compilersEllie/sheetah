@@ -228,4 +228,3 @@ async fn get_note_does_not_fail_on_an_invalid_unrelated_markdown_file() {
 
     let _ = tokio::fs::remove_dir_all(root).await;
 }
-
