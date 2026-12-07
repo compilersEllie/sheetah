@@ -40,8 +40,8 @@ The synthetic vault tree, with a Markdown file selected:
 
 ## What it does
 
-- **Notes**: a multi-line text field with a segmented note switcher (still on
-  local state, not yet `NotesSession`).
+- **Notes**: a `NotesSession`-backed note switcher and editor (Save commits
+  through the note store), with a Markdown preview.
 - **Files**: a synthetic vault tree with collapsible folders; selecting a file
   previews it, rendering Markdown files as Markdown.
 - **Sheet**: the `SpreadsheetSession` grid. Tap a cell to select it, the
