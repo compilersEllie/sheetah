@@ -19,7 +19,8 @@ client-side decoration layout. Colors come from the active theme
 ![GPUI notes view with the file tree and rendered Markdown](screenshots/notes-view.png)
 
 Selecting a note in the file tree renders its body as Markdown: headings scale with their
-level, GFM tables render as aligned columns honoring the `:---` / `--:` divider, fenced code
+level without their `#` source markers, unordered lists render with bullets, GFM tables render
+as real aligned cells honoring the `:---` / `--:` divider, fenced code
 blocks go monospace on a tinted background, strikethrough is drawn, wiki links
 (`[[Note|Label]]`) render as styled links, and media embeds (`![[map.png]]`,
 `![alt](path)`) render the actual bitmap when the vault holds the file, keeping their alt

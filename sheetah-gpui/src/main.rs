@@ -18,7 +18,8 @@ use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
 use sheetah_model::cursor::{selection_range, CursorMovement};
 use sheetah_model::markdown::{
-    render_markdown_cached, InlineStyle, MarkdownLine, MarkdownLineKind, TaskMarker,
+    render_markdown_cached, ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind,
+    MarkdownTableRow, TaskMarker,
 };
 use sheetah_model::note::{FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary};
 use sheetah_model::note_store::FileNoteStore;
@@ -1787,6 +1788,7 @@ fn note_line_element(
         prefix: line.prefix,
         spans: Vec::new(),
         task: line.task,
+        table: line.table,
     };
     let mut segments: Vec<AnyElement> = Vec::new();
     for span in line.spans {
@@ -1829,6 +1831,7 @@ fn flush_pending(pending: &mut MarkdownLine, segments: &mut Vec<AnyElement>, the
     }
     let kind = pending.kind;
     let task = pending.task;
+    let table = pending.table.take();
     let line = std::mem::replace(
         pending,
         MarkdownLine {
@@ -1836,6 +1839,7 @@ fn flush_pending(pending: &mut MarkdownLine, segments: &mut Vec<AnyElement>, the
             prefix: String::new(),
             spans: Vec::new(),
             task,
+            table,
         },
     );
     segments.push(line_text_element(line, theme).into_any_element());
@@ -1873,6 +1877,9 @@ fn note_transclusion_element(
 /// One Markdown line as a styled text element: prefix markers highlighted separately, spans
 /// styled by their inline style, and line kinds mapped to their visual form.
 fn line_text_element(line: MarkdownLine, theme: &Theme) -> Div {
+    if let Some(table) = line.table {
+        return table_row_element(&table, theme);
+    }
     let mut highlights = Vec::new();
     let mut full = String::new();
     if !line.prefix.is_empty() {
@@ -1946,8 +1953,45 @@ fn line_text_element(line: MarkdownLine, theme: &Theme) -> Div {
     }
 }
 
-/// Prefix markers (`## `, `- `, `> `) read as chrome, not content: bold for headings, muted for
-/// every other marker.
+/// One table row laid out as real cells, sized from the model's column widths. The divider row
+/// carries no content and is skipped.
+fn table_row_element(table: &MarkdownTableRow, theme: &Theme) -> Div {
+    if table.divider {
+        return div();
+    }
+    let mut row = div()
+        .flex()
+        .w_full()
+        .border_b_1()
+        .border_color(theme.border);
+    if table.header {
+        row = row.bg(theme.surface).font_weight(FontWeight::BOLD);
+    }
+    for (column, width) in table.widths.iter().enumerate() {
+        let cell_line = MarkdownLine {
+            kind: MarkdownLineKind::Paragraph,
+            prefix: String::new(),
+            spans: table.cells.get(column).cloned().unwrap_or_default(),
+            task: None,
+            table: None,
+        };
+        let mut cell = div()
+            .w(px((*width).max(1) as f32 * 8.0))
+            .px_2()
+            .py_1()
+            .child(line_text_element(cell_line, theme));
+        cell = match table.alignment.get(column).copied().unwrap_or_default() {
+            ColumnAlignment::Right => cell.text_right(),
+            ColumnAlignment::Center => cell.text_center(),
+            ColumnAlignment::Left | ColumnAlignment::None => cell.text_left(),
+        };
+        row = row.child(cell);
+    }
+    row
+}
+
+/// Prefix markers (`> `) read as chrome, not content: bold for headings, muted for every other
+/// marker.
 fn prefix_style(kind: MarkdownLineKind, theme: &Theme) -> HighlightStyle {
     match kind {
         MarkdownLineKind::Heading(_) => HighlightStyle {
@@ -2638,6 +2682,7 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sheetah_model::markdown::render_markdown;
     use gpui::Tiling;
     use sheetah_model::{
         backend::TableSummary,
@@ -3169,6 +3214,9 @@ mod tests {
         );
         let notes = notes_state();
         let _ = rendered_markdown_lines(&notes.body, &theme, Some(&notes), true);
+        for line in render_markdown("| Name | Qty |\n| --- | --: |\n| Tent | 2 |\n").lines {
+            let _ = line_text_element(line, &theme);
+        }
         let _ = icon(IconName::Note, theme.foreground, 16.0);
     }
 
