@@ -17,7 +17,7 @@ use sheetah_model::{
         render_markdown_cached,
     },
     note::{FrontmatterKey, NoteId},
-    notes_session::{NotesInputMode, NotesState},
+    notes_session::{NotesInputMode, NotesSearchMode, NotesState},
     schema::ColumnKind,
     session::{PathPrompt, SpreadsheetState},
 };
@@ -447,12 +447,16 @@ pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16) {
         .split(vertical[1]);
     draw_notes_sidebar(frame, state, body[0]);
     let visible = body[1].height as usize;
-    let scroll = if state.editing {
+    let scroll = if state.search_mode.is_some() {
+        0
+    } else if state.editing {
         state.cursor.line.saturating_sub(visible / 2) as u16
     } else {
         scroll
     };
-    let lines = if state.editing {
+    let lines = if state.search_mode.is_some() {
+        note_search_lines(state)
+    } else if state.editing {
         note_editor_lines(state)
     } else {
         note_view_lines(state)
@@ -481,6 +485,7 @@ pub fn notes_help_line(state: &NotesState) -> &'static str {
             "type to edit  ←↑↓→ move  Shift select  Ctrl+S save  Ctrl+Z/Y undo/redo  Esc cancel"
         }
         NotesInputMode::TagFilter => "type #tag  Enter apply  Esc cancel",
+        NotesInputMode::Search => "type to search  ↑↓ move  Enter open  Esc close",
         NotesInputMode::ConfirmDelete => "y confirm  n/Esc cancel",
         _ => "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  d delete  Tab tables  q quit",
     }
@@ -641,6 +646,72 @@ fn push_styled(spans: &mut Vec<(String, Style)>, text: String, style: Style) {
     } else {
         spans.push((text, style));
     }
+}
+
+/// The quick switcher / full-text search panel: query, ranked hits, and footer hints.
+pub fn note_search_lines(state: &NotesState) -> Vec<Line<'static>> {
+    let placeholder = match state.search_mode {
+        Some(NotesSearchMode::QuickSwitch) => "Quick switch to a note…",
+        Some(NotesSearchMode::FullText) => "Search note bodies…",
+        None => "",
+    };
+    let query = if state.search_query.is_empty() {
+        placeholder.to_owned()
+    } else {
+        state.search_query.clone()
+    };
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(
+                "Search: ",
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(query, Style::default().fg(Color::Cyan)),
+        ]),
+        Line::default(),
+    ];
+    if state.search_results.is_empty() {
+        lines.push(Line::from(Span::styled(
+            if state.search_query.trim().is_empty() {
+                "Type to search"
+            } else {
+                "No matches"
+            },
+            Style::default().fg(Color::DarkGray),
+        )));
+    } else {
+        for (index, hit) in state.search_results.iter().enumerate() {
+            let selected = index == state.search_selected;
+            let detail = if hit.line > 0 {
+                format!("L{} · {}", hit.line, hit.detail)
+            } else {
+                hit.detail.clone()
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    if selected { "> " } else { "  " },
+                    Style::default().fg(Color::Yellow),
+                ),
+                Span::styled(
+                    hit.title.clone(),
+                    if selected {
+                        Style::default().fg(Color::Black).bg(Color::Cyan)
+                    } else {
+                        Style::default()
+                    },
+                ),
+                Span::styled(format!("  {detail}"), Style::default().fg(Color::DarkGray)),
+            ]));
+        }
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        "Enter open · ↑↓ move · Esc close",
+        Style::default().fg(Color::DarkGray),
+    )));
+    lines
 }
 
 /// Render a Markdown body for the terminal, expanding note transclusions one level deep.
@@ -805,6 +876,7 @@ mod tests {
         cursor::Cursor,
         editor::{Index, Pos},
         note::{Frontmatter, NoteId, NoteSummary},
+        note_search::SearchHit,
         notes_session::NoteTransclusion,
         schema::{ColumnKind, ColumnSchema},
         session::{ColumnEditor, ColumnFilter, ColumnFilterDraft},
@@ -1350,5 +1422,36 @@ mod tests {
 
         assert!(screen.contains("draft text"));
         assert!(screen.contains("Ctrl+S save"));
+    }
+
+    #[test]
+    fn note_search_lines_render_the_query_and_ranked_hits() {
+        let mut state = notes_state("");
+        state.search_mode = Some(NotesSearchMode::FullText);
+        state.search_query = "tent".to_owned();
+        state.search_results = vec![SearchHit {
+            id: NoteId::new("Trip").unwrap(),
+            title: "Trip".to_owned(),
+            line: 4,
+            detail: "tent and stove".to_owned(),
+        }];
+
+        let lines = note_search_lines(&state);
+        let text: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+
+        assert!(text.iter().any(|line| line.contains("Search: tent")));
+        assert!(
+            text.iter()
+                .any(|line| line.contains("Trip") && line.contains("L4"))
+        );
+        assert!(text.iter().any(|line| line.contains("Enter open")));
     }
 }

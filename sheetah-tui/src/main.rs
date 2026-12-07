@@ -173,6 +173,12 @@ async fn handle_notes_key<S: NoteStore>(
                 }
                 _ => {}
             }
+        } else if plain_control && mode == NotesInputMode::List {
+            match key.code {
+                KeyCode::Char('p') => app.notes.begin_quick_switch(),
+                KeyCode::Char('f') => app.notes.begin_full_text_search(),
+                _ => {}
+            }
         }
         return Ok(false);
     }
@@ -189,6 +195,21 @@ async fn handle_notes_key<S: NoteStore>(
             KeyCode::Esc => app.notes.cancel_tag_filter(),
             KeyCode::Backspace => app.notes.pop_tag_filter_char(),
             KeyCode::Char(character) => app.notes.push_tag_filter_char(character),
+            _ => {}
+        },
+        NotesInputMode::Search => match key.code {
+            KeyCode::Enter => app.notes.open_selected_search_result().await?,
+            KeyCode::Esc => app.notes.cancel_search(),
+            KeyCode::Up => app.notes.move_search_selection(-1),
+            KeyCode::Down => app.notes.move_search_selection(1),
+            KeyCode::Backspace => {
+                app.notes.pop_search_char();
+                app.notes.run_search().await?;
+            }
+            KeyCode::Char(character) => {
+                app.notes.push_search_char(character);
+                app.notes.run_search().await?;
+            }
             _ => {}
         },
         NotesInputMode::Editing => match key.code {
@@ -276,7 +297,9 @@ mod tests {
     use super::*;
     use sheetah_model::session::{InputMode, PathPrompt};
     use sheetah_model::shape::SortOrder;
-    use sheetah_model::{note::NoteId, note_store::InMemoryNoteStore};
+    use sheetah_model::{
+        note::NoteId, note_store::InMemoryNoteStore, notes_session::NotesSearchMode,
+    };
     use std::{
         error::Error,
         path::PathBuf,
@@ -828,6 +851,51 @@ mod tests {
         handle_app_key(&mut app, key(KeyCode::Esc)).await?;
         assert!(!app.notes.state().editing);
         assert!(!app.notes.state().draft.contains('Y'));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_tab_opens_quick_switch_and_full_text_search() -> Result<(), Box<dyn Error>> {
+        let mut store = InMemoryNoteStore::new();
+        store
+            .put_note(
+                NoteId::new("Alpha").unwrap(),
+                "---\ntitle: Alpha\n---\n\ntent\n".to_owned(),
+            )
+            .await?;
+        let (mut app, _db) = opened_app(store).await?;
+        handle_app_key(&mut app, key(KeyCode::Tab)).await?;
+
+        handle_app_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        )
+        .await?;
+        assert_eq!(
+            app.notes.state().search_mode,
+            Some(NotesSearchMode::QuickSwitch)
+        );
+        handle_app_key(&mut app, key(KeyCode::Char('a'))).await?;
+        assert_eq!(app.notes.state().search_query, "a");
+        assert!(!app.notes.state().search_results.is_empty());
+        handle_app_key(&mut app, key(KeyCode::Esc)).await?;
+        assert_eq!(app.notes.state().search_mode, None);
+
+        handle_app_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
+        )
+        .await?;
+        assert_eq!(
+            app.notes.state().search_mode,
+            Some(NotesSearchMode::FullText)
+        );
+        handle_app_key(&mut app, key(KeyCode::Char('t'))).await?;
+        handle_app_key(&mut app, key(KeyCode::Char('e'))).await?;
+        assert_eq!(app.notes.state().search_query, "te");
+        handle_app_key(&mut app, key(KeyCode::Backspace)).await?;
+        assert_eq!(app.notes.state().search_query, "t");
+        handle_app_key(&mut app, key(KeyCode::Esc)).await?;
         Ok(())
     }
 }
