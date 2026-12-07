@@ -26,6 +26,7 @@ on:
 
 permissions:
   contents: write
+  actions: write    # explicitly dispatch checks on the release PR
   pull-requests: write # open the release PR
 
 concurrency:
@@ -155,6 +156,12 @@ jobs:
           # Enable auto-merge (rebase). If auto-merge is disabled or the token
           # cannot enable it, merge this PR manually; release-publish will still run.
           gh pr merge --auto --rebase "$PR_URL" || echo "::warning::Could not enable auto-merge; merge the release PR manually."
+
+          # GITHUB_TOKEN-pushed release branches do not trigger `rust` on `push`;
+          # dispatch it explicitly. `workflow_dispatch` triggered by GITHUB_TOKEN
+          # is allowed, and `release-publish` is not waiting inside this job.
+          echo "Dispatching rust CI on $BRANCH..."
+          gh workflow run rust.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
 
           echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
           echo "Release PR: $PR_URL" >> "$GITHUB_STEP_SUMMARY"

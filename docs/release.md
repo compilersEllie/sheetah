@@ -99,12 +99,18 @@ gh workflow run release.yml --ref main -f tag=dry-run
 ## CI event triggering + optional `RELEASE_TOKEN`
 
 Releases are created by `gh pr create`. Events triggered by `GITHUB_TOKEN`
-normally don't trigger new workflow runs; the workflow still falls back to a
-manual merge + `release-publish` dispatch.
+normally don't trigger new workflow runs. Kickoff therefore:
+
+- explicitly dispatches `rust.yml` on `release/vX.Y.Z` (`workflow_dispatch` is
+  allowed for `GITHUB_TOKEN`);
+- relies on `release.yml`'s PR `plan`, `cog`, etc.; if GitHub shows an
+  “Approve workflows to run” banner, click it;
+- can fall back to a manual merge + `release-publish` dispatch.
 
 For reliable checks + auto-merge on the release PR, add a PAT secret named
 `RELEASE_TOKEN` with permission to push branches, create/merge PRs, and check
-that `Rules` allow auto-merge; it is used automatically when present. 
+that `Rules` allow auto-merge; it is used automatically when present. With it,
+PR `push` + `pull_request` checks are triggered normally. 
 
 ## cargo-dist (`release.yml`)
 
