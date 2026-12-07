@@ -4,7 +4,7 @@ use crate::schema::ColumnSchema;
 use crate::shape::FieldId;
 use crate::table::{Table, TableId};
 use crate::tags::{TagSummary, TaggedItem};
-use crate::value::{Values, Values2D, Values2DRef};
+use crate::value::{Value, Values, Values2D, Values2DRef};
 use crate::view::ViewDefinition;
 use async_trait::async_trait;
 use std::fmt::Debug;
@@ -127,6 +127,14 @@ pub trait Backend: Debug + Send + Sync {
         pos: &Pos,
         data: Values2D,
     ) -> Result<()>;
+
+    /// Set one cell, persisting it without rebuilding unrelated data when the backend can.
+    async fn set_cell(&mut self, table: TableId, pos: &Pos, value: Box<dyn Value>) -> Result<()> {
+        let data = Values2D::new(Index::new(1), Index::new(1), vec![value])?;
+        self.set_data(table, pos, data).await?;
+        self.flush().await
+    }
+
     async fn add_row<'a>(
         &'a mut self,
         table: TableId,

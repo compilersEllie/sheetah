@@ -838,6 +838,76 @@ impl Backend for SqliteBackend {
         self.memory.set_data(table, pos, data).await
     }
 
+    async fn set_cell(&mut self, table: TableId, pos: &Pos, value: Box<dyn Value>) -> Result<()> {
+        let column = pos.column.raw() as usize;
+        let (field_id, old_schema) = {
+            let table_info = self.memory.get(&table).await?;
+            let field_id = table_info
+                .shape
+                .columns
+                .order()
+                .get(column)
+                .copied()
+                .ok_or_else(|| SheetahError::DimensionMismatch {
+                    expected: table_info.dims().column,
+                    found: pos.column + Index::new(1),
+                })?;
+            let field = table_info
+                .shape
+                .field(field_id)
+                .ok_or(SheetahError::TableNotFound(table))?;
+            (field_id, field.schema())
+        };
+
+        let data = Values2D::new(Index::new(1), Index::new(1), vec![value])?;
+        self.memory.set_data(table, pos, data).await?;
+
+        let new_schema = self
+            .memory
+            .get(&table)
+            .await?
+            .shape
+            .field(field_id)
+            .ok_or(SheetahError::TableNotFound(table))?
+            .schema();
+
+        if old_schema != new_schema {
+            return self.flush().await;
+        }
+
+        let table_data = self
+            .memory
+            .table_data()
+            .get(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        let row = pos.row.raw();
+        let stored = table_data.get(Index::new(pos.column.raw()), Index::new(row))?;
+        let bound = sql_value(stored, new_schema.kind)?;
+
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
+        let sqlite = connection
+            .as_mut()
+            .ok_or_else(|| backend_error("store sqlite cell", "backend is not set up"))?;
+        let statement = format!(
+            "UPDATE {} SET {} = ? WHERE _row = ?",
+            quoted(&data_table_name(table)),
+            quoted(&field_column_name(field_id)),
+        );
+        let updated = sqlite
+            .execute(&statement, params![bound, row as i64])
+            .map_err(|error| backend_error("store sqlite cell", error))?;
+        if updated != 1 {
+            return Err(backend_error(
+                "store sqlite cell",
+                format!("expected one row, updated {updated}"),
+            ));
+        }
+        Ok(())
+    }
+
     async fn add_row<'a>(
         &'a mut self,
         table: TableId,
@@ -1230,6 +1300,138 @@ mod tests {
             table.shape.rows.add(None, id + 1)?;
         }
         Ok(table)
+    }
+
+    #[tokio::test]
+    async fn sqlite_set_cell_rejects_out_of_range_positions_without_changing_data() -> Result<()> {
+        let path = test_path("set-cell-out-of-range");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        let table = sheet("Sheet1")?;
+        let id = table.id();
+        backend.insert(id, table).await?;
+        backend.flush().await?;
+        let before = backend.snapshot(&id).await?;
+
+        let invalid = Pos {
+            column: Index::new(99),
+            row: Index::new(0),
+        };
+        let result = backend
+            .set_cell(id, &invalid, Box::new("nope".to_string()))
+            .await;
+        assert!(matches!(
+            result,
+            Err(SheetahError::DimensionMismatch { .. })
+        ));
+        assert_eq!(backend.snapshot(&id).await?, before);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_set_cell_persists_one_change_without_rewriting_unrelated_cells() -> Result<()> {
+        let path = test_path("set-cell");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+
+        let table = sheet("Sheet1")?;
+        let id = table.id();
+        backend.insert(id, table).await?;
+        backend
+            .set_column_schema(id, 1, ColumnSchema::manual(ColumnKind::Text))
+            .await?;
+        backend.flush().await?;
+
+        let pos = Pos {
+            column: Index::new(0),
+            row: Index::new(0),
+        };
+        backend
+            .set_cell(id, &pos, Box::new("hello".to_string()))
+            .await?;
+        let snapshot = backend.snapshot(&id).await?;
+        assert_eq!(snapshot[0][0], "hello");
+        assert_eq!(snapshot[0][1], "0");
+        assert_eq!(snapshot[1][0], "0");
+
+        let mut reopened = SqliteBackend::new(options(&path));
+        reopened.setup().await?;
+        let snapshot = reopened.snapshot(&id).await?;
+        assert_eq!(snapshot[0][0], "hello");
+        assert_eq!(snapshot[0][1], "0");
+        assert_eq!(snapshot[1][0], "0");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_set_cell_leaves_unrelated_tables_unchanged() -> Result<()> {
+        let path = test_path("set-cell-unrelated-tables");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+
+        let target = sheet("Sheet1")?;
+        let target_id = target.id();
+        backend.insert(target_id, target).await?;
+
+        let other = sheet("Other")?;
+        let other_id = other.id();
+        backend.insert(other_id, other).await?;
+        backend
+            .set_data(
+                other_id,
+                &Pos::default(),
+                Values2D::new(Index::new(1), Index::new(1), vec![Box::new(42i32)])?,
+            )
+            .await?;
+        backend.flush().await?;
+        let before_other = backend.snapshot(&other_id).await?;
+
+        backend
+            .set_cell(target_id, &Pos::default(), Box::new("changed".to_string()))
+            .await?;
+        assert_eq!(backend.snapshot(&other_id).await?, before_other);
+
+        let mut reopened = SqliteBackend::new(options(&path));
+        reopened.setup().await?;
+        assert_eq!(reopened.snapshot(&other_id).await?, before_other);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_set_cell_falls_back_to_rebuild_when_schema_changes() -> Result<()> {
+        let path = test_path("set-cell-schema-change");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+
+        let table = sheet("Sheet1")?;
+        let id = table.id();
+        backend.insert(id, table).await?;
+        backend
+            .set_data(
+                id,
+                &Pos::default(),
+                Values2D::new(Index::new(1), Index::new(1), vec![Box::new(1i32)])?,
+            )
+            .await?;
+        backend.flush().await?;
+
+        let pos = Pos {
+            column: Index::new(0),
+            row: Index::new(1),
+        };
+        let widened = i32::MAX as i64 + 1;
+        backend.set_cell(id, &pos, Box::new(widened)).await?;
+
+        let mut reopened = SqliteBackend::new(options(&path));
+        reopened.setup().await?;
+        let snapshot = reopened.snapshot(&id).await?;
+        assert_eq!(snapshot[0][0], "1");
+        assert_eq!(snapshot[1][0], widened.to_string());
+        Ok(())
     }
 
     #[tokio::test]

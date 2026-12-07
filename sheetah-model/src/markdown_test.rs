@@ -1,4 +1,6 @@
-use crate::markdown::{InlineStyle, MarkdownLine, MarkdownLineKind, render_markdown};
+use crate::markdown::{
+    InlineStyle, MarkdownLine, MarkdownLineKind, render_markdown, render_markdown_cached,
+};
 
 #[test]
 fn renders_basic_inline_markdown() {
@@ -156,4 +158,17 @@ fn renders_images_as_marked_spans() {
             .iter()
             .all(|span| !span.style.contains(InlineStyle::LINK))
     );
+}
+
+#[test]
+fn cached_rendering_matches_uncached_and_returns_cloned_documents() {
+    let source =
+        "# Heading\n\n**bold** and `code`, [[Note|Label]]\n\n| a | b |\n| - | - |\n| 1 | 2 |";
+    let uncached = render_markdown(source);
+    let first = render_markdown_cached(source);
+    let mut second = render_markdown_cached(source);
+    assert_eq!(first, uncached);
+    assert_eq!(second, uncached);
+    second.lines.clear();
+    assert_eq!(render_markdown_cached(source), uncached);
 }
