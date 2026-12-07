@@ -20,6 +20,12 @@ A longer note in the preview, which scrolls by dragging:
 | ![The spreadsheet grid in dark mode](docs/screenshots/sheet-dark.png) | ![The rename field open](docs/screenshots/rename-dark.png) | ![The table renamed to Budget](docs/screenshots/renamed-dark.png) |
 
 
+Deleting the active table asks for confirmation first:
+
+| Delete confirmation |
+|---|
+| ![The delete confirmation row](docs/screenshots/delete-confirm-dark.png) |
+
 The synthetic vault tree, with a Markdown file selected:
 
 | File tree |

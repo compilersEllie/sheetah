@@ -402,43 +402,6 @@ Drag the preview up and down to scroll it.
         cx.notify();
     }
 
-    /// Open the column editor for `column` and seed its name field.
-    fn begin_column_editor(
-        &mut self,
-        column: u32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.session.begin_column_editor(column);
-        if let Some(editor) = self.session.state().column_editor {
-            let name = editor.name;
-            self.column_field
-                .update(cx, |field, cx| field.set_text(&name, window, cx));
-        }
-        cx.notify();
-    }
-
-    /// Write the field's name into the column editor, then commit it.
-    fn commit_column_editor(&mut self, cx: &mut Context<Self>) {
-        let text = self.column_field.read(cx).text().to_string();
-        self.session.set_column_editor_name(text);
-        match pollster::block_on(self.session.commit_column_editor()) {
-            Ok(()) => log::info!("column committed"),
-            Err(error) => log::error!("column commit failed: {error}"),
-        }
-        cx.notify();
-    }
-
-    fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
-        self.session.cancel_column_editor();
-        cx.notify();
-    }
-
-    fn cycle_column_kind(&mut self, delta: i32, cx: &mut Context<Self>) {
-        self.session.cycle_column_editor_kind(delta);
-        cx.notify();
-    }
-
     /// Renders the selected note with sheetah-model's Markdown document.
     fn markdown_preview(&mut self, cx: &mut Context<Self>) -> Div {
         let source = self.notes[self.note_ix].clone();
