@@ -10,8 +10,9 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use sheetah_model::{
     backend::BackendOptions,
     backends::sqlite::SqliteBackend,
-    command::{CommandOutcome, Key, command_for_key},
+    command::{CommandOutcome, Key},
     session::SpreadsheetSession,
+    settings::{KeyModifiers as ChordModifiers, Settings},
 };
 use std::{error::Error, io, sync::Arc};
 use tokio::sync::RwLock;
@@ -33,8 +34,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
 /// Open the interactive terminal UI on the local database.
 async fn run_tui() -> Result<(), Box<dyn Error>> {
+    let settings = Settings::load().unwrap_or_else(|error| {
+        eprintln!("sheetah: {error}; using default settings");
+        Settings::default()
+    });
     let backend = Arc::new(RwLock::new(SqliteBackend::new(
-        BackendOptions::local_sqlite(),
+        BackendOptions::local_sqlite_at(settings.database.path.clone()),
     )));
     let session = SpreadsheetSession::new(backend);
     session.open().await?;
@@ -44,7 +49,7 @@ async fn run_tui() -> Result<(), Box<dyn Error>> {
     execute!(stdout, EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let result = run_loop(&session, &mut terminal).await;
+    let result = run_loop(&session, &mut terminal, &settings).await;
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -55,6 +60,7 @@ async fn run_tui() -> Result<(), Box<dyn Error>> {
 async fn run_loop(
     session: &SpreadsheetSession<SqliteBackend>,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    settings: &Settings,
 ) -> Result<(), Box<dyn Error>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -69,7 +75,7 @@ async fn run_loop(
         terminal.draw(|frame| ui::draw(frame, &session.state()))?;
         match receiver.recv()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
-                if handle_key(session, key).await? {
+                if handle_key(session, key, settings).await? {
                     break;
                 }
             }
@@ -86,28 +92,35 @@ async fn run_loop(
 async fn handle_key(
     session: &SpreadsheetSession<SqliteBackend>,
     key: KeyEvent,
+    settings: &Settings,
 ) -> Result<bool, Box<dyn Error>> {
+    // Super/Hyper/Meta have no bindings; Ctrl/Alt are arbitrated by the keymap (they only act
+    // where a configured chord matches).
+    if key
+        .modifiers
+        .intersects(KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META)
+    {
+        return Ok(false);
+    }
+    let modifiers = ChordModifiers {
+        ctrl: key.modifiers.contains(KeyModifiers::CONTROL),
+        shift: key.modifiers.contains(KeyModifiers::SHIFT),
+        alt: key.modifiers.contains(KeyModifiers::ALT),
+    };
     let Some(key) = translate_key(key) else {
         return Ok(false);
     };
-    let Some(command) = command_for_key(&session.state(), &key) else {
+    let Some(command) = settings
+        .keybindings
+        .command_for(&session.state(), &key, modifiers)
+    else {
         return Ok(false);
     };
     Ok(session.dispatch(command).await? == CommandOutcome::Quit)
 }
 
-/// Translate a crossterm key event into the platform-neutral key. Modified keys are ignored:
-/// the terminal has no modified bindings.
+/// Translate a crossterm key event into the platform-neutral key.
 fn translate_key(key: KeyEvent) -> Option<Key> {
-    if key.modifiers.intersects(
-        KeyModifiers::CONTROL
-            | KeyModifiers::ALT
-            | KeyModifiers::SUPER
-            | KeyModifiers::HYPER
-            | KeyModifiers::META,
-    ) {
-        return None;
-    }
     match key.code {
         KeyCode::Char(character) => Some(Key::char(character)),
         KeyCode::Enter => Some(Key::Enter),
@@ -134,6 +147,15 @@ mod tests {
         path::PathBuf,
         sync::atomic::{AtomicUsize, Ordering},
     };
+
+    /// The interactive tests exercise the default bindings; keymap-specific behavior is covered
+    /// in `sheetah-model`'s settings tests.
+    async fn handle_key(
+        session: &SpreadsheetSession<SqliteBackend>,
+        key: KeyEvent,
+    ) -> Result<bool, Box<dyn Error>> {
+        super::handle_key(session, key, &Settings::default()).await
+    }
 
     static NEXT_DB: AtomicUsize = AtomicUsize::new(0);
 

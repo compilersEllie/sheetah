@@ -1,0 +1,533 @@
+//! Layered application settings.
+//!
+//! Settings resolve from three layers, each overriding the one before it:
+//!
+//! 1. Built-in defaults ([`Settings::default`]).
+//! 2. The user's global file: `<config dir>/sheetah/settings.json`
+//!    (`~/.config/sheetah/settings.json` on Linux).
+//! 3. The workspace file: `sheetah.settings.json` in the working directory.
+//!
+//! Both files are partial JSON overlays: only the keys present are overridden, objects merge
+//! recursively, and a `null` removes a value so the lower layer (or the default) applies again.
+//! Unknown keys are rejected so a typo fails loudly instead of being silently ignored.
+
+use crate::backend::DEFAULT_DATABASE_PATH;
+use crate::command::{Command, Key, command_for_key};
+use crate::error::{Result, SheetahError};
+use crate::session::{InputMode, SpreadsheetState};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+/// Directory under the platform config root that holds global settings.
+pub const APP_CONFIG_DIR: &str = "sheetah";
+/// File name of the global settings overlay.
+pub const GLOBAL_SETTINGS_FILE: &str = "settings.json";
+/// File name of the per-workspace settings overlay.
+pub const WORKSPACE_SETTINGS_FILE: &str = "sheetah.settings.json";
+/// Default notes vault, relative to the working directory.
+pub const DEFAULT_NOTES_ROOT: &str = "notes";
+
+/// Fully resolved settings for one run of a frontend.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    pub database: DatabaseSettings,
+    pub notes: NotesSettings,
+    pub appearance: AppearanceSettings,
+    pub editor: EditorSettings,
+    pub keybindings: Keybindings,
+}
+
+impl Settings {
+    /// Platform config directory for this application, if one can be determined.
+    pub fn config_dir() -> Option<PathBuf> {
+        config_dir_in(dirs::config_dir())
+    }
+
+    /// Path of the global settings file, if a config directory is available.
+    pub fn global_path() -> Option<PathBuf> {
+        Self::config_dir().map(|dir| dir.join(GLOBAL_SETTINGS_FILE))
+    }
+
+    /// Path of the workspace settings file (relative to the working directory).
+    pub fn workspace_path() -> PathBuf {
+        PathBuf::from(WORKSPACE_SETTINGS_FILE)
+    }
+
+    /// Load the global file and then the workspace file over the defaults.
+    pub fn load() -> Result<Self> {
+        let global = Self::global_path();
+        let workspace = Self::workspace_path();
+        Self::load_from(global.as_deref(), Some(workspace.as_path()))
+    }
+
+    /// Load `global` then `workspace` over the defaults. Missing files are skipped; a file that
+    /// exists but cannot be read, parsed, or validated is an error naming the file.
+    pub fn load_from(global: Option<&Path>, workspace: Option<&Path>) -> Result<Self> {
+        let mut value = serde_json::to_value(Self::default())
+            .map_err(|error| settings_error(format!("cannot encode default settings: {error}")))?;
+        for path in [global, workspace].into_iter().flatten() {
+            let Some(overlay) = read_overlay(path)? else {
+                continue;
+            };
+            merge_json(&mut value, overlay);
+            // Validate after each layer so an error points at the file that introduced it.
+            let parsed: Self = serde_json::from_value(value.clone())
+                .map_err(|error| settings_error(format!("{}: {error}", path.display())))?;
+            value = serde_json::to_value(parsed)
+                .map_err(|error| settings_error(format!("{}: {error}", path.display())))?;
+        }
+        serde_json::from_value(value).map_err(|error| settings_error(error.to_string()))
+    }
+
+    /// Write the resolved settings as pretty JSON, creating parent directories.
+    pub fn write_to(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                settings_error(format!("cannot create {}: {error}", parent.display()))
+            })?;
+        }
+        let mut json = serde_json::to_string_pretty(self)
+            .map_err(|error| settings_error(format!("cannot encode settings: {error}")))?;
+        json.push('\n');
+        std::fs::write(path, json)
+            .map_err(|error| settings_error(format!("cannot write {}: {error}", path.display())))
+    }
+}
+
+/// Storage location for the spreadsheet database.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DatabaseSettings {
+    /// SQLite file, relative to the working directory unless absolute.
+    pub path: PathBuf,
+}
+
+impl Default for DatabaseSettings {
+    fn default() -> Self {
+        Self {
+            path: PathBuf::from(DEFAULT_DATABASE_PATH),
+        }
+    }
+}
+
+/// Notes vault location.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotesSettings {
+    /// Markdown vault directory, relative to the working directory unless absolute.
+    pub vault_path: PathBuf,
+}
+
+impl Default for NotesSettings {
+    fn default() -> Self {
+        Self {
+            vault_path: PathBuf::from(DEFAULT_NOTES_ROOT),
+        }
+    }
+}
+
+/// Theme and light/dark selection.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppearanceSettings {
+    /// Theme name or theme file stem. `None` picks the first theme matching `color_mode`.
+    pub theme: Option<String>,
+    pub color_mode: ColorMode,
+}
+
+/// Whether the UI should use a light or dark palette.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorMode {
+    Light,
+    #[default]
+    Dark,
+}
+
+/// Grid and layout preferences shared by the frontends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorSettings {
+    /// Horizontal pixels per character when sizing a spreadsheet column.
+    pub column_width_per_char: f32,
+    /// Width in pixels of the navigation sidebar.
+    pub sidebar_width: f32,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            column_width_per_char: 8.0,
+            sidebar_width: 220.0,
+        }
+    }
+}
+
+/// Modifiers carried by one key press.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyModifiers {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+/// Remappable command keys for the spreadsheet grid. Navigation keys (arrows, and
+/// Enter/Escape while a draft is open) stay fixed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GridKeybindings {
+    pub quit: KeyChord,
+    pub save: KeyChord,
+    pub edit_cell: KeyChord,
+    pub column_editor: KeyChord,
+    pub cycle_sort: KeyChord,
+    pub filter: KeyChord,
+    pub tag_filter: KeyChord,
+    pub import_csv: KeyChord,
+    pub export_csv: KeyChord,
+    pub new_table: KeyChord,
+    pub rename_table: KeyChord,
+    pub delete_table: KeyChord,
+    pub add_row: KeyChord,
+    pub add_column: KeyChord,
+    pub next_table: KeyChord,
+    pub previous_table: KeyChord,
+    pub command_palette: KeyChord,
+}
+
+impl Default for GridKeybindings {
+    fn default() -> Self {
+        Self {
+            quit: KeyChord::plain("q"),
+            save: KeyChord::plain("s"),
+            edit_cell: KeyChord::plain("enter"),
+            column_editor: KeyChord::plain("e"),
+            cycle_sort: KeyChord::plain("o"),
+            filter: KeyChord::plain("/"),
+            tag_filter: KeyChord::plain("t"),
+            import_csv: KeyChord::plain("i"),
+            export_csv: KeyChord::plain("w"),
+            new_table: KeyChord::plain("n"),
+            rename_table: KeyChord::plain("r"),
+            delete_table: KeyChord::plain("d"),
+            add_row: KeyChord::plain("a"),
+            add_column: KeyChord::plain("c"),
+            next_table: KeyChord::plain("]"),
+            previous_table: KeyChord::plain("["),
+            command_palette: KeyChord::plain(":"),
+        }
+    }
+}
+
+impl GridKeybindings {
+    /// The command bound to `key` under `modifiers`, if any.
+    pub fn command_for(&self, key: &Key, modifiers: KeyModifiers) -> Option<Command> {
+        let name = key_name(key)?;
+        let bindings = [
+            (&self.quit, Command::Quit),
+            (&self.save, Command::Save),
+            (&self.edit_cell, Command::StartEdit),
+            (&self.column_editor, Command::BeginColumnEditor),
+            (&self.cycle_sort, Command::CycleSort),
+            (&self.filter, Command::BeginFilter),
+            (&self.tag_filter, Command::BeginTagFilter),
+            (&self.import_csv, Command::BeginImportCsv),
+            (&self.export_csv, Command::BeginExportCsv),
+            (&self.new_table, Command::CreateTable),
+            (&self.rename_table, Command::BeginRename),
+            (&self.delete_table, Command::RequestDelete),
+            (&self.add_row, Command::AddRow),
+            (&self.add_column, Command::AddColumn),
+            (&self.next_table, Command::SelectAdjacentTable(1)),
+            (&self.previous_table, Command::SelectAdjacentTable(-1)),
+            (&self.command_palette, Command::BeginCommandPalette),
+        ];
+        bindings
+            .into_iter()
+            .find(|(chord, _)| chord.matches(&name, modifiers.ctrl, modifiers.shift, modifiers.alt))
+            .map(|(_, command)| command)
+    }
+}
+
+/// Remappable shortcuts for the notes view.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotesKeybindings {
+    pub save: KeyChord,
+    pub quick_switch: KeyChord,
+    pub full_text_search: KeyChord,
+    pub new_note: KeyChord,
+}
+
+impl Default for NotesKeybindings {
+    fn default() -> Self {
+        Self {
+            save: KeyChord::ctrl("s"),
+            quick_switch: KeyChord::ctrl("p"),
+            full_text_search: KeyChord::ctrl("f"),
+            new_note: KeyChord::plain("n"),
+        }
+    }
+}
+
+/// All remappable keys, grouped by the view that owns them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Keybindings {
+    pub grid: GridKeybindings,
+    pub notes: NotesKeybindings,
+}
+
+impl Keybindings {
+    /// Resolve a key press to a command. In the grid's command mode the configured bindings are
+    /// authoritative (so rebinding a command frees its old key); navigation keys and every other
+    /// mode keep the shared default keymap. Modified keys outside the grid's command mode are
+    /// ignored, matching the frontends' modifier policy.
+    pub fn command_for(
+        &self,
+        state: &SpreadsheetState,
+        key: &Key,
+        modifiers: KeyModifiers,
+    ) -> Option<Command> {
+        let remappable = state.input_mode() == InputMode::Grid
+            && state.filter_draft.is_none()
+            && !state.tag_filter_editing
+            && state.command_palette.is_none();
+        if remappable {
+            if matches!(
+                key,
+                Key::Up | Key::Down | Key::Left | Key::Right | Key::Escape
+            ) {
+                return command_for_key(state, key);
+            }
+            // Shift is already baked into the typed text (`:` from Shift+;), so only named keys
+            // distinguish it.
+            let shift = modifiers.shift && !matches!(key, Key::Text(_));
+            return self
+                .grid
+                .command_for(key, KeyModifiers { shift, ..modifiers });
+        }
+        if modifiers.ctrl || modifiers.alt {
+            return None;
+        }
+        command_for_key(state, key)
+    }
+}
+
+/// The normalized chord name for a platform-neutral key.
+fn key_name(key: &Key) -> Option<String> {
+    match key {
+        // Case is preserved: a shifted letter is different text, matching the default keymap.
+        Key::Text(text) if text.chars().count() == 1 => Some(text.clone()),
+        Key::Text(_) => None,
+        Key::Enter => Some("enter".to_owned()),
+        Key::Escape => Some("escape".to_owned()),
+        Key::Backspace => Some("backspace".to_owned()),
+        Key::Up => Some("up".to_owned()),
+        Key::Down => Some("down".to_owned()),
+        Key::Left => Some("left".to_owned()),
+        Key::Right => Some("right".to_owned()),
+        Key::Home => Some("home".to_owned()),
+        Key::End => Some("end".to_owned()),
+        Key::Tab => Some("tab".to_owned()),
+    }
+}
+
+/// One key press: a normalized key name plus its modifiers.
+///
+/// Serialized as a chord string such as `"ctrl+s"`, `"shift+up"`, or `"enter"`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KeyChord {
+    /// Normalized key name: a single lowercase character, or `enter`, `escape`, `up`, ...
+    pub key: String,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+impl KeyChord {
+    /// A chord with no modifiers.
+    pub fn plain(key: impl Into<String>) -> Self {
+        Self {
+            key: normalize_key(&key.into()).unwrap_or_default(),
+            ctrl: false,
+            shift: false,
+            alt: false,
+        }
+    }
+
+    /// A `ctrl+<key>` chord.
+    pub fn ctrl(key: impl Into<String>) -> Self {
+        Self {
+            ctrl: true,
+            ..Self::plain(key)
+        }
+    }
+
+    /// Whether this chord describes the given normalized key and modifiers.
+    pub fn matches(&self, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
+        let Some(key) = normalize_key(key) else {
+            return false;
+        };
+        self.key == key && self.ctrl == ctrl && self.shift == shift && self.alt == alt
+    }
+}
+
+impl fmt::Display for KeyChord {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.ctrl {
+            formatter.write_str("ctrl+")?;
+        }
+        if self.alt {
+            formatter.write_str("alt+")?;
+        }
+        if self.shift {
+            formatter.write_str("shift+")?;
+        }
+        formatter.write_str(&self.key)
+    }
+}
+
+impl FromStr for KeyChord {
+    type Err = KeyChordParseError;
+
+    fn from_str(input: &str) -> std::result::Result<Self, Self::Err> {
+        let mut ctrl = false;
+        let mut shift = false;
+        let mut alt = false;
+        let mut parts = input.split('+').map(str::trim).collect::<Vec<_>>();
+        let Some(raw_key) = parts.pop() else {
+            return Err(KeyChordParseError("empty key chord".to_owned()));
+        };
+        if raw_key.is_empty() {
+            return Err(KeyChordParseError(format!(
+                "key chord '{input}' has no key"
+            )));
+        }
+        for modifier in parts {
+            let modifier = modifier.to_ascii_lowercase();
+            let flag = match modifier.as_str() {
+                "ctrl" | "control" => &mut ctrl,
+                "shift" => &mut shift,
+                "alt" | "option" => &mut alt,
+                "" => {
+                    return Err(KeyChordParseError(format!(
+                        "key chord '{input}' has an empty modifier"
+                    )));
+                }
+                other => {
+                    return Err(KeyChordParseError(format!(
+                        "unknown modifier '{other}' in '{input}'"
+                    )));
+                }
+            };
+            if *flag {
+                return Err(KeyChordParseError(format!(
+                    "duplicate modifier '{modifier}' in '{input}'"
+                )));
+            }
+            *flag = true;
+        }
+        let key = normalize_key(raw_key)
+            .ok_or_else(|| KeyChordParseError(format!("key chord '{input}' has an empty key")))?;
+        Ok(Self {
+            key,
+            ctrl,
+            shift,
+            alt,
+        })
+    }
+}
+
+impl Serialize for KeyChord {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyChord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let chord = String::deserialize(deserializer)?;
+        chord.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// Error from parsing a [`KeyChord`] string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyChordParseError(String);
+
+impl fmt::Display for KeyChordParseError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for KeyChordParseError {}
+
+fn normalize_key(key: &str) -> Option<String> {
+    let key = key.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    let key = match key.as_str() {
+        "esc" => "escape",
+        "return" => "enter",
+        "space" | "spacebar" => "space",
+        other => other,
+    };
+    Some(key.to_owned())
+}
+
+/// Compose the global settings path from a platform config root.
+pub(crate) fn config_dir_in(config_dir: Option<PathBuf>) -> Option<PathBuf> {
+    config_dir.map(|dir| dir.join(APP_CONFIG_DIR))
+}
+
+fn read_overlay(path: &Path) -> Result<Option<serde_json::Value>> {
+    let source = match std::fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(settings_error(format!(
+                "cannot read {}: {error}",
+                path.display()
+            )));
+        }
+    };
+    // An empty file is a deliberate no-op overlay rather than a parse error.
+    if source.trim().is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str(&source)
+        .map(Some)
+        .map_err(|error| settings_error(format!("{}: {error}", path.display())))
+}
+
+/// Recursively merge `overlay` into `base`: objects merge key by key, `null` removes a key, and
+/// everything else replaces the base value.
+fn merge_json(base: &mut serde_json::Value, overlay: serde_json::Value) {
+    match (base, overlay) {
+        (serde_json::Value::Object(base), serde_json::Value::Object(overlay)) => {
+            for (key, value) in overlay {
+                if value.is_null() {
+                    base.remove(&key);
+                } else if let Some(existing) = base.get_mut(&key) {
+                    merge_json(existing, value);
+                } else {
+                    base.insert(key, value);
+                }
+            }
+        }
+        (base, overlay) => *base = overlay,
+    }
+}
+
+fn settings_error(message: impl fmt::Display) -> SheetahError {
+    SheetahError::SettingsError(message.to_string())
+}

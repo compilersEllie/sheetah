@@ -73,6 +73,9 @@ startup state to `sheetah-model/src/session.rs`, so they can be used against the
 safely; the frontends only map input and render. The terminal binary also runs headless:
 `sheetah-tui tables`, `show [TABLE]`, `new`, `delete TABLE`, `import CSV`, `export TABLE CSV`, and
 `commands` operate on the same database and shared command registry without opening the TUI.
+Settings live in `~/.config/sheetah/settings.json` (global) and `sheetah.settings.json`
+(workspace, overriding global): database/notes paths, theme and light/dark mode, grid sizing, and
+keybindings. See [`docs/settings.md`](docs/settings.md).
 Cells are stored in wide, natively typed SQLite
 columns so the database is directly queryable; column types are inferred in the model with manual
 overrides that inference cannot replace. See [`docs/auto_schema.md`](docs/auto_schema.md). Legacy

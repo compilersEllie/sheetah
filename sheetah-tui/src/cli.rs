@@ -10,6 +10,7 @@ use sheetah_model::{
     command::palette_entries,
     csv,
     session::SpreadsheetSession,
+    settings::Settings,
     table::TableId,
 };
 use std::{error::Error, io, sync::Arc};
@@ -97,8 +98,12 @@ pub async fn run(command: CliCommand) -> Result<(), Box<dyn Error>> {
         print!("{HELP}");
         return Ok(());
     }
+    let settings = Settings::load().unwrap_or_else(|error| {
+        eprintln!("sheetah: {error}; using default settings");
+        Settings::default()
+    });
     let backend = Arc::new(RwLock::new(SqliteBackend::new(
-        BackendOptions::local_sqlite(),
+        BackendOptions::local_sqlite_at(settings.database.path.clone()),
     )));
     let session = SpreadsheetSession::opened(backend).await?;
     match command {
