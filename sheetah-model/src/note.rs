@@ -12,6 +12,7 @@ use serde_yaml::Value as YamlValue;
 use smol_str::SmolStr;
 use std::collections::BTreeSet;
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 /// A stable, filesystem-safe identity derived from a note's name.
 ///
@@ -383,6 +384,14 @@ fn clean_media_path(target: &str) -> Option<String> {
         return None;
     }
     Some(trimmed.strip_prefix("./").unwrap_or(trimmed).to_owned())
+}
+
+/// Resolve a media link target against a vault root. Targets are normalized like parsed media
+/// links, and targets that are absolute, contain `..`, or are URLs never resolve, so a note can
+/// not reach outside its vault.
+pub fn resolve_media_path(root: &Path, target: &str) -> Option<PathBuf> {
+    let target = clean_media_path(target)?;
+    Some(root.join(target))
 }
 
 fn is_external_target(target: &str) -> bool {

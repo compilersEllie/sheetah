@@ -1073,3 +1073,43 @@ async fn full_text_search_is_empty_until_a_query_is_typed_and_cancels_cleanly() 
     assert!(state.search_results.is_empty());
     assert_eq!(state.search_selected, 0);
 }
+
+#[tokio::test]
+async fn resolves_media_embeds_under_the_file_store_root() {
+    use crate::note_store::FileNoteStore;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "sheetah-notes-media-{}-{nanos}",
+        std::process::id()
+    ));
+    let mut store = FileNoteStore::new(root.clone());
+    store
+        .put_note(
+            NoteId::new("Trip").unwrap(),
+            "---\ntitle: Trip\n---\n\n![[map.png]] ![photo](assets/photo.jpg)\n".to_owned(),
+        )
+        .await
+        .expect("trip should be stored");
+
+    let session = NotesSession::opened(Arc::new(RwLock::new(store)))
+        .await
+        .expect("session opens");
+    let state = session.state();
+    assert_eq!(state.media_root, Some(root.clone()));
+    assert_eq!(state.media_path("map.png"), Some(root.join("map.png")));
+    assert_eq!(
+        state.media_path("./assets/photo.jpg"),
+        Some(root.join("assets/photo.jpg"))
+    );
+    assert_eq!(state.media_path("../secret.png"), None);
+    assert_eq!(state.media_path("/etc/passwd"), None);
+
+    tokio::fs::remove_dir_all(root)
+        .await
+        .expect("temp directory should clean up");
+}
