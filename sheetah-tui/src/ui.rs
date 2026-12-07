@@ -10,7 +10,7 @@ use ratatui::{
     },
 };
 use sheetah_model::{
-    markdown::{InlineStyle, MarkdownLineKind, render_markdown},
+    markdown::{InlineStyle, MarkdownLineKind, render_markdown_cached},
     schema::ColumnKind,
     session::{PathPrompt, SpreadsheetState},
 };
@@ -219,7 +219,7 @@ fn markdown_cell_text(
     if schema.kind != ColumnKind::Text {
         return Text::from(text.to_string());
     }
-    let document = render_markdown(text);
+    let document = render_markdown_cached(text);
     let lines = document
         .lines
         .into_iter()

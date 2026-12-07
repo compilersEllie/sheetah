@@ -9,6 +9,8 @@ use async_trait::async_trait;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::SystemTime;
 
 #[async_trait]
 pub trait NoteStore: Debug + Send + Sync {
@@ -90,30 +92,52 @@ impl NoteStore for InMemoryNoteStore {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+#[derive(Clone, Debug)]
+struct CachedNotes {
+    files: BTreeMap<PathBuf, FileStamp>,
+    notes: Vec<ParsedNote>,
+}
+
 /// Markdown files in a directory. The files remain the source of truth; the store only applies the
 /// shared note parser and naming rules.
 #[derive(Clone, Debug)]
 pub struct FileNoteStore {
     root: PathBuf,
+    cache: Arc<std::sync::Mutex<Option<CachedNotes>>>,
 }
 
 impl FileNoteStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            cache: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    fn invalidate_cache(&self) {
+        *self.cache.lock().expect("note cache lock") = None;
     }
 
     fn path_for(&self, id: &NoteId) -> PathBuf {
         self.root.join(format!("{}.md", id.as_str()))
     }
 
-    async fn all_notes(&self) -> Result<Vec<ParsedNote>> {
+    async fn scan_note_files(&self) -> Result<BTreeMap<PathBuf, FileStamp>> {
         let mut entries = match tokio::fs::read_dir(&self.root).await {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(BTreeMap::new());
+            }
             Err(error) => return Err(store_error(error)),
         };
 
-        let mut notes = Vec::new();
+        let mut files = BTreeMap::new();
         while let Some(entry) = entries.next_entry().await.map_err(store_error)? {
             let path = entry.path();
             let is_markdown = path
@@ -126,14 +150,52 @@ impl FileNoteStore {
             let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
                 continue;
             };
+            if NoteId::new(stem).is_err() {
+                continue;
+            }
+            let metadata = entry.metadata().await.map_err(store_error)?;
+            files.insert(
+                path,
+                FileStamp {
+                    len: metadata.len(),
+                    modified: metadata.modified().ok(),
+                },
+            );
+        }
+        Ok(files)
+    }
+
+    async fn read_all_notes(
+        &self,
+        files: &BTreeMap<PathBuf, FileStamp>,
+    ) -> Result<Vec<ParsedNote>> {
+        let mut notes = Vec::new();
+        for path in files.keys() {
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
             let Ok(id) = NoteId::new(stem) else {
                 continue;
             };
-            let source = tokio::fs::read_to_string(&path)
-                .await
-                .map_err(store_error)?;
+            let source = tokio::fs::read_to_string(path).await.map_err(store_error)?;
             notes.push(parse_note(id.as_str(), &source)?);
         }
+        Ok(notes)
+    }
+
+    async fn all_notes(&self) -> Result<Vec<ParsedNote>> {
+        let current_files = self.scan_note_files().await?;
+        if let Some(cached) = self.cache.lock().expect("note cache lock").as_ref()
+            && cached.files == current_files
+        {
+            return Ok(cached.notes.clone());
+        }
+
+        let notes = self.read_all_notes(&current_files).await?;
+        *self.cache.lock().expect("note cache lock") = Some(CachedNotes {
+            files: current_files,
+            notes: notes.clone(),
+        });
         Ok(notes)
     }
 }
@@ -153,7 +215,25 @@ impl NoteStore for FileNoteStore {
 
     async fn get_note(&self, id: &NoteId) -> Result<ParsedNote> {
         let path = self.path_for(id);
-        let source = match tokio::fs::read_to_string(path).await {
+        let metadata = match tokio::fs::metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(SheetahError::NoteNotFound(id.clone()));
+            }
+            Err(error) => return Err(store_error(error)),
+        };
+        let current_stamp = FileStamp {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        };
+        if let Some(cached) = self.cache.lock().expect("note cache lock").as_ref()
+            && cached.files.get(&path) == Some(&current_stamp)
+            && let Some(note) = cached.notes.iter().find(|note| &note.id == id)
+        {
+            return Ok(note.clone());
+        }
+
+        let source = match tokio::fs::read_to_string(&path).await {
             Ok(source) => source,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Err(SheetahError::NoteNotFound(id.clone()));
@@ -171,12 +251,16 @@ impl NoteStore for FileNoteStore {
         tokio::fs::write(self.path_for(&parsed.id), source)
             .await
             .map_err(store_error)?;
+        self.invalidate_cache();
         Ok(parsed)
     }
 
     async fn remove_note(&mut self, id: &NoteId) -> Result<()> {
         match tokio::fs::remove_file(self.path_for(id)).await {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.invalidate_cache();
+                Ok(())
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Err(SheetahError::NoteNotFound(id.clone()))
             }

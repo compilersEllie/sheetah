@@ -148,3 +148,76 @@ async fn file_store_resolves_ids_and_aliases() {
         .await
         .expect("temp directory should clean up");
 }
+
+#[tokio::test]
+async fn session_writes_invalidate_cached_parsed_notes() {
+    let root = temp_dir("session-cache-invalidation");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    let mut store = FileNoteStore::new(root.clone());
+    let id = NoteId::new("Cached").unwrap();
+
+    store
+        .put_note(id.clone(), "---\ntitle: Before\n---\n\nbody".to_owned())
+        .await
+        .unwrap();
+    let first = store.list_notes().await.unwrap();
+    assert_eq!(first[0].title, "Before");
+
+    store
+        .put_note(id.clone(), "---\ntitle: After\n---\n\nbody".to_owned())
+        .await
+        .unwrap();
+    let second = store.list_notes().await.unwrap();
+    assert_eq!(second[0].title, "After");
+
+    store.remove_note(&id).await.unwrap();
+    assert!(store.list_notes().await.unwrap().is_empty());
+
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn cached_notes_reload_when_markdown_files_change_outside_the_store() {
+    let root = temp_dir("external-cache-invalidation");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    let path = root.join("external.md");
+    tokio::fs::write(&path, "---\ntitle: AlphaX\n---\n\nbody")
+        .await
+        .unwrap();
+
+    let store = FileNoteStore::new(root.clone());
+    let first = store.list_notes().await.unwrap();
+    assert_eq!(first[0].title, "AlphaX");
+
+    tokio::fs::write(&path, "---\ntitle: BravoX\n---\n\nbody")
+        .await
+        .unwrap();
+    let second = store.list_notes().await.unwrap();
+    assert_eq!(second[0].title, "BravoX");
+
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn get_note_does_not_fail_on_an_invalid_unrelated_markdown_file() {
+    let root = temp_dir("get-note-unrelated-invalid");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    let target = root.join("target.md");
+    tokio::fs::write(&target, "---\ntitle: Target\n---\n\nbody")
+        .await
+        .unwrap();
+    tokio::fs::write(root.join("unrelated.md"), "---\ntitle: [\n---\n")
+        .await
+        .unwrap();
+
+    let store = FileNoteStore::new(root.clone());
+    let note = store
+        .get_note(&NoteId::new("Target").unwrap())
+        .await
+        .expect("unrelated invalid note should not matter");
+    assert_eq!(note.summary().title, "Target");
+
+    let _ = tokio::fs::remove_dir_all(root).await;
+}

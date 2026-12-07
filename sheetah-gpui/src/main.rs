@@ -17,7 +17,7 @@ use gpui_platform::application;
 use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
 use sheetah_model::cursor::{selection_range, CursorMovement};
-use sheetah_model::markdown::{render_markdown, InlineStyle, MarkdownLineKind};
+use sheetah_model::markdown::{render_markdown_cached, InlineStyle, MarkdownLineKind};
 use sheetah_model::note::{LinkKind, NoteId, NoteLink, NoteSummary};
 use sheetah_model::note_store::FileNoteStore;
 use sheetah_model::notes_session::{NotesInputMode, NotesSearchMode, NotesSession, NotesState};
@@ -1702,7 +1702,7 @@ fn markdown_cell_text(
 /// to their visual form: headings scale by level, code blocks and table rows go monospace, and
 /// blockquotes get a muted bar.
 fn rendered_markdown(text: &str, theme: &Theme) -> Div {
-    let document = render_markdown(text);
+    let document = render_markdown_cached(text);
     let mut lines = Vec::new();
     for line in document.lines {
         let mut highlights = Vec::new();

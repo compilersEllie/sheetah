@@ -5,6 +5,8 @@
 //! unchanged: stored values remain plain `ColumnKind::Text` strings.
 
 use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InlineStyle(u8);
@@ -113,6 +115,32 @@ pub fn looks_like_markdown(source: &str) -> bool {
     ]
     .iter()
     .any(|marker| trimmed.contains(marker))
+}
+
+/// Render Markdown source into styled lines, caching immutable results by source. Bounded; when
+/// full, the cache is cleared. Frontend rendering still rebuilds native elements from this shared
+/// document.
+pub fn render_markdown_cached(source: &str) -> MarkdownDocument {
+    const CACHE_LIMIT: usize = 256;
+    static CACHE: OnceLock<Mutex<HashMap<String, MarkdownDocument>>> = OnceLock::new();
+
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(document) = cache
+        .lock()
+        .expect("markdown cache lock")
+        .get(source)
+        .cloned()
+    {
+        return document;
+    }
+
+    let rendered = render_markdown(source);
+    let mut cache = cache.lock().expect("markdown cache lock");
+    if cache.len() >= CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(source.to_owned(), rendered.clone());
+    rendered
 }
 
 /// Render Markdown source into styled lines. The renderer is intentionally conservative: it keeps
