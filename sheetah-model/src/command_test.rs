@@ -41,6 +41,20 @@ fn grid_keys_map_to_semantic_commands() {
         })
     );
     assert_eq!(
+        command_for_key(&state, &Key::Down),
+        Some(Command::MoveSelection {
+            columns: 0,
+            rows: 1
+        })
+    );
+    assert_eq!(
+        command_for_key(&state, &Key::Left),
+        Some(Command::MoveSelection {
+            columns: -1,
+            rows: 0
+        })
+    );
+    assert_eq!(
         command_for_key(&state, &Key::Enter),
         Some(Command::StartEdit)
     );
@@ -188,6 +202,17 @@ fn draft_modes_route_text_backspace_and_commit() {
         command_for_key(&state, &Key::Down),
         Some(Command::CycleColumnKind(1))
     );
+    assert_eq!(command_for_key(&state, &Key::Enter), Some(Command::Commit));
+    assert_eq!(command_for_key(&state, &Key::Escape), Some(Command::Cancel));
+    assert_eq!(
+        command_for_key(&state, &Key::Backspace),
+        Some(Command::Backspace)
+    );
+    assert_eq!(
+        command_for_key(&state, &Key::text("z")),
+        Some(Command::InsertText("z".to_string()))
+    );
+    assert_eq!(command_for_key(&state, &Key::Left), None);
 
     state.column_editor = None;
     state.path_prompt = Some(crate::session::PathPrompt::ImportCsv);
@@ -219,6 +244,10 @@ fn grid_drafts_own_text_keys_until_committed() {
     assert_eq!(
         command_for_key(&state, &Key::text("#sales")),
         Some(Command::InsertText("#sales".to_string()))
+    );
+    assert_eq!(
+        command_for_key(&state, &Key::Backspace),
+        Some(Command::Backspace)
     );
     assert_eq!(command_for_key(&state, &Key::Escape), Some(Command::Cancel));
 }
