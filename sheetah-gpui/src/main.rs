@@ -1829,7 +1829,7 @@ fn table_row_element(table: &MarkdownTableRow, theme: &Theme) -> Div {
             table: None,
         };
         let mut cell = div()
-            .w(px((*width).max(1) as f32 * 8.0))
+            .w(px((*width).max(1) as f32 * 8.0 + 32.0))
             .px_2()
             .py_1()
             .child(line_text_element(cell_line, theme));
