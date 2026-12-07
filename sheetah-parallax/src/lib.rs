@@ -409,11 +409,22 @@ impl Render for Demo {
                     .safe_area(true)
                     .action(
                         Button::new("appearance")
-                            .child(if cx.theme().appearance == Appearance::Dark {
-                                "Light"
-                            } else {
-                                "Dark"
-                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(glyph(if cx.theme().appearance == Appearance::Dark {
+                                        "☀"
+                                    } else {
+                                        "☾"
+                                    }))
+                                    .child(if cx.theme().appearance == Appearance::Dark {
+                                        "Light"
+                                    } else {
+                                        "Dark"
+                                    }),
+                            )
                             .on_click(
                                 cx.listener(|this, _, _window, cx| this.toggle_appearance(cx)),
                             ),
