@@ -120,8 +120,9 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          # cargo-workspaces 0.4.x: --no-git-commit = only edit version files.
-          cargo workspaces version --no-git-commit --yes custom "$VERSION"
+          # cargo-workspaces 0.4.x: --no-git-commit = only edit version files;
+          # --force '*' = version all workspace crates, not just crates changed since last tag.
+          cargo workspaces version --force '*' --no-git-commit --yes custom "$VERSION"
 
       - name: Open release PR (automerge) and exit
         id: release-pr
