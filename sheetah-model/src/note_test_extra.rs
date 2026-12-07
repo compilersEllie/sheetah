@@ -1,4 +1,7 @@
-use crate::note::{LinkKind, NoteId, parse_note, retitle_source, rewrite_note_links};
+use crate::note::{
+    FrontmatterKey, LinkKind, NoteId, parse_note, retitle_source, rewrite_note_links,
+    set_frontmatter_property,
+};
 
 #[test]
 fn ignores_external_links_and_code_examples() {
@@ -34,6 +37,64 @@ fn parses_standard_images_and_wiki_embeds() {
 
     assert_eq!(note.links[2].kind, LinkKind::Media);
     assert_eq!(note.links[2].target, "diagram.svg");
+}
+
+#[test]
+fn rewrites_frontmatter_properties_and_keeps_unrelated_keys() {
+    let source = "---\ntitle: Trip\nstatus: draft\ntags: [travel, photo]\n---\n\nBody.\n";
+
+    let updated = set_frontmatter_property(
+        &NoteId::new("Trip").unwrap(),
+        source,
+        FrontmatterKey::Title,
+        "Spring Trip",
+    )
+    .expect("title should update");
+    assert!(updated.contains("status: draft"));
+    assert!(updated.ends_with("Body.\n"));
+    let note = parse_note("Trip", &updated).expect("note should parse");
+    assert_eq!(note.frontmatter.title.as_deref(), Some("Spring Trip"));
+    assert_eq!(note.frontmatter.tags, vec!["travel", "photo"]);
+
+    let updated = set_frontmatter_property(
+        &NoteId::new("Trip").unwrap(),
+        &updated,
+        FrontmatterKey::Tags,
+        "travel, hiking",
+    )
+    .expect("tags should update");
+    let note = parse_note("Trip", &updated).expect("note should parse");
+    assert_eq!(note.frontmatter.tags, vec!["travel", "hiking"]);
+
+    let cleared = set_frontmatter_property(
+        &NoteId::new("Trip").unwrap(),
+        &updated,
+        FrontmatterKey::Title,
+        "  ",
+    )
+    .expect("blank title should clear");
+    assert_eq!(
+        parse_note("Trip", &cleared)
+            .expect("note should parse")
+            .frontmatter
+            .title,
+        None
+    );
+}
+
+#[test]
+fn adds_frontmatter_to_a_note_without_one() {
+    let updated = set_frontmatter_property(
+        &NoteId::new("Trip").unwrap(),
+        "# Body\n",
+        FrontmatterKey::Aliases,
+        "Trip, Getaway",
+    )
+    .expect("aliases should insert");
+
+    let note = parse_note("Trip", &updated).expect("note should parse");
+    assert_eq!(note.frontmatter.aliases, vec!["Trip", "Getaway"]);
+    assert_eq!(note.body, "# Body\n");
 }
 
 #[test]

@@ -84,6 +84,107 @@ pub struct Frontmatter {
     pub aliases: Vec<String>,
 }
 
+/// Editable frontmatter properties the notes UI exposes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FrontmatterKey {
+    Title,
+    Tags,
+    Aliases,
+}
+
+impl FrontmatterKey {
+    pub const ALL: [Self; 3] = [Self::Title, Self::Tags, Self::Aliases];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Title => "Title",
+            Self::Tags => "Tags",
+            Self::Aliases => "Aliases",
+        }
+    }
+
+    fn yaml_key(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Tags => "tags",
+            Self::Aliases => "aliases",
+        }
+    }
+
+    /// Current value as panel text: the title itself, or comma-separated lists.
+    pub fn display_value(self, frontmatter: &Frontmatter) -> String {
+        match self {
+            Self::Title => frontmatter.title.clone().unwrap_or_default(),
+            Self::Tags => frontmatter.tags.join(", "),
+            Self::Aliases => frontmatter.aliases.join(", "),
+        }
+    }
+
+    /// Parse panel text into the YAML value to store; blank input removes the key.
+    fn parse_value(self, value: &str) -> Option<YamlValue> {
+        match self {
+            Self::Title => {
+                let value = value.trim();
+                (!value.is_empty()).then(|| YamlValue::from(value))
+            }
+            Self::Tags | Self::Aliases => {
+                let items: Vec<YamlValue> = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(YamlValue::from)
+                    .collect();
+                (!items.is_empty()).then(|| YamlValue::Sequence(items))
+            }
+        }
+    }
+}
+
+/// Rewrite one frontmatter property in `source`, keeping the note body and unrelated keys.
+/// Blank values remove the key; clearing the last key removes the frontmatter block.
+pub fn set_frontmatter_property(
+    id: &NoteId,
+    source: &str,
+    key: FrontmatterKey,
+    value: &str,
+) -> Result<String> {
+    let (yaml, body) = split_frontmatter(source);
+    let mut mapping = match yaml {
+        Some(yaml) => match serde_yaml::from_str::<YamlValue>(yaml) {
+            Ok(YamlValue::Mapping(mapping)) => mapping,
+            Ok(_) => return Err(frontmatter_error(id, "expected a YAML mapping")),
+            Err(error) => return Err(frontmatter_error(id, &error.to_string())),
+        },
+        None => serde_yaml::Mapping::new(),
+    };
+    let yaml_key = YamlValue::from(key.yaml_key());
+    match key.parse_value(value) {
+        Some(value) => {
+            mapping.insert(yaml_key, value);
+        }
+        None => {
+            mapping.remove(&yaml_key);
+        }
+    }
+    if mapping.is_empty() {
+        return Ok(body.to_owned());
+    }
+    let mut yaml = serde_yaml::to_string(&YamlValue::Mapping(mapping))
+        .map_err(|error| frontmatter_error(id, &error.to_string()))?;
+    if !yaml.ends_with('\n') {
+        yaml.push('\n');
+    }
+    let separator = if body.is_empty() { "" } else { "\n" };
+    Ok(format!("---\n{yaml}---\n{separator}{body}"))
+}
+
+fn frontmatter_error(id: &NoteId, reason: &str) -> SheetahError {
+    SheetahError::InvalidNoteFrontmatter {
+        id: id.clone(),
+        reason: reason.to_owned(),
+    }
+}
+
 /// Whether an internal link points at another note or at a media asset.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LinkKind {
