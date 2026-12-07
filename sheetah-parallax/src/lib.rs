@@ -600,6 +600,7 @@ Drag the preview up and down to scroll it.
         flatten_tree(&self.tree, 0, &mut Vec::new(), &mut rows);
         let selected_path = self.selected.as_ref().map(|file| file.path.clone());
         let primary = cx.theme().colors.primary;
+        let primary_foreground = cx.theme().colors.primary_foreground;
 
         let tree: Vec<AnyElement> = rows
             .into_iter()
@@ -619,7 +620,7 @@ Drag the preview up and down to scroll it.
                     .py_1()
                     .pl(px(4. + row.depth as f32 * 16.))
                     .when(is_selected, |line| {
-                        line.bg(primary).text_color(rgb(0xffffff))
+                        line.bg(primary).text_color(primary_foreground)
                     })
                     .child(div().text_sm().child(marker))
                     .child(div().text_sm().child(row.name))
@@ -688,6 +689,7 @@ Drag the preview up and down to scroll it.
         let (selected_col, selected_row) = (state.selected_column(), state.selected_row());
         let border = cx.theme().colors.border;
         let primary = cx.theme().colors.primary;
+        let primary_foreground = cx.theme().colors.primary_foreground;
         let muted = cx.theme().colors.muted;
         let muted_foreground = cx.theme().colors.muted_foreground;
         let columns = state.column_names.len();
@@ -727,7 +729,7 @@ Drag the preview up and down to scroll it.
                             .items_center()
                             .justify_center()
                             .when(state.is_selected(c as u32, r as u32), |cell| {
-                                cell.bg(primary).text_color(rgb(0xffffff))
+                                cell.bg(primary).text_color(primary_foreground)
                             })
                             .child(text)
                             .id(ElementId::named_usize("cell", r * columns + c))
