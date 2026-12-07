@@ -1,0 +1,110 @@
+# Settings
+
+Sheetah reads configuration from two optional JSON files and merges them over built-in defaults.
+
+## Files and precedence
+
+1. Built-in defaults.
+2. **Global**: `<config dir>/sheetah/settings.json`
+   - Linux: `$XDG_CONFIG_HOME/sheetah/settings.json`, usually
+     `~/.config/sheetah/settings.json`
+   - macOS: `~/Library/Application Support/sheetah/settings.json`
+   - Windows: `%APPDATA%\sheetah\settings.json`
+3. **Workspace**: `sheetah.settings.json` in the working directory, next to the database.
+
+Later layers win. Objects merge recursively, so a workspace file can override one field without
+repeating the rest. A `null` value removes an override and lets the lower layer (or the default)
+apply again. Unknown keys are rejected with the offending file's path, so typos fail loudly.
+
+Both files are optional; an empty file is treated as no override. A file that exists but cannot be
+read, parsed, or validated is reported on stderr and the run continues with defaults.
+
+## Example
+
+```json
+{
+  "database": { "path": "sheetah.sqlite" },
+  "notes": { "vault_path": "notes" },
+  "appearance": { "theme": "catppuccin-latte", "color_mode": "light" },
+  "editor": { "column_width_per_char": 8.0, "sidebar_width": 220.0 },
+  "keybindings": {
+    "grid": { "save": "s", "command_palette": ":" },
+    "notes": {
+      "save": "ctrl+s",
+      "quick_switch": "ctrl+p",
+      "full_text_search": "ctrl+f",
+      "new_note": "n"
+    }
+  }
+}
+```
+
+## Sections
+
+### `database.path`
+
+SQLite file used by the GPUI shell, the interactive TUI, and the headless CLI (`sheetah-tui
+tables`, `show`, `new`, ...). Relative to the working directory unless absolute. Default:
+`sheetah.sqlite`.
+
+### `notes.vault_path`
+
+Markdown vault opened by the GPUI notes view. Relative to the working directory unless absolute.
+Default: `notes`.
+
+### `appearance`
+
+- `theme`: theme file stem or display name (`catppuccin-mocha`, `Catppuccin Latte`, ...). `null`
+  (the default) picks the first theme matching `color_mode`.
+- `color_mode`: `"dark"` (default) or `"light"`. Shipped themes are Catppuccin Mocha (dark) and
+  Catppuccin Latte (light); more can be dropped into `assets/themes/`.
+
+### `editor`
+
+- `column_width_per_char`: horizontal pixels per character when sizing grid columns in the GPUI
+  shell. Default `8.0`.
+- `sidebar_width`: navigation sidebar width in pixels in the GPUI shell. Default `220.0`.
+
+### `keybindings`
+
+Grouped by the view that owns the binding: `grid` (spreadsheet) and `notes`.
+
+A chord is `modifier+...+key`. Modifiers are `ctrl` (or `control`), `alt` (or `option`), and
+`shift`; the key is a single character or a named key: `enter`, `escape`, `backspace`, `up`,
+`down`, `left`, `right`, `home`, `end`, `tab`, `space`. Examples: `"ctrl+shift+s"`, `"escape"`,
+`"]"`, `":"`.
+
+Grid defaults:
+
+| Command           | Default | Command            | Default |
+| ----------------- | ------- | ------------------ | ------- |
+| `quit`            | `q`     | `new_table`        | `n`     |
+| `save`            | `s`     | `rename_table`     | `r`     |
+| `edit_cell`       | `enter` | `delete_table`     | `d`     |
+| `column_editor`   | `e`     | `add_row`          | `a`     |
+| `cycle_sort`      | `o`     | `add_column`       | `c`     |
+| `filter`          | `/`     | `next_table`       | `]`     |
+| `tag_filter`      | `t`     | `previous_table`   | `[`     |
+| `import_csv`      | `i`     | `command_palette`  | `:`     |
+| `export_csv`      | `w`     |                    |         |
+
+Notes defaults: `save` `ctrl+s`, `quick_switch` `ctrl+p`, `full_text_search` `ctrl+f`, `new_note`
+`n`.
+
+Rules:
+
+- In the grid, configured bindings replace the default command keys: rebinding `column_editor`
+  to `x` frees `e`.
+- Arrow-key navigation, Enter/Escape while a draft is open, Backspace in drafts, and plain text
+  entry are not remappable.
+- Only single-character keys and the named keys above can be bound.
+- Ctrl/Alt/Shift chords are honored where a frontend can report them. Super/Meta has no bindings.
+
+## Where settings apply
+
+- `sheetah-gpui`: database path, notes vault, appearance, editor sizing, and both keybinding
+  groups.
+- `sheetah-tui`: database path (interactive and CLI) and grid keybindings.
+
+Settings are read once at startup; restart the frontend after editing a file. Programmatic writes
+use `Settings::write_to` in `sheetah-model`.

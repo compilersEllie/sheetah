@@ -62,6 +62,11 @@ pub mod schema;
 #[cfg(test)]
 mod schema_test;
 
+pub mod settings;
+
+#[cfg(test)]
+mod settings_test;
+
 pub mod optics;
 pub mod shape;
 

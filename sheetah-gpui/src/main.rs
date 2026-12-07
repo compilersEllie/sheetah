@@ -16,7 +16,7 @@ use gpui::{
 use gpui_platform::application;
 use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
-use sheetah_model::command::{command_for_key, Command, CommandPalette, Key};
+use sheetah_model::command::{Command, CommandPalette, Key};
 use sheetah_model::cursor::{selection_range, CursorMovement};
 use sheetah_model::markdown::{
     render_markdown_cached, ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind,
@@ -31,6 +31,7 @@ use sheetah_model::schema::ColumnKind;
 use sheetah_model::session::{
     ColumnEditor, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
 };
+use sheetah_model::settings::{KeyModifiers, Keybindings, Settings};
 use sheetah_model::table::TableId;
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -48,6 +49,7 @@ enum AppView {
 struct SheetahApp {
     session: SpreadsheetSession<SqliteBackend>,
     notes: NotesSession<FileNoteStore>,
+    settings: Settings,
     view: AppView,
     /// Notes storage uses `tokio::fs`, which needs a real Tokio reactor; GPUI's executor is not
     /// one. Session futures run on this runtime and only the completion wakes GPUI.
@@ -144,6 +146,7 @@ fn notes_key_action(
     shift: bool,
     key: &str,
     key_char: Option<&str>,
+    keys: &Keybindings,
 ) -> NotesKeyAction {
     if blocked {
         return NotesKeyAction::Ignore;
@@ -154,10 +157,16 @@ fn notes_key_action(
             return NotesKeyAction::CommitProperty;
         }
         let editing = state.input_mode() == NotesInputMode::Editing;
+        if keys.notes.save.matches(key, true, shift, false) {
+            return NotesKeyAction::CommitEdit;
+        }
+        if keys.notes.quick_switch.matches(key, true, shift, false) {
+            return NotesKeyAction::BeginQuickSwitch;
+        }
+        if keys.notes.full_text_search.matches(key, true, shift, false) {
+            return NotesKeyAction::BeginFullTextSearch;
+        }
         return match (editing, key) {
-            (_, "s") => NotesKeyAction::CommitEdit,
-            (_, "p") => NotesKeyAction::BeginQuickSwitch,
-            (_, "f") => NotesKeyAction::BeginFullTextSearch,
             (true, "v") => NotesKeyAction::Paste,
             (true, "a") => NotesKeyAction::SelectAll,
             (true, "z") if shift => NotesKeyAction::Redo,
@@ -211,14 +220,18 @@ fn notes_key_action(
             "end" => NotesKeyAction::MoveCursor(CursorMovement::LineEnd, shift),
             _ => NotesKeyAction::InsertEdit(typed),
         },
-        NotesInputMode::List => match key {
-            "enter" => NotesKeyAction::StartEdit,
-            "n" => NotesKeyAction::NewNote,
-            "escape" => NotesKeyAction::CancelEdit,
-            "up" => NotesKeyAction::MoveNoteSelection(-1),
-            "down" => NotesKeyAction::MoveNoteSelection(1),
-            _ => NotesKeyAction::Notify,
-        },
+        NotesInputMode::List => {
+            if keys.notes.new_note.matches(key, false, shift, false) {
+                return NotesKeyAction::NewNote;
+            }
+            match key {
+                "enter" => NotesKeyAction::StartEdit,
+                "escape" => NotesKeyAction::CancelEdit,
+                "up" => NotesKeyAction::MoveNoteSelection(-1),
+                "down" => NotesKeyAction::MoveNoteSelection(1),
+                _ => NotesKeyAction::Notify,
+            }
+        }
     }
 }
 
@@ -267,20 +280,22 @@ fn note_link_label(link: &NoteLink) -> String {
 }
 
 impl SheetahApp {
-    fn new(cx: &mut Context<Self>) -> Self {
-        Self::with_notes_root(PathBuf::from("notes"), cx)
+    fn new(settings: Settings, cx: &mut Context<Self>) -> Self {
+        let notes_root = settings.notes.vault_path.clone();
+        Self::with_notes_root(settings, notes_root, cx)
     }
 
     /// Construct the app with an explicit notes directory so the screenshot harness can seed a
     /// temporary vault instead of touching the runtime one.
-    fn with_notes_root(notes_root: PathBuf, cx: &mut Context<Self>) -> Self {
+    fn with_notes_root(settings: Settings, notes_root: PathBuf, cx: &mut Context<Self>) -> Self {
         let backend = Arc::new(RwLock::new(SqliteBackend::new(
-            BackendOptions::local_sqlite(),
+            BackendOptions::local_sqlite_at(settings.database.path.clone()),
         )));
         let notes_store = Arc::new(RwLock::new(FileNoteStore::new(notes_root)));
         let this = Self {
             session: SpreadsheetSession::new(backend),
             notes: NotesSession::new(notes_store),
+            settings,
             view: AppView::Tables,
             tokio: Arc::new(tokio::runtime::Runtime::new().expect("start tokio runtime")),
             titlebar_drag_armed: false,
@@ -462,8 +477,9 @@ impl SheetahApp {
 
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
-        let blocked =
-            modifiers.control || modifiers.alt || modifiers.platform || modifiers.function;
+        // Ctrl is left to the keymap so user bindings can use it; Alt/Platform/Function stay
+        // blocked.
+        let blocked = modifiers.alt || modifiers.platform || modifiers.function;
         let key = event.keystroke.key.as_str();
         let key_char = event.keystroke.key_char.as_deref();
         match self.view {
@@ -479,6 +495,7 @@ impl SheetahApp {
                     modifiers.shift,
                     key,
                     key_char,
+                    &self.settings.keybindings,
                 ) {
                     NotesKeyAction::Ignore => return,
                     NotesKeyAction::Notify => {}
@@ -574,7 +591,16 @@ impl SheetahApp {
                 let Some(key) = translate_key(blocked, key, key_char) else {
                     return;
                 };
-                let Some(command) = command_for_key(&state, &key) else {
+                let key_modifiers = KeyModifiers {
+                    ctrl: modifiers.control,
+                    shift: modifiers.shift,
+                    alt: modifiers.alt,
+                };
+                let Some(command) =
+                    self.settings
+                        .keybindings
+                        .command_for(&state, &key, key_modifiers)
+                else {
                     return;
                 };
                 self.run_command(command, cx);
@@ -718,7 +744,7 @@ impl SheetahApp {
         let theme = cx.theme().clone();
         let mut tree = div()
             .id("file-tree")
-            .w(px(220.))
+            .w(px(self.settings.editor.sidebar_width))
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -1002,7 +1028,9 @@ impl SheetahApp {
         let mut columns: Vec<Stateful<Div>> = Vec::new();
         for column in 0..column_count {
             let column = column as u32;
-            let width = px(column_widths[column as usize] as f32 * 8.0);
+            let width =
+                px(column_widths[column as usize] as f32
+                    * self.settings.editor.column_width_per_char);
             // The heading's name cycles the sort; the `⊂` chip beside it opens a filter draft
             // for the column. Sibling targets, so one click cannot trigger both.
             let mut header = div()
@@ -2526,15 +2554,20 @@ fn button_glyph(button: WindowButton, expanded: bool) -> &'static str {
 }
 
 fn run_app() {
-    application().with_assets(Assets).run(|cx| {
-        theme::init(cx);
+    let settings = Settings::load().unwrap_or_else(|error| {
+        eprintln!("sheetah: {error}; using default settings");
+        Settings::default()
+    });
+    application().with_assets(Assets).run(move |cx| {
+        theme::init(cx, &settings.appearance);
         if !fonts::load_fonts(&*cx) {
             return;
         }
 
         let bounds = Bounds::centered(None, size(px(720.), px(480.)), cx);
-        cx.open_window(app_window_options(bounds), |window, cx| {
-            let spreadsheet = cx.new(SheetahApp::new);
+        let window_settings = settings.clone();
+        cx.open_window(app_window_options(bounds), move |window, cx| {
+            let spreadsheet = cx.new(|cx| SheetahApp::new(window_settings.clone(), cx));
             let entity_id = spreadsheet.entity_id();
             window
                 .observe_button_layout_changed(move |_, cx| cx.notify(entity_id))
@@ -2570,6 +2603,27 @@ mod tests {
         schema::{ColumnKind, ColumnSchema},
         session::ColumnFilterDraft,
     };
+
+    /// The keymap tests below exercise the default bindings; keybinding-specific behavior is
+    /// covered in `sheetah-model`'s settings tests.
+    fn notes_key_action(
+        state: &NotesState,
+        blocked: bool,
+        ctrl: bool,
+        shift: bool,
+        key: &str,
+        key_char: Option<&str>,
+    ) -> NotesKeyAction {
+        super::notes_key_action(
+            state,
+            blocked,
+            ctrl,
+            shift,
+            key,
+            key_char,
+            &Keybindings::default(),
+        )
+    }
 
     #[test]
     fn grid_column_width_fits_heading_and_values() {
@@ -3059,7 +3113,7 @@ mod tests {
             gpui_platform::current_headless_renderer,
         );
         assert!(cx.update(|app| {
-            theme::init(app);
+            theme::init(app, &sheetah_model::settings::AppearanceSettings::default());
             fonts::load_fonts(app)
         }));
 
@@ -3071,8 +3125,10 @@ mod tests {
             .update(|app| {
                 app.open_window(app_window_options(bounds), |_, cx| {
                     cx.new(|cx| match &notes_root {
-                        Some(root) => SheetahApp::with_notes_root(root.clone(), cx),
-                        None => SheetahApp::new(cx),
+                        Some(root) => {
+                            SheetahApp::with_notes_root(Settings::default(), root.clone(), cx)
+                        }
+                        None => SheetahApp::new(Settings::default(), cx),
                     })
                 })
             })

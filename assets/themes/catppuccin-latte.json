@@ -1,0 +1,19 @@
+{
+  "name": "Catppuccin Latte",
+  "mode": "light",
+  "colors": {
+    "background": "#eff1f5",
+    "foreground": "#4c4f69",
+    "panel.background": "#dce0e8",
+    "editor.background": "#e6e9ef",
+    "surface.background": "#ccd0da",
+    "surface.hover": "#bcc0cc",
+    "border": "#bcc0cc",
+    "selected.background": "#acb0be",
+    "muted.foreground": "#9ca0b0",
+    "danger.background": "#f2d0d5",
+    "base.red": "#d20f39",
+    "link": "#1e66f5",
+    "code.background": "#00000014"
+  }
+}
