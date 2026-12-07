@@ -828,6 +828,27 @@ impl<S: NoteStore> NotesSession<S> {
             };
             (id, state.draft.clone())
         };
+        self.save_source(id, source).await
+    }
+
+    /// Toggle the `index`-th task checkbox in the selected note and persist the result. The
+    /// rendered view and the source stay in sync without entering the editor.
+    pub async fn toggle_task(&self, index: usize) -> Result<()> {
+        let (id, source) = {
+            let state = self.state.lock().expect("notes state lock");
+            let Some(id) = state.selected.clone() else {
+                return Ok(());
+            };
+            (id, state.source.clone())
+        };
+        let Some(toggled) = crate::markdown::toggle_task_marker(&source, index) else {
+            return Ok(());
+        };
+        self.save_source(id, toggled).await
+    }
+
+    /// Write `source` for note `id`, reload the note list, and refresh the selected view.
+    async fn save_source(&self, id: NoteId, source: String) -> Result<()> {
         let expected = self.bump();
         let store = Arc::clone(&self.store);
         let note_id = id.clone();
