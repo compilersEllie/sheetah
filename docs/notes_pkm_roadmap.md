@@ -47,7 +47,7 @@ The plan's Phase 2 line item ("Implement search") and Obsidian's most-used surfa
 ## Slice D — Rich rendering finish (`feat/notes-rich-rendering`)
 
 - [x] Media embeds render the actual bitmap (async load + GPUI `img()`).
-- [ ] `![[Other Note]]` transcludes the target note's body inline.
+- [x] `![[Other Note]]` transcludes the target note's body inline.
 - [ ] Task-list checkboxes are clickable in the rendered view and write back to the source.
 - [ ] Frontmatter shows as an editable properties panel instead of raw YAML.
 
