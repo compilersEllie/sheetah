@@ -241,19 +241,24 @@ impl Demo {
         let border = cx.theme().colors.border;
         let primary = cx.theme().colors.primary;
         let columns = state.column_names.len();
+        // Own everything the row closures use: borrowing `state` there makes the
+        // returned elements outlive it from the borrow checker's point of view.
+        let column_names = state.column_names.clone();
+        let displayed: Vec<Vec<String>> = (0..state.cells.len())
+            .map(|r| {
+                (0..columns)
+                    .map(|c| state.displayed_cell(c as u32, r as u32).to_string())
+                    .collect()
+            })
+            .collect();
 
-        let header = div()
-            .flex()
-            .child(div().w_8())
-            .children((0..columns).map(|c| {
-                div()
-                    .flex_1()
-                    .text_center()
-                    .text_sm()
-                    .child(state.column_names[c].clone())
-            }));
+        let header = div().flex().child(div().w_8()).children(
+            column_names
+                .iter()
+                .map(|name| div().flex_1().text_center().text_sm().child(name.clone())),
+        );
 
-        let rows: Vec<AnyElement> = (0..state.cells.len())
+        let rows: Vec<AnyElement> = (0..displayed.len())
             .map(|r| {
                 div()
                     .flex()
@@ -267,7 +272,7 @@ impl Demo {
                             .child(format!("{}", r + 1)),
                     )
                     .children((0..columns).map(|c| {
-                        let text = state.displayed_cell(c as u32, r as u32);
+                        let text = displayed[r][c].clone();
                         div()
                             .flex_1()
                             .h_10()
@@ -276,7 +281,7 @@ impl Demo {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(state.is_selected(c as u32, r as u32), |cell| {
+                            .when((c as u32, r as u32) == (selected_col, selected_row), |cell| {
                                 cell.bg(primary).text_color(rgb(0xffffff))
                             })
                             .child(text)
