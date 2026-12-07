@@ -81,6 +81,8 @@ table rename.
 ## Status
 
 Parity with `sheetah-gpui` is in progress. Done: grid rendering, selection,
-movement, cell editing, table rename and OS appearance. Next: tag filter,
-column editor, delete confirmation, the Notes session, quick switch and
-full-text search.
+movement, cell editing, table rename and OS appearance. Shared APIs are
+imported through `sheetah_model::frontend`; storage is in-memory
+(`frontend::memory()` / `frontend::memory_notes()`) until Sheetah's storage
+runs on Android. Next: tag filter, column editor, delete confirmation, the
+Notes session, quick switch and full-text search.
