@@ -119,6 +119,16 @@ pub fn move_cursor(draft: &str, cursor: Cursor, movement: CursorMovement) -> Cur
     }
 }
 
+/// Byte offset for a character offset. Offsets past the end map to the end of `text`.
+pub fn byte_offset(text: &str, char_index: usize) -> usize {
+    if char_index == 0 {
+        return 0;
+    }
+    text.char_indices()
+        .nth(char_index)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
 /// The character offset of `cursor` within `draft`. Newlines count as one character each.
 pub fn char_offset(draft: &str, cursor: Cursor) -> usize {
     let cursor = clamp_cursor(draft, cursor);

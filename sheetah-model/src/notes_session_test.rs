@@ -1073,3 +1073,19 @@ async fn full_text_search_is_empty_until_a_query_is_typed_and_cancels_cleanly() 
     assert!(state.search_results.is_empty());
     assert_eq!(state.search_selected, 0);
 }
+
+#[tokio::test]
+async fn inserting_text_splits_only_at_utf8_boundaries() -> Result<()> {
+    let session = NotesSession::opened(Arc::new(RwLock::new(InMemoryNoteStore::new()))).await?;
+    session
+        .create_note(NoteId::new("Unicode").unwrap(), "aéx".to_owned())
+        .await?;
+    session.start_edit();
+    session.move_cursor(CursorMovement::DocumentStart, false);
+    session.move_cursor(CursorMovement::Right, false);
+    session.insert_text("🙂");
+    assert_eq!(session.state().draft, "a🙂éx");
+    session.backspace();
+    assert_eq!(session.state().draft, "aéx");
+    Ok(())
+}

@@ -4,7 +4,8 @@
 //! deleting, and backlink lookup live here so the GPUI shell and TUI cannot drift.
 
 use crate::cursor::{
-    Cursor, CursorMovement, char_offset, clamp_cursor, cursor_for_char_offset, selection_range,
+    Cursor, CursorMovement, byte_offset, char_offset, clamp_cursor, cursor_for_char_offset,
+    selection_range,
 };
 use crate::error::{Result, SheetahError};
 use crate::note::{NoteId, NoteLink, NoteSummary, ParsedNote, retitle_source, rewrite_note_links};
@@ -420,10 +421,11 @@ impl<S: NoteStore> NotesSession<S> {
         }
         let snapshot = EditorSnapshot::of(&state);
         let range = state.selected_range();
-        let mut draft: Vec<char> = state.draft.chars().collect();
-        draft.splice(range.clone(), text.chars());
-        state.draft = draft.into_iter().collect();
-        state.cursor = cursor_for_char_offset(&state.draft, range.start + text.chars().count());
+        let start = byte_offset(&state.draft, range.start);
+        let end = byte_offset(&state.draft, range.end);
+        let inserted_chars = text.chars().count();
+        state.draft.replace_range(start..end, text);
+        state.cursor = cursor_for_char_offset(&state.draft, range.start + inserted_chars);
         state.selection_anchor = None;
         push_undo(&self.undo_stack, &self.redo_stack, snapshot);
     }
@@ -446,9 +448,9 @@ impl<S: NoteStore> NotesSession<S> {
         } else {
             range
         };
-        let mut draft: Vec<char> = state.draft.chars().collect();
-        draft.drain(range.clone());
-        state.draft = draft.into_iter().collect();
+        let start = byte_offset(&state.draft, range.start);
+        let end = byte_offset(&state.draft, range.end);
+        state.draft.replace_range(start..end, "");
         state.cursor = cursor_for_char_offset(&state.draft, range.start);
         state.selection_anchor = None;
         push_undo(&self.undo_stack, &self.redo_stack, snapshot);
