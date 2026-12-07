@@ -1267,7 +1267,7 @@ mod tests {
     use crate::backend::TableSummary;
     use crate::optic::OpticId;
     use crate::schema::{ColumnKind, ColumnSchema, NumberKind};
-    use crate::shape::FieldInfo;
+    use crate::shape::{FieldInfo, SortOrder};
     use crate::table::TableName;
     use crate::value::{Blank, ValueInfo};
     use crate::view::{Predicate, ViewFilter};
@@ -2260,6 +2260,262 @@ mod tests {
         assert!(format!("{error}").contains("unsupported sqlite schema format: future"));
 
         std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_reads_f64_columns_as_floats() -> Result<()> {
+        let path = test_path("f64");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+
+        let table = sheet("Floats")?;
+        let id = table.id();
+        backend.insert(id, table).await?;
+        backend
+            .set_column_schema(
+                id,
+                1,
+                ColumnSchema::manual(ColumnKind::Number(NumberKind::F64)),
+            )
+            .await?;
+        backend
+            .set_data(
+                id,
+                &Pos {
+                    column: Index::new(0),
+                    row: Index::new(0),
+                },
+                Values2D::new(Index::new(1), Index::new(1), vec![Box::new(1.5f64)])?,
+            )
+            .await?;
+        backend.flush().await?;
+        drop(backend);
+
+        let mut reloaded = SqliteBackend::new(options(&path));
+        reloaded.setup().await?;
+        assert_eq!(reloaded.snapshot(&id).await?[0][0], "1.5");
+        reloaded.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_snapshot_of_an_empty_table_is_empty() -> Result<()> {
+        let path = test_path("empty-snapshot");
+        let mut backend = SqliteBackend::new(options(&path));
+        let id = TableId::new(1);
+        backend.insert(id, Table::unnamed()).await?;
+        assert!(backend.snapshot(&id).await?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn database_path_resolves_relative_paths_against_the_working_directory() {
+        let resolved = database_path(Path::new("data/sheetah.sqlite"));
+        assert!(resolved.is_absolute());
+        assert!(resolved.ends_with("data/sheetah.sqlite"));
+
+        let absolute = std::env::temp_dir().join("sheetah-absolute.sqlite");
+        assert_eq!(database_path(&absolute), absolute);
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_round_trips_dependencies_derivations_and_sorts() -> Result<()> {
+        let path = test_path("metadata");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+
+        let mut table = sheet("Linked")?;
+        let dependency = TableName {
+            name: Some("Source".to_string()),
+            clash: 2,
+        };
+        table
+            .dependencies
+            .insert(dependency.clone(), TableId::new(7));
+        table.derivation.push(OpticId::new(42));
+        table.shape.rows.add_sort(1, SortOrder::Descending);
+        table.shape.columns.add_sort(2, SortOrder::Ascending);
+        let id = table.id();
+        backend.insert(id, table).await?;
+        backend.flush().await?;
+        drop(backend);
+
+        let mut reloaded = SqliteBackend::new(options(&path));
+        reloaded.setup().await?;
+        let restored = reloaded.get(&id).await?;
+        assert_eq!(
+            restored.dependencies.get(&dependency),
+            Some(&TableId::new(7))
+        );
+        assert_eq!(restored.derivation, vec![OpticId::new(42)]);
+        assert_eq!(restored.shape.rows.sort(), &[(1, SortOrder::Descending)]);
+        assert_eq!(restored.shape.columns.sort(), &[(2, SortOrder::Ascending)]);
+        reloaded.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_rejects_an_unknown_sort_direction() -> Result<()> {
+        let path = test_path("corrupt-sort");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        let mut table = sheet("Sheet1")?;
+        table.shape.rows.add_sort(1, SortOrder::Ascending);
+        let id = table.id();
+        backend.insert(id, table).await?;
+        backend.flush().await?;
+        drop(backend);
+
+        let sqlite = Connection::open(&path).expect("open raw");
+        sqlite
+            .execute("UPDATE sheetah_sorts SET direction = 'sideways'", [])
+            .expect("corrupt the sort direction");
+        drop(sqlite);
+
+        let mut reloaded = SqliteBackend::new(options(&path));
+        assert!(reloaded.setup().await.is_err());
+        let _ = std::fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_skips_unknown_tag_owners_and_invalid_tags() -> Result<()> {
+        let path = test_path("odd-tags");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        backend.insert(TableId::new(1), Table::unnamed()).await?;
+        backend.flush().await?;
+        drop(backend);
+
+        let sqlite = Connection::open(&path).expect("open raw");
+        for (owner_kind, owner_id, tag) in [("sheet", "01", "valid"), ("table", "01", "bad tag")] {
+            sqlite
+                .execute(
+                    "INSERT INTO sheetah_tags (owner_kind, owner_id, tag) VALUES (?1, ?2, ?3)",
+                    params![owner_kind, owner_id, tag],
+                )
+                .expect("insert tag row");
+        }
+        drop(sqlite);
+
+        let mut reloaded = SqliteBackend::new(options(&path));
+        reloaded.setup().await?;
+        assert!(reloaded.list_tags().await?.is_empty());
+        reloaded.destroy().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_rejects_a_malformed_tag_owner() -> Result<()> {
+        let path = test_path("bad-tag-owner");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        backend.insert(TableId::new(1), Table::unnamed()).await?;
+        backend.flush().await?;
+        drop(backend);
+
+        let sqlite = Connection::open(&path).expect("open raw");
+        sqlite
+            .execute(
+                "INSERT INTO sheetah_tags (owner_kind, owner_id, tag) VALUES ('table', 'zz', 'x')",
+                [],
+            )
+            .expect("insert malformed owner");
+        drop(sqlite);
+
+        let mut reloaded = SqliteBackend::new(options(&path));
+        assert!(reloaded.setup().await.is_err());
+        let _ = std::fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_rejects_an_unsupported_tag_schema() -> Result<()> {
+        let path = test_path("tag-schema");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        backend.flush().await?;
+        drop(backend);
+
+        let sqlite = Connection::open(&path).expect("open raw");
+        sqlite
+            .execute_batch("DROP TABLE sheetah_tags; CREATE TABLE sheetah_tags (wrong TEXT);")
+            .expect("replace tag table");
+        drop(sqlite);
+
+        let mut reloaded = SqliteBackend::new(options(&path));
+        assert!(reloaded.setup().await.is_err());
+        let _ = std::fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_rejects_unknown_field_kinds_and_sources() -> Result<()> {
+        let path = test_path("unknown-field");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        backend.insert(TableId::new(1), sheet("Sheet1")?).await?;
+        backend.flush().await?;
+        drop(backend);
+
+        let sqlite = Connection::open(&path).expect("open raw");
+        sqlite
+            .execute("UPDATE sheetah_fields SET column_kind = 'weird'", [])
+            .expect("corrupt the column kind");
+        drop(sqlite);
+        let mut reloaded = SqliteBackend::new(options(&path));
+        assert!(reloaded.setup().await.is_err());
+        drop(reloaded);
+
+        let sqlite = Connection::open(&path).expect("open raw");
+        sqlite
+            .execute(
+                "UPDATE sheetah_fields SET column_kind = 'text', source = 'weird'",
+                [],
+            )
+            .expect("corrupt the schema source");
+        drop(sqlite);
+        let mut reloaded = SqliteBackend::new(options(&path));
+        assert!(reloaded.setup().await.is_err());
+        let _ = std::fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_backend_rejects_a_cell_table_with_missing_rows() -> Result<()> {
+        let path = test_path("missing-cell-row");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        let table = sheet("Sheet1")?;
+        let id = table.id();
+        backend.insert(id, table).await?;
+        backend.flush().await?;
+        drop(backend);
+
+        let sqlite = Connection::open(&path).expect("open raw");
+        sqlite
+            .execute(
+                &format!(
+                    "DELETE FROM {} WHERE _row = 1",
+                    quoted(&data_table_name(id))
+                ),
+                [],
+            )
+            .expect("remove a cell row");
+        drop(sqlite);
+
+        let mut reloaded = SqliteBackend::new(options(&path));
+        assert!(reloaded.setup().await.is_err());
+        let _ = std::fs::remove_file(&path);
         Ok(())
     }
 }

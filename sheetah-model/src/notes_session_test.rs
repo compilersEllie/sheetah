@@ -1303,3 +1303,96 @@ async fn skips_self_and_missing_transclusions() {
     let state = session.state();
     assert!(state.transclusions.is_empty());
 }
+
+#[tokio::test]
+async fn guard_clauses_no_op_on_an_empty_session() {
+    let session = NotesSession::opened(Arc::new(RwLock::new(InMemoryNoteStore::new())))
+        .await
+        .expect("session opens");
+    assert_eq!(session.state().title(), "Untitled");
+
+    session
+        .select_adjacent_note(1)
+        .await
+        .expect("nothing to select");
+
+    assert!(!session.undo());
+    assert!(!session.redo());
+    session.insert_text("x");
+    session.backspace();
+    session.move_cursor(CursorMovement::Right, false);
+    session.select_all();
+    session.cursor_to_line(0);
+    session.cancel_edit();
+
+    session.pop_tag_filter_char();
+    session.cancel_tag_filter();
+    session.clear_tag_filter().await.expect("no filter");
+
+    session.push_search_char('a');
+    session.pop_search_char();
+    session.set_search_query("trip");
+    session.move_search_selection(1);
+    session.cancel_search();
+    session.run_search().await.expect("no search");
+    session
+        .open_selected_search_result()
+        .await
+        .expect("no result");
+
+    session.confirm_delete().await.expect("nothing pending");
+    session.commit_edit().await.expect("not editing");
+    session.toggle_task(0).await.expect("no note");
+    session
+        .commit_property_edit()
+        .await
+        .expect("no property edit");
+    session.cancel_property_edit();
+    session.pop_property_char();
+}
+
+#[tokio::test]
+async fn backspace_at_the_start_of_an_empty_note_is_a_no_op() {
+    let session = NotesSession::opened(Arc::new(RwLock::new(InMemoryNoteStore::new())))
+        .await
+        .expect("session opens");
+    session
+        .create_note(NoteId::new("Empty").unwrap(), String::new())
+        .await
+        .expect("note created");
+    session.start_edit();
+    session.backspace();
+    assert_eq!(session.state().draft, "");
+}
+
+#[tokio::test]
+async fn selecting_a_missing_note_reports_an_error_and_keeps_the_selection() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(store).await.expect("session opens");
+    let before = session.state().selected;
+
+    assert!(
+        session
+            .select_note(NoteId::new("Missing").unwrap())
+            .await
+            .is_err()
+    );
+    let state = session.state();
+    assert_eq!(state.selected, before);
+    assert!(state.status.starts_with("error:"));
+}
+
+#[tokio::test]
+async fn search_without_matches_keeps_the_highlight_at_zero() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(store).await.expect("session opens");
+
+    session.begin_full_text_search();
+    session.set_search_query("zzz-no-match");
+    session.run_search().await.expect("search runs");
+    assert!(session.state().search_results.is_empty());
+
+    session.move_search_selection(1);
+    assert_eq!(session.state().search_selected, 0);
+    session.cancel_search();
+}
