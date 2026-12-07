@@ -1,0 +1,513 @@
+//! Sheetah's Parallax shell: a notes editor and a spreadsheet grid backed by
+//! the shared [`sheetah_model`] session.
+//!
+//! The grid renders `SpreadsheetSession` state and drives cell selection and
+//! movement through the session, so the same domain model powers this shell and
+//! the GPUI desktop shell. Editing, table rename, tag filter and the column
+//! editor are the next parity slices.
+
+use std::sync::Arc;
+
+use parallax::gpui::Subscription;
+use parallax::prelude::*;
+use parallax::widgets::text_field::{TextField, TextFieldEvent};
+use parallax::widgets::{AppBar, SegmentItem, SegmentedControl, TabBar, TabBarItem};
+use sheetah_model::backend::{Backend, BackendOptions};
+use sheetah_model::backends::in_memory::InMemoryBackend;
+use sheetah_model::session::{SpreadsheetSession, spreadsheet_column_name};
+
+/// Replace the session's edit draft with `text`, using the session's char-level
+/// edit API (there is no whole-text setter).
+fn replace_draft<B: Backend>(session: &SpreadsheetSession<B>, text: &str) {
+    session.start_edit();
+    let draft = session.state().draft;
+    for _ in draft.chars() {
+        session.pop_edit_char();
+    }
+    for ch in text.chars() {
+        session.push_edit_char(ch);
+    }
+}
+
+/// Replace the session's rename draft with `text`, using the session's
+/// char-level rename API (call `begin_rename` first).
+fn replace_rename_draft<B: Backend>(session: &SpreadsheetSession<B>, text: &str) {
+    let draft = session.state().rename_draft;
+    for _ in draft.chars() {
+        session.pop_rename_char();
+    }
+    for ch in text.chars() {
+        session.push_rename_char(ch);
+    }
+}
+
+const NOTE_TITLES: [&str; 3] = ["Inbox", "Ideas", "Journal"];
+
+/// A small text-glyph icon. Parallax exposes no general icon element yet, and
+/// `parallax::run` has no GPUI `AssetSource` hook for Sheetah's SVG icon pack, so
+/// this PR uses themed glyphs. Swap this helper when an asset hook lands.
+fn glyph(icon: &'static str) -> impl IntoElement {
+    div().text_sm().child(icon)
+}
+
+struct Demo {
+    tab: usize,
+    note_ix: usize,
+    note_field: Entity<TextField>,
+    cell_field: Entity<TextField>,
+    rename_field: Entity<TextField>,
+    notes: Vec<String>,
+    session: SpreadsheetSession<InMemoryBackend>,
+    behaviour: Option<parallax::platform::behaviour::Behaviour>,
+    /// Follows the OS light/dark setting until a manual toggle drops it.
+    _appearance: Option<Subscription>,
+    _subs: Vec<Subscription>,
+}
+
+impl Demo {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let note_field = cx.new(|cx| TextField::new("note", cx).multi_line(6, None, None));
+        let cell_field = cx.new(|cx| TextField::new("cell", cx));
+        let rename_field = cx.new(|cx| TextField::new("rename", cx));
+        let notes = vec![
+            "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie".to_string(),
+            "# Ideas\n\nA grid that edits cells inline".to_string(),
+            "# Journal\n\nToday: Parallax demo on Android".to_string(),
+        ];
+        let backend = Arc::new(tokio::sync::RwLock::new(InMemoryBackend::new(
+            BackendOptions {
+                name: "demo".to_string(),
+                version: "0".to_string(),
+                relative_path: "demo".into(),
+            },
+        )));
+        let session = SpreadsheetSession::new(backend);
+        pollster::block_on(session.open()).expect("open the in-memory session");
+
+        let mut demo = Self {
+            tab: 0,
+            note_ix: 0,
+            note_field,
+            cell_field,
+            rename_field,
+            notes,
+            session,
+            behaviour: None,
+            _appearance: None,
+            _subs: Vec::new(),
+        };
+
+        let note_sub = cx.subscribe(
+            &demo.note_field,
+            |this, field, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::Change) {
+                    this.notes[this.note_ix] = field.read(cx).text().to_string();
+                }
+            },
+        );
+        let cell_sub = cx.subscribe(&demo.cell_field, |this, _, event: &TextFieldEvent, cx| {
+            if matches!(event, TextFieldEvent::Submit) {
+                this.commit_cell_edit(cx);
+            }
+        });
+        let rename_sub = cx.subscribe(&demo.rename_field, |this, _, event: &TextFieldEvent, cx| {
+            if matches!(event, TextFieldEvent::Submit) {
+                this.commit_table_rename(cx);
+            }
+        });
+        demo._subs = vec![note_sub, cell_sub, rename_sub];
+        demo
+    }
+
+    /// Seed the text fields; needs a window, so it runs after the view exists.
+    fn init(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let note = self.notes[self.note_ix].clone();
+        self.note_field
+            .update(cx, |field, cx| field.set_text(&note, window, cx));
+        self.sync_cell_field(window, cx);
+        match parallax::platform::behaviour::current_behaviour() {
+            Ok(row) => {
+                self.behaviour = Some(row);
+                self._appearance = Some(Theme::sync_system_appearance(
+                    window,
+                    cx,
+                    move |appearance| Theme::neutral(appearance, &row),
+                ));
+            }
+            Err(error) => log::error!("no behaviour row: {error}"),
+        }
+    }
+
+    /// Stop following the OS appearance and switch to the other one.
+    fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.behaviour else {
+            return;
+        };
+        self._appearance = None;
+        let next = match cx.theme().appearance {
+            Appearance::Dark => Appearance::Light,
+            Appearance::Light => Appearance::Dark,
+        };
+        Theme::neutral(next, &row).set(cx);
+        cx.notify();
+    }
+
+    /// Show the selected cell's value in the editing field.
+    fn sync_cell_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.session.state();
+        let text = state.displayed_cell(state.selected_column(), state.selected_row());
+        self.cell_field
+            .update(cx, |field, cx| field.set_text(text, window, cx));
+    }
+
+    /// Push the field's text into the session draft, then commit it through the backend.
+    fn commit_cell_edit(&mut self, cx: &mut Context<Self>) {
+        let text = self.cell_field.read(cx).text().to_string();
+        replace_draft(&self.session, &text);
+        match pollster::block_on(self.session.commit_edit()) {
+            Ok(()) => log::info!("cell committed"),
+            Err(error) => log::error!("cell commit failed: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// Start renaming the active table and show its name in the rename field.
+    fn begin_table_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.session.begin_rename();
+        let draft = self.session.state().rename_draft;
+        self.rename_field
+            .update(cx, |field, cx| field.set_text(&draft, window, cx));
+        cx.notify();
+    }
+
+    /// Push the field's text into the rename draft, then commit it.
+    fn commit_table_rename(&mut self, cx: &mut Context<Self>) {
+        let text = self.rename_field.read(cx).text().to_string();
+        replace_rename_draft(&self.session, &text);
+        match pollster::block_on(self.session.commit_rename()) {
+            Ok(()) => log::info!("table renamed"),
+            Err(error) => log::error!("table rename failed: {error}"),
+        }
+        cx.notify();
+    }
+
+    fn cancel_table_rename(&mut self, cx: &mut Context<Self>) {
+        self.session.cancel_rename();
+        cx.notify();
+    }
+
+    fn notes_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .child(
+                SegmentedControl::new("notes")
+                    .segments(NOTE_TITLES.map(SegmentItem::new))
+                    .selected(self.note_ix)
+                    .on_change({
+                        let demo = cx.entity().downgrade();
+                        move |ix, window, cx| {
+                            demo.update(cx, |this, cx| {
+                                this.notes[this.note_ix] =
+                                    this.note_field.read(cx).text().to_string();
+                                this.note_ix = ix;
+                                let text = this.notes[ix].clone();
+                                this.note_field
+                                    .update(cx, |field, cx| field.set_text(&text, window, cx));
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }),
+            )
+            .child(self.note_field.clone())
+            .child(div().text_sm().child(format!(
+                "{} bytes in {}",
+                self.notes[self.note_ix].len(),
+                NOTE_TITLES[self.note_ix]
+            )))
+            .into_any_element()
+    }
+
+    fn sheet_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.session.state();
+        let (selected_col, selected_row) = (state.selected_column(), state.selected_row());
+        let border = cx.theme().colors.border;
+        let primary = cx.theme().colors.primary;
+        let columns = state.column_names.len();
+
+        let header = div()
+            .flex()
+            .child(div().w_8())
+            .children((0..columns).map(|c| {
+                div()
+                    .flex_1()
+                    .text_center()
+                    .text_sm()
+                    .child(state.column_names[c].clone())
+            }));
+
+        let rows: Vec<AnyElement> = (0..state.cells.len())
+            .map(|r| {
+                div()
+                    .flex()
+                    .child(
+                        div()
+                            .w_8()
+                            .text_sm()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(format!("{}", r + 1)),
+                    )
+                    .children((0..columns).map(|c| {
+                        let text = state.displayed_cell(c as u32, r as u32).to_owned();
+                        div()
+                            .flex_1()
+                            .h_10()
+                            .border_1()
+                            .border_color(border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(state.is_selected(c as u32, r as u32), |cell| {
+                                cell.bg(primary).text_color(rgb(0xffffff))
+                            })
+                            .child(text)
+                            .id(ElementId::named_usize("cell", r * columns + c))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.session.select_cell(c as u32, r as u32);
+                                this.sync_cell_field(window, cx);
+                                cx.notify();
+                            }))
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        let nav_row = {
+            let nav = |label: &'static str, id: &'static str, dx: i32, dy: i32| {
+                Button::new(id)
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.session.move_selection(dx, dy);
+                        this.sync_cell_field(window, cx);
+                        cx.notify();
+                    }))
+            };
+            div()
+                .flex()
+                .gap_2()
+                .child(nav("◀", "nav-left", -1, 0))
+                .child(nav("▲", "nav-up", 0, -1))
+                .child(nav("▼", "nav-down", 0, 1))
+                .child(nav("▶", "nav-right", 1, 0))
+        };
+
+        let address = format!(
+            "{}{}",
+            spreadsheet_column_name(selected_col as usize),
+            selected_row + 1
+        );
+        let status = state.status.clone();
+        let renaming = state.renaming;
+        let table_name = state.active_table_name().to_string();
+        let rename_row = if renaming {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().child(self.rename_field.clone()))
+                .child(
+                    Button::new("rename-save")
+                        .variant(ButtonVariant::Primary)
+                        .child("Save")
+                        .on_click(cx.listener(|this, _, _window, cx| this.commit_table_rename(cx))),
+                )
+                .child(
+                    Button::new("rename-cancel")
+                        .child("Cancel")
+                        .on_click(cx.listener(|this, _, _window, cx| this.cancel_table_rename(cx))),
+                )
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().text_sm().child(table_name))
+                .child(Button::new("rename").child("Rename").on_click(
+                    cx.listener(|this, _, window, cx| this.begin_table_rename(window, cx)),
+                ))
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w_10().text_sm().child(address))
+                    .child(div().flex_1().child(self.cell_field.clone()))
+                    .child(
+                        Button::new("save")
+                            .variant(ButtonVariant::Primary)
+                            .child("Save")
+                            .on_click(
+                                cx.listener(|this, _, _window, cx| this.commit_cell_edit(cx)),
+                            ),
+                    )
+                    .child(Button::new("cancel").child("Cancel").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.session.cancel_edit();
+                            this.sync_cell_field(window, cx);
+                            cx.notify();
+                        },
+                    ))),
+            )
+            .child(rename_row)
+            .child(nav_row)
+            .child(header)
+            .child(
+                div()
+                    .id("grid-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(div().text_sm().child(status))
+            .into_any_element()
+    }
+}
+
+impl Render for Demo {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors;
+        let content = if self.tab == 0 {
+            self.notes_tab(cx)
+        } else {
+            self.sheet_tab(cx)
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(colors.background)
+            .text_color(colors.foreground)
+            .child(
+                AppBar::new("app-bar")
+                    .title("Sheetah")
+                    .safe_area(true)
+                    .action(
+                        Button::new("appearance")
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(glyph(if cx.theme().appearance == Appearance::Dark {
+                                        "☀"
+                                    } else {
+                                        "☾"
+                                    }))
+                                    .child(if cx.theme().appearance == Appearance::Dark {
+                                        "Light"
+                                    } else {
+                                        "Dark"
+                                    }),
+                            )
+                            .on_click(
+                                cx.listener(|this, _, _window, cx| this.toggle_appearance(cx)),
+                            ),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(content))
+            .child(
+                TabBar::new("nav")
+                    .safe_area(true)
+                    .selected(self.tab)
+                    .item(TabBarItem::new("Notes").icon(glyph("▤")))
+                    .item(TabBarItem::new("Sheet").icon(glyph("▦")))
+                    .on_select({
+                        let demo = cx.entity().downgrade();
+                        move |ix, _window, cx| {
+                            demo.update(cx, |this, cx| {
+                                this.tab = ix;
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }),
+            )
+    }
+}
+
+pub fn launch(cx: &mut App) {
+    parallax::widgets::init(cx);
+}
+
+pub fn open_window(cx: &mut App) {
+    let opened = cx.open_window(WindowOptions::default(), |window, cx| {
+        let demo = cx.new(Demo::new);
+        demo.update(cx, |demo, cx| demo.init(window, cx));
+        demo
+    });
+    if let Err(error) = opened {
+        log::error!("cannot open the window: {error:#}");
+    }
+}
+
+parallax::android_main!(launch, open_window);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session() -> SpreadsheetSession<InMemoryBackend> {
+        let backend = Arc::new(tokio::sync::RwLock::new(InMemoryBackend::new(
+            BackendOptions {
+                name: "test".to_string(),
+                version: "0".to_string(),
+                relative_path: "test".into(),
+            },
+        )));
+        let session = SpreadsheetSession::new(backend);
+        pollster::block_on(session.open()).expect("open the in-memory session");
+        session
+    }
+
+    #[test]
+    fn replacing_the_draft_keeps_only_the_new_text() {
+        let session = session();
+        session.select_cell(0, 0);
+        replace_draft(&session, "123");
+        assert_eq!(session.state().draft, "123");
+    }
+
+    #[test]
+    fn committing_a_cell_writes_it_through_the_session() {
+        let session = session();
+        session.select_cell(0, 0);
+        replace_draft(&session, "42");
+        pollster::block_on(session.commit_edit()).expect("commit the edit");
+        assert_eq!(session.state().displayed_cell(0, 0), "42");
+    }
+
+    #[test]
+    fn renaming_a_table_writes_it_through_the_session() {
+        let session = session();
+        session.begin_rename();
+        replace_rename_draft(&session, "Renamed");
+        pollster::block_on(session.commit_rename()).expect("commit the rename");
+        assert_eq!(session.state().active_table_name(), "Renamed");
+    }
+}
