@@ -175,6 +175,8 @@ jobs:
           else
             rpm_version="$version"
           fi
+
+          strip target/release/sheetah-tui target/release/sheetah-gpui
           for package in sheetah-tui sheetah-gpui; do
             cargo generate-rpm -p "$package" --set-metadata version="\"$rpm_version\""
           done
