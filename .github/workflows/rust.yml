@@ -35,30 +35,70 @@ jobs:
         os: [ubuntu-latest] #, windows-latest]
 
     steps:
+    # Full history so the gate can diff against the base commit.
     - uses: actions/checkout@v6
+      with:
+        fetch-depth: 0
+
+    # Docs-only changes still run this job, so the required "rust CI" check is
+    # reported, but they stop here with success instead of installing packages
+    # and compiling. Every later step is guarded by this step's output.
+    - name: Detect code changes
+      id: changes
+      run: |
+        if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          echo "code=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if [ "${{ github.event_name }}" = "pull_request" ]; then
+          base="${{ github.event.pull_request.base.sha }}"
+          head="${{ github.event.pull_request.head.sha }}"
+        else
+          base="${{ github.event.before }}"
+          head="${{ github.sha }}"
+        fi
+        if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+          # A new branch or an unknown parent: run everything.
+          echo "code=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        changed=$(git diff --name-only "$base" "$head")
+        echo "Changed files:"
+        echo "$changed" | sed '/^$/d' | head -30
+        if echo "$changed" | grep -qvE '^(.*/)?docs/|\.md$|\.png$|^dist-workspace\.toml$|^\.github/workflows/(release|release-publish|publish)\.yml$'; then
+          echo "code=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "code=false" >> "$GITHUB_OUTPUT"
+          echo "Only docs/screenshots changed; nothing to build."
+        fi
 
     # Cheap checks first: a bad push fails in seconds, before the ~2 minute
     # package install and build.
     - name: Install fmt
+      if: steps.changes.outputs.code == 'true'
       run: rustup component add rustfmt
     - name: Format
+      if: steps.changes.outputs.code == 'true'
       run: cargo fmt --all -- --check
 
     - name: Install cargo-audit
+      if: steps.changes.outputs.code == 'true'
       uses: taiki-e/install-action@v2
       with:
         tool: cargo-audit
     - name: Security Audit
+      if: steps.changes.outputs.code == 'true'
       run: cargo audit
 
     - uses: swatinem/rust-cache@v2
+      if: steps.changes.outputs.code == 'true'
       with:
         # Only main saves. Feature branches restore main's cache instead of
         # evicting it (GitHub caps cache storage at 10 GB per repo).
         save-if: ${{ github.ref == 'refs/heads/main' }}
 
     - name: Install system packages
-      if: runner.os == 'Linux'
+      if: steps.changes.outputs.code == 'true' && runner.os == 'Linux'
       uses: awalsh128/cache-apt-pkgs-action@v2
       with:
         # Only what the build actually probes: fontconfig (pulls freetype)
@@ -69,12 +109,16 @@ jobs:
         version: ubuntu-latest-2
 
     - name: Install clippy
+      if: steps.changes.outputs.code == 'true'
       run: rustup component add clippy
     - name: Clippy
+      if: steps.changes.outputs.code == 'true'
       run: cargo clippy --locked --all-features -- -D warnings
 
     - name: Run tests
+      if: steps.changes.outputs.code == 'true'
       run: cargo test --locked -- --include-ignored
 
     - name: Build
+      if: steps.changes.outputs.code == 'true'
       run: cargo build --locked
