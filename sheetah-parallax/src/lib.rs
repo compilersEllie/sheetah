@@ -221,7 +221,10 @@ impl Demo {
         let notes = NotesSession::new(notes_store);
         pollster::block_on(notes.open()).expect("open the notes session");
         for (id, source) in [
-            ("inbox", "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie"),
+            (
+                "inbox",
+                "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie",
+            ),
             ("ideas", "# Ideas\n\nA grid that edits cells inline"),
             (
                 "guide",
@@ -292,26 +295,29 @@ Drag the preview up and down to scroll it.
             _subs: Vec::new(),
         };
 
-        let note_sub = cx.subscribe(&demo.note_field, |this, field, event: &TextFieldEvent, cx| {
-            match event {
-                TextFieldEvent::Change => {
-                    let text = field.read(cx).text().to_string();
-                    let state = this.notes.state();
-                    // Skip the echo from programmatic set_text.
-                    if text != state.displayed_source() {
-                        if !state.editing {
-                            this.notes.start_edit();
+        let note_sub = cx.subscribe(
+            &demo.note_field,
+            |this, field, event: &TextFieldEvent, cx| {
+                match event {
+                    TextFieldEvent::Change => {
+                        let text = field.read(cx).text().to_string();
+                        let state = this.notes.state();
+                        // Skip the echo from programmatic set_text.
+                        if text != state.displayed_source() {
+                            if !state.editing {
+                                this.notes.start_edit();
+                            }
+                            this.notes.set_draft(text);
                         }
-                        this.notes.set_draft(text);
                     }
+                    TextFieldEvent::Submit => match pollster::block_on(this.notes.commit_edit()) {
+                        Ok(()) => log::info!("note committed"),
+                        Err(error) => log::error!("note commit failed: {error}"),
+                    },
+                    _ => {}
                 }
-                TextFieldEvent::Submit => match pollster::block_on(this.notes.commit_edit()) {
-                    Ok(()) => log::info!("note committed"),
-                    Err(error) => log::error!("note commit failed: {error}"),
-                },
-                _ => {}
-            }
-        });
+            },
+        );
         let cell_sub = cx.subscribe(&demo.cell_field, |this, _, event: &TextFieldEvent, cx| {
             if matches!(event, TextFieldEvent::Submit) {
                 this.commit_cell_edit(cx);
@@ -509,7 +515,11 @@ Drag the preview up and down to scroll it.
             .p_4()
             .child(
                 SegmentedControl::new("notes")
-                    .segments(visible.iter().map(|note| SegmentItem::new(note.title.clone())))
+                    .segments(
+                        visible
+                            .iter()
+                            .map(|note| SegmentItem::new(note.title.clone())),
+                    )
                     .selected(selected)
                     .on_change({
                         let demo = cx.entity().downgrade();
@@ -522,8 +532,7 @@ Drag the preview up and down to scroll it.
                                     ) {
                                         log::error!("select note failed: {error}");
                                     }
-                                    let source =
-                                        this.notes.state().displayed_source().to_string();
+                                    let source = this.notes.state().displayed_source().to_string();
                                     this.note_field.update(cx, |field, cx| {
                                         field.set_text(&source, window, cx)
                                     });
@@ -540,7 +549,11 @@ Drag the preview up and down to scroll it.
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm().child(format!("{chars} chars · {lines} lines")))
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(format!("{chars} chars · {lines} lines")),
+                    )
                     .child(
                         div()
                             .flex()
@@ -570,7 +583,8 @@ Drag the preview up and down to scroll it.
     }
 
     /// Create a note and show it in the editor.
-    fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {        let count = self.notes.state().notes.len();
+    fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.notes.state().notes.len();
         let Ok(id) = NoteId::new(format!("note-{}", count + 1)) else {
             return;
         };
