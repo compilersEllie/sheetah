@@ -1,0 +1,18 @@
+# Explicitly scope checks that generated app RPMs cannot satisfy or that are
+# irrelevant to unsigned app packages. All other checks remain enabled.
+
+# `cargo-generate-rpm` 0.21 does not emit optional RPM header tags.
+addFilter("E: .* no-packager-tag")
+addFilter("E: .* no-group-tag")
+addFilter("E: .* no-changelogname-tag")
+addFilter("E: .* no-buildhost-tag")
+
+# Unsigned app packages are supported. Release workflows can sign separately
+# when a repo signing key + policy are configured.
+addFilter("E: .* no-signature")
+
+# `sheetah-tui` ends in `-tui`, which rpmlint's i18n heuristic reads as a
+# locale package named `tui`; this is not a localization package.
+addFilter("E: sheetah-tui.* no-dependency-on locales-tui")
+
+# No package-repo signing / localization assumptions are part of app packaging.

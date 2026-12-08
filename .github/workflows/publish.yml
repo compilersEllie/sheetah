@@ -153,10 +153,16 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
+          strip target/release/sheetah-tui target/release/sheetah-gpui
+
           bash packaging/linux/write-debian-changelog.sh sheetah-tui
           bash packaging/linux/write-debian-changelog.sh sheetah-gpui
           cargo deb -p sheetah-tui
           cargo deb -p sheetah-gpui
+
+          mkdir -p target/rpmlint-man
+          cp docs/man/sheetah-tui.1 docs/man/sheetah-gpui.1 target/rpmlint-man/
+          bzip2 -f target/rpmlint-man/*.1
 
           # RPM version strings cannot contain `-`. Map SemVer prereleases
           # `X.Y.Z-pre.N` to `X.Y.Z~pre.N`, which also sorts before `X.Y.Z`.
