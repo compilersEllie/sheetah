@@ -104,6 +104,7 @@ jobs:
       - name: Build .rpm packages
         run: |
           set -euo pipefail
+          strip target/release/sheetah-tui target/release/sheetah-gpui
           # RPM version strings cannot contain `-`; map SemVer prereleases.
           version="$(sed -n -E 's/^version = "([^"]+)".*/\1/p' sheetah-tui/Cargo.toml | head -n1)"
           if [[ "$version" == *-* ]]; then
