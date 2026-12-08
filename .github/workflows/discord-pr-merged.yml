@@ -2,11 +2,12 @@ name: discord (PR merged)
 
 # Posts a Discord message when a pull request is merged.
 #
-# pull_request_target (not pull_request) so the job runs in the base repo
-# context with access to secrets even for PRs from forks. This is only safe
-# because the job never checks out or executes code from the PR.
+# `pull_request` (not `pull_request_target`): GitHub blocks
+# `pull_request_target` by default on public repositories. As a result this
+# workflow gets no secrets for PRs from forks, so fork merges are not
+# announced; same-repo PRs are.
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
 permissions: {}
