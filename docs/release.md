@@ -44,8 +44,9 @@ gh workflow run release.yml --ref main -f tag=dry-run # cargo-dist dry run
 ## Discord notifications
 
 - `.github/workflows/discord-pr-merged.yml` posts when a PR is merged. It uses
-  `pull_request_target` + `closed` so it runs in the base repo context (secrets
-  available for fork PRs); it never checks out or runs PR code.
+  `pull_request` + `closed` because GitHub blocks `pull_request_target` by
+  default on public repositories; fork PRs get no secrets, so their merges are
+  not announced.
 - `.github/workflows/discord-release.yml` posts when a GitHub Release is
   published, or when dispatched with a `tag`. `publish.yml` dispatches it after
   creating the release, because releases created with `GITHUB_TOKEN` do not
