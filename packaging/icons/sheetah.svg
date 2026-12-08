@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Sheetah">
   <!-- Placeholder app icon: spreadsheet grid + note accent + S mark. -->
-  <rect width="128" height="128" rx="28" fill="#1e1e2e"/>
+  <rect width="128" height="128" fill="#1e1e2e"/>
   <rect x="22" y="22" width="84" height="84" rx="16" fill="#cdd6f4"/>
   <rect x="22" y="22" width="84" height="24" rx="12" fill="#89b4fa"/>
   <rect x="22" y="34" width="84" height="12" fill="#89b4fa"/>
