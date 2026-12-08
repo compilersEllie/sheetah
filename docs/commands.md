@@ -41,6 +41,8 @@ the same commands with the same semantics.
 - `sheetah-gpui`: translates GPUI keystrokes with `translate_key` (the tables view), then calls
   `command_for_key` + `run_command`, which dispatches on the entity context and repaints when the
   command completes. The palette is rendered as a panel with clickable rows.
+- `sheetah-parallax`: not wired to the command layer yet; it calls session methods directly
+  (the known gap called out in `AGENTS.md`).
 - `sheetah-tui` CLI (no subcommand runs the TUI):
   - `sheetah-tui commands` lists the shared registry.
   - `sheetah-tui tables` lists stored tables.

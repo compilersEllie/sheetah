@@ -4,9 +4,11 @@ Operating notes for AI coding agents working in the Sheetah repository.
 
 ## Project
 
-Sheetah is a local-first desktop tool combining Markdown notes/PKM, a spreadsheet/database
-grid, forms, charts, and Borg backup/restore. Rust workspace using `gpui` for the desktop shell,
-with `sqlx` and `ratatui` on the roadmap.
+Sheetah is a local-first tool combining Markdown notes/PKM, a spreadsheet/database grid, forms,
+charts, and Borg backup/restore. It is a Rust workspace with four crates: `sheetah-model` (the
+shared domain and session layer), `sheetah-gpui` (desktop shell on `gpui-fast`), `sheetah-tui`
+(terminal shell on `ratatui`) and `sheetah-parallax` (Android shell on `parallax`). `sqlx`,
+Postgres and Borg are planned and not yet implemented.
 
 ## Commands
 
@@ -27,6 +29,8 @@ CI additionally installs GTK/WebKit development packages for the gpui shell.
 
 ## Android builds
 
+- Build the Android shell with `cargo parallax build android` from `sheetah-parallax/`
+  (Rust 1.100, JDK 17, Android SDK/NDK and `cargo-parallax` are required).
 - After building the Android app, install the latest APK on the Wi-Fi phone when it is connected:
   `adb -s <serial> install -r <apk>`.
 - If the phone is locked or in use, fall back to the headless emulator:
@@ -57,7 +61,15 @@ CI additionally installs GTK/WebKit development packages for the gpui shell.
   - Settings: `settings.rs` (typed layered configuration, global + workspace JSON overlays, key chords).
   - Colocated unit tests: `*_test.rs` files.
 - `sheetah-gpui/`
-  - Desktop shell: `main.rs` (currently a GPUI counter example scaffold) and `fonts.rs`.
+  - Desktop shell: `main.rs` (the GPUI app: sidebar, spreadsheet grid, notes pane, overlays and
+    titlebar) and `fonts.rs`.
+- `sheetah-tui/`
+  - Terminal shell: `main.rs` (event loop and tab switching), `ui.rs` (pure rendering helpers) and
+    `cli.rs` (the headless commands).
+- `sheetah-parallax/`
+  - Android shell: `src/lib.rs` (Parallax views over the shared `SpreadsheetSession` and
+    `NotesSession`), `src/main.rs` (desktop entry for quick checks), `parallax.toml` (app id) and
+    `docs/screenshots/` (on-device captures). Its own `README.md` covers building and running.
 
 ## Key patterns
 
@@ -70,14 +82,19 @@ CI additionally installs GTK/WebKit development packages for the gpui shell.
 ## Reference docs
 
 - `README.md` — goals, functional and non-functional requirements, Linux dependencies.
-- `docs/implementation_plan_v1.0.md` — implementation plan, domain sketch, phases, MVPs, open questions.
+- `docs/current_state.md` — what is actually implemented, crate by crate, with database paths,
+  test counts and validation commands. Start here.
+- `docs/implementation_plan_v1.0.md` — historical implementation plan, domain sketch, phases, MVPs, open questions.
 - `docs/ui_plan_v1.0.md` — Wayfinder UI/DSL spec (navigation hierarchy, `#tag` system, chart DSL, editing rules).
 - `docs/notes_pkm_roadmap.md` — Notes MVP → PKM slices A–E, each slice one stacked branch + PR.
+- `docs/commands.md` — the shared command layer and how each frontend dispatches it.
 - `docs/settings.md` — where settings files live, their precedence, and every setting.
+- `docs/screenshots.md` — the screenshot harnesses and how to regenerate images.
 
 ## Current state
 
-- **Phase 0 (Foundation & Coverage)**: The domain model implementation is leading. Current focus is on resolving build errors and driving test coverage toward 100% for critical `sheetah-model` modules.
+- The implemented state is tracked in `docs/current_state.md`; the v1 plans are historical
+  targets. Coverage work continues module by module through the Phase 1 "Critical Core" list.
 
 ## Agent Guidelines
 

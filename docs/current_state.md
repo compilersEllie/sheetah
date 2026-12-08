@@ -56,6 +56,11 @@ are historical/future targets; the shipped thin slice is described in
   layer and switches tabs, `ui.rs` contains pure rendering helpers for the spreadsheet, the
   rendered notes view, and the Markdown cell renderer, and `cli.rs` is the headless frontend
   (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`).
+- `sheetah-parallax`: the Parallax (GPUI) Android shell (`src/lib.rs`), built with
+  `cargo parallax`. It renders `SpreadsheetSession<InMemoryBackend>` and
+  `NotesSession<InMemoryNoteStore>`, with a synthetic vault tree and on-device screenshots under
+  `docs/screenshots/`. It does not dispatch the shared command layer yet, and it uses no SQLite or
+  file storage on Android yet; `src/main.rs` is the desktop entry for quick checks.
 
 ## Database paths
 
@@ -66,6 +71,8 @@ are historical/future targets; the shipped thin slice is described in
   directory, so GPUI tests use `sheetah-gpui/sheetah.sqlite`. TUI tests only exercise pure UI
   helpers and do not create a database. See [`screenshots.md`](screenshots.md) for the capture
   script and its `--keep-db` flag.
+- `sheetah-parallax` currently opens in-memory backends (`InMemoryBackend`, `InMemoryNoteStore`),
+  so it creates no database file; Android storage paths are still to wire.
 
 ## Validation
 
@@ -74,6 +81,7 @@ From the workspace root:
 ```bash
 cargo test --locked
 cargo test -p sheetah-tui --locked
+cargo test -p sheetah-parallax --locked
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
@@ -85,7 +93,9 @@ markdown rendering, view sorting and view-definition storage, note parsing/store
 media-embed path resolution, note transclusion, task-checkbox toggling, frontmatter property
 editing, fuzzy quick-switch ranking, full-text body search, layered settings with global/workspace
 overlays and key chords, and defensive no-op/error paths), 35
-`sheetah-gpui` tests, and 43 `sheetah-tui` tests. The frontend
+`sheetah-gpui` tests, and 43 `sheetah-tui` tests. The `sheetah-parallax` suite adds 11 tests
+(session edit bridge, table rename/delete, column schema, note counts, note commit and the vault
+tree). The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, and TUI rendering with `TestBackend`; GPUI window/render wiring
 remains covered by the opt-in screenshot harness. The coverage figures below predate the notes and

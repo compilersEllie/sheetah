@@ -15,9 +15,10 @@
   - LoqSeq / RPG character sheets
   - Google Sheets / Excel
   - Basic PowerPoint / presentation features
-- Rust-based, multi-crate workspace. The desktop shell uses `gpui-fast` and the terminal shell
-  uses `ratatui`; both share one model/session layer and SQLite storage via `rusqlite`. `sqlx`,
-  Postgres, and Borg are planned and not yet implemented.
+- Rust-based, multi-crate workspace. The desktop shell uses `gpui-fast`, the terminal shell uses
+  `ratatui`, and the Android shell uses `parallax`; all share one model/session layer and SQLite
+  storage via `rusqlite` (the Android shell still runs on in-memory backends). `sqlx`, Postgres,
+  and Borg are planned and not yet implemented.
 
 ### Functional requirements (draft)
 
@@ -52,21 +53,25 @@
 - Local-first / offline-first.
 - Performance for large notes and large sheets.
 - Security / encryption at rest.
-- Cross-platform desktop + terminal UI (desktop and spreadsheet TUI shipped; full CLI planned).
+- Cross-platform desktop, terminal and Android UI (all three shells shipped; full CLI planned).
 - Rust compile-time safety, good error messages.
 
 ### Running the MVP
 
-The SQLite-backed spreadsheet MVP has two frontends, `sheetah-gpui` and `sheetah-tui`. Run either
-from the workspace root:
+The SQLite-backed spreadsheet MVP has three frontends: `sheetah-gpui`, `sheetah-tui`, and the
+Android `sheetah-parallax` shell (which currently uses in-memory sessions). Run the desktop and
+terminal shells from the workspace root:
 
 ```bash
 cargo run -p sheetah-gpui
 cargo run -p sheetah-tui
 ```
 
-Both open an editable grid with a list of persisted tables, backed by the same `sheetah.sqlite` in
-the current working directory. The GPUI shell uses a window with client-side decorations and a
+The Android shell builds and runs with `cargo parallax run android` from `sheetah-parallax/` (see
+its [`README.md`](sheetah-parallax/README.md)).
+
+The desktop and terminal shells open an editable grid with a list of persisted tables, backed by
+the same `sheetah.sqlite` in the current working directory. The GPUI shell uses a window with client-side decorations and a
 custom `Sheetah` titlebar; the TUI (`ratatui` + `crossterm`) uses an alternate screen with a table
 list, grid, status line, and help line. Both delegate table lifecycle, editing, growth, saving, and
 startup state to `sheetah-model/src/session.rs`, so they can be used against the same database
