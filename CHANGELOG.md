@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [0.1.1-pre-alpha](https://github.com/compilersEllie/sheetah/compare/0.1.0-pre-alpha..0.1.1-pre-alpha) - 2026-12-08
+#### Bug Fixes
+- (**sheetah-gpui**) include embedded assets in packaged crate - ([396bf23](https://github.com/compilersEllie/sheetah/commit/396bf23a176ca17ed826693cf3a2813881259bf7)) - Sheetah Agent
+
+- - -
+
 ## [0.1.0-pre-alpha](https://github.com/compilersEllie/sheetah/compare/615bff748628e2e8b22d93003b53e45ad0af9522..0.1.0-pre-alpha) - 2026-12-08
 #### Features
 - (**ci**) add pre-release input; note cargo-dist msi + wix; (pre-pre-alpha) - ([d48d128](https://github.com/compilersEllie/sheetah/commit/d48d12828a8926f50f028082eb88c530070d8f5f)) - Sheetah Agent

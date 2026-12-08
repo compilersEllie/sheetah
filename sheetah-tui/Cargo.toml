@@ -1,6 +1,6 @@
 [package]
 name = "sheetah-tui"
-version = "0.1.0-pre-alpha"
+version = "0.1.1-pre-alpha"
 authors = ["Ellie Pratt <ellie@skfl.tech>"]
 edition = "2024"
 description = "Terminal UI for Sheetah backed by the shared sheetah-model session"
@@ -11,7 +11,7 @@ keywords = ["tui", "spreadsheet", "database", "ratatui"]
 categories = ["command-line-interface", "text-editors"]
 
 [dependencies]
-sheetah-model = { path = "../sheetah-model", version = "0.1.0-pre-alpha" }
+sheetah-model = { path = "../sheetah-model", version = "0.1.1-pre-alpha" }
 crossterm = "0.29"
 ratatui = "0.30"
 tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread", "sync"] }
