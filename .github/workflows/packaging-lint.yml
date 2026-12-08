@@ -90,10 +90,16 @@ jobs:
 
       - name: Build .deb packages
         run: |
+          strip target/release/sheetah-tui target/release/sheetah-gpui
+
           bash packaging/linux/write-debian-changelog.sh sheetah-tui
           bash packaging/linux/write-debian-changelog.sh sheetah-gpui
           cargo deb -p sheetah-tui
           cargo deb -p sheetah-gpui
+
+          mkdir -p target/rpmlint-man
+          cp docs/man/sheetah-tui.1 docs/man/sheetah-gpui.1 target/rpmlint-man/
+          bzip2 -f target/rpmlint-man/*.1
 
       - name: Build .rpm packages
         run: |
@@ -117,7 +123,7 @@ jobs:
         run: lintian target/debian/*.deb
 
       - name: rpmlint (.rpm)
-        run: rpmlint target/generate-rpm/*.rpm
+        run: rpmlint -r packaging/linux/rpmlint.rc target/generate-rpm/*.rpm
 
   powershell-syntax:
     name: PowerShell completion syntax

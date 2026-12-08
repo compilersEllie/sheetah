@@ -52,10 +52,10 @@ license = "MIT"
 summary = "GPUI desktop shell for Sheetah backed by the shared sheetah-model session"
 assets = [
     { source = "../target/release/sheetah-gpui", dest = "/usr/bin/sheetah-gpui", mode = "755" },
-    { source = "../README.md", dest = "/usr/share/doc/sheetah-gpui/README.md", mode = "644" },
-    { source = "../LICENSE", dest = "/usr/share/doc/sheetah-gpui/copyright", mode = "644" },
+    { source = "../README.md", dest = "/usr/share/doc/sheetah-gpui/README.md", mode = "644", doc = true },
+    { source = "../LICENSE", dest = "/usr/share/doc/sheetah-gpui/copyright", mode = "644", doc = true },
     { source = "../packaging/linux/sheetah-gpui.desktop", dest = "/usr/share/applications/sheetah-gpui.desktop", mode = "644" },
-    { source = "../docs/man/sheetah-gpui.1", dest = "/usr/share/man/man1/sheetah-gpui.1", mode = "644" },
+    { source = "../target/rpmlint-man/sheetah-gpui.1.bz2", dest = "/usr/share/man/man1/sheetah-gpui.1.bz2", mode = "644", doc = true },
 ]
 
 [package.metadata.wix]
