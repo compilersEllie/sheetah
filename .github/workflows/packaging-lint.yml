@@ -1,0 +1,135 @@
+name: packaging lint
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/packaging-lint.yml"
+      - ".github/workflows/publish.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "docs/man/**"
+      - "packaging/linux/**"
+      - "sheetah-gpui/Cargo.toml"
+      - "sheetah-tui/Cargo.toml"
+      - "sheetah-tui/completions/**"
+      - "sheetah-tui/src/cli.rs"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shell-docs-packages:
+    name: Linux packaging + docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          save-if: false
+
+      - name: Install validation + packaging tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            appstream-util \
+            desktop-file-utils \
+            fish \
+            lintian \
+            rpmlint \
+            zsh \
+            groff \
+            libfontconfig-dev \
+            libglib2.0-dev \
+            libgtk-3-dev \
+            libjavascriptcoregtk-4.1-dev \
+            libsoup-3.0-dev \
+            libwebkit2gtk-4.1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            librust-xkbcommon-dev
+          cargo install cargo-deb cargo-generate-rpm --locked
+          if command -v actionlint >/dev/null 2>&1; then
+            actionlint
+          else
+            echo "actionlint not preinstalled on runner; shell checks below still run"
+          fi
+
+      - name: Bash + Zsh + Fish shell completion syntax
+        run: |
+          set -euo pipefail
+          bash -n sheetah-tui/completions/sheetah-tui.bash
+          zsh -n sheetah-tui/completions/_sheetah-tui
+          fish -n sheetah-tui/completions/sheetah-tui.fish
+
+      - name: Man pages + desktop entry
+        run: |
+          set -euo pipefail
+          groff -man -Tutf8 -z docs/man/*.1
+          desktop-file-validate packaging/linux/sheetah-gpui.desktop
+
+      - name: AppStream metainfo (if present)
+        run: |
+          set -euo pipefail
+          metainfo=$(
+            find packaging docs sheetah-gpui sheetah-tui \
+              \( -name '*.metainfo.xml' -o -name '*.appdata.xml' \) \
+              -print -quit 2>/dev/null || true
+          )
+          if [[ -n "$metainfo" ]]; then
+            appstream-util validate-relaxed "$metainfo"
+          else
+            echo "No AppStream metainfo found; skipped."
+          fi
+
+      - name: Build release binaries
+        run: cargo build --release --locked -p sheetah-tui -p sheetah-gpui
+
+      - name: Build .deb packages
+        run: |
+          cargo deb -p sheetah-tui
+          cargo deb -p sheetah-gpui
+
+      - name: Build .rpm packages
+        run: |
+          set -euo pipefail
+          # RPM version strings cannot contain `-`; map SemVer prereleases.
+          version="$(sed -n -E 's/^version = "([^"]+)".*/\1/p' sheetah-tui/Cargo.toml | head -n1)"
+          if [[ "$version" == *-* ]]; then
+            base="${version%%-*}"
+            prerelease="${version#*-}"
+            prerelease="${prerelease//-/_}"
+            rpm_version="${base}~${prerelease}"
+          else
+            rpm_version="$version"
+          fi
+
+          for package in sheetah-tui sheetah-gpui; do
+            cargo generate-rpm -p "$package" --set-metadata version="\"$rpm_version\""
+          done
+
+      - name: lintian (.deb)
+        run: lintian target/debian/*.deb
+
+      - name: rpmlint (.rpm)
+        run: rpmlint target/generate-rpm/*.rpm
+
+  powershell-syntax:
+    name: PowerShell completion syntax
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Parse completion script
+        shell: pwsh
+        run: |
+          $scriptPath = (Resolve-Path ./sheetah-tui/completions/sheetah-tui.ps1).Path
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
