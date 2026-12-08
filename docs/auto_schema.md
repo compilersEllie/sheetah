@@ -14,7 +14,7 @@ parsing or type logic.
   widening happens only when a value does not fit the current kind. Integers are limited to the
   signed 64-bit range because that is SQLite's native `INTEGER` range; larger values are rejected
   as invalid cell values before they can be committed.
-- `Date`: `chrono::NaiveDate`, parsed as `YYYY-MM-DD`.
+- `Date`: `time::Date`, parsed as `YYYY-MM-DD`.
 
 Arrays are deliberately out of scope and remain a TODO.
 

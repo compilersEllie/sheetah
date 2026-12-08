@@ -8,8 +8,9 @@
 use crate::error::{Result, SheetahError};
 use crate::tags::normalize_tag;
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-use serde_yaml::Value as YamlValue;
+use saphyr::{LoadableYamlNode, Mapping, Scalar, Yaml, YamlEmitter};
 use smol_str::SmolStr;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -121,20 +122,21 @@ impl FrontmatterKey {
     }
 
     /// Parse panel text into the YAML value to store; blank input removes the key.
-    fn parse_value(self, value: &str) -> Option<YamlValue> {
+    fn parse_value(self, value: &str) -> Option<Yaml<'static>> {
+        let scalar = |text: &str| Yaml::Value(Scalar::String(Cow::Owned(text.to_owned())));
         match self {
             Self::Title => {
                 let value = value.trim();
-                (!value.is_empty()).then(|| YamlValue::from(value))
+                (!value.is_empty()).then(|| scalar(value))
             }
             Self::Tags | Self::Aliases => {
-                let items: Vec<YamlValue> = value
+                let items: Vec<Yaml<'static>> = value
                     .split(',')
                     .map(str::trim)
                     .filter(|item| !item.is_empty())
-                    .map(YamlValue::from)
+                    .map(scalar)
                     .collect();
-                (!items.is_empty()).then(|| YamlValue::Sequence(items))
+                (!items.is_empty()).then(|| Yaml::Sequence(items))
             }
         }
     }
@@ -150,14 +152,16 @@ pub fn set_frontmatter_property(
 ) -> Result<String> {
     let (yaml, body) = split_frontmatter(source);
     let mut mapping = match yaml {
-        Some(yaml) => match serde_yaml::from_str::<YamlValue>(yaml) {
-            Ok(YamlValue::Mapping(mapping)) => mapping,
-            Ok(_) => return Err(frontmatter_error(id, "expected a YAML mapping")),
+        Some(yaml) => match Yaml::load_from_str(yaml) {
+            Ok(documents) => match documents.into_iter().next() {
+                Some(Yaml::Mapping(mapping)) => mapping,
+                Some(_) | None => return Err(frontmatter_error(id, "expected a YAML mapping")),
+            },
             Err(error) => return Err(frontmatter_error(id, &error.to_string())),
         },
-        None => serde_yaml::Mapping::new(),
+        None => Mapping::new(),
     };
-    let yaml_key = YamlValue::from(key.yaml_key());
+    let yaml_key = Yaml::Value(Scalar::String(Cow::Borrowed(key.yaml_key())));
     match key.parse_value(value) {
         Some(value) => {
             mapping.insert(yaml_key, value);
@@ -169,8 +173,13 @@ pub fn set_frontmatter_property(
     if mapping.is_empty() {
         return Ok(body.to_owned());
     }
-    let mut yaml = serde_yaml::to_string(&YamlValue::Mapping(mapping))
+    let mut emitted = String::new();
+    YamlEmitter::new(&mut emitted)
+        .dump(&Yaml::Mapping(mapping))
         .map_err(|error| frontmatter_error(id, &error.to_string()))?;
+    // The emitter always writes a document start marker; the frontmatter
+    // delimiters are added below.
+    let mut yaml = emitted.strip_prefix("---\n").unwrap_or(&emitted).to_owned();
     if !yaml.ends_with('\n') {
         yaml.push('\n');
     }
@@ -277,29 +286,30 @@ fn split_frontmatter(source: &str) -> (Option<&str>, &str) {
 }
 
 fn parse_frontmatter(yaml: &str, id: &NoteId) -> Result<Frontmatter> {
-    let value: YamlValue =
-        serde_yaml::from_str(yaml).map_err(|error| SheetahError::InvalidNoteFrontmatter {
+    let documents =
+        Yaml::load_from_str(yaml).map_err(|error| SheetahError::InvalidNoteFrontmatter {
             id: id.clone(),
             reason: error.to_string(),
         })?;
-    let mapping = value
-        .as_mapping()
+    let value = documents
+        .first()
+        .filter(|value| value.as_mapping().is_some())
         .ok_or_else(|| SheetahError::InvalidNoteFrontmatter {
             id: id.clone(),
             reason: "expected a YAML mapping".to_owned(),
         })?;
 
-    let title = mapping
-        .get(YamlValue::from("title"))
-        .and_then(YamlValue::as_str)
+    let title = value
+        .as_mapping_get("title")
+        .and_then(|title| title.as_str())
         .map(str::to_owned);
     let tags = unique(
-        string_list(mapping.get(YamlValue::from("tags")))
+        string_list(value.as_mapping_get("tags"))
             .into_iter()
             .filter_map(|tag| normalize_tag(&tag)),
     );
     let aliases = unique(
-        string_list(mapping.get(YamlValue::from("aliases")))
+        string_list(value.as_mapping_get("aliases"))
             .into_iter()
             .map(|alias| alias.trim().to_owned())
             .filter(|alias| !alias.is_empty()),
@@ -320,16 +330,23 @@ fn unique(values: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
-fn string_list(value: Option<&YamlValue>) -> Vec<String> {
-    match value {
-        Some(YamlValue::String(value)) => vec![value.clone()],
-        Some(YamlValue::Sequence(values)) => values
-            .iter()
-            .filter_map(YamlValue::as_str)
-            .map(str::to_owned)
-            .collect(),
-        _ => Vec::new(),
+fn string_list(value: Option<&Yaml<'_>>) -> Vec<String> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    if let Some(text) = value.as_str() {
+        return vec![text.to_owned()];
     }
+    value
+        .as_sequence()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|value| value.as_str())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn collect_links(body: &str) -> Vec<NoteLink> {

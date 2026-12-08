@@ -1,3 +1,4 @@
+use crate::error::SheetahError;
 use crate::note::{LinkKind, parse_note};
 
 #[test]
@@ -37,4 +38,32 @@ See [[Meeting Notes|the meeting]] and [budget](Budget.md) with ![[img.png]].
     assert_eq!(note.links[2].kind, LinkKind::Media);
     assert_eq!(note.links[2].target, "img.png");
     assert!(note.links[2].embed);
+}
+
+#[test]
+fn accepts_scalar_tags_and_aliases() {
+    let source = "---\ntags: travel\naliases: Trip\n---\n";
+
+    let note = parse_note("Scalar", source).expect("note should parse");
+
+    assert_eq!(note.frontmatter.tags, vec!["travel"]);
+    assert_eq!(note.frontmatter.aliases, vec!["Trip"]);
+}
+
+#[test]
+fn rejects_frontmatter_that_is_not_a_mapping() {
+    let source = "---\n- travel\n- photo\n---\n";
+
+    let error = parse_note("Broken", source).expect_err("a YAML list is not frontmatter");
+
+    assert!(matches!(error, SheetahError::InvalidNoteFrontmatter { .. }));
+}
+
+#[test]
+fn rejects_malformed_frontmatter() {
+    let source = "---\ntitle: [unclosed\n---\n";
+
+    let error = parse_note("Broken", source).expect_err("malformed YAML is rejected");
+
+    assert!(matches!(error, SheetahError::InvalidNoteFrontmatter { .. }));
 }

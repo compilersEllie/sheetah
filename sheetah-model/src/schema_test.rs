@@ -4,9 +4,9 @@ use crate::schema::{
     parse_value,
 };
 use crate::value::{Blank, Value};
-use chrono::NaiveDate;
 use proptest::prelude::*;
 use smol_str::SmolStr;
+use time::Date;
 
 fn borrow(values: &[Box<dyn Value>]) -> Vec<&dyn Value> {
     values.iter().map(|value| value.as_ref()).collect()
@@ -60,7 +60,7 @@ fn infer_column_recognises_bools_dates_and_smol_text() {
     let bools: Vec<Box<dyn Value>> = vec![Box::new(true), Box::new(false)];
     assert_eq!(infer_column(&borrow(&bools)), ColumnKind::Bool);
 
-    let date = NaiveDate::from_ymd_opt(2026, 1, 2).expect("valid date");
+    let date = Date::from_calendar_date(2026, time::Month::January, 2).expect("valid date");
     let dates: Vec<Box<dyn Value>> = vec![Box::new(date)];
     assert_eq!(infer_column(&borrow(&dates)), ColumnKind::Date);
 
