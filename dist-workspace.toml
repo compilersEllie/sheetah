@@ -37,3 +37,4 @@ install-updater = true
 
 [dist.dependencies.apt]
 libxkbcommon-dev = "*"
+libxkbcommon-x11-dev = "*"
