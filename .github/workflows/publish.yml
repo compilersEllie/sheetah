@@ -12,6 +12,14 @@ on:
         description: "Release version (blank = read from sheetah-model, e.g. 1.2.3-pre-alpha)"
         type: string
         default: ""
+      skip_crates:
+        description: "Recovery for an already-published release; skip crates.io publishing"
+        type: boolean
+        default: false
+      skip_tag:
+        description: "Recovery for an existing release tag; leave tag untouched"
+        type: boolean
+        default: false
 
 permissions:
   contents: write # push tag + create GitHub Release
@@ -86,6 +94,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create + push tag
+        if: ${{ !inputs.skip_tag }}
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -119,6 +128,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y $LINUX_BUILD_DEPS
       - name: Publish crates to crates.io
+        if: ${{ !inputs.skip_crates }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
@@ -140,10 +150,24 @@ jobs:
       - name: Build release binaries
         run: cargo build --release --locked
       - name: Build Linux packages
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
           cargo deb -p sheetah-tui
           cargo deb -p sheetah-gpui
-          cargo generate-rpm -p sheetah-tui
+
+          # RPM version strings cannot contain `-`. Map SemVer prereleases
+          # `X.Y.Z-pre.N` to `X.Y.Z~pre.N`, which also sorts before `X.Y.Z`.
+          version="$RELEASE_VERSION"
+          if [[ "$version" == *-* ]]; then
+            base="${version%%-*}"
+            prerelease="${version#*-}"
+            prerelease="${prerelease//-/_}"
+            rpm_version="${base}~${prerelease}"
+          else
+            rpm_version="$version"
+          fi
+          cargo generate-rpm -p sheetah-tui --set-metadata version="\"$rpm_version\""
       - name: Create/update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

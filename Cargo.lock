@@ -6828,7 +6828,7 @@ dependencies = [
 
 [[package]]
 name = "sheetah-gpui"
-version = "0.1.0-pre-alpha"
+version = "0.1.1-pre-alpha"
 dependencies = [
  "gpui-fast",
  "gpui-fast-platform",
@@ -6841,7 +6841,7 @@ dependencies = [
 
 [[package]]
 name = "sheetah-model"
-version = "0.1.0-pre-alpha"
+version = "0.1.1-pre-alpha"
 dependencies = [
  "async-trait",
  "byteorder",
@@ -6864,7 +6864,7 @@ dependencies = [
 
 [[package]]
 name = "sheetah-parallax"
-version = "0.1.0-pre-alpha"
+version = "0.1.1-pre-alpha"
 dependencies = [
  "env_logger",
  "log",
@@ -6876,7 +6876,7 @@ dependencies = [
 
 [[package]]
 name = "sheetah-tui"
-version = "0.1.0-pre-alpha"
+version = "0.1.1-pre-alpha"
 dependencies = [
  "crossterm",
  "ratatui",
