@@ -105,6 +105,7 @@ Rules:
 - `sheetah-gpui`: database path, notes vault, appearance, editor sizing, and both keybinding
   groups.
 - `sheetah-tui`: database path (interactive and CLI) and grid keybindings.
+- `sheetah-parallax`: no settings yet; the Android shell runs on in-memory sessions.
 
 Settings are read once at startup; restart the frontend after editing a file. Programmatic writes
 use `Settings::write_to` in `sheetah-model`.

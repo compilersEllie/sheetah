@@ -11,6 +11,8 @@ From the workspace root:
 ```bash
 cargo run -p sheetah-gpui
 cargo run -p sheetah-tui
+# from sheetah-parallax/, on a device or emulator:
+cargo parallax run android
 ```
 
 The GPUI command opens a centred window with a table sidebar and a grid for the active table. The
