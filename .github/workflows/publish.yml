@@ -12,6 +12,10 @@ on:
         description: "Release version (blank = read from sheetah-model, e.g. 1.2.3-pre-alpha)"
         type: string
         default: ""
+      skip_crates:
+        description: "Recovery for an already-published release; skip crates.io publishing"
+        type: boolean
+        default: false
 
 permissions:
   contents: write # push tag + create GitHub Release
@@ -119,6 +123,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y $LINUX_BUILD_DEPS
       - name: Publish crates to crates.io
+        if: ${{ !inputs.skip_crates }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
