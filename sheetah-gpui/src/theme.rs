@@ -49,7 +49,7 @@ pub struct Theme {
 }
 
 /// The shipped theme, also the fallback for every missing token.
-pub const CATPPUCCIN_MOCHA_JSON: &str = include_str!("../../assets/themes/catppuccin-mocha.json");
+pub const CATPPUCCIN_MOCHA_JSON: &str = include_str!("../assets/themes/catppuccin-mocha.json");
 
 /// Six-digit hex to palette color.
 fn color(hex: u32) -> Hsla {

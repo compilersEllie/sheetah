@@ -78,15 +78,15 @@ pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         let bytes = match path {
-            "icons/table.svg" => &include_bytes!("../../assets/icons/table.svg")[..],
-            "icons/note.svg" => &include_bytes!("../../assets/icons/note.svg")[..],
-            "icons/search.svg" => &include_bytes!("../../assets/icons/search.svg")[..],
-            "icons/link.svg" => &include_bytes!("../../assets/icons/link.svg")[..],
-            "icons/backlink.svg" => &include_bytes!("../../assets/icons/backlink.svg")[..],
-            "icons/plus.svg" => &include_bytes!("../../assets/icons/plus.svg")[..],
-            "icons/save.svg" => &include_bytes!("../../assets/icons/save.svg")[..],
-            "icons/pencil.svg" => &include_bytes!("../../assets/icons/pencil.svg")[..],
-            "icons/trash.svg" => &include_bytes!("../../assets/icons/trash.svg")[..],
+            "icons/table.svg" => &include_bytes!("../assets/icons/table.svg")[..],
+            "icons/note.svg" => &include_bytes!("../assets/icons/note.svg")[..],
+            "icons/search.svg" => &include_bytes!("../assets/icons/search.svg")[..],
+            "icons/link.svg" => &include_bytes!("../assets/icons/link.svg")[..],
+            "icons/backlink.svg" => &include_bytes!("../assets/icons/backlink.svg")[..],
+            "icons/plus.svg" => &include_bytes!("../assets/icons/plus.svg")[..],
+            "icons/save.svg" => &include_bytes!("../assets/icons/save.svg")[..],
+            "icons/pencil.svg" => &include_bytes!("../assets/icons/pencil.svg")[..],
+            "icons/trash.svg" => &include_bytes!("../assets/icons/trash.svg")[..],
             _ => return Ok(None),
         };
         Ok(Some(Cow::Borrowed(bytes)))

@@ -1,0 +1,19 @@
+{
+  "name": "Catppuccin Mocha",
+  "mode": "dark",
+  "colors": {
+    "background": "#1e1e2e",
+    "foreground": "#cdd6f4",
+    "panel.background": "#11111b",
+    "editor.background": "#181825",
+    "surface.background": "#313244",
+    "surface.hover": "#45475a",
+    "border": "#45475a",
+    "selected.background": "#585b70",
+    "muted.foreground": "#9399b2",
+    "danger.background": "#6b1e2a",
+    "base.red": "#e81123",
+    "link": "#4799eb",
+    "code.background": "#ffffff14"
+  }
+}
