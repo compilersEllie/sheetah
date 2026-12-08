@@ -134,8 +134,8 @@ mod tests {
 
     #[test]
     fn typed_value_bytes_keep_type_tags() {
-        use chrono::NaiveDate;
         use smol_str::SmolStr;
+        use time::Date;
 
         assert_eq!(true.bytes(), vec![b'b', 1]);
         assert_eq!(
@@ -143,7 +143,7 @@ mod tests {
             vec![b'S', 0, 0, 0, 0, 0, 0, 0, 2, b'h', b'i']
         );
 
-        let date = NaiveDate::from_ymd_opt(2026, 1, 2).expect("valid date");
+        let date = Date::from_calendar_date(2026, time::Month::January, 2).expect("valid date");
         assert_eq!(date.bytes(), b"d2026-01-02".to_vec());
     }
 
