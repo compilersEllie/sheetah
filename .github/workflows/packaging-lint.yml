@@ -90,6 +90,8 @@ jobs:
 
       - name: Build .deb packages
         run: |
+          bash packaging/linux/write-debian-changelog.sh sheetah-tui
+          bash packaging/linux/write-debian-changelog.sh sheetah-gpui
           cargo deb -p sheetah-tui
           cargo deb -p sheetah-gpui
 

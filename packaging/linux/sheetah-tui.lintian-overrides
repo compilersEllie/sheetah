@@ -1,0 +1,5 @@
+# False positive: sheetah-tui contains pure-Rust `saphyr`, not embedded
+# `libyaml`. Saphyr's libyaml-compatible diagnostic `did not find expected
+# <stream-start>` matches Lintian's `libyaml` heuristic. `cargo tree`, `ldd`,
+# and `nm` show no `serde_yaml`, dynamic libyaml, or `yaml_*` symbols.
+sheetah-tui binary: embedded-library libyaml [usr/bin/sheetah-tui]
