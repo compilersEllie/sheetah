@@ -198,7 +198,7 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in 1 2 3 4 5; do
-            if gh workflow run release.yml --ref "$REF" -f "tag=$TAG"; then
+            if gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$REF" -f "tag=$TAG"; then
               exit 0
             fi
             echo "dispatch attempt $attempt failed; retrying..."
@@ -221,5 +221,5 @@ jobs:
           REF: ${{ github.event.pull_request.base.ref || github.ref_name }}
         run: |
           set -euo pipefail
-          gh workflow run discord-release.yml --ref "$REF" -f "tag=$TAG" || \
+          gh workflow run discord-release.yml --repo "$GITHUB_REPOSITORY" --ref "$REF" -f "tag=$TAG" || \
             echo "::warning::Could not dispatch the Discord release notification."
