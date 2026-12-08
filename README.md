@@ -2,7 +2,17 @@
 
 ## A modern spreadsheet alternative
 
-[![rust](https://github.com/compilersEllie/sheetah/actions/workflows/rust.yml/badge.svg)](https://github.com/compilersEllie/sheetah/actions/workflows/rust.yml)
+[![rust CI](https://github.com/compilersEllie/sheetah/actions/workflows/rust.yml/badge.svg)](https://github.com/compilersEllie/sheetah/actions/workflows/rust.yml)
+[![release](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases)](https://github.com/compilersEllie/sheetah/releases)
+[![crates.io](https://img.shields.io/crates/v/sheetah-model?label=crates.io)](https://crates.io/crates/sheetah-model)
+[![Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/sRyBUerCc6)
+
+[![Linux x86_64 (.deb, .rpm, tar.gz)](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases&label=Linux%20x86_64&logo=linux&logoColor=white)](https://github.com/compilersEllie/sheetah/releases)
+[![Homebrew](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases&label=Homebrew&logo=homebrew&logoColor=white)](https://github.com/compilersEllie/homebrew-tap)
+[![Windows (MSI, PowerShell)](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases&label=Windows&logo=windows&logoColor=white)](https://github.com/compilersEllie/sheetah/releases)
+
+Questions, ideas, or release announcements? Join the
+[Sheetah Discord server](https://discord.gg/sRyBUerCc6).
 
 ### Core goals
 - Local-first tool that combines:
