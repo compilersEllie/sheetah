@@ -1,0 +1,124 @@
+.\" Manpage for sheetah-tui.
+.TH SHEETAH-TUI 1
+.SH NAME
+sheetah-tui \- terminal spreadsheet shell for Sheetah
+.SH SYNOPSIS
+.B sheetah-tui
+.RI [ COMMAND ]
+.SH DESCRIPTION
+.B sheetah-tui
+opens the interactive terminal spreadsheet when called without a command.
+With a command, it runs a headless CLI command against the local SQLite
+database. Both modes share the same session, tables, and storage with the GPUI
+desktop shell.
+.PP
+TUI keys, palette commands, notes keys, and CLI commands are documented in the
+Sheetah documentation. In the TUI, use the command palette and help screens;
+from the CLI, run
+.B sheetah-tui help
+or
+.B sheetah-tui commands .
+.SH COMMANDS
+.TP
+.B commands
+List commands shared by the palette and CLI.
+.TP
+.B tables
+List stored tables as
+.I id<TAB>name .
+.TP
+.B show
+.RI [ TABLE ]
+Print the active table, or
+.IR TABLE ,
+as CSV.
+.I TABLE
+may be a numeric id or display name.
+.TP
+.B new
+Create a table and make it active; print its name.
+.TP
+.B delete
+.I TABLE
+Delete a table selected by numeric id or display name.
+.TP
+.B import
+.I CSV
+Import a CSV file as a new table; print the active table name.
+.TP
+.B export
+.I TABLE CSV
+Export a table to a CSV file.
+.I TABLE
+may be a numeric id or display name.
+.TP
+.B completions
+.I SHELL
+Print shell completion for
+.IR SHELL .
+Supported shells:
+.BR bash ,
+.BR zsh ,
+.BR fish ,
+.B powershell
+.RB ( pwsh
+and
+.B ps
+are accepted aliases).
+.TP
+.B help
+Show command-line help.
+.TP
+.B \-h , \-\-help
+Same as
+.B help
+when passed instead of a command.
+.SH COMPLETIONS
+.B sheetah-tui completions bash
+prints a Bash completion script. To install per-user on Bash:
+.PP
+.RS
+.nf
+mkdir \-p ~/.local/share/bash-completion/completions
+sheetah-tui completions bash > ~/.local/share/bash-completion/completions/sheetah-tui
+.fi
+.RE
+.PP
+Equivalent output can be redirected to Zsh, Fish, or PowerShell completion
+locations. Packaged installs place completion files in system completion
+directories.
+.SH EXAMPLES
+.RS
+.nf
+sheetah-tui
+sheetah-tui tables
+sheetah-tui show Budget
+sheetah-tui import leads.csv
+sheetah-tui export Budget out.csv
+sheetah-tui completions bash
+.fi
+.RE
+.SH FILES
+.TP
+.I sheetah.sqlite
+Default SQLite database, relative to the working directory unless configured
+otherwise.
+.TP
+.I sheetah.settings.json
+Per-workspace JSON settings overlay. The database path is
+.B database.path ;
+notes storage is
+.B notes.vault_path .
+.TP
+.I notes/
+Default Markdown notes vault, relative to the working directory unless
+configured otherwise.
+.TP
+.I ~/.config/sheetah/settings.json
+Per-user JSON settings overlay on Linux.
+.SH SEE ALSO
+.BR sheetah-gpui (1)
+.PP
+Full documentation: https://github.com/compilersEllie/sheetah
+.SH BUGS
+Report issues at https://github.com/compilersEllie/sheetah/issues

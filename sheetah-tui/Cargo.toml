@@ -27,6 +27,11 @@ assets = [
     ["target/release/sheetah-tui", "usr/bin/", "755"],
     ["../README.md", "usr/share/doc/sheetah-tui/README.md", "644"],
     ["../LICENSE", "usr/share/doc/sheetah-tui/copyright", "644"],
+    ["completions/sheetah-tui.bash", "usr/share/bash-completion/completions/sheetah-tui", "644"],
+    ["completions/_sheetah-tui", "usr/share/zsh/site-functions/_sheetah-tui", "644"],
+    ["completions/sheetah-tui.fish", "usr/share/fish/vendor_completions.d/sheetah-tui.fish", "644"],
+    ["completions/sheetah-tui.ps1", "usr/share/sheetah-tui/sheetah-tui.ps1", "644"],
+    ["../docs/man/sheetah-tui.1", "usr/share/man/man1/", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -37,6 +42,11 @@ assets = [
     { source = "../target/release/sheetah-tui", dest = "/usr/bin/sheetah-tui", mode = "755" },
     { source = "../README.md", dest = "/usr/share/doc/sheetah-tui/README.md", mode = "644" },
     { source = "../LICENSE", dest = "/usr/share/doc/sheetah-tui/copyright", mode = "644" },
+    { source = "completions/sheetah-tui.bash", dest = "/usr/share/bash-completion/completions/sheetah-tui", mode = "644" },
+    { source = "completions/_sheetah-tui", dest = "/usr/share/zsh/site-functions/_sheetah-tui", mode = "644" },
+    { source = "completions/sheetah-tui.fish", dest = "/usr/share/fish/vendor_completions.d/sheetah-tui.fish", mode = "644" },
+    { source = "completions/sheetah-tui.ps1", dest = "/usr/share/sheetah-tui/sheetah-tui.ps1", mode = "644" },
+    { source = "../docs/man/sheetah-tui.1", dest = "/usr/share/man/man1/sheetah-tui.1", mode = "644" },
 ]
 
 [package.metadata.wix]

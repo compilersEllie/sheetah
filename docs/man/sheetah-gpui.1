@@ -1,0 +1,58 @@
+.\" Manpage for sheetah-gpui.
+.TH SHEETAH-GPUI 1
+.SH NAME
+sheetah-gpui \- GPUI desktop shell for Sheetah
+.SH SYNOPSIS
+.B sheetah-gpui
+.SH DESCRIPTION
+.B sheetah-gpui
+opens Sheetah's GPUI desktop window. It shares the local SQLite spreadsheet
+database, Markdown notes vault, settings, commands, keybindings, and theme
+support with the terminal shell.
+.PP
+The desktop shell provides spreadsheet tables, column schemas, views, CSV
+import/export, command palette, notes browsing/editing, Markdown rendering,
+search, backlinks, and notes navigation. Current keybindings are shown in-app
+and are configurable through Sheetah settings; run
+.B sheetah-tui help
+or consult full documentation for command-line help.
+.PP
+No command-line options are currently documented for
+.BR sheetah-gpui .
+.SH KEYBINDINGS
+Key meaning, mode priority, palette matching, displayed cells, column headings,
+and status text are shared in
+.BR sheetah-model .
+Use in-app help + command palette. Custom keybindings are read from Sheetah
+settings.
+.SH FILES
+.TP
+.I sheetah.sqlite
+Default SQLite database, relative to the working directory unless configured
+otherwise.
+.TP
+.I sheetah.settings.json
+Per-workspace JSON settings overlay.
+.TP
+.I notes/
+Default Markdown notes vault, relative to the working directory unless
+configured otherwise.
+.TP
+.I ~/.config/sheetah/settings.json
+Per-user JSON settings overlay on Linux.
+.SH DESKTOP
+A Linux
+.B sheetah-gpui.desktop
+entry launches
+.B sheetah-gpui
+and uses reserved icon name
+.BR sheetah .
+Packaged installs install the desktop entry; an application icon named
+.B sheetah
+can be added later.
+.SH SEE ALSO
+.BR sheetah-tui (1)
+.PP
+Full documentation: https://github.com/compilersEllie/sheetah
+.SH BUGS
+Report issues at https://github.com/compilersEllie/sheetah/issues
