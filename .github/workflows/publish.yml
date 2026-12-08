@@ -167,7 +167,9 @@ jobs:
           else
             rpm_version="$version"
           fi
-          cargo generate-rpm -p sheetah-tui --set-metadata version="\"$rpm_version\""
+          for package in sheetah-tui sheetah-gpui; do
+            cargo generate-rpm -p "$package" --set-metadata version="\"$rpm_version\""
+          done
       - name: Create/update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

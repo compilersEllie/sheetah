@@ -32,6 +32,16 @@ Stable tags are `X.Y.Z`; prereleases are `X.Y.Z-<channel>[.N]`.
    installers, checksums, Homebrew. Regenerate it with `dist generate`; configure
    `dist-workspace.toml`.
 
+### Linux package contents
+
+- `sheetah-tui` `.deb` + `.rpm`: `sheetah-tui`, README + LICENSE,
+  `sheetah-tui.1`, Bash + Zsh + Fish + PowerShell completions.
+- `sheetah-gpui` `.deb` + `.rpm`: `sheetah-gpui`, README + LICENSE,
+  `sheetah-gpui.1`, `sheetah-gpui.desktop`. The desktop entry uses reserved
+  `Icon=sheetah`; no app icon ships yet.
+- Generate completions yourself: `sheetah-tui completions bash`, `zsh`, `fish`,
+  or `powershell`. `pwsh` + `ps` are accepted aliases for `powershell`.
+
 Manual recovery:
 
 ```bash

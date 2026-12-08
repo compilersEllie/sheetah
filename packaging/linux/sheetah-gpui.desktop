@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Sheetah
+GenericName=Spreadsheet
+Comment=Spreadsheet, database, and notes
+Exec=sheetah-gpui
+Icon=sheetah
+Categories=Office;Spreadsheet;Database;
+Keywords=spreadsheet;database;notes;markdown;
+StartupNotify=true
+StartupWMClass=sheetah-gpui
+Terminal=false
