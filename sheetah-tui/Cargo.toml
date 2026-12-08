@@ -23,6 +23,11 @@ section = "utils"
 priority = "optional"
 maintainer = "Ellie Pratt <ellie@skfl.tech>"
 depends = "$auto"
+extended-description = """Sheetah TUI provides an interactive terminal spreadsheet shell, a headless
+CSV table CLI, Markdown notes, shared commands, SQLite persistence, and local
+Sheetah session access. It ships shell completion, man pages, and integrates
+with the Sheetah GPUI desktop shell through shared sheetah-model state."""
+changelog = "../target/debian-changelog/sheetah-tui.changelog.Debian"
 assets = [
     ["target/release/sheetah-tui", "usr/bin/", "755"],
     ["../README.md", "usr/share/doc/sheetah-tui/README.md", "644"],
@@ -32,6 +37,7 @@ assets = [
     ["completions/sheetah-tui.fish", "usr/share/fish/vendor_completions.d/sheetah-tui.fish", "644"],
     ["completions/sheetah-tui.ps1", "usr/share/sheetah-tui/sheetah-tui.ps1", "644"],
     ["../docs/man/sheetah-tui.1", "usr/share/man/man1/", "644"],
+    ["../packaging/linux/sheetah-tui.lintian-overrides", "usr/share/lintian/overrides/sheetah-tui", "644"],
 ]
 
 [package.metadata.generate-rpm]

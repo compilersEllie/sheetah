@@ -23,7 +23,7 @@ gpui = { package = "gpui-fast", version = "0.1.0", features = ["test-support"] }
 gpui_platform = { package = "gpui-fast-platform", version = "0.1.0", features = ["wayland", "test-support"] }
 image = "0.25"
 
-# Linux packaging (cargo-deb -> .deb). Runtime needs the GPUI/WebKit stack;
+# Linux packaging (cargo-deb -> .deb; cargo-generate-rpm -> .rpm). Runtime needs the GPUI/WebKit stack;
 # build-time needs the same packages as README.md "Linux Dependencies".
 [package.metadata.deb]
 name = "sheetah-gpui"
@@ -31,12 +31,19 @@ section = "utils"
 priority = "optional"
 maintainer = "Ellie Pratt <ellie@skfl.tech>"
 depends = "$auto, libgtk-3-0, libwebkit2gtk-4.1-0, libglib2.0-0, libsoup-3.0-0, libjavascriptcoregtk-4.1-0, libfontconfig1, libxkbcommon0"
+extended-description = """Sheetah GPUI is a GPUI desktop shell for spreadsheet/database tables,
+CSV import/export, schema editing, views, command palette, Markdown notes,
+search, backlinks, and shared Sheetah settings. It stores data in local SQLite
+and notes in a Markdown vault. It ships a desktop launcher, man page, and Linux
+runtime dependencies for GTK + WebKit; packaging uses `sheetah-gpui`."""
+changelog = "../target/debian-changelog/sheetah-gpui.changelog.Debian"
 assets = [
     ["target/release/sheetah-gpui", "usr/bin/", "755"],
     ["../README.md", "usr/share/doc/sheetah-gpui/README.md", "644"],
     ["../LICENSE", "usr/share/doc/sheetah-gpui/copyright", "644"],
     ["../packaging/linux/sheetah-gpui.desktop", "usr/share/applications/", "644"],
     ["../docs/man/sheetah-gpui.1", "usr/share/man/man1/", "644"],
+    ["../packaging/linux/sheetah-gpui.lintian-overrides", "usr/share/lintian/overrides/sheetah-gpui", "644"],
 ]
 
 [package.metadata.generate-rpm]

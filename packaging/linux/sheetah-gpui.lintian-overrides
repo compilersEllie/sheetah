@@ -1,0 +1,5 @@
+# False positive: sheetah-gpui contains pure-Rust `saphyr`, not embedded
+# `libyaml`. Saphyr's libyaml-compatible diagnostic `did not find expected
+# <stream-start>` matches Lintian's `libyaml` heuristic. No `serde_yaml`,
+# dynamic libyaml, or `yaml_*` symbols are linked.
+sheetah-gpui binary: embedded-library libyaml [usr/bin/sheetah-gpui]
