@@ -42,6 +42,8 @@ assets = [
     ["../README.md", "usr/share/doc/sheetah-gpui/README.md", "644"],
     ["../LICENSE", "usr/share/doc/sheetah-gpui/copyright", "644"],
     ["../packaging/linux/sheetah-gpui.desktop", "usr/share/applications/", "644"],
+    ["../packaging/icons/sheetah.svg", "usr/share/icons/hicolor/scalable/apps/sheetah.svg", "644"],
+    ["../packaging/icons/sheetah.png", "usr/share/icons/hicolor/256x256/apps/sheetah.png", "644"],
     ["../docs/man/sheetah-gpui.1", "usr/share/man/man1/", "644"],
     ["../packaging/linux/sheetah-gpui.lintian-overrides", "usr/share/lintian/overrides/sheetah-gpui", "644"],
 ]
@@ -55,6 +57,8 @@ assets = [
     { source = "../README.md", dest = "/usr/share/doc/sheetah-gpui/README.md", mode = "644", doc = true },
     { source = "../LICENSE", dest = "/usr/share/doc/sheetah-gpui/copyright", mode = "644", doc = true },
     { source = "../packaging/linux/sheetah-gpui.desktop", dest = "/usr/share/applications/sheetah-gpui.desktop", mode = "644" },
+    { source = "../packaging/icons/sheetah.svg", dest = "/usr/share/icons/hicolor/scalable/apps/sheetah.svg", mode = "644" },
+    { source = "../packaging/icons/sheetah.png", dest = "/usr/share/icons/hicolor/256x256/apps/sheetah.png", mode = "644" },
     { source = "../target/rpmlint-man/sheetah-gpui.1.bz2", dest = "/usr/share/man/man1/sheetah-gpui.1.bz2", mode = "644", doc = true },
 ]
 

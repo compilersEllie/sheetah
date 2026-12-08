@@ -37,8 +37,10 @@ Stable tags are `X.Y.Z`; prereleases are `X.Y.Z-<channel>[.N]`.
 - `sheetah-tui` `.deb` + `.rpm`: `sheetah-tui`, README + LICENSE,
   `sheetah-tui.1`, Bash + Zsh + Fish + PowerShell completions.
 - `sheetah-gpui` `.deb` + `.rpm`: `sheetah-gpui`, README + LICENSE,
-  `sheetah-gpui.1`, `sheetah-gpui.desktop`. The desktop entry uses reserved
-  `Icon=sheetah`; no app icon ships yet.
+  `sheetah-gpui.1`, `sheetah-gpui.desktop`, placeholder `sheetah.svg` +
+  `sheetah.png`. The desktop entry uses `Icon=sheetah`; replace placeholder
+  artwork with final design. `sheetah.ico` + `sheetah.icns` are included for
+  later Windows/macOS packaging.
 - Generate completions yourself: `sheetah-tui completions bash`, `zsh`, `fish`,
   or `powershell`. `pwsh` + `ps` are accepted aliases for `powershell`.
 

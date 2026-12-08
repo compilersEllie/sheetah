@@ -147,7 +147,7 @@ Mirrors `BackendFeature` from [`frontend_backend_traits.md`](frontend_backend_tr
 | --- | --- | --- | --- | --- | --- | --- |
 | Shell completion | ➖ | ➖ | ✅ | ✅ | Shipped | `sheetah-tui completions bash|zsh|fish|powershell`; Bash/Zsh/Fish/PowerShell scripts; `.deb` + `.rpm`. `pwsh`, `ps` aliases accepted. |
 | Man pages | ➖ | ✅ | ✅ | ✅ | Shipped | `sheetah-tui.1`, `sheetah-gpui.1`; `.deb` + `.rpm`; TUI man covers CLI; GPUI man covers desktop. |
-| Desktop entry | ➖ | 🚧 | ➖ | ➖ | Partial | `sheetah-gpui.desktop` shipped in `.deb` + `.rpm`; `Exec=sheetah-gpui`, `Categories`, `Keywords`, `StartupNotify`; reserved `Icon=sheetah`, no app icon file yet. |
+| Desktop entry + placeholder icon | ➖ | ✅ | ➖ | ➖ | Shipped | `sheetah-gpui.desktop`, `sheetah.svg`, `sheetah.png`, `sheetah.ico`, `sheetah.icns`; `.deb` + `.rpm` ship Linux `sheetah.svg` + `sheetah.png`; `Icon=sheetah`; placeholder spreadsheet + notes icon; replace with final design. |
 | AppStream metainfo | ➖ | ⏳ | ➖ | ➖ | Planned | Not added; needed for Flatpak/Snap + app stores. |
 
 ## App shells
