@@ -188,6 +188,20 @@ scripts/capture-screenshot.sh csv-path-prompt.png --state csv-path-prompt
 
 This is the UI from PR #19: one editable 4x4 grid with cell editing and window controls.
 
+## Parallax Android screenshots
+
+`sheetah-parallax/docs/screenshots/` holds on-device captures of the Android shell
+(`dev.sheetah.parallax`): the notes editor and Markdown preview, the spreadsheet grid, the vault
+tree, table rename and the delete confirmation. The app follows the OS light/dark setting, so the
+committed captures are in dark mode at 1080x2400 (Pixel 6 / Pixel_7 emulator).
+
+There is no capture script yet. Build with `cargo parallax build android`, install the APK
+(`adb install -r <path>`), then capture the screen:
+
+```bash
+adb exec-out screencap -p > sheetah-parallax/docs/screenshots/<name>.png
+```
+
 ## Regenerating a screenshot
 
 The capture harness is an opt-in test named `capture_screenshot_when_requested` in
