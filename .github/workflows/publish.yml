@@ -181,3 +181,21 @@ jobs:
             sleep 10
           done
           exit 1
+
+  notify:
+    name: Announce on Discord
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch Discord release notification
+        # Releases created with GITHUB_TOKEN do not trigger `release` events,
+        # so dispatch the notification workflow explicitly (same reason as the
+        # cargo-dist dispatch above).
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.version }}
+          REF: ${{ github.event.pull_request.base.ref || github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh workflow run discord-release.yml --ref "$REF" -f "tag=$TAG" || \
+            echo "::warning::Could not dispatch the Discord release notification."
