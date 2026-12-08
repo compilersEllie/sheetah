@@ -1,0 +1,58 @@
+name: discord (release)
+
+# Posts a Discord message when a GitHub Release is published, or when
+# dispatched with a tag. `release-publish.yml` dispatches this after creating a
+# release because releases created with GITHUB_TOKEN do not trigger `release`
+# events.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  notify:
+    name: Notify Discord
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post release to Discord
+        env:
+          WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          NAME: ${{ github.event.release.name }}
+          URL: ${{ github.event.release.html_url || format('https://github.com/{0}/releases/tag/{1}', github.repository, inputs.tag) }}
+          BODY: ${{ github.event.release.body }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "DISCORD_RELEASE_WEBHOOK_URL is not set; skipping notification."
+            exit 0
+          fi
+          payload=$(jq -n \
+            --arg tag "$TAG" \
+            --arg name "$NAME" \
+            --arg url "$URL" \
+            --arg body "$BODY" \
+            --arg prerelease "$PRERELEASE" \
+            '{
+              embeds: [({
+                title: (("Release " + (if $name != "" then $name else $tag end))
+                  | if length > 256 then .[0:253] + "..." else . end),
+                url: $url,
+                color: (if $prerelease == "true" then 16705372 else 5763719 end),
+                timestamp: (now | todate)
+              } + (if $body == "" then {}
+                   else { description: ($body | if length > 4000 then .[0:3997] + "..." else . end) }
+                   end))]
+            }')
+          curl --proto '=https' --tlsv1.2 -fsS \
+            -H "Content-Type: application/json" \
+            -d "$payload" \
+            "$WEBHOOK_URL"

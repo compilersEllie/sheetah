@@ -41,6 +41,21 @@ gh workflow run release.yml --ref main -f tag=X.Y.Z   # cargo-dist only
 gh workflow run release.yml --ref main -f tag=dry-run # cargo-dist dry run
 ```
 
+## Discord notifications
+
+- `.github/workflows/discord-pr-merged.yml` posts when a PR is merged. It uses
+  `pull_request_target` + `closed` so it runs in the base repo context (secrets
+  available for fork PRs); it never checks out or runs PR code.
+- `.github/workflows/discord-release.yml` posts when a GitHub Release is
+  published, or when dispatched with a `tag`. `publish.yml` dispatches it after
+  creating the release, because releases created with `GITHUB_TOKEN` do not
+  trigger `release` events.
+
+Create a webhook per channel in Discord (channel settings → Integrations →
+Webhooks) and store the URLs as `DISCORD_PR_WEBHOOK_URL` and
+`DISCORD_RELEASE_WEBHOOK_URL`. If a secret is missing, that notification is
+skipped instead of failing the workflow.
+
 ## Requirements
 
 - Protected `main`: merge via the release PR; repo **Allow auto-merge**; required
@@ -52,6 +67,8 @@ gh workflow run release.yml --ref main -f tag=dry-run # cargo-dist dry run
 - `GITHUB_TOKEN`: `release-manual.yml` needs `contents`, `pull-requests`,
   `actions`; `publish.yml` needs `contents`, `actions`; `release.yml` needs `contents`.
 - `CARGO_REGISTRY_TOKEN`; `HOMEBREW_TAP_TOKEN` (`compilersEllie/homebrew-tap`).
+- `DISCORD_PR_WEBHOOK_URL`, `DISCORD_RELEASE_WEBHOOK_URL` (optional Discord
+  notifications; skipped when unset).
 - Linux packages need the GTK/WebKit build deps in `README.md`.
 
 `bash packaging/wizard.sh` covers human setup.

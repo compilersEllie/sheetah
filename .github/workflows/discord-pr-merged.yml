@@ -1,0 +1,55 @@
+name: discord (PR merged)
+
+# Posts a Discord message when a pull request is merged.
+#
+# pull_request_target (not pull_request) so the job runs in the base repo
+# context with access to secrets even for PRs from forks. This is only safe
+# because the job never checks out or executes code from the PR.
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  notify:
+    name: Notify Discord
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post merged PR to Discord
+        env:
+          WEBHOOK_URL: ${{ secrets.DISCORD_PR_WEBHOOK_URL }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_AVATAR: ${{ github.event.pull_request.user.avatar_url }}
+          PR_HEAD: ${{ github.event.pull_request.head.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "DISCORD_PR_WEBHOOK_URL is not set; skipping notification."
+            exit 0
+          fi
+          payload=$(jq -n \
+            --arg title "PR #${PR_NUMBER} merged: ${PR_TITLE}" \
+            --arg url "$PR_URL" \
+            --arg author "$PR_AUTHOR" \
+            --arg avatar "$PR_AVATAR" \
+            --arg branch "${PR_HEAD} -> ${PR_BASE}" \
+            '{
+              embeds: [{
+                title: ($title | if length > 256 then .[0:253] + "..." else . end),
+                url: $url,
+                color: 5763719,
+                author: { name: $author, icon_url: $avatar },
+                fields: [{ name: "Branch", value: $branch, inline: true }],
+                timestamp: (now | todate)
+              }]
+            }')
+          curl --proto '=https' --tlsv1.2 -fsS \
+            -H "Content-Type: application/json" \
+            -d "$payload" \
+            "$WEBHOOK_URL"
