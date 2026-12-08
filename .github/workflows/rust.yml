@@ -2,6 +2,7 @@ name: rust
 
 on:
   push:
+    branches: [main]
     paths-ignore:
       - "**/docs/**"
       - "**/*.md"
@@ -10,6 +11,7 @@ on:
       - ".github/workflows/release.yml"
       - ".github/workflows/release-publish.yml"
       - ".github/workflows/publish.yml"
+  pull_request:
   workflow_dispatch:
 
 env:
