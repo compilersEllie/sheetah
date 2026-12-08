@@ -16,6 +16,10 @@ on:
         description: "Recovery for an already-published release; skip crates.io publishing"
         type: boolean
         default: false
+      skip_tag:
+        description: "Recovery for an existing release tag; leave tag untouched"
+        type: boolean
+        default: false
 
 permissions:
   contents: write # push tag + create GitHub Release
@@ -90,6 +94,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create + push tag
+        if: ${{ !inputs.skip_tag }}
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
