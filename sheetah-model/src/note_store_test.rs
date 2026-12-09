@@ -372,3 +372,62 @@ async fn resolve_link_prefers_a_uid_string_then_names_and_aliases() {
     assert_eq!(store.resolve_link("missing").await.unwrap(), None);
     assert_eq!(store.get_note(&uid).await.unwrap().id, created.id);
 }
+
+#[tokio::test]
+async fn create_note_by_name_keeps_the_existing_uid() {
+    let mut store = InMemoryNoteStore::new();
+    let first = store
+        .create_note("Trip", "---\ntitle: Trip\n---\n\nPlan.\n".to_owned())
+        .await
+        .unwrap();
+    let uid = first.id.uid;
+
+    let second = store
+        .create_note(
+            "trip",
+            "---\ntitle: Trip\n---\n\nPlan.\nSecond version.\n".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(second.id.uid, uid, "the existing note's uid is kept");
+    assert_eq!(
+        store.get_note(&uid).await.unwrap().source,
+        "---\ntitle: Trip\n---\n\nPlan.\nSecond version.\n"
+    );
+    assert_eq!(store.list_notes().await.unwrap().len(), 1);
+
+    // A genuinely new name still gets a fresh uid.
+    let third = store
+        .create_note("Journey", "Body.\n".to_owned())
+        .await
+        .unwrap();
+    assert_ne!(third.id.uid, uid);
+}
+
+#[tokio::test]
+async fn file_store_create_note_by_name_keeps_the_existing_uid() {
+    let root = temp_dir("create-by-name-uid");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    let mut store = FileNoteStore::new(root.clone());
+    store
+        .create_note("Trip", "---\ntitle: Trip\n---\n\nPlan.\n".to_owned())
+        .await
+        .unwrap();
+    let uid = store.list_notes().await.unwrap()[0].id.uid;
+
+    store
+        .create_note(
+            "trip",
+            "---\ntitle: Trip\n---\n\nPlan.\nSecond version.\n".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(store.list_notes().await.unwrap().len(), 1);
+    let note = store.get_note(&uid).await.unwrap();
+    assert_eq!(note.id.uid, uid);
+    assert!(note.source.contains("Second version."));
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
