@@ -6860,6 +6860,7 @@ dependencies = [
  "time",
  "tokio",
  "typetag",
+ "uuid",
 ]
 
 [[package]]

@@ -27,6 +27,7 @@ time = { version = "0.3.55", default-features = false, features = ["std", "serde
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 pulldown-cmark = "0.13.6"
 saphyr = "0.4"
+uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
 proptest = "1.4.0"

@@ -298,13 +298,30 @@ mod tests {
     use sheetah_model::session::{InputMode, PathPrompt};
     use sheetah_model::shape::SortOrder;
     use sheetah_model::{
-        note::NoteId, note_store::InMemoryNoteStore, notes_session::NotesSearchMode,
+        note::{NoteId, NoteUid},
+        note_store::InMemoryNoteStore,
+        notes_session::NotesSearchMode,
     };
     use std::{
         error::Error,
         path::PathBuf,
         sync::atomic::{AtomicUsize, Ordering},
     };
+
+    /// Deterministic identity for fixtures: the same name always yields the same uid, so seeded
+    /// notes and assertions about them construct equal ids.
+    fn note_id(name: &str) -> NoteId {
+        let mut hash: u128 = 0xcbf2_9ce4_8422_2325;
+        let slug = name.trim().to_lowercase();
+
+        let slug = slug.strip_suffix(".md").unwrap_or(&slug).replace(' ', "-");
+
+        for byte in slug.bytes() {
+            hash ^= u128::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        NoteId::new(NoteUid::from_u128(hash | 1), name).expect("test note name should be valid")
+    }
 
     /// The interactive tests exercise the default bindings; keymap-specific behavior is covered
     /// in `sheetah-model`'s settings tests.
@@ -743,29 +760,23 @@ mod tests {
         let mut store = InMemoryNoteStore::new();
         store
             .put_note(
-                NoteId::new("Alpha").unwrap(),
+                &note_id("Alpha"),
                 "---\ntitle: Alpha\n---\n\n# Alpha\n".to_owned(),
             )
             .await?;
         store
             .put_note(
-                NoteId::new("Beta").unwrap(),
+                &note_id("Beta"),
                 "---\ntitle: Beta\n---\n\n- beta\n".to_owned(),
             )
             .await?;
         let (mut app, _db) = opened_app(store).await?;
-        assert_eq!(
-            app.notes.state().selected,
-            Some(NoteId::new("Alpha").unwrap())
-        );
+        assert_eq!(app.notes.state().selected, Some(note_id("Alpha")));
 
         assert!(!handle_app_key(&mut app, key(KeyCode::Tab)).await?);
         assert_eq!(app.view, View::Notes);
         assert!(!handle_app_key(&mut app, key(KeyCode::Down)).await?);
-        assert_eq!(
-            app.notes.state().selected,
-            Some(NoteId::new("Beta").unwrap())
-        );
+        assert_eq!(app.notes.state().selected, Some(note_id("Beta")));
         assert!(!handle_app_key(&mut app, key(KeyCode::PageDown)).await?);
         assert_eq!(app.notes_scroll, 5);
         assert!(!handle_app_key(&mut app, key(KeyCode::PageUp)).await?);
@@ -785,13 +796,13 @@ mod tests {
         let mut store = InMemoryNoteStore::new();
         store
             .put_note(
-                NoteId::new("Alpha").unwrap(),
+                &note_id("Alpha"),
                 "---\ntitle: Alpha\ntags: [travel]\n---\n\nAlpha\n".to_owned(),
             )
             .await?;
         store
             .put_note(
-                NoteId::new("Beta").unwrap(),
+                &note_id("Beta"),
                 "---\ntitle: Beta\n---\n\nBeta\n".to_owned(),
             )
             .await?;
@@ -822,7 +833,7 @@ mod tests {
         let mut store = InMemoryNoteStore::new();
         store
             .put_note(
-                NoteId::new("Alpha").unwrap(),
+                &note_id("Alpha"),
                 "---\ntitle: Alpha\n---\n\nhello\n".to_owned(),
             )
             .await?;
@@ -859,7 +870,7 @@ mod tests {
         let mut store = InMemoryNoteStore::new();
         store
             .put_note(
-                NoteId::new("Alpha").unwrap(),
+                &note_id("Alpha"),
                 "---\ntitle: Alpha\n---\n\ntent\n".to_owned(),
             )
             .await?;

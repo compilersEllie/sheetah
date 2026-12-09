@@ -22,7 +22,9 @@ use sheetah_model::markdown::{
     render_markdown_cached, ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind,
     MarkdownTableRow, TaskMarker,
 };
-use sheetah_model::note::{FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary};
+use sheetah_model::note::{
+    normalize_note_id, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary,
+};
 use sheetah_model::note_store::FileNoteStore;
 use sheetah_model::notes_session::{
     NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState,
@@ -235,6 +237,21 @@ fn notes_key_action(
     }
 }
 
+#[cfg(test)]
+fn note_id(name: &str) -> NoteId {
+    let mut hash: u128 = 0xcbf2_9ce4_8422_2325;
+    let slug = name.trim().to_lowercase();
+
+    let slug = slug.strip_suffix(".md").unwrap_or(&slug).replace(' ', "-");
+
+    for byte in slug.bytes() {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    NoteId::new(sheetah_model::note::NoteUid::from_u128(hash | 1), name)
+        .expect("test note name should be valid")
+}
+
 /// Name for the next note created from the UI, avoiding ids that already exist.
 fn next_note_name(notes: &[NoteSummary]) -> String {
     let taken: BTreeSet<String> = notes
@@ -248,8 +265,8 @@ fn next_note_name(notes: &[NoteSummary]) -> String {
         } else {
             format!("Note {index}")
         };
-        if let Ok(id) = NoteId::new(&name) {
-            if !taken.contains(id.as_str()) {
+        if let Some(slug) = normalize_note_id(&name) {
+            if !taken.contains(&slug) {
                 return name;
             }
         }
@@ -357,13 +374,10 @@ impl SheetahApp {
 
     fn create_note(&mut self, cx: &mut Context<Self>) {
         let name = next_note_name(&self.notes.state().notes);
-        let Ok(id) = NoteId::new(&name) else {
-            return;
-        };
         let source = format!("---\ntitle: {name}\n---\n\n");
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
-            let _ = notes.create_note(id, source).await;
+            let _ = notes.create_note(&name, source).await;
         });
     }
 
@@ -1659,8 +1673,7 @@ fn note_embed<'a>(state: &'a NotesState, target: &str, transclude: bool) -> Opti
     if !transclude {
         return None;
     }
-    let id = NoteId::new(target).ok()?;
-    state.transclusions.get(id.as_str()).map(NoteEmbed::Note)
+    state.transclusion_for_name(target).map(NoteEmbed::Note)
 }
 
 /// Render Markdown source as styled lines. Image embeds resolve to a bitmap or, when
@@ -3043,9 +3056,9 @@ mod tests {
         std::fs::write(root.join("map.png"), b"placeholder").expect("write media file");
         let mut transclusions = std::collections::BTreeMap::new();
         transclusions.insert(
-            "packing".to_string(),
+            note_id("Packing").uid,
             NoteTransclusion {
-                id: NoteId::new("Packing").unwrap(),
+                id: note_id("Packing"),
                 title: "Packing".to_string(),
                 body: "Socks.\n".to_string(),
             },
@@ -3153,7 +3166,7 @@ mod tests {
                     this.view = AppView::Notes;
                     let notes = this.notes.clone();
                     this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note(NoteId::new("Spring Trip").unwrap()).await;
+                        let _ = notes.select_note(note_id("Spring Trip")).await;
                     });
                     cx.notify();
                 });
@@ -3165,7 +3178,7 @@ mod tests {
                     this.view = AppView::Notes;
                     let notes = this.notes.clone();
                     this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note(NoteId::new("Spring Trip").unwrap()).await;
+                        let _ = notes.select_note(note_id("Spring Trip")).await;
                     });
                     cx.notify();
                 });
@@ -3190,7 +3203,7 @@ mod tests {
                     this.view = AppView::Notes;
                     let notes = this.notes.clone();
                     this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note(NoteId::new("Spring Trip").unwrap()).await;
+                        let _ = notes.select_note(note_id("Spring Trip")).await;
                     });
                     cx.notify();
                 });
@@ -3213,7 +3226,7 @@ mod tests {
                     this.view = AppView::Notes;
                     let notes = this.notes.clone();
                     this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note(NoteId::new("Spring Trip").unwrap()).await;
+                        let _ = notes.select_note(note_id("Spring Trip")).await;
                     });
                     cx.notify();
                 });
@@ -3321,12 +3334,12 @@ mod tests {
     fn notes_state() -> NotesState {
         NotesState {
             notes: vec![NoteSummary {
-                id: NoteId::new("Trip").unwrap(),
+                id: note_id("Trip"),
                 title: "Trip".to_string(),
                 tags: vec!["travel".to_string()],
                 aliases: Vec::new(),
             }],
-            selected: Some(NoteId::new("Trip").unwrap()),
+            selected: Some(note_id("Trip")),
             source: "---\ntitle: Trip\n---\n\nBody.\n".to_string(),
             status: "ready".to_string(),
             ..NotesState::default()
@@ -3578,14 +3591,14 @@ mod tests {
     fn next_note_name_avoids_existing_ids() {
         assert_eq!(next_note_name(&[]), "Note");
         let first = NoteSummary {
-            id: NoteId::new("Note").unwrap(),
+            id: note_id("Note"),
             title: "Note".to_string(),
             tags: Vec::new(),
             aliases: Vec::new(),
         };
         assert_eq!(next_note_name(std::slice::from_ref(&first)), "Note 2");
         let second = NoteSummary {
-            id: NoteId::new("Note 2").unwrap(),
+            id: note_id("Note 2"),
             title: "Note 2".to_string(),
             tags: Vec::new(),
             aliases: Vec::new(),

@@ -1,13 +1,28 @@
-use crate::note::{NoteId, NoteSummary, parse_note};
+use crate::note::{NoteId, NoteSummary, NoteUid, parse_note};
 use crate::note_search::{body_search_hits, fuzzy_score, quick_switch_hits};
 
 fn note(id: &str, title: &str, tags: &[&str], aliases: &[&str]) -> NoteSummary {
     NoteSummary {
-        id: NoteId::new(id).unwrap(),
+        id: note_id(id),
         title: title.to_owned(),
         tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
         aliases: aliases.iter().map(|alias| (*alias).to_owned()).collect(),
     }
+}
+
+/// Deterministic identity for fixtures: the same name always yields the same uid, so seeded
+/// notes and assertions about them construct equal ids.
+fn note_id(name: &str) -> NoteId {
+    let mut hash: u128 = 0xcbf2_9ce4_8422_2325;
+    let slug = name.trim().to_lowercase();
+
+    let slug = slug.strip_suffix(".md").unwrap_or(&slug).replace(' ', "-");
+
+    for byte in slug.bytes() {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    NoteId::new(NoteUid::from_u128(hash | 1), name).expect("test note name should be valid")
 }
 
 #[test]
@@ -35,17 +50,17 @@ fn quick_switch_matches_titles_aliases_and_ids() {
 
     let by_title = quick_switch_hits("pack", &notes);
     assert_eq!(by_title.len(), 1);
-    assert_eq!(by_title[0].id, NoteId::new("packing").unwrap());
+    assert_eq!(by_title[0].id, note_id("packing"));
     assert_eq!(by_title[0].detail, "#travel");
 
     let by_alias = quick_switch_hits("falls", &notes);
     assert_eq!(by_alias.len(), 1);
-    assert_eq!(by_alias[0].id, NoteId::new("spring-trip").unwrap());
+    assert_eq!(by_alias[0].id, note_id("spring-trip"));
     assert_eq!(by_alias[0].detail, "Falls");
 
     let by_id = quick_switch_hits("spring-trip", &notes);
     assert_eq!(by_id.len(), 1);
-    assert_eq!(by_id[0].id, NoteId::new("spring-trip").unwrap());
+    assert_eq!(by_id[0].id, note_id("spring-trip"));
 }
 
 #[test]
@@ -81,9 +96,9 @@ fn body_search_finds_case_insensitive_text_with_snippet_and_line() {
     )
     .unwrap();
 
-    let hits = body_search_hits("sleeping", &[note]);
+    let hits = body_search_hits("sleeping", std::slice::from_ref(&note));
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].id, NoteId::new("spring-trip").unwrap());
+    assert_eq!(hits[0].id, note.id);
     assert_eq!(hits[0].title, "Spring Trip");
     assert_eq!(hits[0].line, 2);
     assert!(hits[0].detail.contains("SLEEPING"));

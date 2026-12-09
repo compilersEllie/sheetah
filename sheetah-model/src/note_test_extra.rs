@@ -1,7 +1,21 @@
 use crate::note::{
-    FrontmatterKey, LinkKind, NoteId, parse_note, retitle_source, rewrite_note_links,
-    set_frontmatter_property,
+    FrontmatterKey, LinkKind, NoteId, NoteUid, normalize_note_id, parse_note, retitle_source,
+    rewrite_note_links, set_frontmatter_property,
 };
+
+/// Deterministic identity for fixtures: the same name always yields the same uid.
+fn note_id(name: &str) -> NoteId {
+    let mut hash: u128 = 0xcbf2_9ce4_8422_2325;
+    let slug = name.trim().to_lowercase();
+
+    let slug = slug.strip_suffix(".md").unwrap_or(&slug).replace(' ', "-");
+
+    for byte in slug.bytes() {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    NoteId::new(NoteUid::from_u128(hash | 1), name).expect("test note name should be valid")
+}
 
 #[test]
 fn ignores_external_links_and_code_examples() {
@@ -44,7 +58,7 @@ fn rewrites_frontmatter_properties_and_keeps_unrelated_keys() {
     let source = "---\ntitle: Trip\nstatus: draft\ntags: [travel, photo]\n---\n\nBody.\n";
 
     let updated = set_frontmatter_property(
-        &NoteId::new("Trip").unwrap(),
+        &note_id("Trip"),
         source,
         FrontmatterKey::Title,
         "Spring Trip",
@@ -57,7 +71,7 @@ fn rewrites_frontmatter_properties_and_keeps_unrelated_keys() {
     assert_eq!(note.frontmatter.tags, vec!["travel", "photo"]);
 
     let updated = set_frontmatter_property(
-        &NoteId::new("Trip").unwrap(),
+        &note_id("Trip"),
         &updated,
         FrontmatterKey::Tags,
         "travel, hiking",
@@ -66,13 +80,8 @@ fn rewrites_frontmatter_properties_and_keeps_unrelated_keys() {
     let note = parse_note("Trip", &updated).expect("note should parse");
     assert_eq!(note.frontmatter.tags, vec!["travel", "hiking"]);
 
-    let cleared = set_frontmatter_property(
-        &NoteId::new("Trip").unwrap(),
-        &updated,
-        FrontmatterKey::Title,
-        "  ",
-    )
-    .expect("blank title should clear");
+    let cleared = set_frontmatter_property(&note_id("Trip"), &updated, FrontmatterKey::Title, "  ")
+        .expect("blank title should clear");
     assert_eq!(
         parse_note("Trip", &cleared)
             .expect("note should parse")
@@ -85,7 +94,7 @@ fn rewrites_frontmatter_properties_and_keeps_unrelated_keys() {
 #[test]
 fn adds_frontmatter_to_a_note_without_one() {
     let updated = set_frontmatter_property(
-        &NoteId::new("Trip").unwrap(),
+        &note_id("Trip"),
         "# Body\n",
         FrontmatterKey::Aliases,
         "Trip, Getaway",
@@ -99,13 +108,11 @@ fn adds_frontmatter_to_a_note_without_one() {
 
 #[test]
 fn note_ids_are_normalized_and_reject_paths() {
-    assert_eq!(
-        NoteId::new("  Spring Trip.MD  ").unwrap().as_str(),
-        "spring-trip"
-    );
-    assert!(NoteId::new("../escape").is_err());
-    assert!(NoteId::new("nested/note").is_err());
-    assert!(NoteId::new("").is_err());
+    assert_eq!(note_id("  Spring Trip.MD  ").as_str(), "spring-trip");
+    assert_eq!(normalize_note_id("../escape"), None);
+    assert_eq!(normalize_note_id("nested/note"), None);
+    assert_eq!(normalize_note_id(""), None);
+    assert!(NoteId::new(NoteUid::new(), "../escape").is_err());
 }
 
 #[test]

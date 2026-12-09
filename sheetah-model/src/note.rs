@@ -9,30 +9,139 @@ use crate::error::{Result, SheetahError};
 use crate::tags::normalize_tag;
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use saphyr::{LoadableYamlNode, Mapping, Scalar, Yaml, YamlEmitter};
+use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
 
-/// A stable, filesystem-safe identity derived from a note's name.
+/// The stable identity of a note: a UUID persisted in the note's frontmatter (`uid: ...`).
 ///
-/// Names are normalized to lowercase slugs: `Meeting Notes.md` and `meeting-notes` identify the
-/// same note. The normalization deliberately rejects path separators so a link can never escape
-/// the notes directory.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct NoteId(SmolStr);
+/// A uid never changes for a note's lifetime, including across renames and file moves, so stored
+/// references to a note survive both. Displayed as its canonical hyphenated string.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct NoteUid(Uuid);
 
-impl NoteId {
-    pub fn new(raw: impl AsRef<str>) -> Result<Self> {
-        let raw = raw.as_ref();
-        let slug =
-            normalize_note_id(raw).ok_or_else(|| SheetahError::InvalidNoteId(raw.to_owned()))?;
-        Ok(Self(SmolStr::from(slug)))
+impl NoteUid {
+    /// Generate a fresh random uid. Used when a note is created or adopted on first scan.
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
     }
 
+    /// Build a uid from its 128-bit value. Deterministic callers (test fixtures replaying a
+    /// persisted uid) use this instead of [`NoteUid::new`].
+    pub const fn from_u128(value: u128) -> Self {
+        Self(Uuid::from_u128(value))
+    }
+
+    /// Parse a hyphenated UUID string, as written to frontmatter and stored references.
+    pub fn parse(raw: &str) -> Result<Self> {
+        let trimmed = raw.trim();
+        Uuid::parse_str(trimmed)
+            .map(Self)
+            .map_err(|_| SheetahError::InvalidNoteUid(raw.to_owned()))
+    }
+
+    pub fn as_uuid(&self) -> Uuid {
+        self.0
+    }
+}
+
+impl Default for NoteUid {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Display for NoteUid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::str::FromStr for NoteUid {
+    type Err = SheetahError;
+
+    fn from_str(raw: &str) -> Result<Self> {
+        Self::parse(raw)
+    }
+}
+
+/// A note's identity plus its cached display label.
+///
+/// `uid` is the identity; `name` is the last known normalized slug (see [`normalize_note_id`]),
+/// kept only so the note can be shown and addressed by name without a store lookup. Equality,
+/// hashing, and ordering use the uid alone, so an id whose label went stale after an external
+/// rename still identifies the same note; refresh the label with [`NoteId::with_name`] (the
+/// session does this lazily whenever it reloads its lists).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NoteId {
+    pub uid: NoteUid,
+    pub name: SmolStr,
+}
+
+impl NoteId {
+    pub fn new(uid: NoteUid, raw_name: impl AsRef<str>) -> Result<Self> {
+        let raw_name = raw_name.as_ref();
+        let slug = normalize_note_id(raw_name)
+            .ok_or_else(|| SheetahError::InvalidNoteId(raw_name.to_owned()))?;
+        Ok(Self {
+            uid,
+            name: SmolStr::from(slug),
+        })
+    }
+
+    /// The cached name label: the normalized slug the note was last known under.
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.name
+    }
+
+    /// This identity carrying a fresh cached label (same uid, new name). Used after a rename or
+    /// when a reload finds the note under a new name.
+    pub fn with_name(&self, raw_name: impl AsRef<str>) -> Result<Self> {
+        Self::new(self.uid, raw_name)
+    }
+
+    /// Refresh the cached label in place when it still names the same note; returns whether the
+    /// label changed. Invalid names leave the label untouched.
+    pub fn refresh_name(&mut self, raw_name: impl AsRef<str>) -> bool {
+        match Self::new(self.uid, raw_name) {
+            Ok(fresh) if fresh.name != self.name => {
+                self.name = fresh.name;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for NoteId {}
+
+impl PartialEq for NoteId {
+    fn eq(&self, other: &Self) -> bool {
+        self.uid == other.uid
+    }
+}
+
+impl PartialOrd for NoteId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for NoteId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.uid.cmp(&other.uid)
+    }
+}
+
+impl Hash for NoteId {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.uid.hash(state);
     }
 }
 
@@ -80,6 +189,8 @@ pub fn normalize_note_id(raw: &str) -> Option<String> {
 /// Metadata parsed from a note's YAML frontmatter.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Frontmatter {
+    /// Persisted note identity from the `uid` key; `None` until a store adopts the note.
+    pub uid: Option<NoteUid>,
     pub title: Option<String>,
     pub tags: Vec<String>,
     pub aliases: Vec<String>,
@@ -239,6 +350,13 @@ impl ParsedNote {
             .unwrap_or(self.id.as_str())
     }
 
+    /// Bind this parsed note to the uid a store holds for it (the in-memory store keeps uids as
+    /// map keys rather than writing them into the source text).
+    pub(crate) fn bind_uid(&mut self, uid: NoteUid) {
+        self.id.uid = uid;
+        self.frontmatter.uid = Some(uid);
+    }
+
     pub fn summary(&self) -> NoteSummary {
         NoteSummary {
             id: self.id.clone(),
@@ -250,12 +368,21 @@ impl ParsedNote {
 }
 
 /// Parse a note source into the model-level navigation metadata.
-pub fn parse_note(raw_id: impl AsRef<str>, source: &str) -> Result<ParsedNote> {
-    let id = NoteId::new(raw_id)?;
+///
+/// The note's name is the normalized slug of `raw_name`. Its uid comes from frontmatter; a note
+/// without a (valid) `uid` key gets a freshly generated, ephemeral uid here — stores that persist
+/// notes adopt the note first (writing the uid to frontmatter where the file is the record) so
+/// the identity they return is the persisted one.
+pub fn parse_note(raw_name: impl AsRef<str>, source: &str) -> Result<ParsedNote> {
+    let provisional = NoteId::new(NoteUid::new(), raw_name.as_ref())?;
     let (yaml, body) = split_frontmatter(source);
     let frontmatter = match yaml {
-        Some(yaml) => parse_frontmatter(yaml, &id)?,
+        Some(yaml) => parse_frontmatter(yaml, &provisional)?,
         None => Frontmatter::default(),
+    };
+    let id = NoteId {
+        uid: frontmatter.uid.unwrap_or(provisional.uid),
+        name: provisional.name,
     };
     let links = collect_links(body);
     Ok(ParsedNote {
@@ -265,6 +392,77 @@ pub fn parse_note(raw_id: impl AsRef<str>, source: &str) -> Result<ParsedNote> {
         body: body.to_owned(),
         links,
     })
+}
+
+/// What a note source's frontmatter says about its uid: a valid one, an invalid value a store
+/// should repair, or no uid key at all.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UidStatus {
+    Present(NoteUid),
+    Invalid(String),
+    Missing,
+}
+
+/// Classify the `uid` key in a note source's frontmatter for adoption scans.
+pub fn frontmatter_uid_status(source: &str) -> UidStatus {
+    let Some(yaml) = split_frontmatter(source).0 else {
+        return UidStatus::Missing;
+    };
+    let Ok(documents) = Yaml::load_from_str(yaml) else {
+        return UidStatus::Missing;
+    };
+    let Some(value) = documents.first() else {
+        return UidStatus::Missing;
+    };
+    match value.as_mapping_get("uid").and_then(|uid| uid.as_str()) {
+        Some(raw) => match NoteUid::parse(raw) {
+            Ok(uid) => UidStatus::Present(uid),
+            Err(_) => UidStatus::Invalid(raw.to_owned()),
+        },
+        None => UidStatus::Missing,
+    }
+}
+
+/// Write `uid` into a note source's frontmatter, keeping the body and unrelated keys.
+///
+/// A missing key is inserted (creating the frontmatter block when the source has none); a
+/// different existing value is replaced. Line-based like [`retitle_source`], so key order and
+/// formatting elsewhere are preserved.
+pub fn ensure_note_uid(source: &str, uid: &NoteUid) -> String {
+    let line = format!("uid: {uid}");
+    let Some(rest) = source.strip_prefix("---\n") else {
+        return format!("---\n{line}\n---\n\n{source}");
+    };
+
+    let mut offset = 0usize;
+    for chunk in rest.split_inclusive('\n') {
+        if chunk.trim_end_matches(['\n', '\r']).trim_end() == "---" {
+            let head = &rest[..offset];
+            let tail = &rest[offset + chunk.len()..];
+            let mut out = String::from("---\n");
+            let mut written = false;
+            for existing in head.lines() {
+                if existing.trim_start().starts_with("uid:") {
+                    out.push_str(&line);
+                    written = true;
+                } else {
+                    out.push_str(existing);
+                }
+                out.push('\n');
+            }
+            if !written {
+                out.push_str(&line);
+                out.push('\n');
+            }
+            out.push_str("---\n");
+            out.push_str(tail);
+            return out;
+        }
+        offset += chunk.len();
+    }
+
+    // Unterminated frontmatter: treat the whole source as a body without frontmatter.
+    format!("---\n{line}\n---\n\n{source}")
 }
 
 fn split_frontmatter(source: &str) -> (Option<&str>, &str) {
@@ -315,7 +513,15 @@ fn parse_frontmatter(yaml: &str, id: &NoteId) -> Result<Frontmatter> {
             .filter(|alias| !alias.is_empty()),
     );
 
+    // An unparsable uid is treated as missing rather than failing the whole note: the adopting
+    // store replaces it with a fresh uid and reports the repair.
+    let uid = value
+        .as_mapping_get("uid")
+        .and_then(|uid| uid.as_str())
+        .and_then(|uid| NoteUid::parse(uid).ok());
+
     Ok(Frontmatter {
+        uid,
         title,
         tags,
         aliases,
@@ -472,10 +678,10 @@ fn internal_link(
         });
     }
 
-    let id = NoteId::new(target).ok()?;
+    let slug = normalize_note_id(target)?;
     Some(NoteLink {
         kind: LinkKind::Note,
-        target: id.as_str().to_owned(),
+        target: slug,
         label,
         embed,
         raw,

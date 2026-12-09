@@ -15,7 +15,6 @@ use parallax::widgets::{AppBar, ScrollView, SegmentItem, SegmentedControl, TabBa
 use sheetah_model::backend::{Backend, BackendOptions};
 use sheetah_model::backends::in_memory::InMemoryBackend;
 use sheetah_model::markdown::{InlineStyle, MarkdownLineKind, render_markdown_cached};
-use sheetah_model::note::NoteId;
 use sheetah_model::note_store::InMemoryNoteStore;
 use sheetah_model::notes_session::NotesSession;
 use sheetah_model::session::{SpreadsheetSession, spreadsheet_column_name};
@@ -265,11 +264,9 @@ Drag the preview up and down to scroll it.
 ",
             ),
         ] {
-            let id = NoteId::new(id).expect("a valid note id");
             pollster::block_on(notes.create_note(id, source)).expect("seed a note");
         }
-        let first = NoteId::new("inbox").expect("a valid note id");
-        pollster::block_on(notes.select_note(first)).expect("select the first note");
+        pollster::block_on(notes.select_note_by_name("inbox")).expect("select the first note");
         let backend = Arc::new(tokio::sync::RwLock::new(InMemoryBackend::new(
             BackendOptions {
                 name: "demo".to_string(),
@@ -585,10 +582,8 @@ Drag the preview up and down to scroll it.
     /// Create a note and show it in the editor.
     fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.notes.state().notes.len();
-        let Ok(id) = NoteId::new(format!("note-{}", count + 1)) else {
-            return;
-        };
-        if let Err(error) = pollster::block_on(self.notes.create_note(id, "# New note\n\n")) {
+        let name = format!("note-{}", count + 1);
+        if let Err(error) = pollster::block_on(self.notes.create_note(&name, "# New note\n\n")) {
             log::error!("new note failed: {error}");
         }
         let source = self.notes.state().displayed_source().to_string();
@@ -1077,9 +1072,8 @@ mod tests {
         let store = Arc::new(tokio::sync::RwLock::new(InMemoryNoteStore::new()));
         let notes = NotesSession::new(store);
         pollster::block_on(notes.open()).expect("open the notes session");
-        let id = NoteId::new("n1").expect("a valid note id");
-        pollster::block_on(notes.create_note(id.clone(), "hello")).expect("create");
-        pollster::block_on(notes.select_note(id)).expect("select");
+        pollster::block_on(notes.create_note("n1", "hello")).expect("create");
+        pollster::block_on(notes.select_note_by_name("n1")).expect("select");
         notes.start_edit();
         notes.set_draft("hello world");
         pollster::block_on(notes.commit_edit()).expect("commit");
