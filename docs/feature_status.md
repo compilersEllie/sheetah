@@ -119,6 +119,7 @@ tables above and delete it.
 | Android SQLite storage | ⏳ | Uses `frontend::memory()` until storage is wired. |
 | Facade migration | ⏳ | Imports `sheetah_model` modules directly today. |
 | Conformance adapter | ⏳ | Widget-driven; needs a `Key` translation layer first. |
+| App icon placeholder | 🌿 | `app.icon` uses shared `packaging/icons/sheetah.svg`; `cargo-parallax` generates Android launcher icons; replace shared artwork or point `app.icon` at final SVG. |
 | On-device screenshots | 🌿 | `sheetah-parallax/docs/screenshots/`. |
 
 ## Storage and backup
