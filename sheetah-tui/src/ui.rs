@@ -16,7 +16,7 @@ use sheetah_model::{
         ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind, MarkdownTableRow,
         render_markdown_cached,
     },
-    note::{FrontmatterKey, NoteId},
+    note::FrontmatterKey,
     notes_session::{NotesInputMode, NotesSearchMode, NotesState},
     schema::ColumnKind,
     session::{PathPrompt, SpreadsheetState},
@@ -723,8 +723,7 @@ fn note_markdown_lines(text: &str, state: &NotesState, expand_notes: bool) -> Ve
             && line.prefix.is_empty()
             && line.spans.len() == 1
             && let Some(target) = line.spans[0].image.as_deref()
-            && let Ok(id) = NoteId::new(target)
-            && let Some(embedded) = state.transclusions.get(id.as_str())
+            && let Some(embedded) = state.transclusion_for_name(target)
         {
             lines.push(Line::from(Span::styled(
                 format!("↳ {}", embedded.title),
@@ -875,7 +874,7 @@ mod tests {
         command::CommandPalette,
         cursor::Cursor,
         editor::{Index, Pos},
-        note::{Frontmatter, NoteId, NoteSummary},
+        note::{Frontmatter, NoteId, NoteSummary, NoteUid},
         note_search::SearchHit,
         notes_session::NoteTransclusion,
         schema::{ColumnKind, ColumnSchema},
@@ -926,6 +925,21 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect()
+    }
+
+    /// Deterministic identity for fixtures: the same name always yields the same uid, so seeded
+    /// notes and assertions about them construct equal ids.
+    fn note_id(name: &str) -> NoteId {
+        let mut hash: u128 = 0xcbf2_9ce4_8422_2325;
+        let slug = name.trim().to_lowercase();
+
+        let slug = slug.strip_suffix(".md").unwrap_or(&slug).replace(' ', "-");
+
+        for byte in slug.bytes() {
+            hash ^= u128::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        NoteId::new(NoteUid::from_u128(hash | 1), name).expect("test note name should be valid")
     }
 
     #[test]
@@ -1293,14 +1307,15 @@ mod tests {
     fn notes_state(body: &str) -> NotesState {
         NotesState {
             notes: vec![NoteSummary {
-                id: NoteId::new("Trip").unwrap(),
+                id: note_id("Trip"),
                 title: "Trip".to_owned(),
                 tags: vec!["travel".to_owned()],
                 aliases: Vec::new(),
             }],
-            selected: Some(NoteId::new("Trip").unwrap()),
+            selected: Some(note_id("Trip")),
             body: body.to_owned(),
             frontmatter: Frontmatter {
+                uid: Some(note_id("Trip").uid),
                 title: Some("Trip".to_owned()),
                 tags: vec!["travel".to_owned()],
                 aliases: Vec::new(),
@@ -1316,9 +1331,9 @@ mod tests {
             "# Title\n\n- bullet\n\n| Item | Qty |\n| :-- | --: |\n| Tent | 2 |\n\n- [x] done\n\n![[Packing]]\n",
         );
         state.transclusions.insert(
-            "packing".to_owned(),
+            note_id("Packing").uid,
             NoteTransclusion {
-                id: NoteId::new("Packing").unwrap(),
+                id: note_id("Packing"),
                 title: "Packing".to_owned(),
                 body: "Socks.\n".to_owned(),
             },
@@ -1430,7 +1445,7 @@ mod tests {
         state.search_mode = Some(NotesSearchMode::FullText);
         state.search_query = "tent".to_owned();
         state.search_results = vec![SearchHit {
-            id: NoteId::new("Trip").unwrap(),
+            id: note_id("Trip"),
             title: "Trip".to_owned(),
             line: 4,
             detail: "tent and stove".to_owned(),

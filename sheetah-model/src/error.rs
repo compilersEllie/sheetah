@@ -1,5 +1,5 @@
 use crate::editor::Index;
-use crate::note::NoteId;
+use crate::note::{NoteId, NoteUid};
 use crate::table::{TableId, TableName};
 use thiserror::Error;
 
@@ -40,8 +40,11 @@ pub enum SheetahError {
     #[error("Invalid note id: {0:?}")]
     InvalidNoteId(String),
 
+    #[error("Invalid note uid: {0:?}")]
+    InvalidNoteUid(String),
+
     #[error("Note not found: {0}")]
-    NoteNotFound(NoteId),
+    NoteNotFound(NoteUid),
 
     #[error("Invalid frontmatter in note {id}: {reason}")]
     InvalidNoteFrontmatter { id: NoteId, reason: String },

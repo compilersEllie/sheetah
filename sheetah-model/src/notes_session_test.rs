@@ -1,12 +1,27 @@
 use crate::cursor::{Cursor, CursorMovement};
 use crate::error::Result;
-use crate::note::{FrontmatterKey, LinkKind, NoteId, NoteSummary, ParsedNote};
+use crate::note::{FrontmatterKey, LinkKind, NoteId, NoteSummary, NoteUid, ParsedNote};
 use crate::note_store::{FileNoteStore, InMemoryNoteStore, NoteStore};
 use crate::notes_session::{NotesInputMode, NotesSearchMode, NotesSession};
 use async_trait::async_trait;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Notify, RwLock};
+
+/// Deterministic identity for fixtures: the same name always yields the same uid, so seeded
+/// notes and assertions about them construct equal ids.
+fn note_id(name: &str) -> NoteId {
+    let mut hash: u128 = 0xcbf2_9ce4_8422_2325;
+    let slug = name.trim().to_lowercase();
+
+    let slug = slug.strip_suffix(".md").unwrap_or(&slug).replace(' ', "-");
+
+    for byte in slug.bytes() {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    NoteId::new(NoteUid::from_u128(hash | 1), name).expect("test note name should be valid")
+}
 
 const TRIP: &str = "---\ntitle: Trip\n---\n\nPacking list.\n";
 const PACKING: &str = "---\ntitle: Packing\n---\n\nSee [[Trip]].\n";
@@ -16,11 +31,11 @@ async fn store_with_trip_and_packing() -> Arc<RwLock<InMemoryNoteStore>> {
     {
         let mut notes = store.write().await;
         notes
-            .put_note(NoteId::new("Trip").unwrap(), TRIP.to_owned())
+            .put_note(&note_id("Trip"), TRIP.to_owned())
             .await
             .unwrap();
         notes
-            .put_note(NoteId::new("Packing").unwrap(), PACKING.to_owned())
+            .put_note(&note_id("Packing"), PACKING.to_owned())
             .await
             .unwrap();
     }
@@ -40,20 +55,20 @@ async fn opens_list_and_loads_first_note() {
         state.notes,
         vec![
             NoteSummary {
-                id: NoteId::new("Packing").unwrap(),
+                id: note_id("Packing"),
                 title: "Packing".to_owned(),
                 tags: Vec::new(),
                 aliases: Vec::new(),
             },
             NoteSummary {
-                id: NoteId::new("Trip").unwrap(),
+                id: note_id("Trip"),
                 title: "Trip".to_owned(),
                 tags: Vec::new(),
                 aliases: Vec::new(),
             },
         ]
     );
-    assert_eq!(state.selected, Some(NoteId::new("Packing").unwrap()));
+    assert_eq!(state.selected, Some(note_id("Packing")));
     assert_eq!(state.source, PACKING);
     assert!(state.backlinks.is_empty());
     assert_eq!(state.status, "ready");
@@ -67,17 +82,17 @@ async fn selects_note_and_refreshes_backlinks() {
         .expect("session opens");
 
     session
-        .select_note(NoteId::new("TRIP").unwrap())
+        .select_note(note_id("TRIP"))
         .await
         .expect("trip should load");
 
     let state = session.state();
-    assert_eq!(state.selected, Some(NoteId::new("Trip").unwrap()));
+    assert_eq!(state.selected, Some(note_id("Trip")));
     assert_eq!(state.source, TRIP);
     assert_eq!(
         state.backlinks,
         vec![NoteSummary {
-            id: NoteId::new("Packing").unwrap(),
+            id: note_id("Packing"),
             title: "Packing".to_owned(),
             tags: Vec::new(),
             aliases: Vec::new(),
@@ -99,7 +114,7 @@ async fn follows_internal_note_link() {
         .expect("note link should follow");
 
     let state = session.state();
-    assert_eq!(state.selected, Some(NoteId::new("Trip").unwrap()));
+    assert_eq!(state.selected, Some(note_id("Trip")));
     assert_eq!(state.source, TRIP);
 }
 
@@ -125,13 +140,13 @@ async fn saves_draft_and_refreshes_title() {
         state.notes,
         vec![
             NoteSummary {
-                id: NoteId::new("Packing").unwrap(),
+                id: note_id("Packing"),
                 title: "Packing List".to_owned(),
                 tags: Vec::new(),
                 aliases: Vec::new(),
             },
             NoteSummary {
-                id: NoteId::new("Trip").unwrap(),
+                id: note_id("Trip"),
                 title: "Trip".to_owned(),
                 tags: Vec::new(),
                 aliases: Vec::new(),
@@ -142,7 +157,7 @@ async fn saves_draft_and_refreshes_title() {
     let stored = store
         .read()
         .await
-        .get_note(&NoteId::new("Packing").unwrap())
+        .get_note(&note_id("Packing").uid)
         .await
         .unwrap();
     assert_eq!(stored.source, updated);
@@ -156,15 +171,15 @@ async fn creates_note_and_selects_it() {
         .expect("session opens");
 
     session
-        .create_note(
-            NoteId::new("Packing List").unwrap(),
-            "---\ntitle: Packing List\n---\n\nTent.\n",
-        )
+        .create_note("Packing List", "---\ntitle: Packing List\n---\n\nTent.\n")
         .await
         .expect("note should be created");
 
     let state = session.state();
-    assert_eq!(state.selected, Some(NoteId::new("Packing List").unwrap()));
+    assert_eq!(
+        state.selected.as_ref().map(|id| id.as_str()),
+        Some("packing-list")
+    );
     assert_eq!(state.source, "---\ntitle: Packing List\n---\n\nTent.\n");
     assert_eq!(state.status, "saved");
     assert_eq!(state.notes.len(), 3);
@@ -180,7 +195,7 @@ async fn deletes_selected_note_and_selects_next() {
     session.delete_note().await.expect("note should delete");
 
     let state = session.state();
-    assert_eq!(state.selected, Some(NoteId::new("Trip").unwrap()));
+    assert_eq!(state.selected, Some(note_id("Trip")));
     assert_eq!(state.source, TRIP);
     assert_eq!(state.notes.len(), 1);
     assert_eq!(state.status, "saved");
@@ -188,7 +203,7 @@ async fn deletes_selected_note_and_selects_next() {
         store
             .read()
             .await
-            .get_note(&NoteId::new("Packing").unwrap())
+            .get_note(&note_id("Packing").uid)
             .await
             .is_err()
     );
@@ -207,44 +222,46 @@ async fn renames_note_and_retitles() {
         .expect("note should rename");
 
     let state = session.state();
+    // Rename keeps the uid: the selected id is Packing's identity with the new label.
     assert_eq!(
-        state.selected,
-        Some(NoteId::new("Weekend Packing").unwrap())
+        state.selected.as_ref().map(|id| id.uid),
+        Some(note_id("Packing").uid)
+    );
+    assert_eq!(
+        state.selected.as_ref().map(|id| id.as_str()),
+        Some("weekend-packing")
     );
     let expected = "---\ntitle: Weekend Packing\n---\n\nSee [[Trip]].\n";
     assert_eq!(state.source, expected);
     assert_eq!(state.status, "saved");
-    assert!(
-        store
-            .read()
-            .await
-            .get_note(&NoteId::new("Packing").unwrap())
-            .await
-            .is_err()
-    );
+    // Packing's uid now loads the renamed note; the old name no longer resolves.
     assert_eq!(
         store
             .read()
             .await
-            .get_note(&NoteId::new("Weekend Packing").unwrap())
+            .get_note(&note_id("Packing").uid)
             .await
             .unwrap()
             .source,
         expected
+    );
+    assert_eq!(
+        store.read().await.resolve_link("packing").await.unwrap(),
+        None
     );
 }
 
 #[derive(Debug)]
 struct GatedStore {
     inner: InMemoryNoteStore,
-    blocked: NoteId,
+    blocked: NoteUid,
     enabled: AtomicBool,
     entered: Arc<Notify>,
     gate: Arc<Notify>,
 }
 
 impl GatedStore {
-    fn new(inner: InMemoryNoteStore, blocked: NoteId) -> Self {
+    fn new(inner: InMemoryNoteStore, blocked: NoteUid) -> Self {
         Self {
             inner,
             blocked,
@@ -265,24 +282,24 @@ impl NoteStore for GatedStore {
         self.inner.list_notes().await
     }
 
-    async fn get_note(&self, id: &NoteId) -> Result<ParsedNote> {
-        if self.enabled.load(Ordering::SeqCst) && id == &self.blocked {
+    async fn get_note(&self, uid: &NoteUid) -> Result<ParsedNote> {
+        if self.enabled.load(Ordering::SeqCst) && *uid == self.blocked {
             self.entered.notify_one();
             self.gate.notified().await;
         }
-        self.inner.get_note(id).await
+        self.inner.get_note(uid).await
     }
 
-    async fn put_note(&mut self, id: NoteId, source: String) -> Result<ParsedNote> {
+    async fn put_note(&mut self, id: &NoteId, source: String) -> Result<ParsedNote> {
         self.inner.put_note(id, source).await
     }
 
-    async fn remove_note(&mut self, id: &NoteId) -> Result<()> {
-        self.inner.remove_note(id).await
+    async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
+        self.inner.remove_note(uid).await
     }
 
-    async fn backlinks(&self, id: &NoteId) -> Result<Vec<NoteSummary>> {
-        self.inner.backlinks(id).await
+    async fn backlinks(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
+        self.inner.backlinks(uid).await
     }
 
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
@@ -292,24 +309,21 @@ impl NoteStore for GatedStore {
 
 #[tokio::test]
 async fn stale_selection_does_not_override_newer_selection() {
-    let blocked = NoteId::new("Trip").unwrap();
+    let blocked = note_id("Trip");
     let store = Arc::new(RwLock::new(GatedStore::new(
         InMemoryNoteStore::new(),
-        blocked.clone(),
+        blocked.uid,
     )));
     {
         let mut notes = store.write().await;
+        notes.put_note(&blocked, TRIP.to_owned()).await.unwrap();
         notes
-            .put_note(blocked.clone(), TRIP.to_owned())
-            .await
-            .unwrap();
-        notes
-            .put_note(NoteId::new("Packing").unwrap(), PACKING.to_owned())
+            .put_note(&note_id("Packing"), PACKING.to_owned())
             .await
             .unwrap();
         notes
             .put_note(
-                NoteId::new("Map").unwrap(),
+                &note_id("Map"),
                 "---\ntitle: Map\n---\n\nRoute.\n".to_owned(),
             )
             .await
@@ -319,18 +333,17 @@ async fn stale_selection_does_not_override_newer_selection() {
     let session = NotesSession::opened(Arc::clone(&store))
         .await
         .expect("session opens");
-    assert_eq!(session.state().selected, Some(NoteId::new("Map").unwrap()));
+    assert_eq!(session.state().selected, Some(note_id("Map")));
 
     store.write().await.block();
     let entered = Arc::clone(&store.read().await.entered);
     let gate = Arc::clone(&store.read().await.gate);
     let slow_session = session.clone();
-    let slow =
-        tokio::spawn(async move { slow_session.select_note(NoteId::new("Trip").unwrap()).await });
+    let slow = tokio::spawn(async move { slow_session.select_note(note_id("Trip")).await });
 
     entered.notified().await;
     session
-        .select_note(NoteId::new("Packing").unwrap())
+        .select_note(note_id("Packing"))
         .await
         .expect("newer selection should load");
     gate.notify_one();
@@ -339,7 +352,7 @@ async fn stale_selection_does_not_override_newer_selection() {
         .expect("slow select should load");
 
     let state = session.state();
-    assert_eq!(state.selected, Some(NoteId::new("Packing").unwrap()));
+    assert_eq!(state.selected, Some(note_id("Packing")));
     assert_eq!(state.source, PACKING);
 }
 
@@ -350,21 +363,21 @@ async fn filters_notes_by_frontmatter_tags() {
         let mut notes = store.write().await;
         notes
             .put_note(
-                NoteId::new("Trip").unwrap(),
+                &note_id("Trip"),
                 "---\ntitle: Trip\ntags: [travel, photo]\n---\n\nPacking list.\n".to_owned(),
             )
             .await
             .unwrap();
         notes
             .put_note(
-                NoteId::new("Packing").unwrap(),
+                &note_id("Packing"),
                 "---\ntitle: Packing\ntags: [travel]\n---\n\nSee [[Trip]].\n".to_owned(),
             )
             .await
             .unwrap();
         notes
             .put_note(
-                NoteId::new("Recipe").unwrap(),
+                &note_id("Recipe"),
                 "---\ntitle: Recipe\ntags: [food]\n---\n\nSoup.\n".to_owned(),
             )
             .await
@@ -430,10 +443,7 @@ async fn creating_note_refreshes_available_tags() {
         .expect("session opens");
 
     session
-        .create_note(
-            NoteId::new("Recipe").unwrap(),
-            "---\ntitle: Recipe\ntags: [food]\n---\n\nSoup.\n",
-        )
+        .create_note("Recipe", "---\ntitle: Recipe\ntags: [food]\n---\n\nSoup.\n")
         .await
         .expect("note should be created");
 
@@ -447,7 +457,7 @@ async fn exposes_parsed_links_of_selected_note() {
         .write()
         .await
         .put_note(
-            NoteId::new("Packing").unwrap(),
+            &note_id("Packing"),
             "---\ntitle: Packing\n---\n\nSee [[Trip|the trip]] and ![[map.png]].\n".to_owned(),
         )
         .await
@@ -502,25 +512,25 @@ async fn delete_requires_confirmation_and_cancels_cleanly() {
     let session = NotesSession::opened(Arc::clone(&store))
         .await
         .expect("session opens");
-    let packing = NoteId::new("Packing").unwrap();
+    let packing = note_id("Packing");
 
     session.request_delete();
     assert_eq!(session.state().pending_delete, Some(packing.clone()));
 
     session.cancel_delete();
     assert_eq!(session.state().pending_delete, None);
-    assert!(store.read().await.get_note(&packing).await.is_ok());
+    assert!(store.read().await.get_note(&packing.uid).await.is_ok());
 
     session.request_delete();
     session.confirm_delete().await.expect("delete confirms");
     let state = session.state();
     assert_eq!(state.pending_delete, None);
-    assert_eq!(state.selected, Some(NoteId::new("Trip").unwrap()));
+    assert_eq!(state.selected, Some(note_id("Trip")));
     assert!(
         store
             .read()
             .await
-            .get_note(&NoteId::new("Packing").unwrap())
+            .get_note(&note_id("Packing").uid)
             .await
             .is_err()
     );
@@ -538,7 +548,7 @@ async fn moves_selection_through_visible_notes_wrapping_around() {
         ] {
             notes
                 .put_note(
-                    NoteId::new(name).unwrap(),
+                    &note_id(name),
                     format!("---\ntitle: {name}\ntags: [{tags}]\n---\n\nBody.\n"),
                 )
                 .await
@@ -549,37 +559,25 @@ async fn moves_selection_through_visible_notes_wrapping_around() {
     let session = NotesSession::opened(Arc::clone(&store))
         .await
         .expect("session opens");
-    assert_eq!(
-        session.state().selected,
-        Some(NoteId::new("Alpha").unwrap())
-    );
+    assert_eq!(session.state().selected, Some(note_id("Alpha")));
 
     session.select_adjacent_note(1).await.expect("moves down");
-    assert_eq!(session.state().selected, Some(NoteId::new("Beta").unwrap()));
+    assert_eq!(session.state().selected, Some(note_id("Beta")));
 
     session.select_adjacent_note(1).await.expect("moves down");
-    assert_eq!(
-        session.state().selected,
-        Some(NoteId::new("Gamma").unwrap())
-    );
+    assert_eq!(session.state().selected, Some(note_id("Gamma")));
 
     session
         .select_adjacent_note(1)
         .await
         .expect("wraps to the first note");
-    assert_eq!(
-        session.state().selected,
-        Some(NoteId::new("Alpha").unwrap())
-    );
+    assert_eq!(session.state().selected, Some(note_id("Alpha")));
 
     session
         .select_adjacent_note(-1)
         .await
         .expect("wraps backwards");
-    assert_eq!(
-        session.state().selected,
-        Some(NoteId::new("Gamma").unwrap())
-    );
+    assert_eq!(session.state().selected, Some(note_id("Gamma")));
 
     session.set_tag_filter_draft("#topic-a");
     session.apply_tag_filter().await.expect("filter applies");
@@ -587,25 +585,19 @@ async fn moves_selection_through_visible_notes_wrapping_around() {
         .select_adjacent_note(1)
         .await
         .expect("out-of-filter selection moves to the first visible note");
-    assert_eq!(
-        session.state().selected,
-        Some(NoteId::new("Alpha").unwrap())
-    );
+    assert_eq!(session.state().selected, Some(note_id("Alpha")));
 
     session
         .select_adjacent_note(1)
         .await
         .expect("moves within filtered notes");
-    assert_eq!(session.state().selected, Some(NoteId::new("Beta").unwrap()));
+    assert_eq!(session.state().selected, Some(note_id("Beta")));
 
     session
         .select_adjacent_note(1)
         .await
         .expect("wraps within filtered notes");
-    assert_eq!(
-        session.state().selected,
-        Some(NoteId::new("Alpha").unwrap())
-    );
+    assert_eq!(session.state().selected, Some(note_id("Alpha")));
 }
 
 #[tokio::test]
@@ -615,7 +607,7 @@ async fn exposes_rendered_body_without_frontmatter() {
         .write()
         .await
         .put_note(
-            NoteId::new("Trip").unwrap(),
+            &note_id("Trip"),
             "---\ntitle: Trip\n---\n\nSee **the falls**.\n".to_owned(),
         )
         .await
@@ -640,7 +632,7 @@ async fn follows_links_through_aliases() {
         .write()
         .await
         .put_note(
-            NoteId::new("Weekend Away").unwrap(),
+            &note_id("Weekend Away"),
             "---\ntitle: Weekend Away\naliases: [Trip]\n---\n\nBody.\n".to_owned(),
         )
         .await
@@ -654,10 +646,7 @@ async fn follows_links_through_aliases() {
         .await
         .expect("alias link should follow");
 
-    assert_eq!(
-        session.state().selected,
-        Some(NoteId::new("Weekend Away").unwrap())
-    );
+    assert_eq!(session.state().selected, Some(note_id("Weekend Away")));
 }
 
 #[tokio::test]
@@ -673,7 +662,10 @@ async fn following_a_missing_link_creates_the_note() {
         .expect("missing link should create the note");
 
     let state = session.state();
-    assert_eq!(state.selected, Some(NoteId::new("Map Ideas").unwrap()));
+    assert_eq!(
+        state.selected.as_ref().map(|id| id.as_str()),
+        Some("map-ideas")
+    );
     assert_eq!(state.source, "---\ntitle: Map Ideas\n---\n\n");
     assert_eq!(state.status, "saved");
     assert_eq!(state.notes.len(), 3);
@@ -686,14 +678,14 @@ async fn backlinks_match_note_aliases() {
         let mut notes = store.write().await;
         notes
             .put_note(
-                NoteId::new("Weekend Away").unwrap(),
+                &note_id("Weekend Away"),
                 "---\ntitle: Weekend Away\naliases: [Trip]\n---\n\nBody.\n".to_owned(),
             )
             .await
             .unwrap();
         notes
             .put_note(
-                NoteId::new("Packing").unwrap(),
+                &note_id("Packing"),
                 "---\ntitle: Packing\n---\n\nSee [[Trip]].\n".to_owned(),
             )
             .await
@@ -704,14 +696,14 @@ async fn backlinks_match_note_aliases() {
         .await
         .expect("session opens");
     session
-        .select_note(NoteId::new("Weekend Away").unwrap())
+        .select_note(note_id("Weekend Away"))
         .await
         .expect("selects by id");
 
     assert_eq!(
         session.state().backlinks,
         vec![NoteSummary {
-            id: NoteId::new("Packing").unwrap(),
+            id: note_id("Packing"),
             title: "Packing".to_owned(),
             tags: Vec::new(),
             aliases: Vec::new(),
@@ -726,14 +718,14 @@ async fn renaming_rewrites_inbound_links_and_title() {
         let mut notes = store.write().await;
         notes
             .put_note(
-                NoteId::new("Trip").unwrap(),
+                &note_id("Trip"),
                 "---\ntitle: Trip\n---\n\nThe plan.\n".to_owned(),
             )
             .await
             .unwrap();
         notes
             .put_note(
-                NoteId::new("Packing").unwrap(),
+                &note_id("Packing"),
                 "---\ntitle: Packing\n---\n\nSee [[Trip|the trip]], [[trip.md]], ![[Trip]] and [budget](Trip.md).\n".to_owned(),
             )
             .await
@@ -744,7 +736,7 @@ async fn renaming_rewrites_inbound_links_and_title() {
         .await
         .expect("session opens");
     session
-        .select_note(NoteId::new("Trip").unwrap())
+        .select_note(note_id("Trip"))
         .await
         .expect("selects trip");
     session
@@ -753,7 +745,15 @@ async fn renaming_rewrites_inbound_links_and_title() {
         .expect("note should rename");
 
     let state = session.state();
-    assert_eq!(state.selected, Some(NoteId::new("Journey").unwrap()));
+    // The uid is Trip's; only the cached label changed.
+    assert_eq!(
+        state.selected.as_ref().map(|id| id.uid),
+        Some(note_id("Trip").uid)
+    );
+    assert_eq!(
+        state.selected.as_ref().map(|id| id.as_str()),
+        Some("journey")
+    );
     assert_eq!(state.source, "---\ntitle: Journey\n---\n\nThe plan.\n");
     assert_eq!(
         session
@@ -768,7 +768,7 @@ async fn renaming_rewrites_inbound_links_and_title() {
     let packing = store
         .read()
         .await
-        .get_note(&NoteId::new("Packing").unwrap())
+        .get_note(&note_id("Packing").uid)
         .await
         .unwrap();
     assert_eq!(
@@ -777,26 +777,28 @@ async fn renaming_rewrites_inbound_links_and_title() {
     );
 
     session
-        .select_note(NoteId::new("Journey").unwrap())
+        .select_note_by_name("Journey")
         .await
         .expect("selects renamed note");
     assert_eq!(
         session.state().backlinks,
         vec![NoteSummary {
-            id: NoteId::new("Packing").unwrap(),
+            id: note_id("Packing"),
             title: "Packing".to_owned(),
             tags: Vec::new(),
             aliases: Vec::new(),
         }]
     );
-    assert!(
-        store
-            .read()
-            .await
-            .get_note(&NoteId::new("Trip").unwrap())
-            .await
-            .is_err()
-    );
+    // The uid survives the rename: Trip's identity now loads the note under its new name,
+    // while the old name no longer resolves.
+    let renamed = store
+        .read()
+        .await
+        .get_note(&note_id("Trip").uid)
+        .await
+        .expect("renamed note keeps its uid");
+    assert_eq!(renamed.id.as_str(), "journey");
+    assert_eq!(store.read().await.resolve_link("trip").await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -960,7 +962,7 @@ async fn store_for_search() -> Arc<RwLock<InMemoryNoteStore>> {
         let mut notes = store.write().await;
         notes
             .put_note(
-                NoteId::new("spring-trip").unwrap(),
+                &note_id("spring-trip"),
                 "---\ntitle: Spring Trip\naliases: [Falls]\n---\n\nTent and sleeping bag.\n"
                     .to_owned(),
             )
@@ -968,7 +970,7 @@ async fn store_for_search() -> Arc<RwLock<InMemoryNoteStore>> {
             .unwrap();
         notes
             .put_note(
-                NoteId::new("packing").unwrap(),
+                &note_id("packing"),
                 "---\ntitle: Packing\n---\n\nPacking list and boots.\n".to_owned(),
             )
             .await
@@ -992,10 +994,7 @@ async fn quick_switch_matches_aliases_and_opens_the_highlighted_note() {
     session.run_search().await.expect("search runs");
     let state = session.state();
     assert_eq!(state.search_results.len(), 1);
-    assert_eq!(
-        state.search_results[0].id,
-        NoteId::new("spring-trip").unwrap()
-    );
+    assert_eq!(state.search_results[0].id, note_id("spring-trip"));
 
     session
         .open_selected_search_result()
@@ -1004,7 +1003,7 @@ async fn quick_switch_matches_aliases_and_opens_the_highlighted_note() {
     let state = session.state();
     assert_eq!(state.search_mode, None);
     assert_eq!(state.search_query, "");
-    assert_eq!(state.selected, Some(NoteId::new("spring-trip").unwrap()));
+    assert_eq!(state.selected, Some(note_id("spring-trip")));
 }
 
 #[tokio::test]
@@ -1037,7 +1036,7 @@ async fn full_text_search_finds_body_text_with_a_snippet() {
     let state = session.state();
     assert_eq!(state.search_results.len(), 1);
     let hit = &state.search_results[0];
-    assert_eq!(hit.id, NoteId::new("spring-trip").unwrap());
+    assert_eq!(hit.id, note_id("spring-trip"));
     assert_eq!(hit.line, 1);
     assert!(hit.detail.contains("sleeping"));
 
@@ -1045,10 +1044,7 @@ async fn full_text_search_finds_body_text_with_a_snippet() {
         .open_selected_search_result()
         .await
         .expect("result opens");
-    assert_eq!(
-        session.state().selected,
-        Some(NoteId::new("spring-trip").unwrap())
-    );
+    assert_eq!(session.state().selected, Some(note_id("spring-trip")));
 }
 
 #[tokio::test]
@@ -1077,9 +1073,7 @@ async fn full_text_search_is_empty_until_a_query_is_typed_and_cancels_cleanly() 
 #[tokio::test]
 async fn history_at_capacity_discards_oldest_snapshot() -> Result<()> {
     let session = NotesSession::opened(Arc::new(RwLock::new(InMemoryNoteStore::new()))).await?;
-    session
-        .create_note(NoteId::new("History").unwrap(), String::new())
-        .await?;
+    session.create_note("History", String::new()).await?;
     session.start_edit();
     for _ in 0..101 {
         session.insert_text("x");
@@ -1095,9 +1089,7 @@ async fn history_at_capacity_discards_oldest_snapshot() -> Result<()> {
 #[tokio::test]
 async fn inserting_text_splits_only_at_utf8_boundaries() -> Result<()> {
     let session = NotesSession::opened(Arc::new(RwLock::new(InMemoryNoteStore::new()))).await?;
-    session
-        .create_note(NoteId::new("Unicode").unwrap(), "aéx".to_owned())
-        .await?;
+    session.create_note("Unicode", "aéx".to_owned()).await?;
     session.start_edit();
     session.move_cursor(CursorMovement::DocumentStart, false);
     session.move_cursor(CursorMovement::Right, false);
@@ -1123,7 +1115,7 @@ async fn resolves_media_embeds_under_the_file_store_root() {
     let mut store = FileNoteStore::new(root.clone());
     store
         .put_note(
-            NoteId::new("Trip").unwrap(),
+            &note_id("Trip"),
             "---\ntitle: Trip\n---\n\n![[map.png]] ![photo](assets/photo.jpg)\n".to_owned(),
         )
         .await
@@ -1154,7 +1146,7 @@ async fn transcludes_embedded_note_bodies_by_id_and_alias() {
         let mut notes = store.write().await;
         notes
             .put_note(
-                NoteId::new("Trip").unwrap(),
+                &note_id("Trip"),
                 "---\ntitle: Trip\n---\n\nBefore\n\n![[Packing]]\n\n![[Getaway]]\n\n![[map.png]]\n"
                     .to_owned(),
             )
@@ -1162,14 +1154,14 @@ async fn transcludes_embedded_note_bodies_by_id_and_alias() {
             .unwrap();
         notes
             .put_note(
-                NoteId::new("Packing").unwrap(),
+                &note_id("Packing"),
                 "---\ntitle: Packing\n---\n\nSocks and stove.\n".to_owned(),
             )
             .await
             .unwrap();
         notes
             .put_note(
-                NoteId::new("Weekend Away").unwrap(),
+                &note_id("Weekend Away"),
                 "---\ntitle: Weekend Away\naliases: [Getaway]\n---\n\nBring tea.\n".to_owned(),
             )
             .await
@@ -1178,16 +1170,28 @@ async fn transcludes_embedded_note_bodies_by_id_and_alias() {
 
     let session = NotesSession::opened(store).await.expect("session opens");
     session
-        .select_note(NoteId::new("Trip").unwrap())
+        .select_note(note_id("Trip"))
         .await
         .expect("trip loads");
 
     let state = session.state();
     assert_eq!(state.transclusions.len(), 2);
-    assert_eq!(state.transclusions["packing"].title, "Packing");
-    assert_eq!(state.transclusions["packing"].body, "Socks and stove.\n");
-    assert_eq!(state.transclusions["weekend-away"].title, "Weekend Away");
-    assert_eq!(state.transclusions["weekend-away"].body, "Bring tea.\n");
+    assert_eq!(
+        state.transclusion_for_name("Packing").unwrap().title,
+        "Packing"
+    );
+    assert_eq!(
+        state.transclusion_for_name("Packing").unwrap().body,
+        "Socks and stove.\n"
+    );
+    assert_eq!(
+        state.transclusion_for_name("Weekend Away").unwrap().title,
+        "Weekend Away"
+    );
+    assert_eq!(
+        state.transclusion_for_name("Weekend Away").unwrap().body,
+        "Bring tea.\n"
+    );
 }
 
 #[tokio::test]
@@ -1197,7 +1201,7 @@ async fn edits_a_frontmatter_property_from_the_panel() {
         .write()
         .await
         .put_note(
-            NoteId::new("Trip").unwrap(),
+            &note_id("Trip"),
             "---\ntitle: Trip\ntags: [travel]\n---\n\nBody.\n".to_owned(),
         )
         .await
@@ -1228,7 +1232,7 @@ async fn edits_a_frontmatter_property_from_the_panel() {
     let stored = store
         .read()
         .await
-        .get_note(&NoteId::new("Trip").unwrap())
+        .get_note(&note_id("Trip").uid)
         .await
         .unwrap();
     assert_eq!(stored.frontmatter.title.as_deref(), Some("Spring Trip"));
@@ -1256,7 +1260,7 @@ async fn toggling_a_task_writes_back_to_the_note_source() {
         .write()
         .await
         .put_note(
-            NoteId::new("Trip").unwrap(),
+            &note_id("Trip"),
             "---\ntitle: Trip\n---\n\n- [ ] tent\n- [x] stove\n".to_owned(),
         )
         .await
@@ -1274,7 +1278,7 @@ async fn toggling_a_task_writes_back_to_the_note_source() {
     let stored = store
         .read()
         .await
-        .get_note(&NoteId::new("Trip").unwrap())
+        .get_note(&note_id("Trip").uid)
         .await
         .unwrap();
     assert!(stored.source.contains("- [ ] stove"));
@@ -1292,7 +1296,7 @@ async fn skips_self_and_missing_transclusions() {
         .write()
         .await
         .put_note(
-            NoteId::new("Trip").unwrap(),
+            &note_id("Trip"),
             "---\ntitle: Trip\n---\n\n![[Trip]]\n\n![[Missing]]\n".to_owned(),
         )
         .await
@@ -1357,7 +1361,7 @@ async fn backspace_at_the_start_of_an_empty_note_is_a_no_op() {
         .await
         .expect("session opens");
     session
-        .create_note(NoteId::new("Empty").unwrap(), String::new())
+        .create_note("Empty", String::new())
         .await
         .expect("note created");
     session.start_edit();
@@ -1371,12 +1375,7 @@ async fn selecting_a_missing_note_reports_an_error_and_keeps_the_selection() {
     let session = NotesSession::opened(store).await.expect("session opens");
     let before = session.state().selected;
 
-    assert!(
-        session
-            .select_note(NoteId::new("Missing").unwrap())
-            .await
-            .is_err()
-    );
+    assert!(session.select_note(note_id("Missing")).await.is_err());
     let state = session.state();
     assert_eq!(state.selected, before);
     assert!(state.status.starts_with("error:"));
@@ -1395,4 +1394,125 @@ async fn search_without_matches_keeps_the_highlight_at_zero() {
     session.move_search_selection(1);
     assert_eq!(session.state().search_selected, 0);
     session.cancel_search();
+}
+
+fn notes_temp_dir(name: &str) -> std::path::PathBuf {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    std::env::temp_dir().join(format!("sheetah-{name}-{}-{nanos}", std::process::id()))
+}
+
+#[tokio::test]
+async fn rename_keeps_the_uid_and_the_old_name_stops_resolving() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    session
+        .select_note(note_id("Trip"))
+        .await
+        .expect("selects trip");
+    let uid_before = session.state().selected.expect("trip selected").uid;
+
+    session.rename_note("Journey").await.expect("rename");
+
+    let state = session.state();
+    let selected = state.selected.expect("renamed note stays selected");
+    assert_eq!(selected.uid, uid_before);
+    assert_eq!(selected.as_str(), "journey");
+    // The store still loads the note by its original uid, under the new name.
+    let loaded = store.read().await.get_note(&uid_before).await.unwrap();
+    assert_eq!(loaded.id.as_str(), "journey");
+    assert_eq!(loaded.frontmatter.uid, Some(uid_before));
+    assert_eq!(store.read().await.resolve_link("trip").await.unwrap(), None);
+    assert_eq!(
+        store
+            .read()
+            .await
+            .resolve_link("Journey")
+            .await
+            .unwrap()
+            .unwrap()
+            .uid,
+        uid_before
+    );
+}
+
+#[tokio::test]
+async fn external_rename_refreshes_the_cached_label_on_refresh() {
+    let root = notes_temp_dir("session-external-rename");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    let mut file_store = FileNoteStore::new(root.clone());
+    let created = file_store
+        .create_note("Trip", "---\ntitle: Trip\n---\n\nPlan.\n".to_owned())
+        .await
+        .unwrap();
+    let uid = created.id.uid;
+    let store = Arc::new(RwLock::new(file_store));
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    assert_eq!(
+        session.state().selected.as_ref().map(|id| id.as_str()),
+        Some("trip")
+    );
+
+    // Rename the file behind the session's back; the uid in frontmatter does not change.
+    tokio::fs::rename(root.join("trip.md"), root.join("journey.md"))
+        .await
+        .unwrap();
+    session.refresh().await.expect("refresh reloads");
+
+    let state = session.state();
+    let selected = state.selected.expect("selection survives by uid");
+    assert_eq!(selected.uid, uid);
+    assert_eq!(selected.as_str(), "journey", "label lazily refreshed");
+    assert!(state.notes.iter().any(|note| note.id.as_str() == "journey"));
+
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn duplicate_uid_report_surfaces_in_session_state() {
+    let root = notes_temp_dir("session-duplicate-report");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    let shared = NoteUid::parse("11111111-2222-3333-4444-555555555555").unwrap();
+    tokio::fs::write(
+        root.join("alpha.md"),
+        format!("---\nuid: {shared}\ntitle: Alpha\n---\n\nOriginal.\n"),
+    )
+    .await
+    .unwrap();
+    tokio::fs::write(
+        root.join("beta.md"),
+        format!("---\nuid: {shared}\ntitle: Beta\n---\n\nCopy.\n"),
+    )
+    .await
+    .unwrap();
+
+    let store = Arc::new(RwLock::new(FileNoteStore::new(root.clone())));
+    let session = NotesSession::opened(store).await.expect("session opens");
+
+    let state = session.state();
+    assert!(
+        state
+            .identity_report
+            .iter()
+            .any(|line| line.contains("duplicate") && line.contains("beta")),
+        "report should name the copy, got: {:?}",
+        state.identity_report
+    );
+    assert!(
+        state.status.contains("duplicate"),
+        "status: {}",
+        state.status
+    );
+    // The original keeps the shared uid and stays selected (first by name).
+    assert_eq!(state.selected.as_ref().map(|id| id.uid), Some(shared));
+
+    let _ = tokio::fs::remove_dir_all(root).await;
 }

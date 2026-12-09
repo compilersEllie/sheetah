@@ -15,8 +15,14 @@ are historical/future targets; the shipped thin slice is described in
   normalized `#tag` parsing and `TaggedItem`/`TagSummary` ownership; `markdown` renders `Text` cells
   into frontend-neutral styled spans via `pulldown-cmark` without changing persistence, and
   exposes structured table rows alongside their monospace text form.
-  `note` parses Markdown notes, frontmatter (title/tags/aliases), links, and embeds; `note_store`
-  provides the `NoteStore` seam (`InMemoryNoteStore`, `FileNoteStore`); `notes_session` owns note
+  `note` parses Markdown notes, frontmatter (title/tags/aliases/uid), links, and embeds. Note
+  identity is a persisted `NoteUid` UUID in frontmatter (`uid: ...`): `NoteId` is `{ uid, name }`
+  with uid-only equality, `name` being a cached slug label that refreshes lazily on reload.
+  `note_store` provides the `NoteStore` seam (`InMemoryNoteStore`, `FileNoteStore`), keyed by
+  `NoteUid` with a name/alias index resolving to `NoteId`s; the file store adopts missing uids on
+  first scan, gives later copies of a duplicated uid a fresh one (the earliest-created file keeps
+  it), and reports repairs via `identity_report()`. See
+  [`cross_surface_notes_tables.md`](cross_surface_notes_tables.md) §5. `notes_session` owns note
   selection, editing, links/backlinks, tag filtering, the find overlays, media-embed path
   resolution against the vault root, one-level note transclusion, task-checkbox toggling, and
   frontmatter property editing; `note_search` ranks fuzzy quick-switch matches and full-text body
@@ -87,13 +93,13 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 477 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 488 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
 markdown rendering, view sorting and view-definition storage, note parsing/store/session,
 media-embed path resolution, note transclusion, task-checkbox toggling, frontmatter property
 editing, fuzzy quick-switch ranking, full-text body search, layered settings with global/workspace
 overlays and key chords, and defensive no-op/error paths), 35
-`sheetah-gpui` tests, and 48 `sheetah-tui` tests. The `sheetah-parallax` suite adds 11 tests
+`sheetah-gpui` tests, and 50 `sheetah-tui` tests. The `sheetah-parallax` suite adds 11 tests
 (session edit bridge, table rename/delete, column schema, note counts, note commit and the vault
 tree). The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,

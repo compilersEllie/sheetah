@@ -1,4 +1,4 @@
-use crate::note::{NoteId, NoteSummary};
+use crate::note::{NoteId, NoteSummary, NoteUid, parse_note};
 use crate::note_store::{FileNoteStore, InMemoryNoteStore, NoteStore};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,13 +11,28 @@ fn temp_dir(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("sheetah-{name}-{}-{nanos}", std::process::id()))
 }
 
+/// Deterministic identity for fixtures: the same name always yields the same uid, so seeded
+/// notes and assertions about them construct equal ids.
+fn note_id(name: &str) -> NoteId {
+    let mut hash: u128 = 0xcbf2_9ce4_8422_2325;
+    let slug = name.trim().to_lowercase();
+
+    let slug = slug.strip_suffix(".md").unwrap_or(&slug).replace(' ', "-");
+
+    for byte in slug.bytes() {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    NoteId::new(NoteUid::from_u128(hash | 1), name).expect("test note name should be valid")
+}
+
 #[tokio::test]
 async fn stores_and_lists_notes_by_normalized_id() {
     let mut store = InMemoryNoteStore::new();
     let source = "---\ntitle: Meeting Notes\n---\n\nHello.\n";
 
     let saved = store
-        .put_note(NoteId::new("Meeting Notes").unwrap(), source.to_owned())
+        .put_note(&note_id("Meeting Notes"), source.to_owned())
         .await
         .expect("note should be stored");
 
@@ -33,7 +48,7 @@ async fn stores_and_lists_notes_by_normalized_id() {
     );
 
     let loaded = store
-        .get_note(&NoteId::new("MEETING-NOTES").unwrap())
+        .get_note(&note_id("MEETING-NOTES").uid)
         .await
         .expect("note should be found");
     assert_eq!(loaded.body, "Hello.\n");
@@ -42,20 +57,17 @@ async fn stores_and_lists_notes_by_normalized_id() {
 #[tokio::test]
 async fn file_store_round_trips_markdown_and_backlinks() {
     let root = temp_dir("notes");
-    let trip = NoteId::new("Trip").unwrap();
-    let packing = NoteId::new("Packing").unwrap();
+    let trip = note_id("Trip");
+    let packing = note_id("Packing");
     let mut store = FileNoteStore::new(root.clone());
 
     store
-        .put_note(
-            trip.clone(),
-            "---\ntitle: Trip\n---\n\nPacking list.\n".to_owned(),
-        )
+        .put_note(&trip, "---\ntitle: Trip\n---\n\nPacking list.\n".to_owned())
         .await
         .expect("trip should be stored");
     store
         .put_note(
-            packing.clone(),
+            &packing,
             "---\ntitle: Packing\n---\n\nSee [[Trip]] and ![[map.png]].\n".to_owned(),
         )
         .await
@@ -79,9 +91,12 @@ async fn file_store_round_trips_markdown_and_backlinks() {
             },
         ]
     );
-    assert_eq!(store.get_note(&trip).await.unwrap().body, "Packing list.\n");
     assert_eq!(
-        store.backlinks(&trip).await.unwrap(),
+        store.get_note(&trip.uid).await.unwrap().body,
+        "Packing list.\n"
+    );
+    assert_eq!(
+        store.backlinks(&trip.uid).await.unwrap(),
         vec![NoteSummary {
             id: packing,
             title: "Packing".to_owned(),
@@ -90,7 +105,10 @@ async fn file_store_round_trips_markdown_and_backlinks() {
         }]
     );
 
-    store.remove_note(&trip).await.expect("trip should remove");
+    store
+        .remove_note(&trip.uid)
+        .await
+        .expect("trip should remove");
     assert!(!root.join("trip.md").exists());
 
     tokio::fs::remove_dir_all(root)
@@ -104,7 +122,7 @@ async fn file_store_resolves_ids_and_aliases() {
     let mut store = FileNoteStore::new(root.clone());
     store
         .put_note(
-            NoteId::new("Weekend Away").unwrap(),
+            &note_id("Weekend Away"),
             "---\ntitle: Weekend Away\naliases: [Trip, Getaway]\n---\n\nBody.\n".to_owned(),
         )
         .await
@@ -112,32 +130,29 @@ async fn file_store_resolves_ids_and_aliases() {
 
     assert_eq!(
         store.resolve_link("weekend-away").await.unwrap(),
-        Some(NoteId::new("Weekend Away").unwrap())
+        Some(note_id("Weekend Away"))
     );
     assert_eq!(
         store.resolve_link("trip").await.unwrap(),
-        Some(NoteId::new("Weekend Away").unwrap())
+        Some(note_id("Weekend Away"))
     );
     assert_eq!(
         store.resolve_link("getaway").await.unwrap(),
-        Some(NoteId::new("Weekend Away").unwrap())
+        Some(note_id("Weekend Away"))
     );
     assert_eq!(store.resolve_link("missing").await.unwrap(), None);
 
     store
         .put_note(
-            NoteId::new("Packing").unwrap(),
+            &note_id("Packing"),
             "---\ntitle: Packing\n---\n\nSee [[Trip]].\n".to_owned(),
         )
         .await
         .unwrap();
     assert_eq!(
-        store
-            .backlinks(&NoteId::new("Weekend Away").unwrap())
-            .await
-            .unwrap(),
+        store.backlinks(&note_id("Weekend Away").uid).await.unwrap(),
         vec![NoteSummary {
-            id: NoteId::new("Packing").unwrap(),
+            id: note_id("Packing"),
             title: "Packing".to_owned(),
             tags: Vec::new(),
             aliases: Vec::new(),
@@ -161,23 +176,23 @@ async fn session_writes_invalidate_cached_parsed_notes() {
     let root = temp_dir("session-cache-invalidation");
     let _ = tokio::fs::remove_dir_all(&root).await;
     let mut store = FileNoteStore::new(root.clone());
-    let id = NoteId::new("Cached").unwrap();
+    let id = note_id("Cached");
 
     store
-        .put_note(id.clone(), "---\ntitle: Before\n---\n\nbody".to_owned())
+        .put_note(&id, "---\ntitle: Before\n---\n\nbody".to_owned())
         .await
         .unwrap();
     let first = store.list_notes().await.unwrap();
     assert_eq!(first[0].title, "Before");
 
     store
-        .put_note(id.clone(), "---\ntitle: After\n---\n\nbody".to_owned())
+        .put_note(&id, "---\ntitle: After\n---\n\nbody".to_owned())
         .await
         .unwrap();
     let second = store.list_notes().await.unwrap();
     assert_eq!(second[0].title, "After");
 
-    store.remove_note(&id).await.unwrap();
+    store.remove_note(&id.uid).await.unwrap();
     assert!(store.list_notes().await.unwrap().is_empty());
 
     let _ = tokio::fs::remove_dir_all(root).await;
@@ -212,19 +227,148 @@ async fn get_note_does_not_fail_on_an_invalid_unrelated_markdown_file() {
     let _ = tokio::fs::remove_dir_all(&root).await;
     tokio::fs::create_dir_all(&root).await.unwrap();
     let target = root.join("target.md");
-    tokio::fs::write(&target, "---\ntitle: Target\n---\n\nbody")
-        .await
-        .unwrap();
+    let uid = note_id("Target").uid;
+    tokio::fs::write(
+        &target,
+        format!("---\nuid: {uid}\ntitle: Target\n---\n\nbody"),
+    )
+    .await
+    .unwrap();
     tokio::fs::write(root.join("unrelated.md"), "---\ntitle: [\n---\n")
         .await
         .unwrap();
 
     let store = FileNoteStore::new(root.clone());
     let note = store
-        .get_note(&NoteId::new("Target").unwrap())
+        .get_note(&uid)
         .await
         .expect("unrelated invalid note should not matter");
     assert_eq!(note.summary().title, "Target");
 
     let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn file_store_adopts_a_missing_uid_on_first_scan() {
+    let root = temp_dir("uid-adoption");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    let path = root.join("legacy.md");
+    tokio::fs::write(&path, "---\ntitle: Legacy\n---\n\nOld note.\n")
+        .await
+        .unwrap();
+
+    let store = FileNoteStore::new(root.clone());
+    let first = store.list_notes().await.unwrap();
+    assert_eq!(first.len(), 1);
+    let adopted = first[0].id.uid;
+
+    // The uid is written back to the file's frontmatter...
+    let on_disk = tokio::fs::read_to_string(&path).await.unwrap();
+    assert!(on_disk.contains(&format!("uid: {adopted}")));
+    assert_eq!(
+        parse_note("legacy", &on_disk).unwrap().frontmatter.uid,
+        Some(adopted)
+    );
+
+    // ...and is stable across scans and loads.
+    assert_eq!(store.list_notes().await.unwrap()[0].id.uid, adopted);
+    assert_eq!(store.get_note(&adopted).await.unwrap().id.uid, adopted);
+
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn file_store_reassigns_duplicate_uids_keeping_the_earliest_created_file() {
+    let root = temp_dir("uid-duplicates");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    let shared = NoteUid::parse("11111111-2222-3333-4444-555555555555").unwrap();
+    // Alpha is created first (the original); beta is a later copy carrying the same uid.
+    tokio::fs::write(
+        root.join("alpha.md"),
+        format!("---\nuid: {shared}\ntitle: Alpha\n---\n\nOriginal.\n"),
+    )
+    .await
+    .unwrap();
+    tokio::fs::write(
+        root.join("beta.md"),
+        format!("---\nuid: {shared}\ntitle: Beta\n---\n\nCopy.\n"),
+    )
+    .await
+    .unwrap();
+
+    let store = FileNoteStore::new(root.clone());
+    let notes = store.list_notes().await.unwrap();
+    let by_name = |name: &str| {
+        notes
+            .iter()
+            .find(|note| note.id.as_str() == name)
+            .map(|note| note.id.clone())
+            .expect("note should list")
+    };
+
+    assert_eq!(
+        by_name("alpha").uid,
+        shared,
+        "earliest-created file keeps the uid"
+    );
+    let copy_uid = by_name("beta").uid;
+    assert_ne!(copy_uid, shared, "the copy receives a fresh uid");
+
+    let beta_on_disk = tokio::fs::read_to_string(root.join("beta.md"))
+        .await
+        .unwrap();
+    assert!(beta_on_disk.contains(&format!("uid: {copy_uid}")));
+    let alpha_on_disk = tokio::fs::read_to_string(root.join("alpha.md"))
+        .await
+        .unwrap();
+    assert!(alpha_on_disk.contains(&format!("uid: {shared}")));
+
+    let report = store.identity_report();
+    assert!(
+        report
+            .iter()
+            .any(|line| line.contains("duplicate") && line.contains("beta")),
+        "scan should report the duplicate, got: {report:?}"
+    );
+
+    // Both notes stay addressable by their (now distinct) uids.
+    assert_eq!(store.get_note(&shared).await.unwrap().id.as_str(), "alpha");
+    assert_eq!(store.get_note(&copy_uid).await.unwrap().id.as_str(), "beta");
+
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn resolve_link_prefers_a_uid_string_then_names_and_aliases() {
+    let mut store = InMemoryNoteStore::new();
+    let created = store
+        .create_note(
+            "Weekend Away",
+            "---\ntitle: Weekend Away\naliases: [Trip]\n---\n\nBody.\n".to_owned(),
+        )
+        .await
+        .unwrap();
+    let uid = created.id.uid;
+
+    assert_eq!(
+        store.resolve_link(&uid.to_string()).await.unwrap(),
+        Some(created.id.clone())
+    );
+    assert_eq!(
+        store.resolve_link("trip").await.unwrap(),
+        Some(created.id.clone())
+    );
+    assert_eq!(
+        store
+            .resolve_link("weekend-away")
+            .await
+            .unwrap()
+            .unwrap()
+            .uid,
+        uid
+    );
+    assert_eq!(store.resolve_link("missing").await.unwrap(), None);
+    assert_eq!(store.get_note(&uid).await.unwrap().id, created.id);
 }

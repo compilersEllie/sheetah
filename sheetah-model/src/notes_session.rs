@@ -9,8 +9,9 @@ use crate::cursor::{
 };
 use crate::error::{Result, SheetahError};
 use crate::note::{
-    Frontmatter, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary, ParsedNote,
-    resolve_media_path, retitle_source, rewrite_note_links, set_frontmatter_property,
+    Frontmatter, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary, NoteUid, ParsedNote,
+    normalize_note_id, resolve_media_path, retitle_source, rewrite_note_links,
+    set_frontmatter_property,
 };
 use crate::note_search::{SearchHit, body_search_hits, quick_switch_hits};
 use crate::note_store::NoteStore;
@@ -62,7 +63,7 @@ pub struct PropertyEdit {
 struct NoteView {
     backlinks: Vec<NoteSummary>,
     media_root: Option<PathBuf>,
-    transclusions: BTreeMap<String, NoteTransclusion>,
+    transclusions: BTreeMap<NoteUid, NoteTransclusion>,
 }
 
 /// All state a frontend needs in order to render the notes view.
@@ -80,8 +81,11 @@ pub struct NotesState {
     pub backlinks: Vec<NoteSummary>,
     /// Internal links and embeds parsed from the selected note's body.
     pub links: Vec<NoteLink>,
-    /// Embedded notes shown inline, keyed by the normalized target id.
-    pub transclusions: BTreeMap<String, NoteTransclusion>,
+    /// Embedded notes shown inline, keyed by the target note's uid.
+    pub transclusions: BTreeMap<NoteUid, NoteTransclusion>,
+    /// Identity repairs the store reported while scanning (duplicate or invalid uids),
+    /// most recent scan first-seen order; empty when the vault needed no repairs.
+    pub identity_report: Vec<String>,
     /// Root directory media embeds resolve against, when the store is backed by a vault.
     pub media_root: Option<PathBuf>,
     /// Every tag used by a note, sorted and deduplicated.
@@ -150,6 +154,39 @@ impl NotesState {
             .unwrap_or("Untitled")
     }
 
+    /// The note answering to a link target name or alias slug, if one is in the list. Frontends
+    /// resolving Markdown targets use this instead of constructing identities from names.
+    pub fn note_id_for_name(&self, target: &str) -> Option<NoteId> {
+        let slug = normalize_note_id(target)?;
+        self.notes
+            .iter()
+            .find(|note| {
+                note.id.as_str() == slug
+                    || note
+                        .aliases
+                        .iter()
+                        .filter_map(|alias| normalize_note_id(alias))
+                        .any(|alias| alias == slug)
+            })
+            .map(|note| note.id.clone())
+    }
+
+    /// The embedded note a Markdown target points at, resolving name/alias targets through the
+    /// note list to their uid.
+    pub fn transclusion_for_name(&self, target: &str) -> Option<&NoteTransclusion> {
+        if let Some(id) = self.note_id_for_name(target)
+            && let Some(embedded) = self.transclusions.get(&id.uid)
+        {
+            return Some(embedded);
+        }
+        // Fall back to the embedded note's own cached label (covers a list that has not
+        // been reloaded since the embed was resolved).
+        let slug = normalize_note_id(target)?;
+        self.transclusions
+            .values()
+            .find(|embedded| embedded.id.as_str() == slug)
+    }
+
     /// Notes matching the active tag filter, in list order.
     pub fn visible_notes(&self) -> Vec<NoteSummary> {
         match &self.tag_filter {
@@ -186,6 +223,43 @@ impl NotesState {
         }
         self.available_tags = tags.into_iter().collect();
         self.notes = notes;
+        self.refresh_labels();
+    }
+
+    /// Lazily refresh every cached [`NoteId`] label in visible state from the note list: a note
+    /// renamed outside this session (or by it) keeps its uid, and holders of its id — selection,
+    /// pending delete, backlinks, search hits, transclusions — pick up the new name here instead
+    /// of matching on a stale slug. Uids with no list entry keep their last known label.
+    fn refresh_labels(&mut self) {
+        fn fresh<'a>(notes: &'a [NoteSummary], id: &NoteId) -> Option<&'a NoteSummary> {
+            notes.iter().find(|note| note.id.uid == id.uid)
+        }
+
+        if let Some(selected) = &mut self.selected
+            && let Some(summary) = fresh(&self.notes, selected)
+        {
+            *selected = summary.id.clone();
+        }
+        if let Some(pending) = &mut self.pending_delete
+            && let Some(summary) = fresh(&self.notes, pending)
+        {
+            *pending = summary.id.clone();
+        }
+        for backlink in &mut self.backlinks {
+            if let Some(summary) = fresh(&self.notes, &backlink.id) {
+                backlink.id = summary.id.clone();
+            }
+        }
+        for hit in &mut self.search_results {
+            if let Some(summary) = fresh(&self.notes, &hit.id) {
+                hit.id = summary.id.clone();
+            }
+        }
+        for embedded in self.transclusions.values_mut() {
+            if let Some(summary) = fresh(&self.notes, &embedded.id) {
+                embedded.id = summary.id.clone();
+            }
+        }
     }
 
     /// Show a freshly loaded note: selection, saved source, draft, body, parsed links, and the
@@ -224,7 +298,7 @@ impl NotesState {
 /// bodies of embedded notes. Transclusion is one level deep; embedded notes' own embeds are not
 /// expanded, which also makes cycles impossible.
 async fn load_note_view<S: NoteStore>(store: &S, note: &ParsedNote) -> Result<NoteView> {
-    let backlinks = store.backlinks(&note.id).await?;
+    let backlinks = store.backlinks(&note.id.uid).await?;
     let media_root = store.media_root();
     let mut transclusions = BTreeMap::new();
     for link in &note.links {
@@ -234,12 +308,12 @@ async fn load_note_view<S: NoteStore>(store: &S, note: &ParsedNote) -> Result<No
         let Some(target) = store.resolve_link(&link.target).await? else {
             continue;
         };
-        if target == note.id || transclusions.contains_key(target.as_str()) {
+        if target.uid == note.id.uid || transclusions.contains_key(&target.uid) {
             continue;
         }
-        let embedded = store.get_note(&target).await?;
+        let embedded = store.get_note(&target.uid).await?;
         transclusions.insert(
-            target.as_str().to_owned(),
+            target.uid,
             NoteTransclusion {
                 id: target,
                 title: embedded.summary().title,
@@ -348,17 +422,18 @@ impl<S: NoteStore> NotesSession<S> {
         let result = async move {
             let store = store.read().await;
             let notes = store.list_notes().await?;
+            let report = store.identity_report();
             let Some(first) = notes.first().map(|note| note.id.clone()) else {
-                return Ok::<_, SheetahError>((notes, None, NoteView::default()));
+                return Ok::<_, SheetahError>((notes, None, NoteView::default(), report));
             };
-            let note = store.get_note(&first).await?;
+            let note = store.get_note(&first.uid).await?;
             let view = load_note_view(&*store, &note).await?;
-            Ok((notes, Some(note), view))
+            Ok((notes, Some(note), view, report))
         }
         .await;
 
         match result {
-            Ok((notes, note, view)) => {
+            Ok((notes, note, view, report)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
                     match &note {
@@ -372,7 +447,12 @@ impl<S: NoteStore> NotesSession<S> {
                     state.search_query.clear();
                     state.search_results.clear();
                     state.search_selected = 0;
-                    state.status = "ready".to_owned();
+                    state.identity_report = report.clone();
+                    state.status = if report.is_empty() {
+                        "ready".to_owned()
+                    } else {
+                        report.join("; ")
+                    };
                 });
                 Ok(())
             }
@@ -388,17 +468,19 @@ impl<S: NoteStore> NotesSession<S> {
         self.state.lock().expect("notes state lock").clone()
     }
 
-    /// Load one note and its backlinks, replacing the current selection.
+    /// Load one note and its backlinks, replacing the current selection. Selection is by uid:
+    /// passing an id whose label is stale still selects the note (and refreshes the label).
     pub async fn select_note(&self, id: NoteId) -> Result<()> {
-        if self
-            .state
-            .lock()
-            .expect("notes state lock")
-            .selected
-            .as_ref()
-            == Some(&id)
         {
-            return Ok(());
+            let mut state = self.state.lock().expect("notes state lock");
+            if state
+                .selected
+                .as_ref()
+                .is_some_and(|selected| selected.uid == id.uid)
+            {
+                state.selected = Some(id);
+                return Ok(());
+            }
         }
         let expected = self.bump();
         let store = Arc::clone(&self.store);
@@ -406,7 +488,7 @@ impl<S: NoteStore> NotesSession<S> {
 
         let result = async move {
             let store = store.read().await;
-            let note = store.get_note(&selected).await?;
+            let note = store.get_note(&selected.uid).await?;
             let view = load_note_view(&*store, &note).await?;
             Ok::<_, SheetahError>((note, view))
         }
@@ -427,16 +509,34 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
+    /// Resolve a name or alias to its note and select it. The store's name index produces the
+    /// note's [`NoteId`]; unknown names are an error (unlike [`NotesSession::follow_link`],
+    /// which creates the missing note).
+    pub async fn select_note_by_name(&self, name: &str) -> Result<()> {
+        let store = Arc::clone(&self.store);
+        let wanted = name.to_owned();
+        let resolved = async move {
+            let store = store.read().await;
+            store.resolve_link(&wanted).await
+        }
+        .await?;
+        match resolved {
+            Some(id) => self.select_note(id).await,
+            None => Err(SheetahError::InvalidNoteId(name.to_owned())),
+        }
+    }
+
     /// Follow an internal link target such as `Trip` or `Trip.md`. Frontmatter aliases resolve
     /// to their note; a target no note answers to creates a new note titled after the link.
     pub async fn follow_link(&self, target: &str) -> Result<()> {
-        let id = NoteId::new(target)?;
+        let slug = normalize_note_id(target)
+            .ok_or_else(|| SheetahError::InvalidNoteId(target.to_owned()))?;
         let store = Arc::clone(&self.store);
-        let wanted = id.clone();
+        let wanted = slug.clone();
 
         let resolved = async move {
             let store = store.read().await;
-            store.resolve_link(wanted.as_str()).await
+            store.resolve_link(&wanted).await
         }
         .await?;
 
@@ -444,8 +544,74 @@ impl<S: NoteStore> NotesSession<S> {
             Some(resolved) => self.select_note(resolved).await,
             None => {
                 let title = link_display_name(target);
-                self.create_note(id, format!("---\ntitle: {title}\n---\n\n"))
+                self.create_note(&title, format!("---\ntitle: {title}\n---\n\n"))
                     .await
+            }
+        }
+    }
+
+    /// Reload the note list from the store, preserving the selection by uid. Cached labels in
+    /// visible state refresh from the reloaded list (an externally renamed note keeps its uid
+    /// and picks up its new name); a note that no longer exists clears the selection. While an
+    /// edit is in progress only the list and labels refresh — the draft is never clobbered.
+    pub async fn refresh(&self) -> Result<()> {
+        let (selected_uid, editing) = {
+            let state = self.state.lock().expect("notes state lock");
+            (state.selected.as_ref().map(|id| id.uid), state.editing)
+        };
+        let expected = self.bump();
+        let store = Arc::clone(&self.store);
+
+        let result = async move {
+            let store = store.read().await;
+            let notes = store.list_notes().await?;
+            let report = store.identity_report();
+            let loaded = match selected_uid {
+                Some(uid) if !editing => match store.get_note(&uid).await {
+                    Ok(note) => {
+                        let view = load_note_view(&*store, &note).await?;
+                        Some((note, view))
+                    }
+                    Err(SheetahError::NoteNotFound(_)) => None,
+                    Err(error) => return Err(error),
+                },
+                _ => None,
+            };
+            Ok::<_, SheetahError>((notes, loaded, report))
+        }
+        .await;
+
+        match result {
+            Ok((notes, loaded, report)) => {
+                self.try_apply(expected, |state| {
+                    let was_editing = state.editing;
+                    state.replace_notes(notes);
+                    state.identity_report = report.clone();
+                    if was_editing {
+                        // Labels only: the draft and saved source stay as they are.
+                    } else {
+                        match &loaded {
+                            Some((note, view)) => state.load_note(note, view.clone()),
+                            None => {
+                                if state.selected.as_ref().is_some_and(|id| {
+                                    !state.notes.iter().any(|n| n.id.uid == id.uid)
+                                }) {
+                                    state.clear_note();
+                                }
+                            }
+                        }
+                    }
+                    state.status = if report.is_empty() {
+                        "ready".to_owned()
+                    } else {
+                        report.join("; ")
+                    };
+                });
+                Ok(())
+            }
+            Err(error) => {
+                self.apply_error(expected, &error);
+                Err(error)
             }
         }
     }
@@ -790,7 +956,7 @@ impl<S: NoteStore> NotesSession<S> {
                 let store = store.read().await;
                 let mut parsed = Vec::new();
                 for summary in &notes {
-                    if let Ok(note) = store.get_note(&summary.id).await {
+                    if let Ok(note) = store.get_note(&summary.id.uid).await {
                         parsed.push(note);
                     }
                 }
@@ -855,7 +1021,7 @@ impl<S: NoteStore> NotesSession<S> {
             };
             (id, state.draft.clone())
         };
-        self.save_source(id, source).await
+        self.save_source(&id, source).await
     }
 
     /// Toggle the `index`-th task checkbox in the selected note and persist the result. The
@@ -871,7 +1037,7 @@ impl<S: NoteStore> NotesSession<S> {
         let Some(toggled) = crate::markdown::toggle_task_marker(&source, index) else {
             return Ok(());
         };
-        self.save_source(id, toggled).await
+        self.save_source(&id, toggled).await
     }
 
     /// Start editing one frontmatter property inline, seeding the draft from its current value.
@@ -934,32 +1100,39 @@ impl<S: NoteStore> NotesSession<S> {
             (id, state.source.clone(), edit.key, edit.draft)
         };
         let source = set_frontmatter_property(&id, &source, key, &draft)?;
-        self.save_source(id, source).await
+        self.save_source(&id, source).await
     }
 
     /// Write `source` for note `id`, reload the note list, and refresh the selected view.
-    async fn save_source(&self, id: NoteId, source: String) -> Result<()> {
+    async fn save_source(&self, id: &NoteId, source: String) -> Result<()> {
         let expected = self.bump();
         let store = Arc::clone(&self.store);
         let note_id = id.clone();
+        let note_uid = id.uid;
 
         let result = async move {
             let mut store = store.write().await;
-            let note = store.put_note(note_id.clone(), source).await?;
+            let note = store.put_note(&note_id, source).await?;
             let notes = store.list_notes().await?;
+            let report = store.identity_report();
             let view = load_note_view(&*store, &note).await?;
-            Ok::<_, SheetahError>((note, notes, view))
+            Ok::<_, SheetahError>((note, notes, view, report))
         }
         .await;
 
         match result {
-            Ok((note, notes, view)) => {
+            Ok((note, notes, view, report)) => {
                 self.try_apply(expected, |state| {
-                    if state.selected.as_ref() != Some(&id) {
+                    if !state
+                        .selected
+                        .as_ref()
+                        .is_some_and(|selected| selected.uid == note_uid)
+                    {
                         return;
                     }
                     state.replace_notes(notes);
                     state.load_note(&note, view);
+                    state.identity_report = report;
                     state.status = "saved".to_owned();
                 });
                 Ok(())
@@ -971,26 +1144,31 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
-    /// Create a note and select it. Existing notes with the same id are replaced.
-    pub async fn create_note(&self, id: NoteId, source: impl Into<String>) -> Result<()> {
+    /// Create a note under `name` and select it. The store assigns a fresh uid unless a note
+    /// already answering to that name is replaced through a save.
+    pub async fn create_note(&self, name: &str, source: impl Into<String>) -> Result<()> {
+        NoteId::new(NoteUid::new(), name)?;
         let source = source.into();
+        let name = name.to_owned();
         let expected = self.bump();
         let store = Arc::clone(&self.store);
 
         let result = async move {
             let mut store = store.write().await;
-            let note = store.put_note(id, source).await?;
+            let note = store.create_note(&name, source).await?;
             let notes = store.list_notes().await?;
+            let report = store.identity_report();
             let view = load_note_view(&*store, &note).await?;
-            Ok::<_, SheetahError>((note, notes, view))
+            Ok::<_, SheetahError>((note, notes, view, report))
         }
         .await;
 
         match result {
-            Ok((note, notes, view)) => {
+            Ok((note, notes, view, report)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
                     state.load_note(&note, view);
+                    state.identity_report = report;
                     state.status = "saved".to_owned();
                 });
                 Ok(())
@@ -1018,23 +1196,24 @@ impl<S: NoteStore> NotesSession<S> {
 
         let result = async move {
             let mut store = store.write().await;
-            store.remove_note(&id).await?;
+            store.remove_note(&id.uid).await?;
             let notes = store.list_notes().await?;
+            let report = store.identity_report();
             let next = notes.first().map(|note| note.id.clone());
             let (note, view) = match &next {
                 Some(next) => {
-                    let note = store.get_note(next).await?;
+                    let note = store.get_note(&next.uid).await?;
                     let view = load_note_view(&*store, &note).await?;
                     (Some(note), view)
                 }
                 None => (None, NoteView::default()),
             };
-            Ok::<_, SheetahError>((notes, note, view))
+            Ok::<_, SheetahError>((notes, note, view, report))
         }
         .await;
 
         match result {
-            Ok((notes, note, view)) => {
+            Ok((notes, note, view, report)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
                     match &note {
@@ -1042,6 +1221,7 @@ impl<S: NoteStore> NotesSession<S> {
                         None => state.clear_note(),
                     }
                     state.pending_delete = None;
+                    state.identity_report = report;
                     state.status = "saved".to_owned();
                 });
                 Ok(())
@@ -1053,10 +1233,11 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
-    /// Rename the selected note to `name`: the note's own frontmatter title becomes the new
-    /// name, and every other note's links to it are rewritten, so nothing dangles.
+    /// Rename the selected note to `name`: the note's uid does not change (the store moves the
+    /// file/index entry), its frontmatter title becomes the new name, and every other note's
+    /// name-based links to it are rewritten so nothing dangles. Cached labels refresh lazily
+    /// with the reloaded list.
     pub async fn rename_note(&self, name: &str) -> Result<()> {
-        let new_id = NoteId::new(name)?;
         let Some(old_id) = self
             .state
             .lock()
@@ -1066,7 +1247,8 @@ impl<S: NoteStore> NotesSession<S> {
         else {
             return Ok(());
         };
-        if old_id == new_id {
+        let new_id = old_id.with_name(name)?;
+        if old_id.as_str() == new_id.as_str() {
             return Ok(());
         }
         let expected = self.bump();
@@ -1074,33 +1256,34 @@ impl<S: NoteStore> NotesSession<S> {
 
         let result = async move {
             let mut store = store.write().await;
-            let note = store.get_note(&old_id).await?;
+            let note = store.get_note(&old_id.uid).await?;
             let renamed = store
-                .put_note(new_id.clone(), retitle_source(&note.source, name))
+                .put_note(&new_id, retitle_source(&note.source, name))
                 .await?;
             // Rewrite inbound links in every other note so `[[Old]]` never dangles.
             for summary in store.list_notes().await? {
-                if summary.id == old_id || summary.id == renamed.id {
+                if summary.id.uid == renamed.id.uid {
                     continue;
                 }
-                let other = store.get_note(&summary.id).await?;
+                let other = store.get_note(&summary.id.uid).await?;
                 let rewritten = rewrite_note_links(&other.source, old_id.as_str(), name);
                 if rewritten != other.source {
-                    store.put_note(summary.id.clone(), rewritten).await?;
+                    store.put_note(&other.id, rewritten).await?;
                 }
             }
-            store.remove_note(&old_id).await?;
             let notes = store.list_notes().await?;
+            let report = store.identity_report();
             let view = load_note_view(&*store, &renamed).await?;
-            Ok::<_, SheetahError>((renamed, notes, view))
+            Ok::<_, SheetahError>((renamed, notes, view, report))
         }
         .await;
 
         match result {
-            Ok((note, notes, view)) => {
+            Ok((note, notes, view, report)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
                     state.load_note(&note, view);
+                    state.identity_report = report;
                     state.status = "saved".to_owned();
                 });
                 Ok(())
