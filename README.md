@@ -1,121 +1,141 @@
 # Sheetah
 
-## A modern spreadsheet alternative
+**A local-first workspace for spreadsheets, notes, and data.**
 
 [![rust CI](https://github.com/compilersEllie/sheetah/actions/workflows/rust.yml/badge.svg)](https://github.com/compilersEllie/sheetah/actions/workflows/rust.yml)
 [![release](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases)](https://github.com/compilersEllie/sheetah/releases)
 [![crates.io](https://img.shields.io/crates/v/sheetah-model?label=crates.io)](https://crates.io/crates/sheetah-model)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 [![Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/sRyBUerCc6)
+[![GitHub Sponsors](https://img.shields.io/badge/GitHub%20Sponsors-Support-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/compilersEllie)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buymeacoffee&logoColor=black)](https://www.buymeacoffee.com/compilersEllie)
 
-[![Linux x86_64 (.deb, .rpm, tar.gz)](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases&label=Linux%20x86_64&logo=linux&logoColor=white)](https://github.com/compilersEllie/sheetah/releases)
-[![Homebrew](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases&label=Homebrew&logo=homebrew&logoColor=white)](https://github.com/compilersEllie/homebrew-tap)
-[![Windows (MSI, PowerShell)](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases&label=Windows&logo=windows&logoColor=white)](https://github.com/compilersEllie/sheetah/releases)
+[![Sheetah desktop shell with the table grid and file tree](docs/screenshots/multi-table.png)](docs/screenshots.md)
 
-Questions, ideas, or release announcements? Join the
-[Sheetah Discord server](https://discord.gg/sRyBUerCc6).
+Sheetah is a local-first alternative to the spreadsheet/notes stack you would otherwise split
+across apps like Excel, Google Sheets, Obsidian, and Logseq. There is no server: tables, notes, and
+settings live on your machine. The desktop (GPUI), terminal (`ratatui`), headless CLI, and Android
+(Parallax) shells all share one Rust model/session layer.
 
-### Core goals
-- Local-first tool that combines:
-  - Markdown notes / PKM
-  - Spreadsheet / database / data management
-  - Forms + charts + interactive UI
-  - Backup / restore via Borg and other backends (planned; not implemented)
-- Intended to replace or compete with:
-  - Obsidian Notes
-  - LoqSeq / RPG character sheets
-  - Google Sheets / Excel
-  - Basic PowerPoint / presentation features
-- Rust-based, multi-crate workspace. The desktop shell uses `gpui-fast`, the terminal shell uses
-  `ratatui`, and the Android shell uses `parallax`; all share one model/session layer and SQLite
-  storage via `rusqlite` (the Android shell still runs on in-memory backends). `sqlx`, Postgres,
-  and Borg are planned and not yet implemented.
+## Status
 
-### Functional requirements (draft)
+Sheetah is **pre-alpha** (`0.x`): features land incrementally and the storage format may still
+change. [`docs/feature_status.md`](docs/feature_status.md) tracks what each frontend can do today;
+[`docs/current_state.md`](docs/current_state.md) is the implemented-state snapshot.
 
-#### Notes / Markdown editor
-- Create/edit/delete Markdown files.
-- YAML frontmatter, tags, backlinks, graph view.
-- Search and local-first indexing.
-- Markdown table syntax support.
-- Export to HTML/PDF maybe later.
+## Install
 
-#### Spreadsheet / database / data tools
-- Grid-based editing.
-- Formulas: `SUM`, `AVERAGE`, `IF`, cell references, maybe more.
-- Charts: bar/line/pie from spreadsheet data.
-- Import/export CSV.
-- Persist to SQLite (current, via `rusqlite`); Postgres is planned and not yet implemented.
-- Auto-schema with manual overrides and column-name/type controls in both frontends is implemented;
-  a query console is still planned.
+| Platform | Packages | Latest release |
+| --- | --- | --- |
+| Linux x86_64 | `.deb`, `.rpm`, `.tar.gz`, shell installer | [![Linux x86_64](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases&label=Linux%20x86_64&logo=linux&logoColor=white)](https://github.com/compilersEllie/sheetah/releases) |
+| Homebrew (macOS/Linux) | formula in [compilersEllie/homebrew-tap](https://github.com/compilersEllie/homebrew-tap) | [![Homebrew](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases&label=Homebrew&logo=homebrew&logoColor=white)](https://github.com/compilersEllie/homebrew-tap) |
+| Windows | MSI + PowerShell installer (configured, not built yet) | [![Windows (planned)](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases&label=Windows%20%28planned%29&logo=windows&logoColor=white&color=lightgrey)](https://github.com/compilersEllie/sheetah/releases) |
+| Android | Parallax shell, built from source | — |
 
-#### Backup / storage (planned; not implemented)
-- Support SQLite (current); Postgres, CSV, and Borg backup are planned and not yet implemented.
-- Create/verify/prune/restore Borg snapshots (planned).
-- Automatic or manual backup schedule (planned).
-- Multiple backup destinations maybe later.
-
-#### Forms + charts
-- Form schemas (JSON Schema-like) rendered as interactive UI.
-- Form submissions stored.
-- Charts generated from data.
-
-### Non-functional requirements (draft)
-- Local-first / offline-first.
-- Performance for large notes and large sheets.
-- Security / encryption at rest.
-- Cross-platform desktop, terminal and Android UI (all three shells shipped; full CLI planned).
-- Rust compile-time safety, good error messages.
-
-### Running the MVP
-
-The SQLite-backed spreadsheet MVP has three frontends: `sheetah-gpui`, `sheetah-tui`, and the
-Android `sheetah-parallax` shell (which currently uses in-memory sessions). Run the desktop and
-terminal shells from the workspace root:
+Download packages from [GitHub Releases](https://github.com/compilersEllie/sheetah/releases), or
+install from crates.io:
 
 ```bash
-cargo run -p sheetah-gpui
-cargo run -p sheetah-tui
+cargo install sheetah-tui    # terminal UI + headless CLI
+cargo install sheetah-gpui   # desktop shell (needs the Linux system packages below)
 ```
 
-The Android shell builds and runs with `cargo parallax run android` from `sheetah-parallax/` (see
-its [`README.md`](sheetah-parallax/README.md)).
+cargo-dist currently targets only `x86_64-unknown-linux-gnu`; Windows and macOS binaries are
+future work. The Homebrew tap is not populated yet - cargo-dist publishes the formula there on
+release. The Android shell builds with `cargo parallax run android` from `sheetah-parallax/` (see
+its [`README.md`](sheetah-parallax/README.md)); it uses in-memory storage today.
 
-The desktop and terminal shells open an editable grid with a list of persisted tables, backed by
-the same `sheetah.sqlite` in the current working directory. The GPUI shell uses a window with client-side decorations and a
-custom `Sheetah` titlebar; the TUI (`ratatui` + `crossterm`) uses an alternate screen with a table
-list, grid, status line, and help line. Both delegate table lifecycle, editing, growth, saving, and
-startup state to `sheetah-model/src/session.rs`, so they can be used against the same database
-safely; the frontends only map input and render. The terminal binary also runs headless:
-`sheetah-tui tables`, `show [TABLE]`, `new`, `delete TABLE`, `import CSV`, `export TABLE CSV`, and
-`commands` operate on the same database and shared command registry without opening the TUI.
-Settings live in `~/.config/sheetah/settings.json` (global) and `sheetah.settings.json`
-(workspace, overriding global): database/notes paths, theme and light/dark mode, grid sizing, and
-keybindings. See [`docs/settings.md`](docs/settings.md).
-Cells are stored in wide, natively typed SQLite
-columns so the database is directly queryable; column types are inferred in the model with manual
-overrides that inference cannot replace. See [`docs/auto_schema.md`](docs/auto_schema.md). Legacy
-JSON-format databases are not migrated and are rejected with a clear error.
+## Quick start
 
-See [`docs/spreadsheet_mvp.md`](docs/spreadsheet_mvp.md) for controls, scope, and validation, and
-[`docs/multi_table.md`](docs/multi_table.md) for table management, storage, and identity rules.
-See [`docs/screenshots.md`](docs/screenshots.md) for screenshots and how to regenerate them, and
-[`docs/current_state.md`](docs/current_state.md) for the implemented crates, database paths, and
-validation commands.
+From the workspace root:
 
-## Releasing
+```bash
+cargo run -p sheetah-gpui   # desktop shell
+cargo run -p sheetah-tui    # terminal UI
+```
 
-One manual button: **Actions → “Release (manual)” → Run workflow**
-(`.github/workflows/release-manual.yml`). Pick a `bump` (`auto`, `patch`, `minor`, `major`)
-and a `channel` (`stable`, `pre-alpha`, `alpha`, `rc`), or set `dry_run` to only
-check commits and print the version.
+Both open the same `sheetah.sqlite` in the current working directory. The terminal binary also runs
+headless against that database:
 
-Kickoff opens an auto-merged `release/vX.Y.Z` PR with updated `CHANGELOG.md` +
-versions. When it merges, `publish.yml` tags, publishes crates.io,
-builds `.deb`/`.rpm`, creates the GitHub Release, and dispatches cargo-dist for
-platform binaries. See [`docs/release.md`](docs/release.md) for the full flow,
-secrets, and auto-merge requirements.
+```bash
+cargo run -p sheetah-tui -- tables
+cargo run -p sheetah-tui -- show Sheet1
+cargo run -p sheetah-tui -- new
+cargo run -p sheetah-tui -- import leads.csv
+cargo run -p sheetah-tui -- export Sheet1 out.csv
+cargo run -p sheetah-tui -- commands
+```
 
-# Linux Dependencies
+Settings live in `~/.config/sheetah/settings.json` (global) and `sheetah.settings.json` (workspace,
+overriding global): database/notes paths, theme and light/dark mode, grid sizing, and keybindings.
+See [`docs/settings.md`](docs/settings.md).
+
+## Features
+
+- **Spreadsheets** - editable grid, multiple tables, typed SQLite columns with inferred or manual
+  schemas, a column editor, CSV import/export, per-view sort/filter, table tags, and a command
+  palette.
+- **Notes / PKM** - Markdown notes with frontmatter (title, tags, aliases), wiki links and
+  backlinks, embeds, transclusion, task checkboxes, a quick switcher, and full-text search in the
+  GPUI and TUI apps.
+- **Frontends** - GPUI desktop, `ratatui` terminal UI, a headless CLI, and an experimental
+  Android/Parallax shell sharing the same `sheetah-model` session layer.
+- **Storage** - local SQLite via `rusqlite`; in-memory backends for tests and Android. Postgres
+  (`sqlx`), a CSV backend, Borg backup, and encryption at rest are planned.
+
+## Goals
+
+- Local-first and offline-first: everything runs on your machine, with SQLite as the source of
+  truth.
+- One workspace for spreadsheet grids, Markdown notes/PKM, forms, charts, and backups.
+- Fast on large notes and large sheets, with Rust's compile-time safety and clear error messages.
+
+Planned work includes formulas, undo/redo, a query console, charts, forms, a graph view, and
+backup/restore. See [`docs/feature_status.md`](docs/feature_status.md) and the
+[implementation plan](docs/implementation_plan_v1.0.md) for the roadmap.
+
+## Documentation
+
+- [`docs/feature_status.md`](docs/feature_status.md) - what works in each frontend
+- [`docs/current_state.md`](docs/current_state.md) - implemented crates, database paths, validation
+- [`docs/spreadsheet_mvp.md`](docs/spreadsheet_mvp.md) - spreadsheet controls, scope, validation
+- [`docs/multi_table.md`](docs/multi_table.md) - table management, storage, identity rules
+- [`docs/auto_schema.md`](docs/auto_schema.md) - typed columns, inference, manual overrides
+- [`docs/notes_pkm_roadmap.md`](docs/notes_pkm_roadmap.md) - notes/PKM slices
+- [`docs/table_roadmap.md`](docs/table_roadmap.md) - table roadmap
+- [`docs/commands.md`](docs/commands.md) - the shared command layer
+- [`docs/settings.md`](docs/settings.md) - settings files and keybindings
+- [`docs/screenshots.md`](docs/screenshots.md) - screenshot gallery and regeneration
+- [`docs/release.md`](docs/release.md) - release pipeline
+- [`docs/implementation_plan_v1.0.md`](docs/implementation_plan_v1.0.md) and
+  [`docs/ui_plan_v1.0.md`](docs/ui_plan_v1.0.md) - v1 plans and UI specification
+
+## Development
+
+Rust is pinned by [`rust-toolchain.toml`](rust-toolchain.toml). From the workspace root:
+
+```bash
+cargo build --locked
+cargo test --locked
+cargo test -p sheetah-tui --locked
+cargo test -p sheetah-parallax --locked
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo fmt --all -- --check
+```
+
+Issues and pull requests are welcome - use the templates in `.github/ISSUE_TEMPLATE/`, and ask in
+the [Discord server](https://discord.gg/sRyBUerCc6) if you get stuck. See
+[`CHANGELOG.md`](CHANGELOG.md) for what changed between releases.
+
+### Workspace
+
+- `sheetah-model` - domain model, storage backends, sessions, commands, and settings
+- `sheetah-gpui` - GPUI desktop shell
+- `sheetah-tui` - terminal UI and headless CLI
+- `sheetah-parallax` - experimental Android/Parallax shell
+
+### Linux dependencies
 
 Install the packages used by CI (including the gpui/WebKit stack):
 
@@ -130,3 +150,30 @@ sudo apt install \
   libsoup-3.0-dev \
   libwebkit2gtk-4.1-dev
 ```
+
+## Releasing
+
+One manual button: **Actions → Release (manual) → Run workflow**
+([`release-manual.yml`](.github/workflows/release-manual.yml)). Pick a `bump` (`auto`, `patch`,
+`minor`, `major`) and a `channel` (`stable`, `pre-alpha`, `alpha`, `rc`), or set `dry_run` to only
+check commits and print the version.
+
+The kickoff opens an auto-merged `release/vX.Y.Z` PR with an updated `CHANGELOG.md` and crate
+versions. Once it merges, [`publish.yml`](.github/workflows/publish.yml) tags the commit, publishes
+to crates.io, builds `.deb`/`.rpm`, creates the GitHub Release, and dispatches cargo-dist for
+platform binaries. See [`docs/release.md`](docs/release.md) for the full flow, secrets, and
+auto-merge requirements.
+
+## License
+
+Sheetah is licensed under the [MIT License](LICENSE) © 2026 Ellie Pratt.
+
+## Support
+
+If Sheetah is useful to you, you can support development:
+
+[![GitHub Sponsors](https://img.shields.io/badge/GitHub%20Sponsors-Support-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/compilersEllie)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buymeacoffee&logoColor=black)](https://www.buymeacoffee.com/compilersEllie)
+
+Or join the [Sheetah Discord server](https://discord.gg/sRyBUerCc6) to ask questions, share ideas,
+or follow release announcements.
