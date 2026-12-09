@@ -4,14 +4,17 @@ Status: **proposed** (planning only; no code changes in this document's PR).
 
 Related: [`feature_status.md`](feature_status.md),
 [`cross_surface_notes_tables.md`](cross_surface_notes_tables.md), [`commands.md`](commands.md),
-[`current_state.md`](current_state.md), `AGENTS.md`.
+[`current_state.md`](current_state.md), [`AGENTS.md`](../AGENTS.md).
 
 ## 1. Purpose
 
-Sheetah has four frontend surfaces (GPUI desktop, TUI, headless CLI, Parallax Android) and three
-storage implementations (`SqliteBackend`, `InMemoryBackend`, test `MockBackend`). Today each
-frontend imports shared code through the `sheetah_model::frontend` facade, but there is no type-level
-statement of what a shell or backend can do. Missing features are discovered by reading code.
+Sheetah has four frontend surfaces (GPUI desktop, TUI, headless CLI, Parallax Android) and two
+live storage implementations (`SqliteBackend`, `InMemoryBackend`), plus a test `MockBackend` and a
+planned CSV stub (`backends/csv.rs`; see `docs/current_state.md`). Today the desktop shells and CLI
+import shared code through the `sheetah_model::frontend` facade (Parallax still imports
+`sheetah_model` modules directly; see the Facade migration row in `docs/feature_status.md`), but
+there is no type-level statement of what a shell or backend can do. Missing features are discovered
+by reading code.
 
 This change introduces a capability contract with two trait families:
 
@@ -68,10 +71,10 @@ The work is expected to span many PRs. This document specifies the end state and
 | D16 | `docs/feature_status.md` is the source of truth for the feature roster; enum variants mirror its rows and a cross-check test keeps code and doc in sync. A backend matrix section mirrors `BackendFeature`. |
 | D17 | Cargo features are named `backend-sqlite`, `backend-memory`, `backend-csv` on `sheetah-model`, forwarded by frontend crates. Frontends choose their platform set; multiple backends in one binary are allowed. |
 | D18 | `sheetah-model` defaults to memory + SQLite so today's tests keep working. Android/wasm shells opt out and enable memory only. CI builds each package with its own feature set. |
-| D19 | First-class platforms: desktop (Linux/macOS/Windows) and Android. wasm builds but is not shipped. SQLite, memory and CSV are the current backends; Postgres/Borg come later. |
-| D20 | Parallax joins the contract design now, but the CI matrix and migration only after the crate lands on `main`. |
+| D19 | First-class platforms: desktop (Linux/macOS/Windows) and Android. wasm builds but is not shipped. SQLite and memory are the live backends (CSV is a planned stub); Postgres/Borg come later. |
+| D20 | Parallax joins the contract design now; its CI matrix and migration land in its own slice. The crate is already in the workspace (see `docs/current_state.md`). |
 | D21 | Notes is part of the `Frontend` family. GPUI wraps its existing notes behaviour first; `notes_key_action` moves into `sheetah-model` in a later PR. |
-| D22 | Implementation lives in an in-crate module (`src/frontend.rs`) per shell. No new library targets yet. |
+| D22 | Shell implementations live in an in-crate module (`src/frontend.rs`) per shell; the shared probe harness lives in the `sheetah-conformance` crate (§8.2). No other new library targets yet. |
 | D23 | Probe harness is hybrid: real implementations for headless shells (CLI, TUI), static capability-list checks for GUI shells (GPUI, Parallax), plus a shared contract double. |
 | D24 | The first PR is a vertical slice: contract types + probe harness + in-memory backend + CLI frontend. After that: all backends, then all frontends. |
 
@@ -186,7 +189,7 @@ Rules:
 
 ### 6.4 Backend matrix
 
-`docs/feature_status.md` gains a backend matrix section:
+`docs/feature_status.md` has a backend matrix section:
 
 | Group | SqliteBackend | InMemoryBackend | CsvBackend |
 | --- | --- | --- | --- |
@@ -258,7 +261,7 @@ This roster is the part of the spec most likely to change during review.
 | `TableTags` | `render_tag_filter(state, area)` | Table tag filter |
 | `Csv` | `render_path_prompt(state, area)`, `pick_csv_file(prompt) -> Option<PathBuf>` | CSV import/export; path prompt |
 | `CommandPalette` | `render_command_palette(state, area)` | Command palette |
-| `NotesBrowse` | `render_note_list(state, area)`, `render_backlinks(state, area)` | Notes create/edit/delete, links, backlinks, tag filter |
+| `NotesBrowse` | `render_note_list(state, area)`, `render_backlinks(state, area)` | Notes browsing, links, backlinks, tag filter |
 | `NotesEdit` | `render_note_editor(state, area)` | Markdown rendering, frontmatter, cursor/selection |
 | `NotesSearch` | `render_notes_search(state, area)` | Quick switcher, full-text search |
 | `Clipboard` | `read_clipboard() -> Option<String>`, `write_clipboard(text)` | Editor paste/copy |
@@ -286,9 +289,11 @@ not part of PR1.
 ### 7.5 Notes
 
 Notes enters the family now. GPUI overrides the notes methods by delegating to its current notes
-code. `notes_key_action` / `NotesKeyAction` stay in GPUI until the follow-up PR moves them into
-`sheetah-model`; the capability list reflects what actually works. Parallax's notes tab stays
-local-state until it migrates to `NotesSession`.
+code (the TUI notes tab already runs over `NotesSession` too; see `docs/current_state.md`).
+`notes_key_action` / `NotesKeyAction` stay in GPUI until the follow-up PR moves them into
+`sheetah-model`; the capability list reflects what actually works. Parallax's notes tab already
+runs over `NotesSession<InMemoryNoteStore>` (see `docs/current_state.md`); its wrapper reflects
+that in-memory session until Android storage lands.
 
 ### 7.6 Object safety and async
 
@@ -364,19 +369,21 @@ Async backend probes use `futures::FutureExt::catch_unwind` on the runtime.
 | CLI | Real `CliFrontend`, full bidirectional probe. |
 | TUI | Real `TuiFrontend` in a `TestBackend` terminal, full bidirectional probe. |
 | GPUI | `const GPUI_FEATURES`, checked against the doc and the trait's probe expectations; no window is opened. |
-| Parallax | `const PARALLAX_FEATURES`, same static check, once the crate lands. |
+| Parallax | `const PARALLAX_FEATURES`, same static check. |
 | Contract double | `TestFrontend` in `sheetah-conformance` exercises the harness itself. |
 
 ### 8.5 Document consistency
 
-`docs/feature_status.md` is the source of truth. Each capability-backed row carries the feature
-id in backticks, e.g.:
+`docs/feature_status.md` is the source of truth. Each row in the frontend capability matrix and
+the backend matrix carries the feature id in backticks, e.g.:
 
 ```
 | Grid rendering and selection `grid` | ✅ | ✅ | ➖ | Sheet… |
 ```
 
-Marker mapping: ✅, 🚧 and 🌿 mean supported; ⏳ and ➖ mean unsupported. A row that covers
+Marker mapping (per `docs/feature_status.md`): ✅ means supported; 🚧 (partial) and 🌿
+(branch-only) do not count as supported — a group is listed only when complete and landed (D4);
+⏳ and ➖ mean unsupported. A row that covers
 several groups lists several ids (or is split into several rows). A conformance test parses the
 tables, finds each id, and compares each shell column with that shell's capability list. Shells not
 yet migrated are listed in a shrinking `MIGRATION_ALLOWLIST`; adding a shell to that list requires
@@ -419,7 +426,7 @@ codec module, not a live `Backend`, until a CSV backend exists.
 | Model, CSV only | `cargo check -p sheetah-model --no-default-features --features backend-csv` |
 | CLI/TUI desktop | `cargo test -p sheetah-tui --locked` |
 | GPUI desktop | `cargo test -p sheetah-gpui --locked` |
-| Parallax (when merged) | `cargo test -p sheetah-parallax --no-default-features --features backend-memory` |
+| Parallax | `cargo test -p sheetah-parallax --no-default-features --features backend-memory` |
 | wasm build-only | `cargo check -p sheetah-model --target wasm32-unknown-unknown --no-default-features --features backend-memory` (target support to be verified; target-specific dependency work may be needed) |
 
 Per-package jobs matter because cargo unifies features across a workspace build. `cargo test
@@ -434,9 +441,10 @@ Per-package jobs matter because cargo unifies features across a workspace build.
   `sheetah-conformance`.
 - Gate the session's opportunistic tag/view calls in `sheetah-model`.
 - Migrate `InMemoryBackend` (lists `Tags` + `Views`) and the CLI frontend.
-- Add the feature-status capability annotations and the cross-check test with a migration
+- Wire the cross-check test for the feature-status capability annotations, with a migration
   allowlist for the other shells.
-- Update `frontend_contract.md`, `feature_status.md` and `AGENTS.md`.
+- Add `frontend_contract.md` (referenced from `feature_status.md` but not yet present), and update
+  `feature_status.md` and `AGENTS.md`.
 
 ### PR 2 onward
 
@@ -445,7 +453,7 @@ Per-package jobs matter because cargo unifies features across a workspace build.
 3. TUI frontend.
 4. GPUI frontend.
 5. Notes wrappers, then move `notes_key_action` into `sheetah-model`.
-6. Parallax when it lands on `main`.
+6. Parallax frontend.
 7. Delete the migration allowlist and any temporary `memory()`-only comments.
 
 Each PR keeps the workspace green and updates the status doc in the same commit.
