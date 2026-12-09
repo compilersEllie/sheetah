@@ -57,10 +57,10 @@ This specification makes the relationship bidirectional and nestable:
 | C8 | `BackendNoteStore` keeps notes in a **reserved table** using the existing table API; no new `Backend` methods. |
 | C9 | Embed syntax: `![[table:Name]]` for a plain include, `sheetah:table/<id>` links, and a fenced block for configured embeds (view, sort, columns, filters, formulas). |
 
-`NoteId` is now `{ uid: NoteUid, name }`, where `uid` is the stable UUID and `name` is a cached
-display label. The store and session key by `NoteUid`; a link resolves a name or alias to a
-`NoteId`. Because stored references are UUIDs, a rename is a file move plus a label refresh, and a
-reference left dangling by an external deletion still renders as a placeholder.
+Under this specification, `NoteId` becomes `{ uid: NoteUid, name }`, where `uid` is the stable
+UUID and `name` is a cached display label. The store and session key by `NoteUid`; a link resolves
+a name or alias to a `NoteId`. Because stored references are UUIDs, a rename is a file move plus a
+label refresh, and a reference left dangling by an external deletion still renders as a placeholder.
 
 ## 4. Terms
 
@@ -69,7 +69,8 @@ reference left dangling by an external deletion still renders as a placeholder.
 - **Surface**: one navigable UI state, e.g. a note, a table, a table preview.
 - **Stack**: the bounded list of surfaces in `WorkspaceSession`; the last is the top.
 - **Embed**: a preview of another surface rendered inside the current one.
-- **WorkspaceSession**: the shared coordinator over `SpreadsheetSession` and `NotesSession`.
+- **WorkspaceSession**: the shared coordinator over `SpreadsheetSession` and `NotesSession`
+  (new; distinct from the existing `Workspace` backend registry in `workspace.rs`).
 - **BackendNoteStore**: a `NoteStore` implementation backed by a reserved table.
 
 ## 5. Identity and references
@@ -79,7 +80,7 @@ reference left dangling by an external deletion still renders as a placeholder.
 - Table references use the **persisted** `TableId` (the SQLite key), never `Table::id()`: the
   latter is a content hash that changes on rename or schema growth.
 - Note references use `NoteUid`, a UUID persisted in the note's frontmatter (`uid: ...`).
-- `NoteId` is `{ uid: NoteUid, name: SmolStr }`: the UUID is identity and the name is a cached
+- `NoteId` becomes `{ uid: NoteUid, name: SmolStr }`: the UUID is identity and the name is a cached
   label. `NoteStore` and `NotesSession` key by `NoteUid`; name/alias lookup produces a `NoteId`.
 - A missing `uid` is assigned on first scan and written to frontmatter. A copied file with a
   duplicate uid gets a fresh uid for the copy, and the scan reports it.
@@ -89,8 +90,8 @@ reference left dangling by an external deletion still renders as a placeholder.
      state.
   3. Name-based wiki links inside notes are rewritten (existing behaviour) so Markdown stays
      portable. Stored UUID references in table cells are untouched.
-  4. Name-based table embeds are rewritten when a table is renamed, because Markdown has no
-     portable stable id for a table reference by name.
+  4. Name-based table embeds are rewritten when a table is renamed, because a name-based embed
+     carries no stable id (unlike a `sheetah:table/<id>` link).
 - A dangling uid (deleted file) renders as a **broken reference** placeholder
   (`Note 'name' is missing`) with a Remove action. Deletion never blocks, and references are
   never silently dropped.
@@ -239,13 +240,14 @@ pub struct WorkspaceSession<B: Backend, N: NoteStore> {
     spreadsheet: SpreadsheetSession<B>,
     notes: NotesSession<N>,
     stack: Vec<Surface>,          // length 1..=3
-    visited: BTreeSet<Surface>,   // cycle detection
+    visited: BTreeSet<Surface>,   // surfaces currently in stack (cycle detection; maintained on push/pop/replace)
 }
 ```
 
 Responsibilities:
 
-- `open_table(id)`, `open_note(id)`: push if not visited and below the depth cap.
+- `open_table(id)`, `open_note(id)`: push if not already in the stack; at the depth cap, replace
+  the top surface (see Depth and cycles below).
 - `back()`: pop; the previous surface becomes interactive again.
 - `breadcrumbs() -> Vec<SurfaceLabel>`: one label per stack entry, with broken targets marked.
 - `embed_table(id, options) -> Result<SpreadsheetState>`: a read-only snapshot for preview.
@@ -259,8 +261,8 @@ Depth and cycles:
 - `MAX_DEPTH = 3` surfaces.
 - At the cap, Open **replaces the top surface** and keeps the breadcrumb history of the lower
   entries; it never silently drops the stack. A status line says the view was replaced.
-- If the target is already in `visited`, the embed shows `Already open: <title>` with a
-  "focus" action that pops back to it instead of pushing a duplicate.
+- If the target is already in the stack (in `visited`), the embed shows `Already open: <title>`
+  with a "focus" action that pops back to it instead of pushing a duplicate.
 
 Commands (shared keymap, not shell-specific):
 
@@ -270,8 +272,11 @@ Command::Back
 Command::RemoveReference(Reference)
 ```
 
-`Escape` maps to `Back` on non-editing surfaces, `Enter` opens the selected reference, and the
-existing command palette gains the same commands.
+`Escape` maps to `Back` on non-editing surfaces and `Enter` opens the selected reference. This is
+proposed `WorkspaceSession`-level dispatch: notes key handling is not yet unified with the
+spreadsheet command layer (see Migration status in [`commands.md`](commands.md)), and per that
+document palette entries are added for no-argument commands (`Back`); `OpenReference` and
+`RemoveReference` take the selected `Reference` at dispatch time.
 
 ## 8. Interaction model
 
@@ -371,6 +376,7 @@ Each slice updates `docs/feature_status.md` and the capability matrix.
 2. The reserved notes table name/prefix versus adding table-role metadata.
 3. How `NoteRef` display titles are resolved and cached in `SpreadsheetState`.
 4. UUID adoption policy for externally edited files and duplicate uids.
-5. `MAX_DEPTH` behaviour: replace the top surface at the cap versus refuse with a status message.
+5. `MAX_DEPTH` behaviour is decided in §7 (replace the top surface at the cap, with a status
+   line); review only the replacement status-line wording.
 6. Whether the table detail pane should be a fixed side pane or a collapsible panel.
 7. Whether the name → uid index for `FileNoteStore` is in-memory or persisted.

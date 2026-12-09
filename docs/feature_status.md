@@ -19,7 +19,7 @@ lands in the main workspace.
 
 | Feature | sheetah-model | GPUI | TUI | CLI | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| Frontend contract facade | ✅ | ✅ | ✅ | ✅ | Shipped | `sheetah_model::frontend`; see [`frontend_contract.md`](frontend_contract.md). |
+| Frontend contract facade | ✅ | ✅ | ✅ | ✅ | Shipped | `sheetah_model::frontend`; see planned `frontend_contract.md`. |
 | Cross-frontend conformance scenarios | ✅ | ✅ | ✅ | ➖ | Shipped | `sheetah-conformance`; GPUI and TUI run the same scripts. CLI is covered by goldens. |
 | Golden output snapshots | ➖ | ➖ | ✅ | ✅ | Shipped | `sheetah-tui/tests/golden/`; refresh with `UPDATE_GOLDEN=1 cargo test -p sheetah-tui golden`. |
 | Screenshot harness | ➖ | ✅ | ✅ | ➖ | Shipped | GPUI is opt-in; TUI capture script. See [`screenshots.md`](screenshots.md). |
@@ -33,7 +33,7 @@ migration PR fills the column and removes it from the conformance allowlist in
 
 | Capability | GPUI | TUI | CLI | Parallax |
 | --- | --- | --- | --- | --- |
-| Grid rendering and selection `grid` | ⏳ | ⏳ | ✅ | ⏳ |
+| Grid rendering and selection `grid` | ⏳ | ⏳ | ➖ | ⏳ |
 | Cell editing, validation, commit/cancel `cell-editing` | ⏳ | ⏳ | ➖ | ⏳ |
 | Multi-table list/create/rename/delete `table-management` | ⏳ | ⏳ | ✅ | ⏳ |
 | Column schema inference and manual override `column-schema` | ⏳ | ⏳ | ➖ | ⏳ |
@@ -41,7 +41,7 @@ migration PR fills the column and removes it from the conformance allowlist in
 | Display sort and filters `views` | ⏳ | ⏳ | ➖ | ⏳ |
 | Table tag filter `table-tags` | ⏳ | ⏳ | ➖ | ⏳ |
 | CSV import/export `csv` | ⏳ | ⏳ | ➖ | ⏳ |
-| Command palette `command-palette` | ⏳ | ⏳ | ✅ | ⏳ |
+| Command palette `command-palette` | ⏳ | ⏳ | 🚧 | ⏳ |
 | Notes browsing, links and backlinks `notes-browse` | ⏳ | ⏳ | ➖ | ⏳ |
 | Notes editing and Markdown rendering `notes-edit` | ⏳ | ⏳ | ➖ | ⏳ |
 | Notes quick switch and full-text search `notes-search` | ⏳ | ⏳ | ➖ | ⏳ |
@@ -97,8 +97,8 @@ Notes are currently a GPUI surface. The model-side sessions exist; the TUI notes
 
 `sheetah-parallax` is developed on `feat/sheetah-parallax` and its slice branches; it is not in
 the main workspace yet. Status below is from the umbrella branch plus the most advanced
-file-tree slice. See [`frontend_contract.md`](frontend_contract.md#adding-parallax-to-the-workspace)
-for the integration steps. When the crate lands on `main`, promote this section to columns in the
+file-tree slice. See planned `frontend_contract.md` for the integration steps. When the crate lands
+on `main`, promote this section to columns in the
 tables above and delete it.
 
 | Feature | Status | Notes |
