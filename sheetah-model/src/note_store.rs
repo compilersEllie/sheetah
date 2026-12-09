@@ -27,9 +27,12 @@ pub trait NoteStore: Debug + Send + Sync {
     /// same uid with a different name is a rename (the file/index entry moves, the uid stays).
     async fn put_note(&mut self, id: &NoteId, source: String) -> Result<ParsedNote>;
     /// Create a note under `name` (normalized to a slug) with a freshly generated uid.
-    /// A note already answering to that name is replaced, keeping its uid only if the caller
-    /// saved it back through [`NoteStore::put_note`].
+    /// A note already answering to that name is kept: its uid is the identity, so the
+    /// source is overwritten through the existing id.
     async fn create_note(&mut self, name: &str, source: String) -> Result<ParsedNote> {
+        if let Ok(Some(existing)) = self.resolve_link(name).await {
+            return self.put_note(&existing, source).await;
+        }
         let id = NoteId::new(NoteUid::new(), name)?;
         self.put_note(&id, source).await
     }
