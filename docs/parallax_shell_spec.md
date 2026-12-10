@@ -208,10 +208,18 @@ follow-up work; new shell actions must use dispatch.
   refreshes from the store.
 - There are **no edit/preview modes**: the note fills the pane rendered
   line by line, and the tapped (cursor) line — only that line — switches to
-  a raw-Markdown field; submitting returns it to rendered form. Lines are
-  rendered independently, so multi-line constructs (fenced blocks) render
-  per line.
-  Seams: `replace_line`, `begin_line_edit`.
-  Test: `replacing_one_line_keeps_the_rest_of_the_note`.
+  a raw-Markdown field. **Enter splits** the line at the caret and edits the
+  new line; **Backspace at column 0 merges** into the previous line;
+  Up/Down move between lines. These keys are intercepted by shell actions
+  bound after the widgets' own TextField bindings (which win dispatch in
+  that context), delegating plain caret deletion elsewhere. Rendered and
+  editing rows share fixed per-kind heights so lines do not jump when
+  editing starts. Lines are rendered independently, so multi-line
+  constructs (fenced blocks) render per line.
+  Seams: `replace_line`, `split_at_caret`, `merge_previous_line`,
+  `begin_line_edit`, `handle_line_backspace`.
+  Tests: `replacing_one_line_keeps_the_rest_of_the_note`,
+  `splitting_a_line_at_the_caret_creates_the_next_line`,
+  `merging_deletes_back_into_the_previous_line`.
 - Quick switch, full-text search, backlinks UI and note deletion are not
   in the shell yet. Note renaming lives in the drawer (see File tree).

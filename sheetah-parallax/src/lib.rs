@@ -8,7 +8,7 @@
 //! `load_tree_files`) until the workspace filesystem backends land.
 
 use parallax::gpui::{
-    Autocapitalize, FontWeight, InteractiveElement, KeyDownEvent, Subscription, TextInputAction,
+    Autocapitalize, FontWeight, InteractiveElement, Subscription, TextInputAction,
     TextInputConfiguration,
 };
 use parallax::prelude::*;
@@ -82,6 +82,7 @@ enum FieldKind {
     Column,
     Palette,
     NewFolder,
+    TreeRename,
 }
 
 /// IME configuration for a field. The widget default disables all text
@@ -319,6 +320,36 @@ fn set_caret(
     selection.base = caret;
     selection.extent = caret;
     field.set_selection(selection, window, cx);
+}
+
+/// Delete the selection, or the character before the caret, in `field`.
+/// (Delegation target for fields whose backspace our action intercepted.)
+fn delete_before_caret(field: &Entity<TextField>, window: &mut Window, cx: &mut Context<Demo>) {
+    field.update(cx, |field, cx| {
+        let text = field.text().to_string();
+        let selection = field.selection();
+        let (start, end) = if selection.base != selection.extent {
+            (
+                selection.base.min(selection.extent),
+                selection.base.max(selection.extent),
+            )
+        } else {
+            let caret = selection.extent;
+            if caret == 0 {
+                return;
+            }
+            let prev = text[..caret]
+                .char_indices()
+                .last()
+                .map(|(byte_ix, _)| byte_ix)
+                .unwrap_or(0);
+            (prev, caret)
+        };
+        let mut new_text = text.clone();
+        new_text.replace_range(start..end, "");
+        field.set_text(&new_text, window, cx);
+        set_caret(field, start, window, cx);
+    });
 }
 
 /// Fixed row height (dp) for a note line, by heading level. Rendered and
@@ -833,6 +864,8 @@ struct Demo {
     rename_target: Option<RenameTarget>,
     /// Last tapped tree entry (file or folder), by index path.
     selected_entry: Option<Vec<usize>>,
+    /// Which text field currently has IME focus (for key-action delegation).
+    focused_field: Option<FieldKind>,
     /// Set when a palette run opened the rename/column form; consumed in
     /// `render` (which has the window needed to seed the field).
     seed_rename_field: bool,
@@ -874,7 +907,8 @@ impl Demo {
             TextField::new("new-folder", cx).configuration(ime_configuration(FieldKind::NewFolder))
         });
         let tree_rename_field = cx.new(|cx| {
-            TextField::new("tree-rename", cx).configuration(ime_configuration(FieldKind::Rename))
+            TextField::new("tree-rename", cx)
+                .configuration(ime_configuration(FieldKind::TreeRename))
         });
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
@@ -965,6 +999,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             show_rename_form: false,
             rename_target: None,
             selected_entry: None,
+            focused_field: None,
             seed_rename_field: false,
             seed_column_field: false,
             recent_commands: Vec::new(),
@@ -986,12 +1021,19 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 // every change; submitting the line returns it to rendered.
                 match event {
                     TextFieldEvent::Change => {
+                        this.focused_field = Some(FieldKind::Note);
                         let text = field.read(cx).text().to_string();
                         if let Some(ix) = this.editing_line {
                             let source = this.notes.state().displayed_source().to_string();
                             autosave_note(&this.notes, &replace_line(&source, ix, &text));
                         }
                         cx.notify();
+                    }
+                    TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Note),
+                    TextFieldEvent::Blur => {
+                        if this.focused_field == Some(FieldKind::Note) {
+                            this.focused_field = None;
+                        }
                     }
                     TextFieldEvent::Submit => {
                         // Enter splits the line at the caret and edits the new line.
@@ -1014,28 +1056,55 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         );
         let cell_sub = cx.subscribe(
             &demo.cell_field,
-            |this, field, event: &TextFieldEvent, cx| {
-                if matches!(event, TextFieldEvent::Change | TextFieldEvent::Submit) {
+            |this, field, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Cell),
+                TextFieldEvent::Blur => {
+                    if this.focused_field == Some(FieldKind::Cell) {
+                        this.focused_field = None;
+                    }
+                }
+                TextFieldEvent::Change | TextFieldEvent::Submit => {
                     let text = field.read(cx).text().to_string();
                     autosave_cell(&this.session, &text);
                     cx.notify();
                 }
+                _ => {}
             },
         );
-        let rename_sub = cx.subscribe(&demo.rename_field, |this, _, event: &TextFieldEvent, cx| {
-            if matches!(event, TextFieldEvent::Submit) {
-                this.commit_table_rename(cx);
-            }
-        });
-        let column_sub = cx.subscribe(&demo.column_field, |this, _, event: &TextFieldEvent, cx| {
-            if matches!(event, TextFieldEvent::Submit) {
-                this.commit_column_editor(cx);
-            }
-        });
+        let rename_sub =
+            cx.subscribe(
+                &demo.rename_field,
+                |this, _, event: &TextFieldEvent, cx| match event {
+                    TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Rename),
+                    TextFieldEvent::Blur => {
+                        if this.focused_field == Some(FieldKind::Rename) {
+                            this.focused_field = None;
+                        }
+                    }
+                    TextFieldEvent::Submit => this.commit_table_rename(cx),
+                    _ => {}
+                },
+            );
+        let column_sub =
+            cx.subscribe(
+                &demo.column_field,
+                |this, _, event: &TextFieldEvent, cx| match event {
+                    TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Column),
+                    TextFieldEvent::Blur => {
+                        if this.focused_field == Some(FieldKind::Column) {
+                            this.focused_field = None;
+                        }
+                    }
+                    TextFieldEvent::Submit => this.commit_column_editor(cx),
+                    _ => {}
+                },
+            );
         let palette_sub = cx.subscribe(
             &demo.palette_field,
             |this, field, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::Change => {
+                    this.focused_field = Some(FieldKind::Palette);
+                    this.focused_field = Some(FieldKind::Palette);
                     let text = field.read(cx).text().to_string();
                     sync_palette_query(&this.session, &text);
                     cx.notify();
@@ -1050,23 +1119,39 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         .unwrap_or(0);
                     this.run_palette_ix(selected, cx);
                 }
+                TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Palette),
+                TextFieldEvent::Blur => {
+                    if this.focused_field == Some(FieldKind::Palette) {
+                        this.focused_field = None;
+                    }
+                }
                 _ => {}
             },
         );
         let folder_sub = cx.subscribe(
             &demo.new_folder_field,
-            |this, _, event: &TextFieldEvent, cx| {
-                if matches!(event, TextFieldEvent::Submit) {
-                    this.create_folder_from_field(cx);
+            |this, _, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::Focus => this.focused_field = Some(FieldKind::NewFolder),
+                TextFieldEvent::Blur => {
+                    if this.focused_field == Some(FieldKind::NewFolder) {
+                        this.focused_field = None;
+                    }
                 }
+                TextFieldEvent::Submit => this.create_folder_from_field(cx),
+                _ => {}
             },
         );
         let tree_rename_sub = cx.subscribe(
             &demo.tree_rename_field,
-            |this, _, event: &TextFieldEvent, cx| {
-                if matches!(event, TextFieldEvent::Submit) {
-                    this.apply_tree_rename(cx);
+            |this, _, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::Focus => this.focused_field = Some(FieldKind::TreeRename),
+                TextFieldEvent::Blur => {
+                    if this.focused_field == Some(FieldKind::TreeRename) {
+                        this.focused_field = None;
+                    }
                 }
+                TextFieldEvent::Submit => this.apply_tree_rename(cx),
+                _ => {}
             },
         );
         demo._subs = vec![
@@ -1502,7 +1587,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         .h(height)
                         .flex()
                         .items_center()
-                        .child(div().flex_1().ml(px(-9.)).child(self.line_field.clone()))
+                        .child(div().flex_1().ml(px(-16.)).child(self.line_field.clone()))
                         .into_any_element(),
                 );
             } else {
@@ -1535,7 +1620,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         }
         div()
             .id("notes-pane")
-            .on_key_down(cx.listener(Self::handle_note_key))
             .size_full()
             .flex()
             .flex_col()
@@ -1575,6 +1659,9 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         cx: &mut Context<Self>,
     ) {
         self.editing_line = Some(ix);
+        // The Focus event may not fire for a field focused before its first
+        // render, so record focus explicitly here.
+        self.focused_field = Some(FieldKind::Note);
         self.line_field.update(cx, |field, cx| {
             field.set_text(line, window, cx);
             field.focus(window, cx);
@@ -1605,19 +1692,28 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
 
     /// Key handling while a line is being edited: backspace at column 0
     /// merges into the previous line; Up/Down move between lines.
-    fn handle_note_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(ix) = self.editing_line else {
-            return;
-        };
-        let selection = self.line_field.read(cx).selection();
-        let caret = selection.extent;
-        match event.keystroke.key.as_str() {
-            "backspace" if selection.base == selection.extent && caret == 0 => {
+    /// The entity for the currently focused field kind, if any.
+    fn focused_field_entity(&self) -> Option<Entity<TextField>> {
+        match self.focused_field? {
+            FieldKind::Note => Some(self.line_field.clone()),
+            FieldKind::Cell => Some(self.cell_field.clone()),
+            FieldKind::Rename => Some(self.rename_field.clone()),
+            FieldKind::Column => Some(self.column_field.clone()),
+            FieldKind::Palette => Some(self.palette_field.clone()),
+            FieldKind::NewFolder => Some(self.new_folder_field.clone()),
+            FieldKind::TreeRename => Some(self.tree_rename_field.clone()),
+        }
+    }
+
+    /// Backspace action (bound in the TextField context by `launch`): at a
+    /// note line's start with no selection, merge into the previous line;
+    /// everywhere else, delete before the caret in the focused field.
+    fn handle_line_backspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused_field == Some(FieldKind::Note)
+            && let Some(ix) = self.editing_line
+        {
+            let selection = self.line_field.read(cx).selection();
+            if selection.base == selection.extent && selection.extent == 0 && ix > 0 {
                 let source = self.notes.state().displayed_source().to_string();
                 if let Some((new_source, junction)) = merge_previous_line(&source, ix) {
                     autosave_note(&self.notes, &new_source);
@@ -1629,16 +1725,41 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         field.focus(window, cx);
                     });
                     cx.notify();
+                    return;
                 }
             }
-            "up" if ix > 0 => self.move_line_edit(ix - 1, caret, window, cx),
-            "down" => {
-                let count = self.notes.state().displayed_source().lines().count();
-                if ix + 1 < count {
-                    self.move_line_edit(ix + 1, caret, window, cx);
-                }
+        }
+        if let Some(field) = self.focused_field_entity() {
+            delete_before_caret(&field, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Up/Down actions: move between note lines while editing one;
+    /// otherwise caret to field start/end on the focused field.
+    fn handle_line_vertical(
+        &mut self,
+        direction: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.focused_field == Some(FieldKind::Note)
+            && let Some(ix) = self.editing_line
+        {
+            let caret = self.line_field.read(cx).selection().extent;
+            let target = ix as i32 + direction;
+            let count = self.notes.state().displayed_source().lines().count();
+            if target >= 0 && (target as usize) < count {
+                self.move_line_edit(target as usize, caret, window, cx);
             }
-            _ => {}
+            return;
+        }
+        if let Some(field) = self.focused_field_entity() {
+            field.update(cx, |field, cx| {
+                let caret = if direction < 0 { 0 } else { field.text().len() };
+                set_caret(field, caret, window, cx);
+            });
+            cx.notify();
         }
     }
 
@@ -2452,6 +2573,21 @@ impl Render for Demo {
             .flex_col()
             .bg(colors.background)
             .text_color(colors.foreground)
+            .on_action(
+                cx.listener(|this: &mut Self, _action: &LineBackspace, window, cx| {
+                    this.handle_line_backspace(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut Self, _action: &LineUp, window, cx| {
+                    this.handle_line_vertical(-1, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut Self, _action: &LineDown, window, cx| {
+                    this.handle_line_vertical(1, window, cx);
+                }),
+            )
             .child(
                 AppBar::new("app-bar")
                     .title("Sheetah")
@@ -2496,8 +2632,21 @@ impl Render for Demo {
     }
 }
 
+parallax::gpui::actions!(sheetah_parallax, [LineBackspace, LineUp, LineDown]);
+
 pub fn launch(cx: &mut App) {
     parallax::widgets::init(cx);
+    // The widgets bind backspace/up/down for their fields in the TextField
+    // context; binding the same keys again afterwards wins dispatch within
+    // that context (verified on device). The Demo view's action handlers
+    // then decide: at a note line's start, backspace merges into the
+    // previous line and Up/Down move between lines; everywhere else the
+    // handlers delegate to plain caret deletion / home/end movement.
+    cx.bind_keys([
+        parallax::gpui::KeyBinding::new("backspace", LineBackspace, Some("TextField")),
+        parallax::gpui::KeyBinding::new("up", LineUp, Some("TextField")),
+        parallax::gpui::KeyBinding::new("down", LineDown, Some("TextField")),
+    ]);
 }
 
 pub fn open_window(cx: &mut App) {
