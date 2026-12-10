@@ -129,6 +129,7 @@ jobs:
         cargo test -p sheetah-tui --locked
         cargo test -p sheetah-gpui --locked
         cargo test -p sheetah-parallax --locked
+        cargo test -p sheetah-conformance --locked
 
     # Backend feature matrix (contract plan Phase 1c): each backend feature
     # set must compile/pass on its own; workspace feature unification must not

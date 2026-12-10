@@ -109,13 +109,20 @@ and per-shell matrix columns follow in their migration slices.
 
 ### Phase 2 — Probe harness (`sheetah-conformance` crate)
 
-- `probe_frontend` / `probe_backend` with exhaustive matches (a new enum
+- [x] `probe_frontend` / `probe_backend` with exhaustive matches (a new enum
   variant is a compile error until it has a probe), bidirectional
-  `check_frontend` / `check_backend`, and a `TestFrontend` contract double.
-- Adapters: real CLI and TUI probes; static `GPUI_FEATURES` /
-  `PARALLAX_FEATURES` lists for GUI shells (contract D23).
-- `MIGRATION_ALLOWLIST` starts with unmigrated shells and only shrinks; every
-  PR removes an entry or adds a feature.
+  `check_frontend` / `check_backend`, and a `TestFrontend` contract double,
+  in the new `sheetah-conformance` crate. Backend probes follow the Phase 1a
+  policy: listed groups must round-trip real data; unlisted groups must keep
+  the graceful empty/`Ok` defaults. Frontend probes exercise `require()`
+  (listed ⇒ no panic; unlisted ⇒ panic with the standard message), matching
+  the declaration-only trait from 1b.
+- [ ] Adapters: real CLI probes done (`CliFrontend` passes `check_frontend`
+  via a `sheetah-tui` dev-dependency test); TUI probe and static
+  `GPUI_FEATURES` / `PARALLAX_FEATURES` lists for GUI shells (contract D23)
+  land with their 1b declaration types.
+- [x] `MIGRATION_ALLOWLIST` starts with `tui`, `gpui`, `parallax` (CLI
+  migrated) and only shrinks; every PR removes an entry or adds a feature.
 
 Exit gate: every backend and headless shell passes its probe in both
 directions; GUI shells pass the static list-vs-doc check.
