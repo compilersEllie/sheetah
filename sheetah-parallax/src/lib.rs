@@ -1333,14 +1333,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
     }
 
     /// Start renaming the active table and show its name in the rename field.
-    fn begin_table_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.session.begin_rename();
-        let draft = self.session.state().rename_draft;
-        self.rename_field
-            .update(cx, |field, cx| field.set_text(&draft, window, cx));
-        cx.notify();
-    }
-
     /// Push the field's text into the rename draft, then commit it.
     fn commit_table_rename(&mut self, cx: &mut Context<Self>) {
         let text = self.rename_field.read(cx).text().to_string();
@@ -1401,13 +1393,60 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         self.after_table_command(window, cx);
     }
 
-    /// Delete the active table, then resync the grid and edit field.
-    /// (Dispatches `Command::RequestDelete` + `Command::ConfirmDelete`;
-    /// no separate confirmation panel.)
-    fn delete_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        dispatch(&self.session, Command::RequestDelete);
-        dispatch(&self.session, Command::ConfirmDelete);
-        self.sync_cell_field(window, cx);
+    /// Delete a drawer target, shared across kinds (notes/sheets/dirs/
+    /// files); one click, no separate confirmation panel.
+    fn delete_target(&mut self, target: RenameTarget, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            RenameTarget::Note(name) => {
+                let _ = pollster::block_on(self.notes.select_note_by_name(&name));
+                self.notes.request_delete();
+                let _ = pollster::block_on(self.notes.confirm_delete());
+                let mut ix = 0;
+                while ix < self.tabs.len() {
+                    if matches!(&self.tabs[ix], Pane::Note(n) if *n == name) {
+                        self.close_tab_at(ix, window, cx);
+                    } else {
+                        ix += 1;
+                    }
+                }
+            }
+            RenameTarget::Sheet(name) => {
+                let id = self
+                    .session
+                    .state()
+                    .tables
+                    .iter()
+                    .find(|table| table.name == name)
+                    .map(|table| table.id);
+                if let Some(id) = id {
+                    let _ = pollster::block_on(self.session.select_table(id));
+                    dispatch(&self.session, Command::RequestDelete);
+                    dispatch(&self.session, Command::ConfirmDelete);
+                    let mut ix = 0;
+                    while ix < self.tabs.len() {
+                        if matches!(&self.tabs[ix], Pane::Sheet(sheet_id) if *sheet_id == id) {
+                            self.close_tab_at(ix, window, cx);
+                        } else {
+                            ix += 1;
+                        }
+                    }
+                }
+                self.sync_cell_field(window, cx);
+            }
+            RenameTarget::Directory(path) | RenameTarget::File(path) => {
+                let path = &path;
+                self.files
+                    .retain(|entry| !entry.path.strip_prefix(path).is_ok());
+                // A deleted file itself (not just children):
+                self.files.retain(|entry| entry.path != *path);
+                self.extra_dirs
+                    .retain(|dir| !dir.strip_prefix(path).is_ok());
+                self.moved_files.retain(|(from, to)| {
+                    !from.strip_prefix(path).is_ok() && !to.strip_prefix(path).is_ok()
+                });
+                self.rebuild_tree();
+            }
+        }
         self.refresh_tree();
         cx.notify();
     }
@@ -1685,8 +1724,20 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             .bg(cx.theme().colors.background)
             .border_color(cx.theme().colors.border)
             .text_sm()
-            // Candidates (options) first; the input field sits below them.
-            .children(rows)
+            // Candidates (options) first, scrolling; the input field sits
+            // below them and stays visible; then status bar + keyboard.
+            .max_h(px(320.))
+            .child(
+                div()
+                    .id("palette-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(rows),
+            )
             .child(
                 div()
                     .flex()
@@ -1788,6 +1839,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 let is_selected = selected_path.as_deref() == Some(&row.path[..]);
                 let path = row.path;
                 let rename_path = path.clone();
+                let delete_path = path.clone();
                 div()
                     .flex()
                     .items_center()
@@ -1824,6 +1876,20 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                                 this.tree_rename_field
                                     .update(cx, |field, cx| field.set_text(&seed, window, cx));
                                 cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .px_2()
+                            .py_1()
+                            .child(glyph("✕"))
+                            .id(ElementId::named_usize("tree-delete", ix))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                let label = path_label(&this.tree, &delete_path);
+                                let target = rename_target_for_label(&label);
+                                this.delete_target(target, window, cx);
                             })),
                     )
                     .id(ElementId::named_usize("tree", ix))
@@ -1898,15 +1964,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().text_sm().child("Files"))
-                    .child(
-                        Button::new("menu-settings")
-                            .child(div().text_sm().child("Settings"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_tab(Pane::Settings, window, cx);
-                                this.show_menu = false;
-                                cx.notify();
-                            })),
-                    )
                     .child(
                         Button::new("menu-close")
                             .child(glyph("✕"))
@@ -1992,7 +2049,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .gap_2()
                     .child(
                         Button::new("new-folder")
-                            .child("+ Folder")
+                            .size(ControlSize::Small)
+                            .child(glyph("⊕"))
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.show_new_folder = !this.show_new_folder;
                                 cx.notify();
@@ -2000,10 +2058,11 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     )
                     .child(
                         Button::new("move-file")
+                            .size(ControlSize::Small)
                             .child(if self.move_from.is_some() {
-                                "Cancel move"
+                                glyph("✕")
                             } else {
-                                "Move"
+                                glyph("→")
                             })
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 if this.move_from.is_some() {
@@ -2011,6 +2070,16 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                                 } else if let Some(path) = this.selected_entry_path() {
                                     this.move_from = Some(path);
                                 }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("menu-settings")
+                            .size(ControlSize::Small)
+                            .child(glyph("⚙"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_tab(Pane::Settings, window, cx);
+                                this.show_menu = false;
                                 cx.notify();
                             })),
                     ),
@@ -2245,7 +2314,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         );
         let status = state.status.clone();
         let renaming = state.renaming;
-        let table_name = state.active_table_name().to_string();
+        // Rename + delete live in the shared drawer; render the rename
+        // form here only when session rename mode is open (e.g. palette).
         let rename_row = if renaming {
             div()
                 .flex()
@@ -2265,18 +2335,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 )
         } else {
             div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().flex_1().text_sm().child(table_name))
-                .child(Button::new("rename").child("Rename").on_click(
-                    cx.listener(|this, _, window, cx| this.begin_table_rename(window, cx)),
-                ))
-                .child(
-                    Button::new("delete")
-                        .child("Delete")
-                        .on_click(cx.listener(|this, _, window, cx| this.delete_table(window, cx))),
-                )
         };
 
         // Reachability: the grid fills the screen; every control sits in a
@@ -2413,7 +2471,6 @@ impl Render for Demo {
                     .right(px(12.))
                     .bottom(insets.bottom + px(56.))
                     .max_h(px(320.))
-                    .overflow_y_scroll()
                     .child(self.palette_panel(cx)),
             )
             // One shared bottom line; everything fits, nothing overlaps.
@@ -2469,7 +2526,7 @@ impl Render for Demo {
                                 row.child(
                                     Button::new("new-note")
                                         .size(ControlSize::Small)
-                                        .child("New")
+                                        .child(glyph("+"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.new_note(window, cx)
                                         })),
