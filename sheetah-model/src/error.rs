@@ -61,6 +61,12 @@ pub enum SheetahError {
     #[error("Invalid tree operation: {0}")]
     InvalidTreeOperation(String),
 
+    #[error("Content not found: {0}")]
+    ContentNotFound(String),
+
+    #[error("Unsupported content source: {0}")]
+    UnsupportedContent(String),
+
     #[error("Settings error: {0}")]
     SettingsError(String),
 

@@ -9,6 +9,7 @@
 
 use crate::note_search::fuzzy_score;
 use crate::session::SpreadsheetState;
+use crate::tree::TreeCommand;
 
 /// A platform-neutral key press. Frontends translate their native event into this so the keymap
 /// never mentions crossterm or GPUI types.
@@ -94,6 +95,9 @@ pub enum Command {
     MoveCommandStepSelection(i32),
     /// Ask the frontend to exit. GUI frontends may ignore this.
     Quit,
+    /// Run a workspace-tree action. `WorkspaceSession` dispatches these; the spreadsheet
+    /// session rejects them.
+    Tree(TreeCommand),
 }
 
 /// What a dispatched command asks the frontend to do next.
