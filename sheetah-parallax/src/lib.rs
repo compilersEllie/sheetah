@@ -13,7 +13,7 @@ use parallax::gpui::{
 };
 use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent, TextFieldPart};
-use parallax::widgets::{AppBar, ScrollView, SegmentItem, SegmentedControl};
+use parallax::widgets::{ControlSize, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
     self, ColorMode, Command, InlineStyle, InputMode, MarkdownLineKind, MemoryNotesSession,
     MemorySession, PaletteEntry, TableId, TableSummary, looks_like_markdown,
@@ -270,6 +270,60 @@ fn set_caret(
     selection.base = caret;
     selection.extent = caret;
     field.set_selection(selection, window, cx);
+}
+
+/// A GFM table `|`-row line that is just dashes/colons/space: the divider.
+fn is_table_divider(line: &str) -> bool {
+    let mut saw_dash = false;
+    let body = line.trim().trim_start_matches('|').trim_end_matches('|');
+    for ch in body.chars() {
+        match ch {
+            '-' => saw_dash = true,
+            '|' | ' ' | ':' => {}
+            _ => return false,
+        }
+    }
+    saw_dash
+}
+
+/// Cells' inline spans as plain text (tables render cells; inline styling
+/// inside cells is a known follow-up).
+fn cell_plain(cell: &[sheetah_model::markdown::MarkdownSpan]) -> String {
+    cell.iter().map(|span| span.text.as_str()).collect()
+}
+
+/// Render one GFM table block (header + divider + body, no surrounding
+/// blank lines) as a real grid.
+fn render_markdown_table(block: &str, cx: &mut Context<Demo>) -> Div {
+    let colors = cx.theme().colors;
+    let document = render_markdown_cached(block);
+    let mut grid: Vec<AnyElement> = Vec::new();
+    for line in document.lines {
+        if !matches!(line.kind, MarkdownLineKind::TableRow) {
+            continue;
+        }
+        let Some(table) = line.table.clone() else {
+            continue;
+        };
+        if table.divider {
+            continue;
+        }
+        let header = table.header;
+        let mut row_div = div().flex().w_full();
+        for cell in &table.cells {
+            let cell_div = div()
+                .flex_1()
+                .px_1()
+                .py_1()
+                .border_1()
+                .border_color(colors.border)
+                .when(header, |cell| cell.font_weight(FontWeight::BOLD))
+                .child(cell_plain(cell));
+            row_div = row_div.child(cell_div);
+        }
+        grid.push(row_div.into_any_element());
+    }
+    div().flex().flex_col().w_full().children(grid)
 }
 
 /// Fixed row height (dp) for a note line, by heading level. Rendered and
@@ -1397,6 +1451,20 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 row = row.child(div().text_color(color).child(line.prefix));
             }
             for span in line.spans {
+                // Images render as pictures when the span carries a destination.
+                if let Some(image) = span.image.clone() {
+                    let source: std::path::PathBuf = std::path::PathBuf::from(&image);
+                    let el = if image.starts_with("http://") || image.starts_with("https://") {
+                        parallax::gpui::img(image).max_w(px(280.)).max_h(px(280.))
+                    } else if source.exists() {
+                        parallax::gpui::img(source).max_w(px(280.)).max_h(px(280.))
+                    } else {
+                        // Fall back to an embedded asset name; keep it small.
+                        parallax::gpui::img(image).max_w(px(280.)).max_h(px(280.))
+                    };
+                    row = row.child(el);
+                    continue;
+                }
                 let mut el = div().child(span.text);
                 if span.style.contains(InlineStyle::BOLD) {
                     el = el.font_weight(FontWeight::BOLD);
@@ -1460,7 +1528,35 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .into_any_element(),
             );
         } else {
-            for (ix, line) in source.lines().enumerate() {
+            let source_lines: Vec<&str> = source.lines().collect();
+            let mut ix = 0;
+            while ix < source_lines.len() {
+                let line = source_lines[ix];
+                // GFM table: header + divider + body rows; render as a real
+                // table grid. Tap anywhere to edit the whole note.
+                if ix + 1 < source_lines.len()
+                    && line.contains('|')
+                    && is_table_divider(source_lines[ix + 1])
+                {
+                    let mut end = ix + 2;
+                    while end < source_lines.len()
+                        && source_lines[end].contains('|')
+                        && !source_lines[end].trim().is_empty()
+                    {
+                        end += 1;
+                    }
+                    let block = source_lines[ix..end].join("\n");
+                    rows.push(
+                        render_markdown_table(&block, cx)
+                            .id(ElementId::named_usize("note-line", ix))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.begin_line_edit(ix, "", window, cx)
+                            }))
+                            .into_any_element(),
+                    );
+                    ix = end;
+                    continue;
+                }
                 let height = px(line_row_height(line));
                 let raw = line.to_string();
                 rows.push(
@@ -1475,6 +1571,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         }))
                         .into_any_element(),
                 );
+                ix += 1;
             }
             if source.is_empty() {
                 rows.push(
@@ -1623,9 +1720,12 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             .flex()
             .flex_col()
             .gap_1()
-            .p_2()
-            .border_b_1()
+            .p_1()
+            .border_1()
+            .rounded_md()
+            .bg(cx.theme().colors.background)
             .border_color(cx.theme().colors.border)
+            .text_sm()
             .child(
                 div()
                     .flex()
@@ -1634,6 +1734,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .child(div().flex_1().child(self.palette_field.clone()))
                     .child(
                         Button::new("palette-close")
+                            .size(ControlSize::Small)
                             .child(glyph("✕"))
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 dispatch(&this.session, Command::Cancel);
@@ -1646,7 +1747,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
     }
 
     /// Document tab strip: one chip per open note/table/file plus Settings.
-    /// The title half activates the tab; the ✕ half closes it.
+    /// The title half activates the tab; the ✕ close button shows on the
+    /// current file only.
     fn tab_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let tables = self.session.state().tables.clone();
         let active = self.active_tab;
@@ -1684,7 +1786,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         chip.bg(primary).text_color(primary_foreground)
                     })
                     .child(title)
-                    .child(close)
+                    // Close button only on the current file.
+                    .when(ix == active, |chip| chip.child(close))
                     .into_any_element(),
             );
         }
@@ -2347,40 +2450,9 @@ impl Render for Demo {
             .size_full()
             .flex()
             .flex_col()
+            .relative()
             .bg(colors.background)
             .text_color(colors.foreground)
-            .child(
-                AppBar::new("app-bar")
-                    .title("Sheetah")
-                    .safe_area(true)
-                    .leading(Button::new("menu").child(glyph("☰")).on_click(cx.listener(
-                        |this, _, _window, cx| {
-                            if !this.show_menu {
-                                this.refresh_tree();
-                            }
-                            this.show_menu = !this.show_menu;
-                            cx.notify();
-                        },
-                    )))
-                    .action(
-                        Button::new("palette")
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(glyph("⌘"))
-                                    .child(div().text_sm().child("Commands")),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                open_palette(&this.session);
-                                this.palette_field
-                                    .update(cx, |field, cx| field.set_text("", window, cx));
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(self.palette_panel(cx))
             .child(tab_strip)
             .child(
                 div()
@@ -2389,6 +2461,57 @@ impl Render for Demo {
                     .flex()
                     .children(drawer)
                     .child(div().flex_1().min_h_0().child(content)),
+            )
+            // Floating chrome at the bottom; nothing reserves a bar.
+            .child(
+                div()
+                    .id("menu-float")
+                    .absolute()
+                    .left(px(12.))
+                    .bottom(px(12.))
+                    .child(
+                        Button::new("menu")
+                            .size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .child(glyph("☰"))
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                if !this.show_menu {
+                                    this.refresh_tree();
+                                }
+                                this.show_menu = !this.show_menu;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("commands-float")
+                    .absolute()
+                    .right(px(12.))
+                    .bottom(px(12.))
+                    .child(
+                        Button::new("palette")
+                            .size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .child(glyph("⌘"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                open_palette(&this.session);
+                                this.palette_field
+                                    .update(cx, |field, cx| field.set_text("", window, cx));
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("commands-panel")
+                    .absolute()
+                    .left(px(12.))
+                    .right(px(12.))
+                    .bottom(px(52.))
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .child(self.palette_panel(cx)),
             )
     }
 }
@@ -3093,6 +3216,32 @@ mod tests {
         let state = sheet.state();
         assert_eq!(state.table_id, Some(id_before));
         assert_eq!(state.active_table_name(), "Budget");
+    }
+
+    #[test]
+    fn table_blocks_produce_structured_rows() {
+        let block = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |";
+        let doc = render_markdown_cached(block);
+        let rows: Vec<_> = doc
+            .lines
+            .iter()
+            .filter(|l| matches!(l.kind, MarkdownLineKind::TableRow))
+            .collect();
+        let header = rows.first().expect("header");
+        let table = header.table.clone().expect("structured");
+        assert!(table.header);
+        assert_eq!(table.cells[0][0].text, "a");
+        assert_eq!(table.cells[1][0].text, "b");
+    }
+
+    #[test]
+    fn table_divider_lines_are_recognised() {
+        assert!(is_table_divider("|---|---|"));
+        assert!(is_table_divider("| --- | :---: | ---: |"));
+        assert!(is_table_divider("---|---"));
+        assert!(!is_table_divider("| a | b |"));
+        assert!(!is_table_divider("| --- | b |"));
+        assert!(!is_table_divider(""));
     }
 
     #[test]
