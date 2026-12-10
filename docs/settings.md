@@ -56,8 +56,12 @@ Default: `notes`.
 
 - `theme`: theme file stem or display name (`catppuccin-mocha`, `Catppuccin Latte`, ...). `null`
   (the default) picks the first theme matching `color_mode`.
-- `color_mode`: `"dark"` (default) or `"light"`. Shipped themes are Catppuccin Mocha (dark) and
-  Catppuccin Latte (light); more can be dropped into `assets/themes/`.
+- `color_mode`: `"dark"` (default), `"light"`, or `"auto"` (follow the OS light/dark setting
+  where the shell supports it; the desktop shell resolves `auto` to dark for now). Shipped themes
+  are Catppuccin Mocha (dark) and Catppuccin Latte (light); more can be dropped into
+  `assets/themes/`. The Parallax shell defaults to `auto` and exposes the choice as an
+  Auto/Light/Dark setting in its Files sidebar; see
+  [`parallax_shell_spec.md`](parallax_shell_spec.md).
 
 ### `editor`
 
@@ -105,7 +109,18 @@ Rules:
 - `sheetah-gpui`: database path, notes vault, appearance, editor sizing, and both keybinding
   groups.
 - `sheetah-tui`: database path (interactive and CLI) and grid keybindings.
-- `sheetah-parallax`: no settings yet; the Android shell runs on in-memory sessions.
+- `sheetah-parallax`: appearance mode (Auto/Light/Dark, Auto by default). The Android shell
+  otherwise runs on in-memory sessions.
 
 Settings are read once at startup; restart the frontend after editing a file. Programmatic writes
 use `Settings::write_to` in `sheetah-model`.
+
+## Workspace config file
+
+A workspace directory can also carry one `sheetah.workspace.json` holding the workspace's
+resolved settings plus its configured backend list (`WorkspaceConfig` in `sheetah-model`):
+backends are named instances of a registered kind (`SQLite`, `In Memory (volatile)`, ...) with a
+storage path relative to the workspace. `Workspace::open_config` opens exactly those backends.
+Switching workspaces means loading a different workspace file; creating one means writing the
+default config. The phased plan — filesystem backends, mirroring a workspace to a directory, and
+syncing files between backends — is in [`workspace_backends_plan.md`](workspace_backends_plan.md).

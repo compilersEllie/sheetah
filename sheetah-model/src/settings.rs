@@ -11,7 +11,7 @@
 //! recursively, and a `null` removes a value so the lower layer (or the default) applies again.
 //! Unknown keys are rejected so a typo fails loudly instead of being silently ignored.
 
-use crate::backend::DEFAULT_DATABASE_PATH;
+use crate::backend::{BackendOptions, DEFAULT_DATABASE_PATH};
 use crate::command::{Command, Key, command_for_key};
 use crate::error::{Result, SheetahError};
 use crate::session::{InputMode, SpreadsheetState};
@@ -26,6 +26,8 @@ pub const APP_CONFIG_DIR: &str = "sheetah";
 pub const GLOBAL_SETTINGS_FILE: &str = "settings.json";
 /// File name of the per-workspace settings overlay.
 pub const WORKSPACE_SETTINGS_FILE: &str = "sheetah.settings.json";
+/// File name of the single-file workspace config (settings plus backend list).
+pub const WORKSPACE_CONFIG_FILE: &str = "sheetah.workspace.json";
 /// Default notes vault, relative to the working directory.
 pub const DEFAULT_NOTES_ROOT: &str = "notes";
 
@@ -84,19 +86,125 @@ impl Settings {
 
     /// Write the resolved settings as pretty JSON, creating parent directories.
     pub fn write_to(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                settings_error(format!("cannot create {}: {error}", parent.display()))
-            })?;
+        write_pretty_json(self, path)
+    }
+}
+
+fn write_pretty_json<T: Serialize>(value: &T, path: &Path) -> Result<()> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            settings_error(format!("cannot create {}: {error}", parent.display()))
+        })?;
+    }
+    let mut json = serde_json::to_string_pretty(value)
+        .map_err(|error| settings_error(format!("cannot encode settings: {error}")))?;
+    json.push('\n');
+    std::fs::write(path, json)
+        .map_err(|error| settings_error(format!("cannot write {}: {error}", path.display())))
+}
+
+/// One configured backend instance inside a workspace: a registry `kind` name
+/// (see `BackendKind`) plus the instance `name` and storage path. Kind names are
+/// the registered display names today; stable kind ids arrive with the
+/// filesystem-backend phases in `docs/workspace_backends_plan.md`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendConfig {
+    pub name: String,
+    pub kind: String,
+    #[serde(default = "default_backend_version")]
+    pub version: String,
+    /// Storage location, relative to the workspace directory unless absolute.
+    pub relative_path: PathBuf,
+}
+
+fn default_backend_version() -> String {
+    "0".to_string()
+}
+
+impl BackendConfig {
+    /// The single local backend a fresh workspace starts with. The kind follows
+    /// the compiled backend features: SQLite where available, in-memory otherwise
+    /// (the Android shell's feature set).
+    pub fn local_default() -> Self {
+        #[cfg(feature = "backend-sqlite")]
+        let (kind, relative_path) = ("SQLite", PathBuf::from(DEFAULT_DATABASE_PATH));
+        #[cfg(not(feature = "backend-sqlite"))]
+        let (kind, relative_path) = ("In Memory (volatile)", PathBuf::from("memory"));
+        Self {
+            name: "local".to_string(),
+            kind: kind.to_string(),
+            version: default_backend_version(),
+            relative_path,
         }
-        let mut json = serde_json::to_string_pretty(self)
-            .map_err(|error| settings_error(format!("cannot encode settings: {error}")))?;
-        json.push('\n');
-        std::fs::write(path, json)
-            .map_err(|error| settings_error(format!("cannot write {}: {error}", path.display())))
+    }
+
+    /// The runtime options this entry creates its backend with.
+    pub fn options(&self) -> BackendOptions {
+        BackendOptions {
+            name: self.name.clone(),
+            version: self.version.clone(),
+            relative_path: self.relative_path.clone(),
+        }
+    }
+}
+
+/// The single-file configuration of one workspace: the resolved settings plus
+/// the list of backends the workspace opens. One `sheetah.workspace.json` per
+/// workspace directory; switching workspaces means loading a different file.
+/// See `docs/workspace_backends_plan.md` for the phased plan (filesystem
+/// backends, mirroring and sync build on this file).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkspaceConfig {
+    pub settings: Settings,
+    pub backends: Vec<BackendConfig>,
+}
+
+impl Default for WorkspaceConfig {
+    fn default() -> Self {
+        Self {
+            settings: Settings::default(),
+            backends: vec![BackendConfig::local_default()],
+        }
+    }
+}
+
+impl WorkspaceConfig {
+    /// Path of the workspace config (relative to the working directory).
+    pub fn path() -> PathBuf {
+        PathBuf::from(WORKSPACE_CONFIG_FILE)
+    }
+
+    /// Load the workspace config at `path`. A missing or invalid file is an
+    /// error naming the file.
+    pub fn load_from(path: &Path) -> Result<Self> {
+        let source = std::fs::read_to_string(path).map_err(|error| {
+            settings_error(format!(
+                "{}: cannot read workspace config: {error}",
+                path.display()
+            ))
+        })?;
+        serde_json::from_str(&source)
+            .map_err(|error| settings_error(format!("{}: {error}", path.display())))
+    }
+
+    /// Load the workspace config at `path`, or the local default when the file
+    /// does not exist yet (a brand-new workspace).
+    pub fn load_or_default(path: &Path) -> Result<Self> {
+        if path.exists() {
+            Self::load_from(path)
+        } else {
+            Ok(Self::default())
+        }
+    }
+
+    /// Write this config as pretty JSON to `path`, creating parent directories.
+    pub fn write_to(&self, path: &Path) -> Result<()> {
+        write_pretty_json(self, path)
     }
 }
 
@@ -145,9 +253,25 @@ pub struct AppearanceSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ColorMode {
+    /// Follow the operating system's light/dark appearance. Frontends with no OS
+    /// detection yet resolve this to a fixed fallback instead (see
+    /// [`ColorMode::resolved`]); the Parallax shell subscribes to OS changes.
+    Auto,
     Light,
     #[default]
     Dark,
+}
+
+impl ColorMode {
+    /// The concrete mode to render with, given whether the system appearance is dark.
+    /// Forced modes ignore the system; `Auto` follows it.
+    pub fn resolved(self, system_is_dark: bool) -> Self {
+        match self {
+            Self::Auto if system_is_dark => Self::Dark,
+            Self::Auto => Self::Light,
+            forced => forced,
+        }
+    }
 }
 
 /// Grid and layout preferences shared by the frontends.

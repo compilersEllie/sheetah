@@ -75,6 +75,22 @@ async fn opens_list_and_loads_first_note() {
 }
 
 #[tokio::test]
+async fn note_source_loads_a_note_without_changing_the_selection() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    let selected_before = session.state().selected;
+
+    let source = session
+        .note_source(&note_id("Trip"))
+        .await
+        .expect("load trip source");
+    assert_eq!(source, TRIP);
+    assert_eq!(session.state().selected, selected_before);
+}
+
+#[tokio::test]
 async fn selects_note_and_refreshes_backlinks() {
     let store = store_with_trip_and_packing().await;
     let session = NotesSession::opened(Arc::clone(&store))

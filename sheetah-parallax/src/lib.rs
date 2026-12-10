@@ -4,15 +4,16 @@
 //! The spreadsheet grid renders `SpreadsheetSession` state and drives cell
 //! selection, editing, movement and table rename through the session, so the
 //! same domain model powers this shell and the GPUI desktop shell. Notes run on
-//! `NotesSession`; the vault tree is synthetic until storage is wired.
+//! `NotesSession`; the vault tree is loaded from the sessions (see
+//! `load_tree_files`) until the workspace filesystem backends land.
 
 use parallax::gpui::{FontWeight, Subscription};
 use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent};
 use parallax::widgets::{AppBar, ScrollView, SegmentItem, SegmentedControl, TabBar, TabBarItem};
 use sheetah_model::frontend::{
-    self, InlineStyle, MarkdownLineKind, MemoryNotesSession, MemorySession, looks_like_markdown,
-    render_markdown_cached, spreadsheet_column_name,
+    self, ColorMode, Command, InlineStyle, MarkdownLineKind, MemoryNotesSession, MemorySession,
+    looks_like_markdown, render_markdown_cached, spreadsheet_column_name,
 };
 
 /// Replace the session's edit draft with `text`, using the session's char-level
@@ -40,81 +41,212 @@ fn replace_rename_draft(session: &MemorySession, text: &str) {
     }
 }
 
+/// Open the column editor for `column` and return the name to seed the field with.
+fn open_column_editor(session: &MemorySession, column: u32) -> Option<String> {
+    session.begin_column_editor(column);
+    session.state().column_editor.map(|editor| editor.name)
+}
+
+/// Replace the column editor's name draft with `text` via its char-level API.
+fn replace_column_editor_name(session: &MemorySession, text: &str) {
+    let Some(editor) = session.state().column_editor else {
+        return;
+    };
+    for _ in editor.name.chars() {
+        session.pop_column_editor_char();
+    }
+    for ch in text.chars() {
+        session.push_column_editor_char(ch);
+    }
+}
+
+/// Write `text` into the column editor and commit it through the session.
+fn commit_column_editor_text(session: &MemorySession, text: &str) {
+    replace_column_editor_name(session, text);
+    match pollster::block_on(session.commit_column_editor()) {
+        Ok(()) => log::info!("column committed"),
+        Err(error) => log::error!("column commit failed: {error}"),
+    }
+}
+
+fn cycle_column_kind(session: &MemorySession, delta: i32) {
+    session.cycle_column_editor_kind(delta);
+}
+
+/// Run one spreadsheet command through the session dispatcher (the shell's
+/// table toolbar goes through `Command`, not session mutators directly).
+fn dispatch(session: &MemorySession, command: Command) {
+    if let Err(error) = pollster::block_on(session.dispatch(command)) {
+        log::error!("dispatch failed: {error}");
+    }
+}
+
+fn dispatch_add_row(session: &MemorySession) {
+    dispatch(session, Command::AddRow);
+}
+
+fn dispatch_add_column(session: &MemorySession) {
+    dispatch(session, Command::AddColumn);
+}
+
+fn dispatch_select_adjacent_table(session: &MemorySession, direction: i32) {
+    dispatch(session, Command::SelectAdjacentTable(direction));
+}
+
+/// The appearance mode the shell starts in: follow the OS until the user picks
+/// a forced mode in settings. (Persisting the choice in the global/workspace
+/// config file arrives with the workspace-config phases; see
+/// `docs/workspace_backends_plan.md`.)
+const DEFAULT_APPEARANCE_MODE: ColorMode = ColorMode::Auto;
+
+fn appearance_label(mode: ColorMode) -> &'static str {
+    match mode {
+        ColorMode::Auto => "Auto",
+        ColorMode::Light => "Light",
+        ColorMode::Dark => "Dark",
+    }
+}
+
+fn appearance_index(mode: ColorMode) -> usize {
+    match mode {
+        ColorMode::Auto => 0,
+        ColorMode::Light => 1,
+        ColorMode::Dark => 2,
+    }
+}
+
+fn appearance_mode_at(ix: usize) -> ColorMode {
+    match ix {
+        0 => ColorMode::Auto,
+        1 => ColorMode::Light,
+        _ => ColorMode::Dark,
+    }
+}
+
 /// Character and line counts for the notes footer (not bytes).
 fn note_counts(text: &str) -> (usize, usize) {
     (text.chars().count(), text.lines().count())
 }
 
-/// One node of the synthetic vault tree. `content` is `Some` for files.
+/// One file handed to the tree builder by a loader: a workspace-relative
+/// path plus its loaded content. This is the seam the filesystem backends in
+/// `docs/workspace_backends_plan.md` will feed.
+struct TreeFile {
+    path: std::path::PathBuf,
+    content: String,
+}
+
+/// One node of the vault tree. `content` is `Some` for files.
 struct FileNode {
-    name: &'static str,
+    name: String,
     expanded: bool,
-    content: Option<&'static str>,
+    content: Option<String>,
     children: Vec<FileNode>,
 }
 
 impl FileNode {
-    fn dir(name: &'static str, children: Vec<FileNode>) -> Self {
+    fn dir(name: impl Into<String>, children: Vec<FileNode>) -> Self {
         Self {
-            name,
+            name: name.into(),
             expanded: true,
             content: None,
             children,
         }
     }
 
-    fn file(name: &'static str, content: &'static str) -> Self {
+    fn file(name: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
-            name,
+            name: name.into(),
             expanded: false,
-            content: Some(content),
+            content: Some(content.into()),
             children: Vec::new(),
         }
     }
 }
 
-/// A synthetic local vault, until Sheetah's storage runs on Android.
-fn synthetic_tree() -> Vec<FileNode> {
-    vec![FileNode::dir(
-        "vault",
-        vec![
-            FileNode::dir(
-                "notes",
-                vec![
-                    FileNode::file(
-                        "inbox.md",
-                        "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie",
-                    ),
-                    FileNode::file(
-                        "ideas.md",
-                        "# Ideas\n\n- a grid that edits cells inline\n- drag to scroll",
-                    ),
-                    FileNode::file(
-                        "guide.md",
-                        "# Guide\n\nEverything is **local-first**.\n\n> No server needed.",
-                    ),
-                ],
-            ),
-            FileNode::dir(
-                "sheets",
-                vec![
-                    FileNode::file("budget.csv", "item,amount\nrent,1200\nfood,400"),
-                    FileNode::file("inventory.csv", "sku,count\nA-1,4\nB-2,7"),
-                ],
-            ),
-            FileNode::dir(
-                "archive",
-                vec![FileNode::dir(
-                    "2025",
-                    vec![FileNode::file("q4.md", "# Q4\n\nClosed the year.")],
-                )],
-            ),
-            FileNode::file(
-                "README.md",
-                "# Vault\n\nA synthetic tree for the Parallax shell.",
-            ),
-        ],
-    )]
+/// Group loaded files into a directory tree by path components, sorted by
+/// path (directories and files interleaved by name at each level).
+fn tree_from_files(files: &[TreeFile]) -> Vec<FileNode> {
+    fn insert(nodes: &mut Vec<FileNode>, components: &[std::ffi::OsString], content: &str) {
+        let Some(first) = components.first() else {
+            return;
+        };
+        let name = first.to_string_lossy().into_owned();
+        if components.len() == 1 {
+            nodes.push(FileNode::file(name, content));
+            return;
+        }
+        let ix = match nodes
+            .iter()
+            .position(|n| n.content.is_none() && n.name == name)
+        {
+            Some(ix) => ix,
+            None => {
+                nodes.push(FileNode::dir(name, Vec::new()));
+                nodes.len() - 1
+            }
+        };
+        insert(&mut nodes[ix].children, &components[1..], content);
+    }
+
+    fn sort_level(nodes: &mut [FileNode]) {
+        nodes.sort_by(|a, b| a.name.cmp(&b.name));
+        for node in nodes.iter_mut() {
+            sort_level(&mut node.children);
+        }
+    }
+
+    let mut sorted: Vec<&TreeFile> = files.iter().collect();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut roots: Vec<FileNode> = Vec::new();
+    for file in sorted {
+        let components: Vec<std::ffi::OsString> = file
+            .path
+            .components()
+            .map(|c| c.as_os_str().to_owned())
+            .collect();
+        if !components.is_empty() {
+            insert(&mut roots, &components, &file.content);
+        }
+    }
+    sort_level(&mut roots);
+    roots
+}
+
+/// The active spreadsheet as CSV text for the file tree's sheet preview.
+fn sheet_csv(session: &MemorySession) -> String {
+    let state = session.state();
+    let mut out = state.column_names.join(",");
+    for row in 0..state.cells.len() {
+        out.push('\n');
+        let cells: Vec<String> = (0..state.column_names.len())
+            .map(|c| state.displayed_cell(c as u32, row as u32).to_owned())
+            .collect();
+        out.push_str(&cells.join(","));
+    }
+    out
+}
+
+/// Load the file tree's contents from the live sessions: every note (by
+/// name, with its stored source) under `notes/`, and the active sheet as
+/// CSV under `sheets/`. Until Android storage exists these come from the
+/// in-memory sessions seeded at startup.
+fn load_tree_files(notes: &MemoryNotesSession, session: &MemorySession) -> Vec<TreeFile> {
+    let mut files = Vec::new();
+    for summary in notes.state().notes.iter() {
+        match pollster::block_on(notes.note_source(&summary.id)) {
+            Ok(source) => files.push(TreeFile {
+                path: std::path::PathBuf::from("notes").join(format!("{}.md", summary.id.as_str())),
+                content: source,
+            }),
+            Err(error) => log::error!("loading {} for the file tree failed: {error}", summary.id),
+        }
+    }
+    files.push(TreeFile {
+        path: std::path::PathBuf::from("sheets/sheet1.csv"),
+        content: sheet_csv(session),
+    });
+    files
 }
 
 /// One visible line of the tree: index path, depth, label, and whether it is an
@@ -122,7 +254,7 @@ fn synthetic_tree() -> Vec<FileNode> {
 struct TreeRow {
     path: Vec<usize>,
     depth: usize,
-    name: &'static str,
+    name: String,
     is_dir: bool,
     expanded: bool,
 }
@@ -134,7 +266,7 @@ fn flatten_tree(nodes: &[FileNode], depth: usize, prefix: &mut Vec<usize>, out: 
         out.push(TreeRow {
             path: prefix.clone(),
             depth,
-            name: node.name,
+            name: node.name.clone(),
             is_dir,
             expanded: node.expanded,
         });
@@ -157,7 +289,7 @@ fn node_mut<'a>(nodes: &'a mut [FileNode], path: &[usize]) -> &'a mut FileNode {
 /// A file opened from the tree.
 struct SelectedFile {
     path: Vec<usize>,
-    content: &'static str,
+    content: String,
 }
 
 fn path_label(nodes: &[FileNode], path: &[usize]) -> String {
@@ -165,16 +297,16 @@ fn path_label(nodes: &[FileNode], path: &[usize]) -> String {
     let mut level = nodes;
     for index in path {
         let node = &level[*index];
-        label.push(node.name);
+        label.push(node.name.clone());
         level = &node.children;
     }
     label.join(" / ")
 }
 
 /// Toggle a folder, or return a file's content.
-fn activate_node(node: &mut FileNode) -> Option<(&'static str, &'static str)> {
-    match node.content {
-        Some(content) => Some((node.name, content)),
+fn activate_node(node: &mut FileNode) -> Option<(String, String)> {
+    match node.content.clone() {
+        Some(content) => Some((node.name.clone(), content)),
         None => {
             node.expanded = !node.expanded;
             None
@@ -196,13 +328,16 @@ struct Demo {
     note_field: Entity<TextField>,
     cell_field: Entity<TextField>,
     rename_field: Entity<TextField>,
+    column_field: Entity<TextField>,
     notes: MemoryNotesSession,
-    /// The synthetic vault tree and the file opened from it.
+    /// The vault tree loaded from the sessions, and the file opened from it.
     tree: Vec<FileNode>,
     selected: Option<SelectedFile>,
     session: MemorySession,
     behaviour: Option<parallax::platform::behaviour::Behaviour>,
-    /// Follows the OS light/dark setting until a manual toggle drops it.
+    /// Auto (the default) follows the OS light/dark setting; Light/Dark force a mode.
+    /// Chosen from the sidebar settings, not from app-bar chrome.
+    appearance_mode: ColorMode,
     _appearance: Option<Subscription>,
     _subs: Vec<Subscription>,
 }
@@ -212,6 +347,7 @@ impl Demo {
         let note_field = cx.new(|cx| TextField::new("note", cx).multi_line(6, Some(12), None));
         let cell_field = cx.new(|cx| TextField::new("cell", cx));
         let rename_field = cx.new(|cx| TextField::new("rename", cx));
+        let column_field = cx.new(|cx| TextField::new("column", cx));
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         for (id, source) in [
@@ -264,6 +400,7 @@ Drag the preview up and down to scroll it.
         pollster::block_on(notes.select_note_by_name("inbox")).expect("select the first note");
         let session = frontend::memory();
         pollster::block_on(session.open()).expect("open the in-memory session");
+        let tree = tree_from_files(&load_tree_files(&notes, &session));
 
         let mut demo = Self {
             tab: 0,
@@ -271,11 +408,13 @@ Drag the preview up and down to scroll it.
             note_field,
             cell_field,
             rename_field,
+            column_field,
             notes,
-            tree: synthetic_tree(),
+            tree,
             selected: None,
             session,
             behaviour: None,
+            appearance_mode: DEFAULT_APPEARANCE_MODE,
             _appearance: None,
             _subs: Vec::new(),
         };
@@ -313,7 +452,12 @@ Drag the preview up and down to scroll it.
                 this.commit_table_rename(cx);
             }
         });
-        demo._subs = vec![note_sub, cell_sub, rename_sub];
+        let column_sub = cx.subscribe(&demo.column_field, |this, _, event: &TextFieldEvent, cx| {
+            if matches!(event, TextFieldEvent::Submit) {
+                this.commit_column_editor(cx);
+            }
+        });
+        demo._subs = vec![note_sub, cell_sub, rename_sub, column_sub];
         demo
     }
 
@@ -326,27 +470,40 @@ Drag the preview up and down to scroll it.
         match parallax::platform::behaviour::current_behaviour() {
             Ok(row) => {
                 self.behaviour = Some(row);
+                self.apply_appearance_mode(window, cx);
+            }
+            Err(error) => log::error!("no behaviour row: {error}"),
+        }
+    }
+
+    /// Apply the current appearance mode: Auto (re)subscribes to OS appearance
+    /// changes; Light/Dark force that palette and drop the subscription.
+    fn apply_appearance_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.behaviour else {
+            return;
+        };
+        self._appearance = None;
+        match self.appearance_mode {
+            ColorMode::Auto => {
                 self._appearance = Some(Theme::sync_system_appearance(
                     window,
                     cx,
                     move |appearance| Theme::neutral(appearance, &row),
                 ));
             }
-            Err(error) => log::error!("no behaviour row: {error}"),
+            ColorMode::Light => Theme::neutral(Appearance::Light, &row).set(cx),
+            ColorMode::Dark => Theme::neutral(Appearance::Dark, &row).set(cx),
         }
     }
 
-    /// Stop following the OS appearance and switch to the other one.
-    fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
-        let Some(row) = self.behaviour else {
-            return;
-        };
-        self._appearance = None;
-        let next = match cx.theme().appearance {
-            Appearance::Dark => Appearance::Light,
-            Appearance::Light => Appearance::Dark,
-        };
-        Theme::neutral(next, &row).set(cx);
+    fn set_appearance_mode(
+        &mut self,
+        mode: ColorMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.appearance_mode = mode;
+        self.apply_appearance_mode(window, cx);
         cx.notify();
     }
 
@@ -392,6 +549,59 @@ Drag the preview up and down to scroll it.
     fn cancel_table_rename(&mut self, cx: &mut Context<Self>) {
         self.session.cancel_rename();
         cx.notify();
+    }
+
+    /// Open the column editor for `column` and seed its name field.
+    fn begin_column_editor(&mut self, column: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = open_column_editor(&self.session, column) {
+            self.column_field
+                .update(cx, |field, cx| field.set_text(&name, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Write the field's name into the column editor, then commit it.
+    fn commit_column_editor(&mut self, cx: &mut Context<Self>) {
+        let text = self.column_field.read(cx).text().to_string();
+        commit_column_editor_text(&self.session, &text);
+        cx.notify();
+    }
+
+    fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
+        self.session.cancel_column_editor();
+        cx.notify();
+    }
+
+    fn cycle_column_kind(&mut self, delta: i32, cx: &mut Context<Self>) {
+        cycle_column_kind(&self.session, delta);
+        cx.notify();
+    }
+
+    /// Run a table command through the dispatcher, then resync the edit field
+    /// and grid (selection/table may have changed underneath us).
+    fn after_table_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_cell_field(window, cx);
+        cx.notify();
+    }
+
+    fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        dispatch_add_row(&self.session);
+        self.after_table_command(window, cx);
+    }
+
+    fn add_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        dispatch_add_column(&self.session);
+        self.after_table_command(window, cx);
+    }
+
+    fn select_adjacent_table(
+        &mut self,
+        direction: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        dispatch_select_adjacent_table(&self.session, direction);
+        self.after_table_command(window, cx);
     }
 
     fn request_table_delete(&mut self, cx: &mut Context<Self>) {
@@ -638,10 +848,13 @@ Drag the preview up and down to scroll it.
         let preview: AnyElement = match &self.selected {
             Some(file) => {
                 let label = path_label(&self.tree, &file.path);
-                let body: AnyElement = if looks_like_markdown(file.content) {
-                    self.markdown_view(file.content, cx).into_any_element()
+                let body: AnyElement = if looks_like_markdown(&file.content) {
+                    self.markdown_view(&file.content, cx).into_any_element()
                 } else {
-                    div().text_sm().child(file.content).into_any_element()
+                    div()
+                        .text_sm()
+                        .child(file.content.clone())
+                        .into_any_element()
                 };
                 div()
                     .flex()
@@ -654,19 +867,52 @@ Drag the preview up and down to scroll it.
             None => div().text_sm().child("Select a file").into_any_element(),
         };
 
+        // Sidebar layout: the loaded file tree stays pinned on the left (with
+        // settings at its foot); the selected file previews on the right.
+        let settings_block = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_sm().child("Settings"))
+            .child(div().text_sm().child("Appearance"))
+            .child(
+                SegmentedControl::new("appearance-mode")
+                    .segments(
+                        [ColorMode::Auto, ColorMode::Light, ColorMode::Dark]
+                            .map(|mode| SegmentItem::new(appearance_label(mode))),
+                    )
+                    .selected(appearance_index(self.appearance_mode))
+                    .on_change({
+                        let demo = cx.entity().downgrade();
+                        move |ix, window, cx| {
+                            demo.update(cx, |this, cx| {
+                                this.set_appearance_mode(appearance_mode_at(ix), window, cx)
+                            })
+                            .ok();
+                        }
+                    }),
+            );
         div()
             .size_full()
             .flex()
-            .flex_col()
             .gap_2()
             .p_4()
             .child(
-                ScrollView::new("file-tree")
-                    .flex_1()
-                    .min_h_0()
-                    .child(div().flex().flex_col().children(tree)),
+                div()
+                    .w(px(180.))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_sm().child("Files"))
+                    .child(
+                        ScrollView::new("file-tree")
+                            .flex_1()
+                            .min_h_0()
+                            .child(div().flex().flex_col().children(tree)),
+                    )
+                    .child(div().h(px(1.)).bg(cx.theme().colors.border))
+                    .child(settings_block),
             )
-            .child(div().h(px(1.)).bg(cx.theme().colors.border))
             .child(
                 ScrollView::new("file-preview").flex_1().min_h_0().child(
                     div()
@@ -690,6 +936,7 @@ Drag the preview up and down to scroll it.
         let muted_foreground = cx.theme().colors.muted_foreground;
         let columns = state.column_names.len();
 
+        let editor_column = state.column_editor.as_ref().map(|editor| editor.column);
         let header = div()
             .flex()
             .child(div().w_8())
@@ -698,8 +945,61 @@ Drag the preview up and down to scroll it.
                     .flex_1()
                     .text_center()
                     .text_sm()
+                    .when(editor_column == Some(c as u32), |cell| {
+                        cell.bg(primary).text_color(primary_foreground)
+                    })
                     .child(state.column_names[c].clone())
+                    .id(ElementId::named_usize("column", c))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.begin_column_editor(c as u32, window, cx)
+                    }))
             }));
+
+        let editor_row = state.column_editor.clone().map(|editor| {
+            let heading = format!("Edit column {}", state.column_name(editor.column));
+            let kind = editor.kind().label().to_string();
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .border_1()
+                .border_color(border)
+                .rounded_md()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_sm().child(heading))
+                        .child(div().flex_1())
+                        .child(Button::new("kind-prev").child("◀").on_click(
+                            cx.listener(|this, _, _window, cx| this.cycle_column_kind(-1, cx)),
+                        ))
+                        .child(div().text_sm().child(kind))
+                        .child(Button::new("kind-next").child("▶").on_click(
+                            cx.listener(|this, _, _window, cx| this.cycle_column_kind(1, cx)),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(self.column_field.clone()))
+                        .child(
+                            Button::new("column-save")
+                                .variant(ButtonVariant::Primary)
+                                .child("Save")
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.commit_column_editor(cx)
+                                })),
+                        )
+                        .child(Button::new("column-cancel").child("Cancel").on_click(
+                            cx.listener(|this, _, _window, cx| this.cancel_column_editor(cx)),
+                        )),
+                )
+        });
 
         let rows: Vec<AnyElement> = (0..state.cells.len())
             .map(|r| {
@@ -827,6 +1127,35 @@ Drag the preview up and down to scroll it.
             .p_4()
             // Table identity and its actions.
             .child(rename_row)
+            // Table structure commands, dispatched through the session.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("prev-table")
+                            .child("◀ Table")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.select_adjacent_table(-1, window, cx)
+                            })),
+                    )
+                    .child(Button::new("next-table").child("Table ▶").on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.select_adjacent_table(1, window, cx)
+                        }),
+                    ))
+                    .child(
+                        Button::new("add-row")
+                            .child("+ Row")
+                            .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
+                    )
+                    .child(
+                        Button::new("add-column").child("+ Column").on_click(
+                            cx.listener(|this, _, window, cx| this.add_column(window, cx)),
+                        ),
+                    ),
+            )
             // What is selected, and how to move the selection.
             .child(
                 div()
@@ -868,6 +1197,7 @@ Drag the preview up and down to scroll it.
                     ))),
             )
             .child(header)
+            .children(editor_row)
             .child(
                 ScrollView::new("grid-scroll")
                     .flex_1()
@@ -894,33 +1224,7 @@ impl Render for Demo {
             .flex_col()
             .bg(colors.background)
             .text_color(colors.foreground)
-            .child(
-                AppBar::new("app-bar")
-                    .title("Sheetah")
-                    .safe_area(true)
-                    .action(
-                        Button::new("appearance")
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(glyph(if cx.theme().appearance == Appearance::Dark {
-                                        "☀"
-                                    } else {
-                                        "☾"
-                                    }))
-                                    .child(if cx.theme().appearance == Appearance::Dark {
-                                        "Light"
-                                    } else {
-                                        "Dark"
-                                    }),
-                            )
-                            .on_click(
-                                cx.listener(|this, _, _window, cx| this.toggle_appearance(cx)),
-                            ),
-                    ),
-            )
+            .child(AppBar::new("app-bar").title("Sheetah").safe_area(true))
             .child(div().flex_1().min_h_0().child(content))
             .child(
                 TabBar::new("nav")
@@ -1010,12 +1314,53 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_column_editor_seeds_the_current_column_name() {
+        let session = session();
+        let current = session.state().column_names[0].clone();
+        let seeded = open_column_editor(&session, 0).expect("editor opens");
+        assert_eq!(seeded, current);
+        assert!(session.state().column_editor.is_some());
+    }
+
+    #[test]
+    fn committing_the_column_editor_field_renames_the_column() {
+        let session = session();
+        open_column_editor(&session, 0);
+        commit_column_editor_text(&session, "Amount");
+        assert_eq!(session.state().column_names[0], "Amount");
+        assert!(session.state().column_editor.is_none());
+    }
+
+    #[test]
+    fn cycling_the_column_kind_from_the_shell_wraps_the_options() {
+        use sheetah_model::frontend::ColumnKind;
+        let session = session();
+        open_column_editor(&session, 0);
+        let before = session
+            .state()
+            .column_editor
+            .expect("open editor")
+            .kind_index;
+        cycle_column_kind(&session, 1);
+        let after = session
+            .state()
+            .column_editor
+            .expect("open editor")
+            .kind_index;
+        assert_eq!(after, (before + 1) % ColumnKind::OPTIONS.len());
+    }
+
+    #[test]
     fn file_tree_activation_toggles_folders_and_opens_files() {
-        let mut tree = synthetic_tree();
+        let mut tree = tree_from_files(&[
+            loaded_file("vault/notes/inbox.md", "# Inbox"),
+            loaded_file("vault/README.md", "# Vault"),
+        ]);
         assert!(activate_node(node_mut(&mut tree, &[0])).is_none());
         assert!(!tree[0].expanded, "a folder toggles closed");
-        let opened = activate_node(node_mut(&mut tree, &[0, 0, 0]));
-        assert_eq!(opened.map(|(name, _)| name), Some("inbox.md"));
+        // Children sort by name: "README.md" sorts before "notes".
+        let opened = activate_node(node_mut(&mut tree, &[0, 1, 0]));
+        assert_eq!(opened.map(|(name, _)| name), Some("inbox.md".to_string()));
     }
 
     #[test]
@@ -1034,13 +1379,16 @@ mod tests {
 
     #[test]
     fn path_label_names_each_level() {
-        let tree = synthetic_tree();
+        let tree = tree_from_files(&[loaded_file("vault/notes/inbox.md", "# Inbox")]);
         assert_eq!(path_label(&tree, &[0, 0, 0]), "vault / notes / inbox.md");
     }
 
     #[test]
     fn flatten_tree_hides_collapsed_children() {
-        let mut tree = synthetic_tree();
+        let mut tree = tree_from_files(&[
+            loaded_file("vault/notes/inbox.md", "# Inbox"),
+            loaded_file("vault/README.md", "# Vault"),
+        ]);
         let mut rows = Vec::new();
         flatten_tree(&tree, 0, &mut Vec::new(), &mut rows);
         let expanded = rows.len();
@@ -1063,11 +1411,97 @@ mod tests {
         assert_eq!(notes.state().source, "hello world");
     }
 
+    fn loaded_file(path: &str, content: &str) -> TreeFile {
+        TreeFile {
+            path: std::path::PathBuf::from(path),
+            content: content.to_string(),
+        }
+    }
+
+    #[test]
+    fn tree_from_files_groups_notes_under_the_notes_folder() {
+        let tree = tree_from_files(&[
+            loaded_file("notes/inbox.md", "# Inbox"),
+            loaded_file("notes/ideas.md", "# Ideas"),
+            loaded_file("sheets/sheet1.csv", "a,b"),
+        ]);
+        assert_eq!(tree.len(), 2);
+        let notes_dir = &tree[0];
+        assert_eq!(notes_dir.name, "notes");
+        let names: Vec<&str> = notes_dir.children.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["ideas.md", "inbox.md"], "files sorted by name");
+    }
+
+    #[test]
+    fn the_file_tree_loads_note_sources_from_the_notes_session() {
+        let notes = frontend::memory_notes();
+        pollster::block_on(notes.open()).expect("open the notes session");
+        pollster::block_on(notes.create_note("inbox", "# Real inbox\n\nLoaded.")).expect("create");
+        let sheet = session();
+        let files = load_tree_files(&notes, &sheet);
+        let inbox = files
+            .iter()
+            .find(|f| f.path == std::path::Path::new("notes/inbox.md"))
+            .expect("inbox listed by the loader");
+        assert_eq!(inbox.content, "# Real inbox\n\nLoaded.");
+        assert!(
+            files
+                .iter()
+                .any(|f| f.path == std::path::Path::new("sheets/sheet1.csv")),
+            "active sheet exposed as csv"
+        );
+    }
+
     #[test]
     fn note_counts_counts_chars_and_lines() {
         // "héllo\nworld" is 12 bytes but 11 chars, on 2 lines.
         assert_eq!(note_counts("héllo\nworld"), (11, 2));
         assert_eq!(note_counts(""), (0, 0));
+    }
+
+    #[test]
+    fn shell_add_row_dispatch_grows_the_grid() {
+        let session = session();
+        let before = session.state().cells.len();
+        dispatch_add_row(&session);
+        assert_eq!(session.state().cells.len(), before + 1);
+    }
+
+    #[test]
+    fn shell_add_column_dispatch_grows_the_columns() {
+        let session = session();
+        let before = session.state().column_names.len();
+        dispatch_add_column(&session);
+        assert_eq!(session.state().column_names.len(), before + 1);
+    }
+
+    #[test]
+    fn shell_table_switch_dispatch_cycles_tables() {
+        let session = session();
+        pollster::block_on(session.create_table()).expect("create a second table");
+        let first = session.state().active_table_name().to_owned();
+        dispatch_select_adjacent_table(&session, 1);
+        let second = session.state().active_table_name().to_owned();
+        assert_ne!(first, second, "next table selects the other table");
+        dispatch_select_adjacent_table(&session, -1);
+        assert_eq!(session.state().active_table_name(), first);
+    }
+
+    #[test]
+    fn appearance_defaults_to_auto_and_follows_the_os() {
+        assert_eq!(DEFAULT_APPEARANCE_MODE, ColorMode::Auto);
+        assert_eq!(DEFAULT_APPEARANCE_MODE.resolved(true), ColorMode::Dark);
+        assert_eq!(DEFAULT_APPEARANCE_MODE.resolved(false), ColorMode::Light);
+    }
+
+    #[test]
+    fn appearance_mode_cycles_auto_light_dark() {
+        for mode in [ColorMode::Auto, ColorMode::Light, ColorMode::Dark] {
+            assert_eq!(appearance_mode_at(appearance_index(mode)), mode);
+        }
+        assert_eq!(appearance_label(ColorMode::Auto), "Auto");
+        assert_eq!(appearance_label(ColorMode::Light), "Light");
+        assert_eq!(appearance_label(ColorMode::Dark), "Dark");
     }
 
     #[test]

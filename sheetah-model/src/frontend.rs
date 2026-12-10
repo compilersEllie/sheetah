@@ -38,6 +38,12 @@ pub use crate::shape::SortOrder;
 pub use crate::table::TableId;
 pub use crate::view::Predicate;
 
+// Settings ----------------------------------------------------------------------------------
+
+pub use crate::settings::{
+    AppearanceSettings, BackendConfig, ColorMode, Settings, WorkspaceConfig,
+};
+
 // Notes -------------------------------------------------------------------------------------
 
 pub use crate::cursor::{CursorMovement, selection_range};

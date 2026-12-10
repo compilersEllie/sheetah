@@ -199,10 +199,13 @@ fn theme_from_dir(dir: &Path, appearance: &AppearanceSettings) -> Option<Theme> 
             return Some(theme.clone());
         }
     }
-    if let Some((_, theme)) = themes
-        .iter()
-        .find(|(_, theme)| theme.mode == appearance.color_mode)
-    {
+    // No OS-appearance detection on the desktop shell yet: Auto falls back to Dark
+    // so it keeps the previous default instead of matching no theme.
+    let wanted = match appearance.color_mode {
+        ColorMode::Auto => ColorMode::Dark,
+        mode => mode,
+    };
+    if let Some((_, theme)) = themes.iter().find(|(_, theme)| theme.mode == wanted) {
         return Some(theme.clone());
     }
     themes.into_iter().next().map(|(_, theme)| theme)
@@ -333,6 +336,17 @@ mod tests {
         assert_eq!(
             theme_from_dir(&root, &light).expect("light theme").name,
             "Light One"
+        );
+
+        // Auto has no OS detection on the desktop shell yet; it falls back to Dark
+        // rather than matching no theme and landing on the first file alphabetically.
+        let auto = AppearanceSettings {
+            theme: None,
+            color_mode: ColorMode::Auto,
+        };
+        assert_eq!(
+            theme_from_dir(&root, &auto).expect("auto theme").name,
+            "Dark One"
         );
 
         // An explicit name (theme name or file stem) wins over the mode.

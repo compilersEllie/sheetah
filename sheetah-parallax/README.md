@@ -42,14 +42,18 @@ The synthetic vault tree, with a Markdown file selected:
 
 - **Notes**: a `NotesSession`-backed note switcher and editor (Save commits
   through the note store), with a Markdown preview.
-- **Files**: a synthetic vault tree with collapsible folders; selecting a file
-  previews it, rendering Markdown files as Markdown.
+- **Files**: a sidebar vault tree loaded from the notes session (folders
+  collapse; selecting a file previews it, rendering Markdown files as
+  Markdown). The active sheet appears as CSV under `sheets/`. The sidebar
+  foot holds Settings, including the appearance mode.
 - **Sheet**: the `SpreadsheetSession` grid. Tap a cell to select it, the
-  `< ^ v >` pad moves the selection, and the field above the grid edits and
-  commits the selected cell through the backend.
+  `< ^ v >` pad moves the selection, the field above the grid edits and
+  commits the selected cell, and the toolbar adds rows/columns and switches
+  tables through session commands. Tap a column header to rename the column
+  and cycle its kind.
 - **Rename**: the active table's name can be edited and committed.
-- Follows the OS light/dark setting; the app bar's Light/Dark button overrides
-  it.
+- **Appearance**: Auto by default (follows the OS light/dark setting);
+  choose Auto/Light/Dark in the Files sidebar settings.
 
 ## Building
 
@@ -75,14 +79,19 @@ adb install -r <path printed by the build>
 cargo test -p sheetah-parallax
 ```
 
-The tests cover the session edit bridge (draft replacement, cell commit) and
-table rename.
+The tests cover the session edit bridge (draft replacement, cell commit),
+table rename, the column editor, the loaded file tree, appearance modes and
+dispatched table commands. See [`docs/parallax_shell_spec.md`](../docs/parallax_shell_spec.md)
+for the shell contract each test proves.
 
 ## Status
 
 Parity with `sheetah-gpui` is in progress. Done: grid rendering, selection,
-movement, cell editing, table rename and OS appearance. Shared APIs are
-imported through `sheetah_model::frontend`; storage is in-memory
-(`frontend::memory()` / `frontend::memory_notes()`) until Sheetah's storage
-runs on Android. Next: tag filter, column editor, delete confirmation, the
-Notes session, quick switch and full-text search.
+movement, cell editing, table rename, column editor, table delete
+confirmation, OS appearance with Auto/Light/Dark settings, the Notes
+session and the loader-backed file-tree sidebar. Shared APIs are imported
+through `sheetah_model::frontend`; storage is in-memory
+(`frontend::memory()` / `frontend::memory_notes()`) until the workspace
+filesystem backends land (see
+[`docs/workspace_backends_plan.md`](../docs/workspace_backends_plan.md)).
+Next: tag filter, quick switch, full-text search and on-device storage.

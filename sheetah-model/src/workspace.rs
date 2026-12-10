@@ -1,5 +1,6 @@
 use crate::backend::{Backend, BackendKind, BackendOptions};
 use crate::error::{Result, SheetahError};
+use crate::settings::WorkspaceConfig;
 use crate::shape::FieldId;
 use crate::table::{Table, TableId, TableName};
 use futures::future::join_all;
@@ -110,6 +111,19 @@ impl Workspace {
         backend.write().await.setup().await?;
         self.backends.insert(backend_name, backend);
         Ok(())
+    }
+
+    /// Open a workspace containing exactly the backends listed in `config`,
+    /// each created through the registered backend kinds and set up before the
+    /// workspace is returned. An unknown kind or duplicate name is an error.
+    pub async fn open_config(config: &WorkspaceConfig) -> Result<Self> {
+        let mut workspace = Self::new();
+        for backend in &config.backends {
+            workspace
+                .create_backend(backend.kind.clone(), backend.options())
+                .await?;
+        }
+        Ok(workspace)
     }
 
     pub async fn remove_backend(&mut self, backend_name: String, destroy: bool) -> Result<()> {
@@ -432,6 +446,61 @@ mod tests {
         }
         assert_eq!(kinds, expected);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn workspace_opens_backends_from_config() -> Result<()> {
+        use crate::settings::{BackendConfig, WorkspaceConfig};
+        use std::path::PathBuf as TestPathBuf;
+
+        let config = WorkspaceConfig {
+            backends: vec![
+                BackendConfig {
+                    name: "alpha".to_string(),
+                    kind: "In Memory (volatile)".to_string(),
+                    version: "0".to_string(),
+                    relative_path: TestPathBuf::from("alpha"),
+                },
+                BackendConfig {
+                    name: "beta".to_string(),
+                    kind: "In Memory (volatile)".to_string(),
+                    version: "0".to_string(),
+                    relative_path: TestPathBuf::from("beta"),
+                },
+            ],
+            ..WorkspaceConfig::default()
+        };
+
+        let workspace = Workspace::open_config(&config).await?;
+        let backends = workspace.list_backends().await;
+        assert_eq!(backends.len(), 2);
+        assert_eq!(
+            backends.get("alpha"),
+            Some(&"In Memory (volatile)".to_string())
+        );
+        assert_eq!(
+            backends.get("beta"),
+            Some(&"In Memory (volatile)".to_string())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workspace_open_config_unknown_kind_is_an_error() {
+        use crate::settings::{BackendConfig, WorkspaceConfig};
+        use std::path::PathBuf as TestPathBuf;
+
+        let config = WorkspaceConfig {
+            backends: vec![BackendConfig {
+                name: "mystery".to_string(),
+                kind: "Nope".to_string(),
+                version: "0".to_string(),
+                relative_path: TestPathBuf::from("mystery"),
+            }],
+            ..WorkspaceConfig::default()
+        };
+
+        assert!(Workspace::open_config(&config).await.is_err());
     }
 
     #[tokio::test]
