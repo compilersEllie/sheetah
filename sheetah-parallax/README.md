@@ -42,10 +42,10 @@ The synthetic vault tree, with a Markdown file selected:
 
 - **Notes**: a `NotesSession`-backed note switcher and editor (Save commits
   through the note store), with a Markdown preview.
-- **Files**: a sidebar vault tree loaded from the notes session (folders
-  collapse; selecting a file previews it, rendering Markdown files as
-  Markdown). The active sheet appears as CSV under `sheets/`. The sidebar
-  foot holds Settings, including the appearance mode.
+- **Files**: the ☰ side menu is the switcher — a vault tree loaded from the
+  notes session plus every table as a sheet (folders collapse; picking a
+  note or table switches to it, other files preview under Files). Its gear
+  button opens Settings.
 - **Sheet**: the `SpreadsheetSession` grid. Tap a cell to select it, the
   `< ^ v >` pad moves the selection, the field above the grid edits and
   commits the selected cell, and the toolbar adds rows/columns and switches
@@ -53,7 +53,7 @@ The synthetic vault tree, with a Markdown file selected:
   and cycle its kind.
 - **Rename**: the active table's name can be edited and committed.
 - **Appearance**: Auto by default (follows the OS light/dark setting);
-  choose Auto/Light/Dark in the Files sidebar settings.
+  choose Auto/Light/Dark on the Settings page (side menu → gear).
 
 ## Building
 

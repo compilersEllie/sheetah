@@ -23,21 +23,28 @@ directly. The seams above are the shell's own helpers, so a dropped header
 handler or field fails these tests instead of passing silently. The seeded
 guide note's "tap a column header to edit its schema" is true again.
 
-## File tree (sidebar, loader-backed)
+## File tree (autohide side menu, loader-backed)
 
-- The file tree is a **sidebar**: pinned left panel beside the preview on
-  the Files tab, not a full-width page stacked over the preview.
+- The file tree is an **autohide side menu**: hidden by default, opened with
+  the app bar's ☰ button as a left drawer over the content. It is the
+  switcher for both files and tables.
 - The tree is built by a loader, not hardcoded content:
   `tree_from_files(&[TreeFile])` groups workspace-relative paths into the
   directory tree; `load_tree_files(notes, session)` feeds it from the live
   sessions — every note under `notes/<name>.md` with its stored source
-  (via `NotesSession::note_source`), and the active sheet as
-  `sheets/sheet1.csv`.
+  (via `NotesSession::note_source`), and every table as
+  `sheets/<table name>.csv` (loading walks the table switcher and restores
+  the active table).
   Tests: `tree_from_files_groups_notes_under_the_notes_folder`,
-  `the_file_tree_loads_note_sources_from_the_notes_session`.
-- Selecting a file previews its loaded content (Markdown rendered when it
-  looks like Markdown); folders toggle.
-  Tests: `file_tree_activation_toggles_folders_and_opens_files`,
+  `the_file_tree_loads_note_sources_from_the_notes_session`,
+  `load_tree_files_lists_every_table_and_restores_the_active_one`.
+- Picking an entry switches to it and closes the menu: a note selects in
+  `NotesSession` and opens the Notes tab; a sheet selects its table and
+  opens the Sheet tab; other files open the Files preview. Folders toggle
+  in place.
+  Seams: `activation_for_label` / `TreeActivation`.
+  Tests: `drawer_activation_maps_notes_and_sheets_to_switch_actions`,
+  `file_tree_activation_toggles_folders_and_opens_files`,
   `flatten_tree_hides_collapsed_children`, `path_label_names_each_level`.
 
 Known limits (by design until the workspace/filesystem phases in
@@ -55,11 +62,12 @@ naive comma join for preview only.
   `sheetah-model`, `Demo::apply_appearance_mode`.
   Tests: `appearance_defaults_to_auto_and_follows_the_os` (shell),
   `auto_color_mode_parses_and_resolves_against_the_system` (model).
-- The mode is chosen from the **Settings block in the Files sidebar**
-  (Auto/Light/Dark segmented control), not from always-visible app-bar
-  chrome. There is no app-bar appearance button.
-  Seam: `appearance_index` / `appearance_mode_at` / `next_appearance_mode`.
-  Test: `appearance_mode_cycles_auto_light_dark`.
+- The mode is chosen on the **Settings page** (Auto/Light/Dark segmented
+  control), reached from the gear icon button in the side menu — not from
+  always-visible app-bar chrome. There is no app-bar appearance button.
+  Seam: `appearance_index` / `appearance_mode_at`.
+  Tests: `appearance_mode_cycles_auto_light_dark`,
+  `settings_page_is_a_tab_outside_the_tab_bar`.
 - The setting's home is the app config/global settings
   (`AppearanceSettings.color_mode`, now including `"auto"`; see
   [`settings.md`](settings.md)). Persisting the Parallax choice to the
