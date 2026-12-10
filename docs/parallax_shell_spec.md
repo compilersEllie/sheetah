@@ -55,7 +55,10 @@ guide note's "tap a column header to edit its schema" is true again.
 - The **command palette** is available on Android from the bottom
   Commands button. Typing filters entries through the session; tapping an
   entry (or IME-submit on the highlighted entry) selects and runs it. The
-  panel has an ✕ close button (dispatches `Command::Cancel`). With an
+  panel has an ✕ close button (dispatches `Command::Cancel`). The panel
+  layout order top→bottom is **candidates (options) → input field →
+  status bar → keyboard**; within the panel, **candidates first, the
+  input field below them**. With an
   empty query, **pinned commands lead** (☆/★ per-row toggle, pin order),
   then the **recently-run LRU** (most-recent first, capped at five, moves
   to front on reuse), then the session ranking. The lists are shell state

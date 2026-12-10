@@ -1685,6 +1685,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             .bg(cx.theme().colors.background)
             .border_color(cx.theme().colors.border)
             .text_sm()
+            // Candidates (options) first; the input field sits below them.
+            .children(rows)
             .child(
                 div()
                     .flex()
@@ -1701,7 +1703,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                             })),
                     ),
             )
-            .children(rows)
             .into_any_element()
     }
 
