@@ -5,6 +5,9 @@ pub mod command;
 #[cfg(test)]
 mod command_test;
 
+#[cfg(test)]
+mod contract_docs_test;
+
 pub mod csv;
 pub mod cursor;
 

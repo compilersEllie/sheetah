@@ -4,17 +4,18 @@ Status: **proposed** (planning only; no code changes in this document's PR).
 
 Related: [`feature_status.md`](feature_status.md),
 [`cross_surface_notes_tables.md`](cross_surface_notes_tables.md), [`commands.md`](commands.md),
-[`current_state.md`](current_state.md), [`AGENTS.md`](../AGENTS.md).
+[`current_state.md`](current_state.md), [`contract_plan.md`](contract_plan.md),
+[`AGENTS.md`](../AGENTS.md).
 
 ## 1. Purpose
 
 Sheetah has four frontend surfaces (GPUI desktop, TUI, headless CLI, Parallax Android) and two
 live storage implementations (`SqliteBackend`, `InMemoryBackend`), plus a test `MockBackend` and a
-planned CSV stub (`backends/csv.rs`; see `docs/current_state.md`). Today the desktop shells and CLI
-import shared code through the `sheetah_model::frontend` facade (Parallax still imports
-`sheetah_model` modules directly; see the Facade migration row in `docs/feature_status.md`), but
-there is no type-level statement of what a shell or backend can do. Missing features are discovered
-by reading code.
+planned CSV stub (`backends/csv.rs`; see `docs/current_state.md`). Today frontends import
+`sheetah_model` modules directly — there is no `sheetah_model::frontend` facade yet (see the
+Facade migration row in `docs/feature_status.md` and Phase 1 of
+[`contract_plan.md`](contract_plan.md)) — and no type-level statement of what a shell or backend
+can do. Missing features are discovered by reading code.
 
 This change introduces a capability contract with two trait families:
 
