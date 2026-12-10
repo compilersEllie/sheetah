@@ -42,6 +42,32 @@ guide note's "tap a column header to edit its schema" is true again.
   icon exist. Activating a tab applies its selection side effects (note
   refresh/select, table select) in `activate_tab`.
 
+## Autosave and the command palette
+
+- Document editing **autosaves**: cell edits and note edits commit on field
+  change (IME commit, swipe typing, speech). There are no Save/Cancel
+  buttons on the cell field or the note editor.
+  Seams: `autosave_cell`, `autosave_note`.
+  Tests: `autosaving_a_cell_commits_without_a_save_step`,
+  `autosaving_a_note_commits_without_a_save_step`.
+- The **command palette** is available on Android from the app-bar
+  Commands button. Typing filters entries through the session; tapping an
+  entry (or IME-submit on the highlighted entry) selects and runs it.
+  Seams: `open_palette`, `sync_palette_query`, `run_palette_entry`.
+  Tests: `running_a_palette_entry_executes_its_command`,
+  `palette_rename_entry_opens_the_rename_form_state`.
+- **Renaming a table** is an interactive form, not inline chrome: run
+  "Rename table" in the palette (or the sheet's Rename button), which
+  switches to the table's tab and opens the seeded rename form with
+  Save/Cancel. A long-press on the tab name would be the other natural
+  entry point, but this GPUI fork exposes no general long-press element
+  handler (only tooltip long-press), so the palette is the path until the
+  widget gains one. Schema forms (column editor) likewise submit
+  explicitly; autosave applies to document content, not forms.
+- Palette forms follow the gpui-starter forms pattern: validate on submit
+  through the session, keep the draft and show the session's error status
+  inline on failure instead of losing input.
+
 ## Text entry (IME, minimal chrome)
 
 - Every text field is the platform `TextField`, so Android IME features —
@@ -59,7 +85,7 @@ guide note's "tap a column header to edit its schema" is true again.
 ## File tree (autohide side menu, loader-backed)
 
 - The file tree is an **autohide side menu**: hidden by default, opened with
-  the app bar's ☰ button as a left drawer over the content. It is the
+  the app bar's ☰ button as a left drawer beside the content. It is the
   switcher for both files and tables.
 - The tree is built by a loader, not hardcoded content:
   `tree_from_files(&[TreeFile])` groups workspace-relative paths into the

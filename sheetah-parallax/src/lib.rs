@@ -12,8 +12,9 @@ use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent};
 use parallax::widgets::{AppBar, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
-    self, ColorMode, Command, InlineStyle, MarkdownLineKind, MemoryNotesSession, MemorySession,
-    TableId, TableSummary, looks_like_markdown, render_markdown_cached, spreadsheet_column_name,
+    self, ColorMode, Command, InlineStyle, InputMode, MarkdownLineKind, MemoryNotesSession,
+    MemorySession, TableId, TableSummary, looks_like_markdown, render_markdown_cached,
+    spreadsheet_column_name,
 };
 
 /// Replace the session's edit draft with `text`, using the session's char-level
@@ -91,6 +92,62 @@ fn dispatch_add_column(session: &MemorySession) {
 
 fn dispatch_select_adjacent_table(session: &MemorySession, direction: i32) {
     dispatch(session, Command::SelectAdjacentTable(direction));
+}
+
+/// Autosave one cell-field change: replace the draft and commit it through
+/// the session in one step (no Save button). A programmatic echo of the
+/// already-displayed value is skipped.
+fn autosave_cell(session: &MemorySession, text: &str) {
+    let state = session.state();
+    let displayed = state.displayed_cell(state.selected_column(), state.selected_row());
+    if displayed == text && state.input_mode() != InputMode::Editing {
+        return;
+    }
+    replace_draft(session, text);
+    if let Err(error) = pollster::block_on(session.commit_edit()) {
+        log::error!("cell autosave failed: {error}");
+    }
+}
+
+/// Autosave one note-field change: start editing if needed, replace the
+/// draft, and commit it. Echoes of the displayed source are skipped.
+fn autosave_note(notes: &MemoryNotesSession, text: &str) {
+    let state = notes.state();
+    if text == state.displayed_source() {
+        return;
+    }
+    if !state.editing {
+        notes.start_edit();
+    }
+    notes.set_draft(text.to_string());
+    if let Err(error) = pollster::block_on(notes.commit_edit()) {
+        log::error!("note autosave failed: {error}");
+    }
+}
+
+/// Open the session command palette (the Android entry point: the app-bar
+/// Commands button, since there is no keyboard shortcut harness here).
+fn open_palette(session: &MemorySession) {
+    dispatch(session, Command::BeginCommandPalette);
+}
+
+/// Replace the palette query with the field's text via its char-level API.
+fn sync_palette_query(session: &MemorySession, text: &str) {
+    let Some(palette) = session.state().command_palette else {
+        return;
+    };
+    for _ in palette.query.chars() {
+        session.pop_palette_char();
+    }
+    for ch in text.chars() {
+        session.push_palette_char(ch);
+    }
+}
+
+/// Choose palette entry `ix` and run it (`Commit` executes the selection).
+fn run_palette_entry(session: &MemorySession, ix: usize) {
+    session.select_palette_entry(ix);
+    dispatch(session, Command::Commit);
 }
 
 /// The appearance mode the shell starts in: follow the OS until the user picks
@@ -436,6 +493,11 @@ struct Demo {
     cell_field: Entity<TextField>,
     rename_field: Entity<TextField>,
     column_field: Entity<TextField>,
+    palette_field: Entity<TextField>,
+    /// Set when a palette run opened the rename/column form; consumed in
+    /// `render` (which has the window needed to seed the field).
+    seed_rename_field: bool,
+    seed_column_field: bool,
     notes: MemoryNotesSession,
     /// The vault tree loaded from the sessions, and the file opened from it.
     tree: Vec<FileNode>,
@@ -455,6 +517,7 @@ impl Demo {
         let cell_field = cx.new(|cx| TextField::new("cell", cx));
         let rename_field = cx.new(|cx| TextField::new("rename", cx));
         let column_field = cx.new(|cx| TextField::new("column", cx));
+        let palette_field = cx.new(|cx| TextField::new("palette", cx));
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         for (id, source) in [
@@ -509,11 +572,17 @@ Drag the preview up and down to scroll it.
         pollster::block_on(session.open()).expect("open the in-memory session");
         let tree = tree_from_files(&load_tree_files(&notes, &session));
 
-        let first_note = notes
-            .state()
-            .notes
-            .first()
-            .map(|summary| summary.id.as_str().to_string())
+        let notes_state = notes.state();
+        let first_note = notes_state
+            .selected
+            .as_ref()
+            .map(|id| id.as_str().to_string())
+            .or_else(|| {
+                notes_state
+                    .notes
+                    .first()
+                    .map(|summary| summary.id.as_str().to_string())
+            })
             .unwrap_or_else(|| "inbox".to_string());
         let first_sheet = session
             .state()
@@ -528,6 +597,9 @@ Drag the preview up and down to scroll it.
             cell_field,
             rename_field,
             column_field,
+            palette_field,
+            seed_rename_field: false,
+            seed_column_field: false,
             notes,
             tree,
             selected: None,
@@ -541,31 +613,25 @@ Drag the preview up and down to scroll it.
         let note_sub = cx.subscribe(
             &demo.note_field,
             |this, field, event: &TextFieldEvent, cx| {
-                match event {
-                    TextFieldEvent::Change => {
-                        let text = field.read(cx).text().to_string();
-                        let state = this.notes.state();
-                        // Skip the echo from programmatic set_text.
-                        if text != state.displayed_source() {
-                            if !state.editing {
-                                this.notes.start_edit();
-                            }
-                            this.notes.set_draft(text);
-                        }
-                    }
-                    TextFieldEvent::Submit => match pollster::block_on(this.notes.commit_edit()) {
-                        Ok(()) => log::info!("note committed"),
-                        Err(error) => log::error!("note commit failed: {error}"),
-                    },
-                    _ => {}
+                // Autosave on every change (IME commits, swipe typing, speech);
+                // the helper skips echoes of programmatic set_text.
+                if matches!(event, TextFieldEvent::Change | TextFieldEvent::Submit) {
+                    let text = field.read(cx).text().to_string();
+                    autosave_note(&this.notes, &text);
+                    cx.notify();
                 }
             },
         );
-        let cell_sub = cx.subscribe(&demo.cell_field, |this, _, event: &TextFieldEvent, cx| {
-            if matches!(event, TextFieldEvent::Submit) {
-                this.commit_cell_edit(cx);
-            }
-        });
+        let cell_sub = cx.subscribe(
+            &demo.cell_field,
+            |this, field, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::Change | TextFieldEvent::Submit) {
+                    let text = field.read(cx).text().to_string();
+                    autosave_cell(&this.session, &text);
+                    cx.notify();
+                }
+            },
+        );
         let rename_sub = cx.subscribe(&demo.rename_field, |this, _, event: &TextFieldEvent, cx| {
             if matches!(event, TextFieldEvent::Submit) {
                 this.commit_table_rename(cx);
@@ -576,7 +642,29 @@ Drag the preview up and down to scroll it.
                 this.commit_column_editor(cx);
             }
         });
-        demo._subs = vec![note_sub, cell_sub, rename_sub, column_sub];
+        let palette_sub = cx.subscribe(
+            &demo.palette_field,
+            |this, field, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::Change => {
+                    let text = field.read(cx).text().to_string();
+                    sync_palette_query(&this.session, &text);
+                    cx.notify();
+                }
+                TextFieldEvent::Submit => {
+                    let selected = this
+                        .session
+                        .state()
+                        .command_palette
+                        .as_ref()
+                        .map(|palette| palette.selected)
+                        .unwrap_or(0);
+                    run_palette_entry(&this.session, selected);
+                    this.finish_palette_run(cx);
+                }
+                _ => {}
+            },
+        );
+        demo._subs = vec![note_sub, cell_sub, rename_sub, column_sub, palette_sub];
         demo
     }
 
@@ -674,6 +762,31 @@ Drag the preview up and down to scroll it.
         cx.notify();
     }
 
+    /// After a palette entry ran: if it opened a form (rename, column
+    /// editor), switch to that table's tab and flag the field for seeding
+    /// in render; otherwise resync the cell field on the next render.
+    fn finish_palette_run(&mut self, cx: &mut Context<Self>) {
+        let state = self.session.state();
+        if state.renaming {
+            self.seed_rename_field = true;
+        }
+        if state.column_editor.is_some() {
+            self.seed_column_field = true;
+        }
+        if state.renaming || state.column_editor.is_some() {
+            if let Some(id) = state.table_id {
+                if let Some(ix) = self
+                    .tabs
+                    .iter()
+                    .position(|p| matches!(p, Pane::Sheet(t) if *t == id))
+                {
+                    self.active_tab = ix;
+                }
+            }
+        }
+        cx.notify();
+    }
+
     /// Show the selected cell's value in the editing field.
     fn sync_cell_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.session.state();
@@ -683,15 +796,6 @@ Drag the preview up and down to scroll it.
     }
 
     /// Push the field's text into the session draft, then commit it through the backend.
-    fn commit_cell_edit(&mut self, cx: &mut Context<Self>) {
-        let text = self.cell_field.read(cx).text().to_string();
-        replace_draft(&self.session, &text);
-        match pollster::block_on(self.session.commit_edit()) {
-            Ok(()) => log::info!("cell committed"),
-            Err(error) => log::error!("cell commit failed: {error}"),
-        }
-        cx.notify();
-    }
 
     /// Start renaming the active table and show its name in the rename field.
     fn begin_table_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -890,14 +994,6 @@ Drag the preview up and down to scroll it.
                                 cx.listener(|this, _, window, cx| this.new_note(window, cx)),
                             ))
                             .child(
-                                Button::new("save-note")
-                                    .variant(ButtonVariant::Primary)
-                                    .child("Save")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.commit_note(window, cx)
-                                    })),
-                            )
-                            .child(
                                 Button::new("preview")
                                     .child(if self.preview { "Edit" } else { "Preview" })
                                     .on_click(cx.listener(|this, _, _window, cx| {
@@ -921,15 +1017,53 @@ Drag the preview up and down to scroll it.
     }
 
     /// Save the editor draft, then show the committed source.
-    fn commit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match pollster::block_on(self.notes.commit_edit()) {
-            Ok(()) => log::info!("note committed"),
-            Err(error) => log::error!("note commit failed: {error}"),
+
+    /// Command palette panel: query field plus the ranked entries. Tapping
+    /// an entry selects and runs it; typing filters via the session.
+    fn palette_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(palette) = self.session.state().command_palette else {
+            return div().into_any_element();
+        };
+        let primary = cx.theme().colors.primary;
+        let primary_foreground = cx.theme().colors.primary_foreground;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if palette.entries.is_empty() {
+            rows.push(
+                div()
+                    .text_sm()
+                    .child("No matching commands")
+                    .into_any_element(),
+            );
         }
-        let source = self.notes.state().displayed_source().to_string();
-        self.note_field
-            .update(cx, |field, cx| field.set_text(&source, window, cx));
-        cx.notify();
+        for (ix, entry) in palette.entries.iter().enumerate() {
+            let label = entry.label;
+            rows.push(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .when(ix == palette.selected, |row| {
+                        row.bg(primary).text_color(primary_foreground)
+                    })
+                    .child(div().text_sm().child(label))
+                    .id(ElementId::named_usize("palette-entry", ix))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        run_palette_entry(&this.session, ix);
+                        this.finish_palette_run(cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .border_b_1()
+            .border_color(cx.theme().colors.border)
+            .child(div().flex_1().child(self.palette_field.clone()))
+            .children(rows)
+            .into_any_element()
     }
 
     /// Document tab strip: one chip per open note/table/file plus Settings.
@@ -1071,7 +1205,7 @@ Drag the preview up and down to scroll it.
                     .child(div().flex_1().text_sm().child("Files"))
                     .child(
                         Button::new("menu-settings")
-                            .child(glyph("⚙"))
+                            .child(div().text_sm().child("Settings"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_tab(Pane::Settings, window, cx);
                                 this.show_menu = false;
@@ -1431,29 +1565,8 @@ Drag the preview up and down to scroll it.
                     )
                     .child(nav_row),
             )
-            // Editing the selected cell.
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().child(self.cell_field.clone()))
-                    .child(
-                        Button::new("save")
-                            .variant(ButtonVariant::Primary)
-                            .child("Save")
-                            .on_click(
-                                cx.listener(|this, _, _window, cx| this.commit_cell_edit(cx)),
-                            ),
-                    )
-                    .child(Button::new("cancel").child("Cancel").on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.session.cancel_edit();
-                            this.sync_cell_field(window, cx);
-                            cx.notify();
-                        },
-                    ))),
-            )
+            // Editing the selected cell (autosaves on change; no Save button).
+            .child(div().flex_1().child(self.cell_field.clone()))
             .child(header)
             .children(editor_row)
             .child(
@@ -1468,7 +1581,20 @@ Drag the preview up and down to scroll it.
 }
 
 impl Render for Demo {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.seed_rename_field {
+            self.seed_rename_field = false;
+            let draft = self.session.state().rename_draft;
+            self.rename_field
+                .update(cx, |field, cx| field.set_text(&draft, window, cx));
+        }
+        if self.seed_column_field {
+            self.seed_column_field = false;
+            if let Some(editor) = self.session.state().column_editor {
+                self.column_field
+                    .update(cx, |field, cx| field.set_text(&editor.name, window, cx));
+            }
+        }
         let colors = cx.theme().colors;
         let content = match self.tabs.get(self.active_tab) {
             Some(Pane::Note(_)) => self.notes_tab(cx),
@@ -1498,8 +1624,26 @@ impl Render for Demo {
                             this.show_menu = !this.show_menu;
                             cx.notify();
                         },
-                    ))),
+                    )))
+                    .action(
+                        Button::new("palette")
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(glyph("⌘"))
+                                    .child(div().text_sm().child("Commands")),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                open_palette(&this.session);
+                                this.palette_field
+                                    .update(cx, |field, cx| field.set_text("", window, cx));
+                                cx.notify();
+                            })),
+                    ),
             )
+            .child(self.palette_panel(cx))
             .child(tab_strip)
             .child(
                 div()
@@ -1845,6 +1989,63 @@ mod tests {
         assert_ne!(first, second, "next table selects the other table");
         dispatch_select_adjacent_table(&session, -1);
         assert_eq!(session.state().active_table_name(), first);
+    }
+
+    #[test]
+    fn autosaving_a_cell_commits_without_a_save_step() {
+        let session = session();
+        session.select_cell(0, 0);
+        autosave_cell(&session, "42");
+        assert_eq!(session.state().displayed_cell(0, 0), "42");
+    }
+
+    #[test]
+    fn autosaving_a_note_commits_without_a_save_step() {
+        let notes = frontend::memory_notes();
+        pollster::block_on(notes.open()).expect("open the notes session");
+        pollster::block_on(notes.create_note("n1", "hello")).expect("create");
+        pollster::block_on(notes.select_note_by_name("n1")).expect("select");
+        autosave_note(&notes, "hello world");
+        assert_eq!(notes.state().source, "hello world");
+    }
+
+    #[test]
+    fn running_a_palette_entry_executes_its_command() {
+        let session = session();
+        open_palette(&session);
+        let before = session.state().cells.len();
+        let ix = session
+            .state()
+            .command_palette
+            .as_ref()
+            .expect("palette open")
+            .entries
+            .iter()
+            .position(|entry| entry.id == "row.add")
+            .expect("add-row entry listed");
+        run_palette_entry(&session, ix);
+        assert_eq!(session.state().cells.len(), before + 1);
+        assert!(
+            session.state().command_palette.is_none(),
+            "palette closes after running"
+        );
+    }
+
+    #[test]
+    fn palette_rename_entry_opens_the_rename_form_state() {
+        let session = session();
+        open_palette(&session);
+        let ix = session
+            .state()
+            .command_palette
+            .as_ref()
+            .expect("palette open")
+            .entries
+            .iter()
+            .position(|entry| entry.id == "table.rename")
+            .expect("rename entry listed");
+        run_palette_entry(&session, ix);
+        assert!(session.state().renaming, "rename form state is open");
     }
 
     #[test]

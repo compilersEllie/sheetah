@@ -44,15 +44,19 @@ The synthetic vault tree, with a Markdown file selected:
   previewed file, or Settings. The ☰ side menu picks documents (a vault
   tree loaded from the notes session, plus every table as a sheet);
   picking one opens or activates its tab. Its gear button opens Settings.
-- **Notes**: a `NotesSession`-backed editor (Save commits through the note
-  store), with a Markdown preview. New creates and opens a tab.
+- **Notes**: a `NotesSession`-backed editor that autosaves as you type,
+  with a Markdown preview. New creates and opens a tab.
+- **Commands**: the app-bar Commands button opens the command palette —
+  including Rename table, which switches to the sheet tab and opens the
+  rename form.
 - **Files**: the preview pane for the active file tab.
 - **Sheet**: the `SpreadsheetSession` grid. Tap a cell to select it, the
-  `< ^ v >` pad moves the selection, the field above the grid edits and
-  commits the selected cell, and the toolbar adds rows/columns and switches
+  `< ^ v >` pad moves the selection, the field above the grid autosaves the
+  selected cell as you type, and the toolbar adds rows/columns and switches
   tables through session commands. Tap a column header to rename the column
   and cycle its kind.
-- **Rename**: the active table's name can be edited and committed.
+- **Rename**: via Commands → Rename table (or the sheet's Rename button),
+  which opens the seeded rename form.
 - **Appearance**: Auto by default (follows the OS light/dark setting);
   choose Auto/Light/Dark on the Settings page (side menu → gear).
 
