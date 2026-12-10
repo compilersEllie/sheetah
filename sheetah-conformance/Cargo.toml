@@ -1,0 +1,24 @@
+[package]
+name = "sheetah-conformance"
+version = "0.1.1-pre-alpha"
+authors = ["Ellie Pratt <ellie@skfl.tech>"]
+edition = "2024"
+description = "Probe harness for the Sheetah frontend/backend capability contract"
+license = "MIT"
+repository = "https://github.com/compilersEllie/sheetah"
+homepage = "https://github.com/compilersEllie/sheetah"
+keywords = ["sheetah", "conformance", "contract", "testing"]
+categories = ["development-tools::testing"]
+
+[features]
+default = ["backend-memory", "backend-sqlite"]
+backend-memory = ["sheetah-model/backend-memory"]
+backend-sqlite = ["sheetah-model/backend-sqlite"]
+backend-csv = ["sheetah-model/backend-csv"]
+
+[dependencies]
+sheetah-model = { path = "../sheetah-model", version = "0.1.1-pre-alpha", default-features = false }
+
+[dev-dependencies]
+async-trait = "0.1.92"
+tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread", "sync"] }

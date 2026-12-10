@@ -6827,6 +6827,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sheetah-conformance"
+version = "0.1.1-pre-alpha"
+dependencies = [
+ "async-trait",
+ "sheetah-model",
+ "tokio",
+]
+
+[[package]]
 name = "sheetah-gpui"
 version = "0.1.1-pre-alpha"
 dependencies = [
@@ -6881,6 +6890,7 @@ version = "0.1.1-pre-alpha"
 dependencies = [
  "crossterm",
  "ratatui",
+ "sheetah-conformance",
  "sheetah-model",
  "tokio",
 ]
