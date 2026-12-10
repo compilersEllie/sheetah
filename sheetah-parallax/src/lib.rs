@@ -690,7 +690,6 @@ fn node_mut<'a>(nodes: &'a mut [FileNode], path: &[usize]) -> &'a mut FileNode {
 /// A file opened from the tree.
 struct SelectedFile {
     path: Vec<usize>,
-    file_path: std::path::PathBuf,
     content: String,
 }
 
@@ -1685,7 +1684,6 @@ Drag the preview up and down to scroll it.
                             let label = path_label(&this.tree, &path);
                             this.selected = Some(SelectedFile {
                                 path: path.clone(),
-                                file_path: std::path::PathBuf::from(label.replace(" / ", "/")),
                                 content,
                             });
                             match activation_for_label(&label) {
