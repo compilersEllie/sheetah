@@ -1566,7 +1566,13 @@ Drag the preview up and down to scroll it.
                     .child(nav_row),
             )
             // Editing the selected cell (autosaves on change; no Save button).
-            .child(div().flex_1().child(self.cell_field.clone()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(self.cell_field.clone())),
+            )
             .child(header)
             .children(editor_row)
             .child(

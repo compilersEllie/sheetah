@@ -108,9 +108,9 @@ guide note's "tap a column header to edit its schema" is true again.
 
 Known limits (by design until the workspace/filesystem phases in
 [`workspace_backends_plan.md`](workspace_backends_plan.md)): the loader
-reads the in-memory sessions seeded at startup, so notes created in the
-Notes tab after startup do not appear until restart, and sheet CSV is a
-naive comma join for preview only.
+reads the in-memory sessions seeded at startup, so notes created or tables
+renamed/created after startup do not appear in the tree until restart, and
+sheet CSV is a naive comma join for preview only.
 
 ## Appearance (Auto/Light/Dark)
 
