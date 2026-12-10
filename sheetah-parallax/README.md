@@ -26,17 +26,29 @@ Deleting the active table asks for confirmation first:
 |---|
 | ![The delete confirmation row](docs/screenshots/delete-confirm-dark.png) |
 
-Deleting the active table asks for confirmation first:
+The autohide side menu switches between files and tables:
 
-| Delete confirmation |
+| Side menu |
 |---|
-| ![The delete confirmation row](docs/screenshots/delete-confirm-dark.png) |
+| ![The side menu with the loaded vault tree](docs/screenshots/files-tree-dark.png) |
 
-The synthetic vault tree, with a Markdown file selected:
+The command palette, reached from the app bar:
 
-| File tree |
+| Command palette |
 |---|
-| ![The vault tree with inbox.md previewed](docs/screenshots/files-tree-dark.png) |
+| ![The command palette listing session commands](docs/screenshots/palette-dark.png) |
+
+Column schema editing, from a tap on a column header:
+
+| Column editor |
+|---|
+| ![The column editor open on column A](docs/screenshots/column-editor-dark.png) |
+
+Settings, from the side menu's Settings button:
+
+| Settings |
+|---|
+| ![The Settings page with the appearance mode](docs/screenshots/settings-dark.png) |
 
 ## What it does
 
