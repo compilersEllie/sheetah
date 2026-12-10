@@ -17,19 +17,19 @@ lands in the main workspace.
 
 ## Frontend infrastructure
 
-| Feature | sheetah-model | GPUI | TUI | CLI | Status | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| Frontend contract facade | ✅ | ✅ | ✅ | ✅ | Shipped | `sheetah_model::frontend`; see planned `frontend_contract.md`. |
-| Cross-frontend conformance scenarios | ⏳ | ⏳ | ⏳ | ➖ | Planned | `sheetah-conformance` harness exists (backend probes + CLI declaration check); shared key scripts and other shell adapters pending. See [`contract_plan.md`](contract_plan.md) Phases 2–3. |
-| Golden output snapshots | ➖ | ➖ | ⏳ | ⏳ | Planned | No golden tests exist yet (`sheetah-tui/tests/golden/` is not present). Planned in [`contract_plan.md`](contract_plan.md) Phase 4. |
-| Screenshot harness | ➖ | ✅ | ✅ | ➖ | Shipped | GPUI is opt-in; TUI capture script. See [`screenshots.md`](screenshots.md). |
+| Feature | sheetah-model | GPUI | TUI | CLI | Parallax | Status | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Frontend contract facade | ✅ | ⏳ | ⏳ | ⏳ | ✅ | Partial | `sheetah_model::frontend`; Parallax imports through it today, GPUI/TUI/CLI not yet migrated. See [`frontend_contract.md`](frontend_contract.md). |
+| Cross-frontend conformance scenarios | ⏳ | ⏳ | ⏳ | ➖ | ⏳ | Planned | `sheetah-conformance` harness exists (backend probes + CLI declaration check); shared key scripts and other shell adapters pending. See [`contract_plan.md`](contract_plan.md) Phases 2–3. |
+| Golden output snapshots | ➖ | ➖ | ⏳ | ⏳ | ➖ | Planned | No golden tests exist yet (`sheetah-tui/tests/golden/` is not present). Planned in [`contract_plan.md`](contract_plan.md) Phase 4. |
+| Screenshot harness | ➖ | ✅ | ✅ | ➖ | 🚧 | Partial | GPUI is opt-in; TUI capture script. Parallax screenshots are manual emulator captures committed in `sheetah-parallax/docs/screenshots/`; no capture script yet. See [`screenshots.md`](screenshots.md). |
+| Follows OS light/dark appearance | ➖ | ⏳ | ⏳ | ➖ | ✅ | Partial | Parallax follows the OS appearance until its Light/Dark toggle overrides it; GPUI appearance is settings-driven. |
 
 ## Frontend capability matrix
 
 The contract-backed capability groups from [`frontend_backend_traits.md`](frontend_backend_traits.md).
 A `⏳` in a shell column means that shell has not migrated to the `Frontend` trait yet; its
-migration PR fills the column and removes it from the conformance allowlist in
-`sheetah-conformance`.
+migration PR fills the column.
 
 | Capability | GPUI | TUI | CLI | Parallax |
 | --- | --- | --- | --- | --- |
@@ -52,86 +52,58 @@ migration PR fills the column and removes it from the conformance allowlist in
 
 ## Spreadsheet
 
-| Feature | sheetah-model | GPUI | TUI | CLI | Status | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| Grid rendering and selection | ✅ | ✅ | ✅ | ➖ | Shipped | GPUI click + arrows; TUI arrows; CLI has no interactive grid. |
-| Cell editing, validation, commit/cancel | ✅ | ✅ | ✅ | ➖ | Shipped | Invalid drafts stay open with `error: ...`. |
-| Multi-table list/create/rename/delete | ✅ | ✅ | ✅ | ✅ | Shipped | CLI: `tables`, `new`, `delete`. |
-| Table switching | ✅ | ✅ | ✅ | ✅ | Shipped | GPUI click; TUI `[`/`]`; CLI `show TABLE`. |
-| Column schema inference and manual override | ✅ | ✅ | ✅ | ➖ | Shipped | Column editor in GPUI/TUI. See [`auto_schema.md`](auto_schema.md). |
-| Column editor (rename + type) | ✅ | ✅ | ✅ | ➖ | Shipped | |
-| Display sort and filters | ✅ | ✅ | ✅ | ➖ | Shipped | Persisted per view. |
-| Table tag filter | ✅ | ✅ | ✅ | ➖ | Shipped | |
-| CSV import/export | ✅ | ✅ | ✅ | ✅ | Shipped | GPUI/TUI path prompts; CLI takes paths. |
-| Command palette | ✅ | ✅ | ✅ | 🚧 | Partial | CLI `commands` lists the registry; it cannot run palette entries interactively. |
-| Add row / add column | ✅ | ✅ | ✅ | ➖ | Shipped | Keys and palette entries. |
-| Save / flush persistence | ✅ | ✅ | ✅ | ✅ | Shipped | Mutations flush; `s` saves explicitly. |
-| Path prompt | ✅ | ✅ | ✅ | ➖ | Shipped | CLI receives paths as arguments instead. |
-| Undo / redo | ⏳ | ⏳ | ⏳ | ⏳ | Planned | Design in [`commands.md`](commands.md#undo--redo-planned). |
-| Formulas (`SUM`, `IF`, references) | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
-| Query console | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
-| Charts | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
-| Forms | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
+| Feature | sheetah-model | GPUI | TUI | CLI | Parallax | Status | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Grid rendering and selection | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | GPUI click + arrows; TUI arrows; Parallax tap + on-screen pad; CLI has no interactive grid. |
+| Cell editing, validation, commit/cancel | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Invalid drafts stay open with `error: ...`. |
+| Multi-table list/create/rename/delete | ✅ | ✅ | ✅ | ✅ | 🚧 | Partial | CLI: `tables`, `new`, `delete`. Parallax: rename and delete confirmation only; no table list/create UI. |
+| Table switching | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | GPUI click; TUI `[`/`]`; CLI `show TABLE`. Parallax has no table switcher UI. |
+| Column schema inference and manual override | ✅ | ✅ | ✅ | ➖ | 🚧 | Partial | Column editor in GPUI/TUI/Parallax (manual override); inference is session-side. See [`auto_schema.md`](auto_schema.md). |
+| Column editor (rename + type) | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Tap a column header in Parallax. |
+| Display sort and filters | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Persisted per view. |
+| Table tag filter | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | |
+| CSV import/export | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | GPUI/TUI path prompts; CLI takes paths. Parallax only previews synthetic CSV text in the file tree. |
+| Command palette | ✅ | ✅ | ✅ | 🚧 | ⏳ | Partial | CLI `commands` lists the registry; it cannot run palette entries interactively. |
+| Add row / add column | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Keys and palette entries. |
+| Save / flush persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | Mutations flush; `s` saves explicitly. Parallax commits into the in-memory backend only; nothing persists on device yet. |
+| Path prompt | ✅ | ✅ | ✅ | ➖ | ➖ | Shipped | CLI receives paths as arguments instead. No file paths on the Android shell. |
+| Undo / redo | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | Design in [`commands.md`](commands.md#undo--redo-planned). |
+| Formulas (`SUM`, `IF`, references) | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
+| Query console | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
+| Charts | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
+| Forms | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
 
 ## Notes and PKM
 
-Notes are currently a GPUI surface. The model-side sessions exist; the TUI notes tab is Slice E of
-[`notes_pkm_roadmap.md`](notes_pkm_roadmap.md).
+Notes run on GPUI and on Parallax (through `NotesSession` with the in-memory note store); the
+TUI notes tab is Slice E of [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md).
 
-| Feature | sheetah-model | GPUI | TUI | CLI | Status | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| Note create/edit/delete | ✅ | ✅ | ⏳ | ➖ | Partial | TUI notes tab is planned. |
-| Markdown rendering | ✅ | ✅ | ⏳ | ➖ | Partial | Model returns styled spans; TUI does not render notes yet. |
-| Frontmatter: title, tags, aliases | ✅ | ✅ | ⏳ | ➖ | Partial | |
-| Wiki links, standard links, embeds | ✅ | ✅ | ⏳ | ➖ | Partial | Embeds are parsed; media rendering is planned. |
-| Backlinks | ✅ | ✅ | ⏳ | ➖ | Partial | |
-| Notes tag filtering | ✅ | ✅ | ⏳ | ➖ | Partial | |
-| Quick switcher | ✅ | ✅ | ⏳ | ➖ | Partial | Fuzzy title/alias matching. |
-| Full-text note search | ✅ | ✅ | ⏳ | ➖ | Partial | Snippets and click-to-open in GPUI. |
-| Editor cursor, selection, paste, undo/redo | ✅ | ✅ | ⏳ | ➖ | Partial | Shared editor slice is done in the model. |
-| Rich rendering: media, transclusion, task checkboxes, properties panel | 🚧 | 🚧 | ⏳ | ➖ | Planned | Slice D. |
-| Vault path config, last-note restore, external reload, TUI notes tab | 🚧 | 🚧 | ⏳ | ➖ | Planned | Slice E. |
-| Graph view | ⏳ | ⏳ | ⏳ | ⏳ | Planned | Post-MVP. |
-
-## Parallax Android shell (branch only)
-
-`sheetah-parallax` is developed on `feat/sheetah-parallax` and its slice branches; it is not in
-the main workspace yet. Status below is from the umbrella branch plus the most advanced
-file-tree slice. See planned `frontend_contract.md` for the integration steps. When the crate lands
-on `main`, promote this section to columns in the
-tables above and delete it.
-
-| Feature | Status | Notes |
-| --- | --- | --- |
-| Grid rendering, selection, movement | 🌿 | Tap a cell; `< ^ v >` pad moves. |
-| Cell edit and commit | 🌿 | Through `SpreadsheetSession`. |
-| Active-table rename | 🌿 | |
-| Column editor (name and kind) | 🌿 | |
-| OS appearance and theme toggle | 🌿 | |
-| Markdown note preview | 🌿 | |
-| Synthetic file tree | 🚧 | File-tree slice: folders toggle, files open; not yet backed by real storage. |
-| Notes editing | 🚧 | Widget `TextField` on local state, not `NotesSession`. |
-| Multi-table list/create/delete | ⏳ | Only rename exists today. |
-| Tag filter, delete confirmation | ⏳ | |
-| Quick switcher, full-text search | ⏳ | |
-| Command palette | ⏳ | |
-| CSV import/export | ⏳ | |
-| Android SQLite storage | ⏳ | Uses `frontend::memory()` until storage is wired. |
-| Facade migration | ✅ | Imports shared APIs through `sheetah_model::frontend` only. |
-| Conformance adapter | ⏳ | Widget-driven; needs a `Key` translation layer first. |
-| App icon placeholder | 🌿 | `app.icon` uses shared `packaging/icons/sheetah.svg`; `cargo-parallax` generates Android launcher icons; replace shared artwork or point `app.icon` at final SVG. |
-| On-device screenshots | 🌿 | `sheetah-parallax/docs/screenshots/`. |
+| Feature | sheetah-model | GPUI | TUI | CLI | Parallax | Status | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Note create/edit/delete | ✅ | ✅ | ⏳ | ➖ | 🚧 | Partial | TUI notes tab is planned. Parallax: create/edit/save through `NotesSession`; no delete UI. |
+| Markdown rendering | ✅ | ✅ | ⏳ | ➖ | ✅ | Partial | Model returns styled spans; TUI does not render notes yet. Parallax renders the preview from those spans. |
+| Frontmatter: title, tags, aliases | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
+| Wiki links, standard links, embeds | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | Embeds are parsed; media rendering is planned. Parallax preview underlines links but does not navigate them. |
+| Backlinks | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
+| Notes tag filtering | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
+| Quick switcher | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | Fuzzy title/alias matching. Parallax has a plain segmented note switcher, not the quick switcher. |
+| Full-text note search | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | Snippets and click-to-open in GPUI. |
+| Editor cursor, selection, paste, undo/redo | ✅ | ✅ | ⏳ | ➖ | 🚧 | Partial | Shared editor slice is done in the model. Parallax uses the widget text field cursor/selection. |
+| Rich rendering: media, transclusion, task checkboxes, properties panel | 🚧 | 🚧 | ⏳ | ➖ | 🚧 | Planned | Slice D. |
+| Vault path config, last-note restore, external reload, TUI notes tab | 🚧 | 🚧 | ⏳ | ➖ | ⏳ | Planned | Slice E. Parallax notes are in-memory only until Android storage is wired. |
+| Graph view | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | Post-MVP. |
+| Vault file tree | ➖ | ✅ | ⏳ | ➖ | 🚧 | Partial | GPUI sidebar notes list. Parallax: synthetic tree with collapsible folders; content is in-memory samples, not real storage. |
 
 ## Storage and backup
 
-| Feature | sheetah-model | GPUI | TUI | CLI | Status | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| Local SQLite persistence | ✅ | ✅ | ✅ | ✅ | Shipped | One `sheetah.sqlite` shared by the shells. |
-| In-memory backend | ✅ | ➖ | ➖ | ➖ | Shipped | Tests and conformance. |
-| CSV backend | 🚧 | ➖ | ➖ | ➖ | Partial | Planned stub in `backends/`. |
-| Postgres / `sqlx` | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
-| Borg backup/restore | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
-| Encryption at rest | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
+| Feature | sheetah-model | GPUI | TUI | CLI | Parallax | Status | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Local SQLite persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | One `sheetah.sqlite` shared by the desktop shells. Parallax uses `frontend::memory()` until Android storage is wired. |
+| In-memory backend | ✅ | ➖ | ➖ | ➖ | ✅ | Shipped | Tests and conformance. Parallax spreadsheet and notes sessions run on the in-memory stores. |
+| CSV backend | 🚧 | ➖ | ➖ | ➖ | ⏳ | Partial | Planned stub in `backends/`. |
+| Postgres / `sqlx` | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
+| Borg backup/restore | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
+| Encryption at rest | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
 
 ### Backend capability matrix
 
@@ -144,12 +116,12 @@ Mirrors `BackendFeature` from [`frontend_backend_traits.md`](frontend_backend_tr
 
 ## Packaging & CLI
 
-| Feature | sheetah-model | GPUI | TUI | CLI | Status | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| Shell completion | ➖ | ➖ | ✅ | ✅ | Shipped | `sheetah-tui completions bash|zsh|fish|powershell`; Bash/Zsh/Fish/PowerShell scripts; `.deb` + `.rpm`. `pwsh`, `ps` aliases accepted. |
-| Man pages | ➖ | ✅ | ✅ | ✅ | Shipped | `sheetah-tui.1`, `sheetah-gpui.1`; `.deb` + `.rpm`; TUI man covers CLI; GPUI man covers desktop. |
-| Desktop entry + placeholder icon | ➖ | ✅ | ➖ | ➖ | Shipped | `sheetah-gpui.desktop`, `sheetah.svg`, `sheetah.png`, `sheetah.ico`, `sheetah.icns`; `.deb` + `.rpm` ship Linux `sheetah.svg` + `sheetah.png`; `Icon=sheetah`; placeholder spreadsheet + notes icon; replace with final design. |
-| AppStream metainfo | ➖ | ⏳ | ➖ | ➖ | Planned | Not added; needed for Flatpak/Snap + app stores. |
+| Feature | sheetah-model | GPUI | TUI | CLI | Parallax | Status | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Shell completion | ➖ | ➖ | ✅ | ✅ | ➖ | Shipped | `sheetah-tui completions bash\|zsh\|fish\|powershell`; Bash/Zsh/Fish/PowerShell scripts; `.deb` + `.rpm`. `pwsh`, `ps` aliases accepted. |
+| Man pages | ➖ | ✅ | ✅ | ✅ | ➖ | Shipped | `sheetah-tui.1`, `sheetah-gpui.1`; `.deb` + `.rpm`; TUI man covers CLI; GPUI man covers desktop. |
+| Desktop entry + placeholder icon | ➖ | ✅ | ➖ | ➖ | 🚧 | Partial | `sheetah-gpui.desktop`, `sheetah.svg`, `sheetah.png`, `sheetah.ico`, `sheetah.icns`; `.deb` + `.rpm` ship Linux `sheetah.svg` + `sheetah.png`; `Icon=sheetah`; placeholder spreadsheet + notes icon; replace with final design. Parallax: Android launcher icon generated by `cargo-parallax` from the shared SVG (`app.icon` in `parallax.toml`); no desktop entry. |
+| AppStream metainfo | ➖ | ⏳ | ➖ | ➖ | ➖ | Planned | Not added; needed for Flatpak/Snap + app stores. |
 
 ## App shells
 
@@ -158,7 +130,7 @@ Mirrors `BackendFeature` from [`frontend_backend_traits.md`](frontend_backend_tr
 | GPUI desktop shell | ✅ | Window, titlebar, tables view, notes view. |
 | TUI shell | ✅ | Tables, grid, overlays, notes tab planned. |
 | Headless CLI | ✅ | `commands`, `tables`, `show`, `new`, `delete`, `import`, `export`. |
-| Parallax Android shell | 🌿 | On `feat/sheetah-parallax` and slices; see the section above. |
+| Parallax Android shell | ✅ | Android shell on `parallax`, in the main workspace. See [`sheetah-parallax/README.md`](../sheetah-parallax/README.md). |
 
 ## How to update this file
 
