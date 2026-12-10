@@ -131,3 +131,98 @@ pub fn local_notes(root: impl Into<PathBuf>) -> LocalNotesSession {
 
     LocalNotesSession::new(Arc::new(RwLock::new(FileNoteStore::new(root))))
 }
+
+// Capability groups --------------------------------------------------------------------------
+
+/// A capability group a frontend shell may declare (see
+/// `docs/frontend_backend_traits.md` sections 7.3 and 8.1). A group is
+/// supported only when every function in it is implemented. The `Frontend`
+/// trait that consumes this roster lands in Phase 1b of
+/// `docs/contract_plan.md`; ids and labels already mirror the frontend
+/// capability matrix in `docs/feature_status.md` and are cross-checked
+/// against it by the contract doc tests.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum FrontendFeature {
+    Grid,
+    CellEditing,
+    TableManagement,
+    ColumnSchema,
+    ColumnEditor,
+    Views,
+    TableTags,
+    Csv,
+    CommandPalette,
+    NotesBrowse,
+    NotesEdit,
+    NotesSearch,
+    Clipboard,
+    FileDialog,
+    TaskSpawn,
+    Quit,
+}
+
+impl FrontendFeature {
+    /// Stable id used by docs, probes and panic messages.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Grid => "grid",
+            Self::CellEditing => "cell-editing",
+            Self::TableManagement => "table-management",
+            Self::ColumnSchema => "column-schema",
+            Self::ColumnEditor => "column-editor",
+            Self::Views => "views",
+            Self::TableTags => "table-tags",
+            Self::Csv => "csv",
+            Self::CommandPalette => "command-palette",
+            Self::NotesBrowse => "notes-browse",
+            Self::NotesEdit => "notes-edit",
+            Self::NotesSearch => "notes-search",
+            Self::Clipboard => "clipboard",
+            Self::FileDialog => "file-dialog",
+            Self::TaskSpawn => "task-spawn",
+            Self::Quit => "quit",
+        }
+    }
+
+    /// Human label matching the feature-status frontend capability matrix row.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Grid => "Grid rendering and selection",
+            Self::CellEditing => "Cell editing, validation, commit/cancel",
+            Self::TableManagement => "Multi-table list/create/rename/delete",
+            Self::ColumnSchema => "Column schema inference and manual override",
+            Self::ColumnEditor => "Column editor (rename + type)",
+            Self::Views => "Display sort and filters",
+            Self::TableTags => "Table tag filter",
+            Self::Csv => "CSV import/export",
+            Self::CommandPalette => "Command palette",
+            Self::NotesBrowse => "Notes browsing, links and backlinks",
+            Self::NotesEdit => "Notes editing and Markdown rendering",
+            Self::NotesSearch => "Notes quick switch and full-text search",
+            Self::Clipboard => "Clipboard",
+            Self::FileDialog => "Native file dialog",
+            Self::TaskSpawn => "Async task spawning",
+            Self::Quit => "Quit",
+        }
+    }
+
+    /// Every variant, in declaration order.
+    pub const ALL: &'static [Self] = &[
+        Self::Grid,
+        Self::CellEditing,
+        Self::TableManagement,
+        Self::ColumnSchema,
+        Self::ColumnEditor,
+        Self::Views,
+        Self::TableTags,
+        Self::Csv,
+        Self::CommandPalette,
+        Self::NotesBrowse,
+        Self::NotesEdit,
+        Self::NotesSearch,
+        Self::Clipboard,
+        Self::FileDialog,
+        Self::TaskSpawn,
+        Self::Quit,
+    ];
+}

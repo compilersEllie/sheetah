@@ -1,4 +1,4 @@
-use crate::backend::{Backend, BackendKind, BackendOptions, TableSummary};
+use crate::backend::{Backend, BackendFeature, BackendKind, BackendOptions, TableSummary};
 use crate::backends::in_memory::InMemoryBackend;
 use crate::editor::{Index, Pos, View};
 use crate::error::{Result, SheetahError};
@@ -747,6 +747,11 @@ impl Backend for SqliteBackend {
 
     fn kind(&self) -> &str {
         "SQLite"
+    }
+
+    fn supported_features(&self) -> &'static [BackendFeature] {
+        // Tag and view methods delegate to the wrapped in-memory store.
+        &[BackendFeature::Tags, BackendFeature::Views]
     }
 
     async fn get<'a>(&'a self, table_id: &TableId) -> Result<&'a Table> {

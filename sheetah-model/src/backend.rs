@@ -64,10 +64,74 @@ pub struct BackendKind {
 
 inventory::collect!(BackendKind);
 
+/// A capability group a [`Backend`] may implement (see
+/// `docs/frontend_backend_traits.md` section 6.3). A group is supported only
+/// when every function in it is implemented; backends declare groups through
+/// [`Backend::supported_features`]. Ids and labels mirror the backend
+/// capability matrix in `docs/feature_status.md` and are cross-checked
+/// against it by the contract doc tests.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum BackendFeature {
+    Tags,
+    Views,
+}
+
+impl BackendFeature {
+    /// Stable id used by docs, probes and panic messages.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Tags => "tags",
+            Self::Views => "views",
+        }
+    }
+
+    /// Human label matching the feature-status backend matrix row.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tags => "Tags",
+            Self::Views => "Views",
+        }
+    }
+
+    /// Every variant, in declaration order.
+    pub const ALL: &'static [Self] = &[Self::Tags, Self::Views];
+}
+
 #[async_trait]
 pub trait Backend: Debug + Send + Sync {
     fn name(&self) -> &str;
     fn kind(&self) -> &str;
+
+    /// Capability groups this backend implements. Exact, not aspirational.
+    ///
+    /// Backends that implement no optional groups keep the default empty
+    /// list; the optional methods below then keep their graceful defaults
+    /// (empty results / `Ok(())`) for callers such as the session's
+    /// opportunistic tag and view reads. This is the Phase 1a policy in
+    /// `docs/contract_plan.md`; callers that truly require a group should
+    /// gate on [`Backend::supports`] (or call [`Backend::require`]).
+    fn supported_features(&self) -> &'static [BackendFeature] {
+        &[]
+    }
+
+    /// Whether this backend lists `feature` in [`Backend::supported_features`].
+    fn supports(&self, feature: BackendFeature) -> bool {
+        self.supported_features().contains(&feature)
+    }
+
+    /// Panics with the standard `todo!` message when `feature` is not
+    /// supported by this backend. For call sites that cannot proceed without
+    /// the capability; opportunistic callers should gate on
+    /// [`Backend::supports`] instead.
+    fn require(&self, feature: BackendFeature) {
+        if !self.supports(feature) {
+            todo!(
+                "feat: {} not implemented for backend {}",
+                feature.id(),
+                self.name()
+            );
+        }
+    }
 
     async fn get<'a>(&'a self, table_id: &TableId) -> Result<&'a Table>;
     async fn get_mut<'a>(&'a mut self, table_id: &TableId) -> Result<&'a mut Table>;
@@ -338,6 +402,31 @@ mod tests {
             .set_view(&ViewDefinition::implicit(TableId::new(1)))
             .await?;
         Ok(())
+    }
+
+    #[test]
+    fn backend_feature_ids_labels_and_all_stay_in_sync() {
+        let ids: Vec<&str> = BackendFeature::ALL
+            .iter()
+            .map(|feature| feature.id())
+            .collect();
+        assert_eq!(ids, ["tags", "views"]);
+        assert_eq!(BackendFeature::Tags.label(), "Tags");
+        assert_eq!(BackendFeature::Views.label(), "Views");
+    }
+
+    #[test]
+    fn backend_without_features_supports_none_and_require_panics() {
+        let backend = DefaultsBackend::default();
+        assert!(backend.supported_features().is_empty());
+        assert!(!backend.supports(BackendFeature::Tags));
+        assert!(!backend.supports(BackendFeature::Views));
+    }
+
+    #[test]
+    #[should_panic(expected = "feat: tags not implemented for backend defaults")]
+    fn backend_require_panics_for_unsupported_feature() {
+        DefaultsBackend::default().require(BackendFeature::Tags);
     }
 
     #[tokio::test]

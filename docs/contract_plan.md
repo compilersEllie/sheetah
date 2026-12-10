@@ -62,18 +62,28 @@ clean; no ✅ row in `feature_status.md` points at code that does not exist.
 
 ### Phase 1 — Capability seam in `sheetah-model`
 
-- Create the `sheetah_model::frontend` facade (re-export wall; shells stop
-  naming concrete backends) and `docs/frontend_contract.md`.
-- Add `BackendFeature` (`Tags`, `Views`) and the `FrontendFeature` roster with
-  `id()`/`label()`/`ALL`; add `supported_features()`/`supports()`/`require()`
-  to `Backend` and introduce the `Frontend` trait in `src/frontend.rs`.
-- Backends declare: `InMemoryBackend` and `SqliteBackend` list `Tags` + `Views`;
-  CSV stub lists none; test `MockBackend` declares exactly what its tests need.
-- Decide the unsupported-call policy for session call sites that run today
+- [x] Create the `sheetah_model::frontend` facade (re-export wall; shells stop
+  naming concrete backends). Landed on `main` before this plan; shells import
+  through it today. Still to do: `docs/frontend_contract.md` (referenced as
+  planned from `feature_status.md`).
+- [x] **1a:** Add `BackendFeature` (`Tags`, `Views`) and the `FrontendFeature`
+  roster with `id()`/`label()`/`ALL`; add `supported_features()`/`supports()`/
+  `require()` to `Backend`. `InMemoryBackend` and `SqliteBackend` declare
+  `Tags` + `Views`; backends using only defaults (CSV stub, test
+  `MockBackend`/`DefaultsBackend`) declare none. The cross-check test now pins
+  the enums against both `feature_status.md` matrices and the concrete
+  backend declarations. No duplicate work found: no
+  `BackendFeature`/`FrontendFeature`/`supported_features` existed on any
+  branch before 1a.
+- [ ] **1b:** Introduce the `Frontend` trait in `src/frontend.rs` (decide the
+  method surface first — the §7.3 `render_*` sketches are not implementable by
+  GPUI/ratatui as drawn) and migrate shells' capability declarations.
+- [x] Unsupported-call policy decided for 1a: keep behaviour graceful
+  (defaults return empty/`Ok`) for session call sites that run today
   (`persist_view`'s `set_view`, `load_table`'s implicit-view fallback, tag
-  reads/writes). Keep behaviour graceful (defaults return empty/`Ok`) unless a
-  call site is changed deliberately in the same PR.
-- Cargo features `backend-memory` / `backend-sqlite` / `backend-csv` on
+  reads/writes), unless a call site is changed deliberately in its own PR.
+  `require()` exists for future callers that truly need a capability.
+- [ ] Cargo features `backend-memory` / `backend-sqlite` / `backend-csv` on
   `sheetah-model` (§9.1 of the contract), forwarded by frontend crates, with
   the per-package CI matrix jobs (§9.2) — feature-unified workspace builds
   must not be the only evidence a platform set compiles.
