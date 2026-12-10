@@ -2523,6 +2523,11 @@ impl SpreadsheetSession {
             Command::MoveCommandStepSelection(delta) => self.move_command_step_selection(delta),
             // `dispatch` handles Quit before a command reaches this point.
             Command::Quit => {}
+            Command::Tree(_) => {
+                return Err(SheetahError::InvalidTreeOperation(
+                    "tree commands are dispatched by WorkspaceSession".to_string(),
+                ));
+            }
         }
         Ok(None)
     }

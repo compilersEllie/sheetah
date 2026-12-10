@@ -311,3 +311,114 @@ fn view_updates_incrementally_as_nodes_change() {
     view.apply(&tree, &delta);
     assert_eq!(rows(&view), vec![backend]);
 }
+
+#[tokio::test]
+async fn sync_workspace_mirrors_backends_and_tables() {
+    use crate::backend::BackendOptions;
+    use crate::session::new_table;
+    use crate::workspace::Workspace;
+
+    let mut workspace = Workspace::new();
+    workspace
+        .create_backend(
+            "In Memory (volatile)".to_string(),
+            BackendOptions {
+                name: "Finance".to_string(),
+                version: "0".to_string(),
+                relative_path: "memory".into(),
+            },
+        )
+        .await
+        .expect("create backend");
+    let table = new_table("Budget", 2, 2).expect("table");
+    let table_id = table.id();
+    workspace
+        .create_table("Finance", table)
+        .await
+        .expect("create table");
+
+    let mut tree = WorkspaceTree::new();
+    let delta = tree.sync_workspace(&workspace).await.expect("sync");
+    assert!(!delta.events.is_empty());
+    let backend = NodeId::Backend("Finance".to_string());
+    assert_eq!(
+        tree.children(&backend),
+        std::slice::from_ref(&NodeId::Table(table_id))
+    );
+    assert_eq!(
+        tree.node(&NodeId::Table(table_id))
+            .expect("table node")
+            .name,
+        "Budget"
+    );
+
+    // Idempotent: syncing unchanged storage produces no events.
+    let delta = tree.sync_workspace(&workspace).await.expect("sync again");
+    assert!(delta.events.is_empty());
+
+    // A backend rename shows up as a tree rename.
+    let handle = workspace.get_backend("Finance").expect("backend");
+    handle
+        .write()
+        .await
+        .rename_table(table_id, "Plan".to_string())
+        .await
+        .expect("rename table");
+    tree.sync_workspace(&workspace).await.expect("sync rename");
+    assert_eq!(
+        tree.node(&NodeId::Table(table_id))
+            .expect("table node")
+            .name,
+        "Plan"
+    );
+
+    // A removed table disappears.
+    handle
+        .write()
+        .await
+        .remove_table(table_id)
+        .await
+        .expect("remove table");
+    tree.sync_workspace(&workspace).await.expect("sync remove");
+    assert!(tree.node(&NodeId::Table(table_id)).is_none());
+}
+
+#[tokio::test]
+async fn sync_notes_mirrors_the_vault() {
+    use crate::note_store::{InMemoryNoteStore, NoteStore};
+
+    let mut store = InMemoryNoteStore::new();
+    let inbox = store
+        .create_note("Inbox", "---\ntitle: Inbox\n---\n\n# Inbox".to_string())
+        .await
+        .expect("create inbox");
+    let guide = store
+        .create_note("Guide", "---\ntitle: Guide\n---\n\n# Guide".to_string())
+        .await
+        .expect("create guide");
+
+    let mut tree = WorkspaceTree::new();
+    let delta = tree.sync_notes("Vault", &store).await.expect("sync notes");
+    assert!(!delta.events.is_empty());
+    let root = NodeId::Vault("Vault".to_string());
+    assert_eq!(tree.children(&root).len(), 2);
+    assert_eq!(
+        tree.node(&NodeId::Note(inbox.id.uid))
+            .expect("inbox node")
+            .name,
+        "Inbox"
+    );
+    assert_eq!(
+        tree.node(&NodeId::Note(guide.id.uid))
+            .expect("guide node")
+            .name,
+        "Guide"
+    );
+
+    store
+        .remove_note(&guide.id.uid)
+        .await
+        .expect("remove guide");
+    tree.sync_notes("Vault", &store).await.expect("sync notes");
+    assert_eq!(tree.children(&root).len(), 1);
+}

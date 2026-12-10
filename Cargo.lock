@@ -6860,6 +6860,7 @@ name = "sheetah-model"
 version = "0.1.1-pre-alpha"
 dependencies = [
  "async-trait",
+ "blake3",
  "byteorder",
  "dirs",
  "futures",

@@ -5,9 +5,12 @@
 //! mutation is a [`TreeCommand`], and [`TreeView`] turns the resulting [`TreeDelta`] into
 //! incremental visible-row updates. See `docs/workspace_tree.md`.
 
+use crate::backend::TableSummary;
 use crate::error::{Result, SheetahError};
 use crate::note::NoteUid;
+use crate::note_store::NoteStore;
 use crate::table::TableId;
+use crate::workspace::Workspace;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
@@ -44,6 +47,8 @@ tree_id!(FileId);
 pub enum NodeId {
     /// A backend, keyed by its workspace name.
     Backend(String),
+    /// A note vault root, keyed by its display name.
+    Vault(String),
     /// A virtual directory owned by the tree.
     Directory(DirectoryId),
     /// A spreadsheet/database table.
@@ -58,6 +63,7 @@ impl fmt::Display for NodeId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Backend(name) => write!(f, "backend:{name}"),
+            Self::Vault(name) => write!(f, "vault:{name}"),
             Self::Directory(id) => write!(f, "directory:{id}"),
             Self::Table(id) => write!(f, "table:{}", id.raw()),
             Self::Note(uid) => write!(f, "note:{uid}"),
@@ -70,6 +76,7 @@ impl fmt::Display for NodeId {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NodeKind {
     Backend,
+    Vault,
     Directory,
     Table,
     Note,
@@ -85,9 +92,26 @@ pub enum FileKind {
     Other,
 }
 
+impl FileKind {
+    /// Classify a file by its extension.
+    pub fn from_path(path: &std::path::Path) -> Self {
+        match path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("csv") => Self::Csv,
+            Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg") => Self::Image,
+            Some("pdf") => Self::Pdf,
+            _ => Self::Other,
+        }
+    }
+}
+
 impl NodeKind {
     fn is_container(self) -> bool {
-        matches!(self, Self::Backend | Self::Directory)
+        matches!(self, Self::Backend | Self::Vault | Self::Directory)
     }
 }
 
@@ -170,6 +194,140 @@ impl WorkspaceTree {
         self.backlinks.get(target).into_iter().flatten()
     }
 
+    /// Reconcile the tree with the workspace's live backends and tables.
+    ///
+    /// Each backend is read once; the tree then receives the minimal set of [`TreeCommand`]s.
+    /// Directories and non-table nodes are preserved: only backend roots and their table
+    /// children are reconciled.
+    pub async fn sync_workspace(&mut self, workspace: &Workspace) -> Result<TreeDelta> {
+        let mut snapshot: BTreeMap<String, Vec<TableSummary>> = BTreeMap::new();
+        for name in workspace.list_backends().await.into_keys() {
+            let backend = workspace.get_backend(&name)?;
+            let guard = backend.read().await;
+            snapshot.insert(name, guard.list_tables().await?);
+        }
+        self.sync_snapshot(&snapshot)
+    }
+
+    /// Reconcile one note vault into the tree. The vault becomes a root node and every note a
+    /// child keyed by its stable uid; stale note children are removed.
+    pub async fn sync_notes<S: NoteStore>(&mut self, vault: &str, store: &S) -> Result<TreeDelta> {
+        let notes = store.list_notes().await?;
+        let mut commands = Vec::new();
+        let root = NodeId::Vault(vault.to_string());
+        if self.node(&root).is_none() {
+            commands.push(TreeCommand::AddVault {
+                name: vault.to_string(),
+            });
+        }
+        let existing: Vec<NodeId> = self.children(&root).to_vec();
+        let desired: BTreeSet<NodeId> =
+            notes.iter().map(|note| NodeId::Note(note.id.uid)).collect();
+        for child in existing {
+            if matches!(child, NodeId::Note(_)) && !desired.contains(&child) {
+                commands.push(TreeCommand::Remove { node: child });
+            }
+        }
+        for note in notes {
+            let id = NodeId::Note(note.id.uid);
+            let name = if note.title.trim().is_empty() {
+                note.id.as_str().to_string()
+            } else {
+                note.title.clone()
+            };
+            match self.node(&id) {
+                None => commands.push(TreeCommand::AttachNote {
+                    parent: root.clone(),
+                    note: note.id.uid,
+                    name,
+                }),
+                Some(node) => {
+                    if node.parent.as_ref() != Some(&root) {
+                        commands.push(TreeCommand::Move {
+                            node: id.clone(),
+                            parent: root.clone(),
+                        });
+                    }
+                    if node.name != name {
+                        commands.push(TreeCommand::Rename { node: id, name });
+                    }
+                }
+            }
+        }
+        let mut events = Vec::new();
+        for command in commands {
+            events.extend(command.apply(self)?.events);
+        }
+        Ok(TreeDelta {
+            revision: self.revision,
+            events,
+        })
+    }
+
+    fn sync_snapshot(
+        &mut self,
+        snapshot: &BTreeMap<String, Vec<TableSummary>>,
+    ) -> Result<TreeDelta> {
+        let mut commands = Vec::new();
+        for root in self.roots() {
+            if let NodeId::Backend(name) = root
+                && !snapshot.contains_key(&name)
+            {
+                commands.push(TreeCommand::RemoveBackend { name });
+            }
+        }
+        for (backend_name, tables) in snapshot {
+            let backend_id = NodeId::Backend(backend_name.clone());
+            if self.node(&backend_id).is_none() {
+                commands.push(TreeCommand::AddBackend {
+                    name: backend_name.clone(),
+                });
+            }
+            let existing: Vec<NodeId> = self.children(&backend_id).to_vec();
+            let desired: BTreeSet<NodeId> =
+                tables.iter().map(|table| NodeId::Table(table.id)).collect();
+            for child in &existing {
+                if matches!(child, NodeId::Table(_)) && !desired.contains(child) {
+                    commands.push(TreeCommand::Remove {
+                        node: child.clone(),
+                    });
+                }
+            }
+            for table in tables {
+                let id = NodeId::Table(table.id);
+                match self.node(&id) {
+                    None => commands.push(TreeCommand::AttachTable {
+                        parent: backend_id.clone(),
+                        table: table.id,
+                        name: table.name.clone(),
+                    }),
+                    Some(node) => {
+                        if node.parent.as_ref() != Some(&backend_id) {
+                            commands.push(TreeCommand::Move {
+                                node: id.clone(),
+                                parent: backend_id.clone(),
+                            });
+                        }
+                        if node.name != table.name {
+                            commands.push(TreeCommand::Rename {
+                                node: id,
+                                name: table.name.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let mut events = Vec::new();
+        for command in commands {
+            events.extend(command.apply(self)?.events);
+        }
+        Ok(TreeDelta {
+            revision: self.revision,
+            events,
+        })
+    }
+
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
@@ -220,9 +378,9 @@ impl WorkspaceTree {
             {
                 return Err(SheetahError::TreeNodeExists(format!("{parent_id}/{name}")));
             }
-        } else if kind != NodeKind::Backend {
+        } else if !matches!(kind, NodeKind::Backend | NodeKind::Vault) {
             return Err(SheetahError::InvalidTreeOperation(
-                "only a backend can be a root node".to_string(),
+                "only a backend or vault can be a root node".to_string(),
             ));
         }
         let node = TreeNode {
@@ -495,6 +653,12 @@ pub enum TreeCommand {
     RemoveBackend {
         name: String,
     },
+    AddVault {
+        name: String,
+    },
+    RemoveVault {
+        name: String,
+    },
     CreateDirectory {
         parent: NodeId,
         name: String,
@@ -547,6 +711,13 @@ impl TreeCommand {
             }
             Self::RemoveBackend { name } => {
                 vec![tree.remove_subtree(&NodeId::Backend(name))?]
+            }
+            Self::AddVault { name } => {
+                let id = NodeId::Vault(name.clone());
+                vec![tree.insert(None, name, NodeKind::Vault, id, None)?]
+            }
+            Self::RemoveVault { name } => {
+                vec![tree.remove_subtree(&NodeId::Vault(name))?]
             }
             Self::CreateDirectory { parent, name } => {
                 let id = NodeId::Directory(tree.allocate_directory());

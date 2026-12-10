@@ -8,7 +8,12 @@ mod command_test;
 #[cfg(test)]
 mod contract_docs_test;
 
+pub mod content;
 pub mod csv;
+
+#[cfg(test)]
+mod content_test;
+
 pub mod cursor;
 
 #[cfg(test)]
@@ -107,3 +112,8 @@ pub mod view;
 #[cfg(test)]
 mod view_test;
 pub mod workspace;
+
+pub mod workspace_session;
+
+#[cfg(test)]
+mod workspace_session_test;

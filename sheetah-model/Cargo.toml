@@ -20,6 +20,7 @@ backend-csv = []
 [dependencies]
 thiserror = "1.0"
 async-trait = "0.1.92"
+blake3 = "0.3.8"
 byteorder = "1.5.0"
 dirs = "5"
 futures = "0.3.34"
