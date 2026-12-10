@@ -1488,8 +1488,10 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         cx: &mut Context<Self>,
     ) {
         self.editing_line = Some(ix);
-        self.line_field
-            .update(cx, |field, cx| field.set_text(line, window, cx));
+        self.line_field.update(cx, |field, cx| {
+            field.set_text(line, window, cx);
+            field.focus(window, cx);
+        });
         cx.notify();
     }
 
