@@ -56,8 +56,9 @@ Settings, from the side menu's Settings button:
   previewed file, or Settings. The ☰ side menu picks documents (a vault
   tree loaded from the notes session, plus every table as a sheet);
   picking one opens or activates its tab. Its gear button opens Settings.
-- **Notes**: a `NotesSession`-backed editor that autosaves as you type,
-  with a Markdown preview. New creates and opens a tab.
+- **Notes**: a `NotesSession`-backed editor filling the pane — lines render
+  as Markdown, tap a line to edit it as raw Markdown (autosaves as you
+  type). New creates and opens a tab.
 - **Commands**: the app-bar Commands button opens the command palette —
   including Rename table, which switches to the sheet tab and opens the
   rename form.

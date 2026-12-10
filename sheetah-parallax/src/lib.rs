@@ -256,6 +256,21 @@ fn appearance_mode_at(ix: usize) -> ColorMode {
     }
 }
 
+/// Replace one line (0-based) of `source`, preserving a trailing newline.
+/// Out-of-range indexes return the source unchanged.
+fn replace_line(source: &str, ix: usize, text: &str) -> String {
+    let mut lines: Vec<&str> = source.lines().collect();
+    if ix >= lines.len() {
+        return source.to_string();
+    }
+    lines[ix] = text;
+    let mut out = lines.join("\n");
+    if source.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
 /// Character and line counts for the notes footer (not bytes).
 fn note_counts(text: &str) -> (usize, usize) {
     (text.chars().count(), text.lines().count())
@@ -729,9 +744,10 @@ struct Demo {
     active_tab: usize,
     /// The autohide side menu (file/table switcher) is open.
     show_menu: bool,
-    /// Show the selected note rendered as Markdown instead of in the editor.
-    preview: bool,
-    note_field: Entity<TextField>,
+    /// The note line currently being edited as raw Markdown; every other
+    /// line renders. `None` = fully rendered, scrollable note.
+    editing_line: Option<usize>,
+    line_field: Entity<TextField>,
     cell_field: Entity<TextField>,
     rename_field: Entity<TextField>,
     column_field: Entity<TextField>,
@@ -775,10 +791,8 @@ struct Demo {
 
 impl Demo {
     fn new(cx: &mut Context<Self>) -> Self {
-        let note_field = cx.new(|cx| {
-            TextField::new("note", cx)
-                .configuration(ime_configuration(FieldKind::Note))
-                .multi_line(6, Some(12), None)
+        let line_field = cx.new(|cx| {
+            TextField::new("note-line", cx).configuration(ime_configuration(FieldKind::Note))
         });
         let cell_field = cx
             .new(|cx| TextField::new("cell", cx).configuration(ime_configuration(FieldKind::Cell)));
@@ -813,8 +827,7 @@ A local-first **notes and spreadsheet** app.
 
 ## Moving around
 
-- `Enter` edits the selected cell
-- `Esc` cancels an edit
+- type in the cell field to autosave the selected cell
 - the arrow pad moves the selection
 - tap a column header to edit its schema
 
@@ -828,7 +841,7 @@ A local-first **notes and spreadsheet** app.
 > Everything is stored locally.
 
 ```rust
-let session = SpreadsheetSession::new(backend);
+let session = frontend::memory();
 ```
 
 ## Notes
@@ -836,11 +849,9 @@ let session = SpreadsheetSession::new(backend);
 Notes are Markdown, so headings, **bold**, *italic*, `code`,
 [links](https://example.com) and lists all render.
 
-1. open the notes tab
-2. pick a note
-3. press Preview
-
-Drag the preview up and down to scroll it.
+1. open a note from the side menu
+2. tap a line to edit it as raw Markdown
+3. drag to scroll
 ",
             ),
         ] {
@@ -872,8 +883,8 @@ Drag the preview up and down to scroll it.
             tabs: vec![Pane::Note(first_note), Pane::Sheet(first_sheet)],
             active_tab: 0,
             show_menu: false,
-            preview: false,
-            note_field,
+            editing_line: None,
+            line_field,
             cell_field,
             rename_field,
             column_field,
@@ -903,14 +914,24 @@ Drag the preview up and down to scroll it.
         };
 
         let note_sub = cx.subscribe(
-            &demo.note_field,
+            &demo.line_field,
             |this, field, event: &TextFieldEvent, cx| {
-                // Autosave on every change (IME commits, swipe typing, speech);
-                // the helper skips echoes of programmatic set_text.
-                if matches!(event, TextFieldEvent::Change | TextFieldEvent::Submit) {
-                    let text = field.read(cx).text().to_string();
-                    autosave_note(&this.notes, &text);
-                    cx.notify();
+                // The tapped line edits as raw Markdown and autosaves on
+                // every change; submitting the line returns it to rendered.
+                match event {
+                    TextFieldEvent::Change => {
+                        let text = field.read(cx).text().to_string();
+                        if let Some(ix) = this.editing_line {
+                            let source = this.notes.state().displayed_source().to_string();
+                            autosave_note(&this.notes, &replace_line(&source, ix, &text));
+                        }
+                        cx.notify();
+                    }
+                    TextFieldEvent::Submit => {
+                        this.editing_line = None;
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             },
         );
@@ -985,9 +1006,6 @@ Drag the preview up and down to scroll it.
 
     /// Seed the text fields; needs a window, so it runs after the view exists.
     fn init(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let note = self.notes.state().displayed_source().to_string();
-        self.note_field
-            .update(cx, |field, cx| field.set_text(&note, window, cx));
         self.sync_cell_field(window, cx);
         match parallax::platform::behaviour::current_behaviour() {
             Ok(row) => {
@@ -1028,9 +1046,7 @@ Drag the preview up and down to scroll it.
                 if let Err(error) = pollster::block_on(self.notes.select_note_by_name(&name)) {
                     log::error!("select note {name} failed: {error}");
                 }
-                let source = self.notes.state().displayed_source().to_string();
-                self.note_field
-                    .update(cx, |field, cx| field.set_text(&source, window, cx));
+                self.editing_line = None;
             }
             Some(Pane::Sheet(id)) => {
                 if let Err(error) = pollster::block_on(self.session.select_table(id)) {
@@ -1333,11 +1349,6 @@ Drag the preview up and down to scroll it.
     }
 
     /// Renders the selected note with sheetah-model's Markdown document.
-    fn markdown_preview(&mut self, cx: &mut Context<Self>) -> Div {
-        let source = self.notes.state().displayed_source().to_string();
-        self.markdown_view(&source, cx)
-    }
-
     /// Renders `source` with sheetah-model's Markdown document.
     fn markdown_view(&self, source: &str, cx: &mut Context<Self>) -> Div {
         let colors = cx.theme().colors;
@@ -1396,27 +1407,59 @@ Drag the preview up and down to scroll it.
 
     fn notes_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.notes.state();
-        let (chars, lines) = note_counts(state.displayed_source());
-        let body: AnyElement = if self.preview {
-            ScrollView::new("preview-scroll")
-                .flex_1()
-                .min_h_0()
-                .child(self.markdown_preview(cx))
-                .into_any_element()
-        } else {
-            self.note_field.clone().into_any_element()
-        };
+        let source = state.displayed_source().to_string();
+        let (chars, line_count) = note_counts(&source);
+        // Inline rendering: every line renders as Markdown filling the pane;
+        // the tapped line (the cursor's line) edits as raw source instead.
+        // No separate edit/preview modes.
+        let editing = self.editing_line;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (ix, line) in source.lines().enumerate() {
+            if editing == Some(ix) {
+                rows.push(
+                    div()
+                        .flex_1()
+                        .child(self.line_field.clone())
+                        .into_any_element(),
+                );
+            } else {
+                let raw = line.to_string();
+                rows.push(
+                    div()
+                        .min_h(px(20.))
+                        .child(self.markdown_view(line, cx))
+                        .id(ElementId::named_usize("note-line", ix))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.begin_line_edit(ix, &raw, window, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        if source.is_empty() {
+            rows.push(
+                div()
+                    .min_h(px(20.))
+                    .child(div().text_sm().child("Tap to start writing."))
+                    .id(ElementId::named_usize("note-line", 0))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.begin_line_edit(0, "", window, cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
         div()
             .size_full()
             .flex()
             .flex_col()
             .gap_3()
             .p_4()
-            .child(body)
-            // Reachability: in edit mode the field keeps its natural height
-            // and the footer pins to the bottom instead of hugging the field.
-            // (Preview mode already fills via its flex_1 scroll view.)
-            .when(!self.preview, |col| col.child(div().flex_1()))
+            .child(
+                ScrollView::new("note-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex().flex_col().gap_1().children(rows)),
+            )
             .child(
                 div()
                     .flex()
@@ -1425,26 +1468,29 @@ Drag the preview up and down to scroll it.
                     .child(
                         div()
                             .text_sm()
-                            .child(format!("{chars} chars · {lines} lines")),
+                            .child(format!("{chars} chars · {line_count} lines")),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(Button::new("new-note").child("New").on_click(
-                                cx.listener(|this, _, window, cx| this.new_note(window, cx)),
-                            ))
-                            .child(
-                                Button::new("preview")
-                                    .child(if self.preview { "Edit" } else { "Preview" })
-                                    .on_click(cx.listener(|this, _, _window, cx| {
-                                        this.preview = !this.preview;
-                                        cx.notify();
-                                    })),
-                            ),
+                        Button::new("new-note")
+                            .child("New")
+                            .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx))),
                     ),
             )
             .into_any_element()
+    }
+
+    /// Start editing note line `ix` as raw Markdown (tap a rendered line).
+    fn begin_line_edit(
+        &mut self,
+        ix: usize,
+        line: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing_line = Some(ix);
+        self.line_field
+            .update(cx, |field, cx| field.set_text(line, window, cx));
+        cx.notify();
     }
 
     /// Create a note and show it in the editor.
@@ -1599,9 +1645,13 @@ Drag the preview up and down to scroll it.
         div()
             .id("tab-strip")
             .overflow_x_scroll()
+            .flex()
+            .gap_1()
+            .px_2()
+            .py_1()
             .border_b_1()
             .border_color(cx.theme().colors.border)
-            .child(div().flex().gap_1().px_2().py_1().children(chips))
+            .children(chips)
             .into_any_element()
     }
 
@@ -1641,6 +1691,8 @@ Drag the preview up and down to scroll it.
                     .child(
                         div()
                             .text_sm()
+                            .px_2()
+                            .py_1()
                             .child("✎")
                             .id(ElementId::named_usize("tree-rename", ix))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2940,6 +2992,29 @@ mod tests {
         let state = sheet.state();
         assert_eq!(state.table_id, Some(id_before));
         assert_eq!(state.active_table_name(), "Budget");
+    }
+
+    #[test]
+    fn replacing_one_line_keeps_the_rest_of_the_note() {
+        let source = "# Title\n\nBuy **milk**\nReply to Ellie";
+        assert_eq!(
+            replace_line(source, 2, "Buy oat milk"),
+            "# Title\n\nBuy oat milk\nReply to Ellie"
+        );
+        assert_eq!(
+            replace_line(source, 0, "# New"),
+            "# New\n\nBuy **milk**\nReply to Ellie"
+        );
+        assert_eq!(
+            replace_line(source, 99, "nope"),
+            source,
+            "out of range is unchanged"
+        );
+        assert_eq!(
+            replace_line("a\nb\n", 1, "c"),
+            "a\nc\n",
+            "trailing newline preserved"
+        );
     }
 
     #[test]

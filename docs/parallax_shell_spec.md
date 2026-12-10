@@ -205,6 +205,13 @@ follow-up work; new shell actions must use dispatch.
 
 - Notes run on `NotesSession`: create/edit/save commit through the session
   (test: `editing_a_note_commits_through_the_session`), entering the tab
-  refreshes from the store. Markdown preview renders through the model's
-  document types. Quick switch, full-text search, backlinks UI and note
-  deletion are not in the shell yet.
+  refreshes from the store.
+- There are **no edit/preview modes**: the note fills the pane rendered
+  line by line, and the tapped (cursor) line — only that line — switches to
+  a raw-Markdown field; submitting returns it to rendered form. Lines are
+  rendered independently, so multi-line constructs (fenced blocks) render
+  per line.
+  Seams: `replace_line`, `begin_line_edit`.
+  Test: `replacing_one_line_keeps_the_rest_of_the_note`.
+- Quick switch, full-text search, backlinks UI and note deletion are not
+  in the shell yet. Note renaming lives in the drawer (see File tree).
