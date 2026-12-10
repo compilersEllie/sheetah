@@ -52,7 +52,15 @@ guide note's "tap a column header to edit its schema" is true again.
   `autosaving_a_note_commits_without_a_save_step`.
 - The **command palette** is available on Android from the app-bar
   Commands button. Typing filters entries through the session; tapping an
-  entry (or IME-submit on the highlighted entry) selects and runs it.
+  entry (or IME-submit on the highlighted entry) selects and runs it. The
+  panel has an ✕ close button (dispatches `Command::Cancel`). With an
+  empty query, **pinned commands lead** (☆/★ per-row toggle, pin order),
+  then the **recently-run LRU** (most-recent first, capped at five, moves
+  to front on reuse), then the session ranking. The lists are shell state
+  for now; persistence arrives with the config plumbing.
+  Seams: `record_recent`, `toggle_pin`, `ordered_entry_indexes`.
+  Tests: `palette_ordering_puts_pinned_then_recent_first`,
+  `recent_commands_are_lru_capped_and_pinning_toggles`.
   Seams: `open_palette`, `sync_palette_query`, `run_palette_entry`.
   Tests: `running_a_palette_entry_executes_its_command`,
   `palette_rename_entry_opens_the_rename_form_state`.
@@ -75,6 +83,15 @@ guide note's "tap a column header to edit its schema" is true again.
   come from the platform IME. Drafts move through the model's Unicode
   scalar char APIs; nothing assumes ASCII or byte lengths.
   Test: `unicode_text_from_an_ime_commits_through_the_draft_api`.
+- Fields **explicitly enable IME assistance**: the widget default
+  (`TextInputConfiguration::default`) disables autocorrect and suggestions,
+  which also kills Gboard glide typing. `ime_configuration` turns
+  autocorrect and suggestions on for every field (sentences capitalization
+  for notes, Done action for single-line fields).
+  Test: `every_field_enables_ime_assistance`.
+- Controls sit at the **bottom** for thumb reach: the sheet grid fills the
+  screen with rename/toolbar/selection/cell-field/status pinned below it,
+  and the notes footer pins to the bottom under the editor.
 - Chrome stays minimal: icon+label buttons for primary actions, icon-only
   buttons only for ☰/⚙/✕/pad glyphs, and commit failures surface in the
   session status line instead of dialogues. Full localization (message
@@ -106,11 +123,24 @@ guide note's "tap a column header to edit its schema" is true again.
   `file_tree_activation_toggles_folders_and_opens_files`,
   `flatten_tree_hides_collapsed_children`, `path_label_names_each_level`.
 
+- The tree **refreshes from the sessions** whenever the menu opens and
+  after note/table creation, rename, delete or any palette run, so new
+  files appear without a restart.
+  Test: `tree_reload_picks_up_notes_created_after_startup`.
+- **Directories and moves** exist at the presentation layer: "+ Folder"
+  creates an (empty) directory via a sanitised path form (`sanitized_dir_path`
+  rejects absolute/traversal paths), and Move mode repaths the selected file
+  under the next tapped folder (`move_file_path`), remembered across
+  refreshes. Real filesystem semantics arrive with Phase B.
+  Tests: `new_folder_paths_are_sanitised`,
+  `moving_a_file_repaths_it_under_the_target_folder`,
+  `tree_includes_empty_directories_from_the_loader`.
+
 Known limits (by design until the workspace/filesystem phases in
 [`workspace_backends_plan.md`](workspace_backends_plan.md)): the loader
-reads the in-memory sessions seeded at startup, so notes created or tables
-renamed/created after startup do not appear in the tree until restart, and
-sheet CSV is a naive comma join for preview only.
+reads the in-memory sessions, folder creation/moves are presentation-level
+state on top of the loaded entries, and sheet CSV is a naive comma join
+for preview only.
 
 ## Appearance (Auto/Light/Dark)
 

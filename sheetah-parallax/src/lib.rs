@@ -7,14 +7,16 @@
 //! `NotesSession`; the vault tree is loaded from the sessions (see
 //! `load_tree_files`) until the workspace filesystem backends land.
 
-use parallax::gpui::{FontWeight, Subscription};
+use parallax::gpui::{
+    Autocapitalize, FontWeight, Subscription, TextInputAction, TextInputConfiguration,
+};
 use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent};
 use parallax::widgets::{AppBar, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
     self, ColorMode, Command, InlineStyle, InputMode, MarkdownLineKind, MemoryNotesSession,
-    MemorySession, TableId, TableSummary, looks_like_markdown, render_markdown_cached,
-    spreadsheet_column_name,
+    MemorySession, PaletteEntry, TableId, TableSummary, looks_like_markdown,
+    render_markdown_cached, spreadsheet_column_name,
 };
 
 /// Replace the session's edit draft with `text`, using the session's char-level
@@ -68,6 +70,79 @@ fn commit_column_editor_text(session: &MemorySession, text: &str) {
         Ok(()) => log::info!("column committed"),
         Err(error) => log::error!("column commit failed: {error}"),
     }
+}
+
+/// Which shell text field an IME configuration is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FieldKind {
+    Note,
+    Cell,
+    Rename,
+    Column,
+    Palette,
+    NewFolder,
+}
+
+/// IME configuration for a field. The widget default disables all text
+/// assistance (`TextInputConfiguration::default`), which also turns off
+/// Gboard glide typing and suggestions; every field opts back in here so
+/// swipe typing, speech-to-text, autocomplete and multi-language IMEs work.
+fn ime_configuration(kind: FieldKind) -> TextInputConfiguration {
+    TextInputConfiguration {
+        autocorrect: true,
+        autocapitalize: match kind {
+            FieldKind::Note => Autocapitalize::Sentences,
+            _ => Autocapitalize::None,
+        },
+        suggestions: true,
+        input_action: match kind {
+            FieldKind::Note => TextInputAction::Unspecified,
+            _ => TextInputAction::Done,
+        },
+        keyboard_type: parallax::gpui::KeyboardType::Text,
+        secure: false,
+        autofill: None,
+    }
+}
+
+/// Maximum remembered recently-run palette commands (the LRU cache size).
+const RECENT_LIMIT: usize = 5;
+
+/// Record a palette entry id as most-recently used, evicting beyond the cap.
+fn record_recent(recent: &mut Vec<&'static str>, id: &'static str) {
+    recent.retain(|existing| *existing != id);
+    recent.insert(0, id);
+    recent.truncate(RECENT_LIMIT);
+}
+
+/// Pin or unpin a palette entry id (pinned order is first-pinned first).
+fn toggle_pin(pinned: &mut Vec<&'static str>, id: &'static str) {
+    if let Some(ix) = pinned.iter().position(|existing| *existing == id) {
+        pinned.remove(ix);
+    } else {
+        pinned.push(id);
+    }
+}
+
+/// Order palette entries for display with an empty query: pinned first (in
+/// pin order), then recent (MRU first), then the rest in session order.
+fn ordered_entry_indexes(entries: &[PaletteEntry], pinned: &[&str], recent: &[&str]) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    let mut seen = vec![false; entries.len()];
+    for id in pinned.iter().chain(recent.iter()) {
+        if let Some(ix) = entries.iter().position(|entry| entry.id == *id)
+            && !seen[ix]
+        {
+            seen[ix] = true;
+            out.push(ix);
+        }
+    }
+    for (ix, is_seen) in seen.iter().enumerate() {
+        if !is_seen {
+            out.push(ix);
+        }
+    }
+    out
 }
 
 fn cycle_column_kind(session: &MemorySession, delta: i32) {
@@ -185,12 +260,52 @@ fn note_counts(text: &str) -> (usize, usize) {
     (text.chars().count(), text.lines().count())
 }
 
-/// One file handed to the tree builder by a loader: a workspace-relative
-/// path plus its loaded content. This is the seam the filesystem backends in
+/// One entry handed to the tree builder by a loader: a workspace-relative
+/// path plus its loaded content (`None` for an explicit empty directory).
+/// This is the seam the filesystem backends in
 /// `docs/workspace_backends_plan.md` will feed.
+#[derive(Clone)]
 struct TreeFile {
     path: std::path::PathBuf,
-    content: String,
+    content: Option<String>,
+}
+
+/// Sanitise a user-typed directory path: relative, non-empty components, no
+/// traversal. Returns `None` for anything else.
+fn sanitized_dir_path(input: &str) -> Option<std::path::PathBuf> {
+    if input.trim().starts_with('/') {
+        return None;
+    }
+    let trimmed = input.trim().trim_matches('/');
+    if trimmed.is_empty()
+        || trimmed
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return None;
+    }
+    Some(std::path::PathBuf::from(trimmed))
+}
+
+/// Move the file at `from` under directory `to_dir` in the loaded entry
+/// list. Returns false when the source is missing or the target exists.
+fn move_file_path(
+    files: &mut [TreeFile],
+    from: &std::path::Path,
+    to_dir: &std::path::Path,
+) -> bool {
+    let Some(file_name) = from.file_name() else {
+        return false;
+    };
+    let target = to_dir.join(file_name);
+    if target == from || files.iter().any(|f| f.path == target) {
+        return false;
+    }
+    let Some(entry) = files.iter_mut().find(|f| f.path == from) else {
+        return false;
+    };
+    entry.path = target;
+    true
 }
 
 /// One node of the vault tree. `content` is `Some` for files.
@@ -224,13 +339,17 @@ impl FileNode {
 /// Group loaded files into a directory tree by path components, sorted by
 /// path (directories and files interleaved by name at each level).
 fn tree_from_files(files: &[TreeFile]) -> Vec<FileNode> {
-    fn insert(nodes: &mut Vec<FileNode>, components: &[std::ffi::OsString], content: &str) {
+    fn insert(nodes: &mut Vec<FileNode>, components: &[std::ffi::OsString], content: Option<&str>) {
         let Some(first) = components.first() else {
             return;
         };
         let name = first.to_string_lossy().into_owned();
         if components.len() == 1 {
-            nodes.push(FileNode::file(name, content));
+            if let Some(content) = content {
+                nodes.push(FileNode::file(name, content));
+            } else if !nodes.iter().any(|n| n.content.is_none() && n.name == name) {
+                nodes.push(FileNode::dir(name, Vec::new()));
+            }
             return;
         }
         let ix = match nodes
@@ -263,7 +382,7 @@ fn tree_from_files(files: &[TreeFile]) -> Vec<FileNode> {
             .map(|c| c.as_os_str().to_owned())
             .collect();
         if !components.is_empty() {
-            insert(&mut roots, &components, &file.content);
+            insert(&mut roots, &components, file.content.as_deref());
         }
     }
     sort_level(&mut roots);
@@ -294,7 +413,7 @@ fn load_tree_files(notes: &MemoryNotesSession, session: &MemorySession) -> Vec<T
         match pollster::block_on(notes.note_source(&summary.id)) {
             Ok(source) => files.push(TreeFile {
                 path: std::path::PathBuf::from("notes").join(format!("{}.md", summary.id.as_str())),
-                content: source,
+                content: Some(source),
             }),
             Err(error) => log::error!("loading {} for the file tree failed: {error}", summary.id),
         }
@@ -311,7 +430,7 @@ fn load_tree_files(notes: &MemoryNotesSession, session: &MemorySession) -> Vec<T
         let safe_name = table.name.replace('/', "-");
         files.push(TreeFile {
             path: std::path::PathBuf::from("sheets").join(format!("{safe_name}.csv")),
-            content: sheet_csv(session),
+            content: Some(sheet_csv(session)),
         });
     }
     if let Some(active) = active {
@@ -448,6 +567,7 @@ fn node_mut<'a>(nodes: &'a mut [FileNode], path: &[usize]) -> &'a mut FileNode {
 /// A file opened from the tree.
 struct SelectedFile {
     path: Vec<usize>,
+    file_path: std::path::PathBuf,
     content: String,
 }
 
@@ -494,10 +614,25 @@ struct Demo {
     rename_field: Entity<TextField>,
     column_field: Entity<TextField>,
     palette_field: Entity<TextField>,
+    new_folder_field: Entity<TextField>,
+    /// Loaded tree entries (the loader's last snapshot); `tree` derives from
+    /// these plus `extra_dirs` and `moved_files`.
+    files: Vec<TreeFile>,
+    /// Directories created in the side menu (empty dirs have no file entry).
+    extra_dirs: Vec<std::path::PathBuf>,
+    /// Presentation moves: (loaded path, moved-to path), reapplied on refresh.
+    moved_files: Vec<(std::path::PathBuf, std::path::PathBuf)>,
+    show_new_folder: bool,
+    /// When set, the next folder tap in the tree moves this file there.
+    move_from: Option<std::path::PathBuf>,
     /// Set when a palette run opened the rename/column form; consumed in
     /// `render` (which has the window needed to seed the field).
     seed_rename_field: bool,
     seed_column_field: bool,
+    /// Palette LRU: recently run entry ids, most-recent first (capped).
+    recent_commands: Vec<&'static str>,
+    /// Palette pins, in pin order; always listed before recent entries.
+    pinned_commands: Vec<&'static str>,
     notes: MemoryNotesSession,
     /// The vault tree loaded from the sessions, and the file opened from it.
     tree: Vec<FileNode>,
@@ -513,11 +648,25 @@ struct Demo {
 
 impl Demo {
     fn new(cx: &mut Context<Self>) -> Self {
-        let note_field = cx.new(|cx| TextField::new("note", cx).multi_line(6, Some(12), None));
-        let cell_field = cx.new(|cx| TextField::new("cell", cx));
-        let rename_field = cx.new(|cx| TextField::new("rename", cx));
-        let column_field = cx.new(|cx| TextField::new("column", cx));
-        let palette_field = cx.new(|cx| TextField::new("palette", cx));
+        let note_field = cx.new(|cx| {
+            TextField::new("note", cx)
+                .configuration(ime_configuration(FieldKind::Note))
+                .multi_line(6, Some(12), None)
+        });
+        let cell_field = cx
+            .new(|cx| TextField::new("cell", cx).configuration(ime_configuration(FieldKind::Cell)));
+        let rename_field = cx.new(|cx| {
+            TextField::new("rename", cx).configuration(ime_configuration(FieldKind::Rename))
+        });
+        let column_field = cx.new(|cx| {
+            TextField::new("column", cx).configuration(ime_configuration(FieldKind::Column))
+        });
+        let palette_field = cx.new(|cx| {
+            TextField::new("palette", cx).configuration(ime_configuration(FieldKind::Palette))
+        });
+        let new_folder_field = cx.new(|cx| {
+            TextField::new("new-folder", cx).configuration(ime_configuration(FieldKind::NewFolder))
+        });
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         for (id, source) in [
@@ -570,7 +719,8 @@ Drag the preview up and down to scroll it.
         pollster::block_on(notes.select_note_by_name("inbox")).expect("select the first note");
         let session = frontend::memory();
         pollster::block_on(session.open()).expect("open the in-memory session");
-        let tree = tree_from_files(&load_tree_files(&notes, &session));
+        let files = load_tree_files(&notes, &session);
+        let tree = tree_from_files(&files);
 
         let notes_state = notes.state();
         let first_note = notes_state
@@ -598,8 +748,16 @@ Drag the preview up and down to scroll it.
             rename_field,
             column_field,
             palette_field,
+            new_folder_field,
+            files,
+            extra_dirs: Vec::new(),
+            moved_files: Vec::new(),
+            show_new_folder: false,
+            move_from: None,
             seed_rename_field: false,
             seed_column_field: false,
+            recent_commands: Vec::new(),
+            pinned_commands: Vec::new(),
             notes,
             tree,
             selected: None,
@@ -658,13 +816,27 @@ Drag the preview up and down to scroll it.
                         .as_ref()
                         .map(|palette| palette.selected)
                         .unwrap_or(0);
-                    run_palette_entry(&this.session, selected);
-                    this.finish_palette_run(cx);
+                    this.run_palette_ix(selected, cx);
                 }
                 _ => {}
             },
         );
-        demo._subs = vec![note_sub, cell_sub, rename_sub, column_sub, palette_sub];
+        let folder_sub = cx.subscribe(
+            &demo.new_folder_field,
+            |this, _, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::Submit) {
+                    this.create_folder_from_field(cx);
+                }
+            },
+        );
+        demo._subs = vec![
+            note_sub,
+            cell_sub,
+            rename_sub,
+            column_sub,
+            palette_sub,
+            folder_sub,
+        ];
         demo
     }
 
@@ -762,10 +934,67 @@ Drag the preview up and down to scroll it.
         cx.notify();
     }
 
+    /// Run palette entry `ix`, remembering it in the recent-commands LRU.
+    fn run_palette_ix(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let id = self
+            .session
+            .state()
+            .command_palette
+            .as_ref()
+            .and_then(|palette| palette.entries.get(ix))
+            .map(|entry| entry.id);
+        run_palette_entry(&self.session, ix);
+        if let Some(id) = id {
+            record_recent(&mut self.recent_commands, id);
+        }
+        self.finish_palette_run(cx);
+    }
+
+    /// Rebuild the visible tree from the loaded files plus user directories.
+    fn rebuild_tree(&mut self) {
+        let mut all = self.files.clone();
+        for dir in &self.extra_dirs {
+            all.push(TreeFile {
+                path: dir.clone(),
+                content: None,
+            });
+        }
+        self.tree = tree_from_files(&all);
+    }
+
+    /// Reload tree entries from the live sessions (new notes/tables appear),
+    /// reapplying presentation moves for files that still exist.
+    fn refresh_tree(&mut self) {
+        let mut files = load_tree_files(&self.notes, &self.session);
+        for (from, to) in &self.moved_files {
+            if let Some(entry) = files.iter_mut().find(|f| &f.path == from) {
+                entry.path = to.clone();
+            }
+        }
+        self.files = files;
+        self.rebuild_tree();
+    }
+
+    fn create_folder_from_field(&mut self, cx: &mut Context<Self>) {
+        let text = self.new_folder_field.read(cx).text().to_string();
+        match sanitized_dir_path(&text) {
+            Some(path) => {
+                if !self.extra_dirs.contains(&path) {
+                    self.extra_dirs.push(path);
+                }
+                self.show_new_folder = false;
+                self.rebuild_tree();
+            }
+            None => log::error!("invalid folder path: {text:?}"),
+        }
+        cx.notify();
+    }
+
     /// After a palette entry ran: if it opened a form (rename, column
     /// editor), switch to that table's tab and flag the field for seeding
     /// in render; otherwise resync the cell field on the next render.
     fn finish_palette_run(&mut self, cx: &mut Context<Self>) {
+        self.refresh_tree();
         let state = self.session.state();
         if state.renaming {
             self.seed_rename_field = true;
@@ -810,6 +1039,7 @@ Drag the preview up and down to scroll it.
             Ok(()) => log::info!("table renamed"),
             Err(error) => log::error!("table rename failed: {error}"),
         }
+        self.refresh_tree();
         cx.notify();
     }
 
@@ -888,6 +1118,7 @@ Drag the preview up and down to scroll it.
             Err(error) => log::error!("table delete failed: {error}"),
         }
         self.sync_cell_field(window, cx);
+        self.refresh_tree();
         cx.notify();
     }
 
@@ -972,6 +1203,10 @@ Drag the preview up and down to scroll it.
             .gap_3()
             .p_4()
             .child(body)
+            // Reachability: in edit mode the field keeps its natural height
+            // and the footer pins to the bottom instead of hugging the field.
+            // (Preview mode already fills via its flex_1 scroll view.)
+            .when(!self.preview, |col| col.child(div().flex_1()))
             .child(
                 div()
                     .flex()
@@ -1009,6 +1244,7 @@ Drag the preview up and down to scroll it.
         if let Err(error) = pollster::block_on(self.notes.create_note(&name, "# New note\n\n")) {
             log::error!("new note failed: {error}");
         }
+        self.refresh_tree();
         self.open_tab(Pane::Note(name), window, cx);
     }
 
@@ -1020,6 +1256,17 @@ Drag the preview up and down to scroll it.
         };
         let primary = cx.theme().colors.primary;
         let primary_foreground = cx.theme().colors.primary_foreground;
+        // With an empty query, pinned then recent commands lead the list;
+        // a typed query uses the session's match ranking as-is.
+        let ordered: Vec<usize> = if palette.query.is_empty() {
+            ordered_entry_indexes(
+                &palette.entries,
+                &self.pinned_commands,
+                &self.recent_commands,
+            )
+        } else {
+            (0..palette.entries.len()).collect()
+        };
         let mut rows: Vec<AnyElement> = Vec::new();
         if palette.entries.is_empty() {
             rows.push(
@@ -1029,22 +1276,42 @@ Drag the preview up and down to scroll it.
                     .into_any_element(),
             );
         }
-        for (ix, entry) in palette.entries.iter().enumerate() {
+        for ix in ordered {
+            let entry = &palette.entries[ix];
             let label = entry.label;
+            let id = entry.id;
+            let is_pinned = self.pinned_commands.contains(&id);
             rows.push(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .px_2()
                     .py_1()
                     .rounded_sm()
                     .when(ix == palette.selected, |row| {
                         row.bg(primary).text_color(primary_foreground)
                     })
-                    .child(div().text_sm().child(label))
-                    .id(ElementId::named_usize("palette-entry", ix))
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        run_palette_entry(&this.session, ix);
-                        this.finish_palette_run(cx);
-                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .child(label)
+                            .id(ElementId::named_usize("palette-entry", ix))
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.run_palette_ix(ix, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(if is_pinned { "★" } else { "☆" })
+                            .id(ElementId::named_usize("palette-pin", ix))
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                toggle_pin(&mut this.pinned_commands, id);
+                                cx.notify();
+                            })),
+                    )
                     .into_any_element(),
             );
         }
@@ -1055,7 +1322,21 @@ Drag the preview up and down to scroll it.
             .p_2()
             .border_b_1()
             .border_color(cx.theme().colors.border)
-            .child(div().flex_1().child(self.palette_field.clone()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(self.palette_field.clone()))
+                    .child(
+                        Button::new("palette-close")
+                            .child(glyph("✕"))
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                dispatch(&this.session, Command::Cancel);
+                                cx.notify();
+                            })),
+                    ),
+            )
             .children(rows)
             .into_any_element()
     }
@@ -1147,10 +1428,25 @@ Drag the preview up and down to scroll it.
                     .child(div().text_sm().child(row.name))
                     .id(ElementId::named_usize("tree", ix))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        let was_dir = node_mut(&mut this.tree, &path).content.is_none();
+                        if was_dir && this.move_from.is_some() {
+                            let from = this.move_from.take().expect("move source checked");
+                            let label = path_label(&this.tree, &path).replace(" / ", "/");
+                            let dest_dir = std::path::PathBuf::from(label);
+                            if move_file_path(&mut this.files, &from, &dest_dir) {
+                                if let Some(name) = from.file_name() {
+                                    this.moved_files.push((from.clone(), dest_dir.join(name)));
+                                }
+                                this.rebuild_tree();
+                            }
+                            cx.notify();
+                            return;
+                        }
                         if let Some((_, content)) = activate_node(node_mut(&mut this.tree, &path)) {
                             let label = path_label(&this.tree, &path);
                             this.selected = Some(SelectedFile {
                                 path: path.clone(),
+                                file_path: std::path::PathBuf::from(label.replace(" / ", "/")),
                                 content,
                             });
                             match activation_for_label(&label) {
@@ -1220,6 +1516,66 @@ Drag the preview up and down to scroll it.
                     .flex_1()
                     .min_h_0()
                     .child(div().flex().flex_col().children(tree)),
+            )
+            .child(div().h(px(1.)).bg(cx.theme().colors.border))
+            .when(self.move_from.is_some(), |menu| {
+                menu.child(
+                    div()
+                        .text_sm()
+                        .child("Tap a folder to move the file there."),
+                )
+            })
+            .when(self.show_new_folder, |menu| {
+                menu.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(self.new_folder_field.clone()))
+                        .child(
+                            Button::new("folder-create")
+                                .variant(ButtonVariant::Primary)
+                                .child("Create")
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.create_folder_from_field(cx)
+                                })),
+                        )
+                        .child(Button::new("folder-cancel").child(glyph("✕")).on_click(
+                            cx.listener(|this, _, _window, cx| {
+                                this.show_new_folder = false;
+                                cx.notify();
+                            }),
+                        )),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new("new-folder")
+                            .child("+ Folder")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.show_new_folder = !this.show_new_folder;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("move-file")
+                            .child(if self.move_from.is_some() {
+                                "Cancel move"
+                            } else {
+                                "Move"
+                            })
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                if this.move_from.is_some() {
+                                    this.move_from = None;
+                                } else if let Some(selected) = &this.selected {
+                                    this.move_from = Some(selected.file_path.clone());
+                                }
+                                cx.notify();
+                            })),
+                    ),
             )
             .into_any_element()
     }
@@ -1505,12 +1861,23 @@ Drag the preview up and down to scroll it.
                 )
         };
 
+        // Reachability: the grid fills the screen; every control sits in a
+        // bottom stack (rename/delete form, structure commands, selection
+        // pad, cell field, status) so thumbs never travel to the top.
         div()
             .size_full()
             .flex()
             .flex_col()
             .gap_2()
             .p_4()
+            .child(header)
+            .children(editor_row)
+            .child(
+                ScrollView::new("grid-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().children(rows)),
+            )
             // Table identity and its actions.
             .child(rename_row)
             // Table structure commands, dispatched through the session.
@@ -1567,14 +1934,6 @@ Drag the preview up and down to scroll it.
                     .gap_2()
                     .child(div().flex_1().child(self.cell_field.clone())),
             )
-            .child(header)
-            .children(editor_row)
-            .child(
-                ScrollView::new("grid-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .child(div().children(rows)),
-            )
             .child(div().text_sm().text_color(muted_foreground).child(status))
             .into_any_element()
     }
@@ -1621,6 +1980,9 @@ impl Render for Demo {
                     .safe_area(true)
                     .leading(Button::new("menu").child(glyph("☰")).on_click(cx.listener(
                         |this, _, _window, cx| {
+                            if !this.show_menu {
+                                this.refresh_tree();
+                            }
                             this.show_menu = !this.show_menu;
                             cx.notify();
                         },
@@ -1819,7 +2181,7 @@ mod tests {
     fn loaded_file(path: &str, content: &str) -> TreeFile {
         TreeFile {
             path: std::path::PathBuf::from(path),
-            content: content.to_string(),
+            content: Some(content.to_string()),
         }
     }
 
@@ -1848,7 +2210,7 @@ mod tests {
             .iter()
             .find(|f| f.path == std::path::Path::new("notes/inbox.md"))
             .expect("inbox listed by the loader");
-        assert_eq!(inbox.content, "# Real inbox\n\nLoaded.");
+        assert_eq!(inbox.content.as_deref(), Some("# Real inbox\n\nLoaded."));
         assert!(
             files
                 .iter()
@@ -2046,6 +2408,161 @@ mod tests {
             .expect("rename entry listed");
         run_palette_entry(&session, ix);
         assert!(session.state().renaming, "rename form state is open");
+    }
+
+    #[test]
+    fn every_field_enables_ime_assistance() {
+        // The widget default disables all text assistance, which also kills
+        // Gboard glide typing and word suggestions. Every shell field must
+        // opt back in explicitly.
+        for kind in [
+            FieldKind::Note,
+            FieldKind::Cell,
+            FieldKind::Rename,
+            FieldKind::Column,
+            FieldKind::Palette,
+        ] {
+            let config = ime_configuration(kind);
+            assert!(config.autocorrect, "{kind:?} autocorrect");
+            assert!(config.suggestions, "{kind:?} suggestions");
+            assert!(!config.secure, "{kind:?} not secure");
+        }
+        assert_eq!(
+            ime_configuration(FieldKind::Note).autocapitalize,
+            Autocapitalize::Sentences
+        );
+    }
+
+    #[test]
+    fn palette_ordering_puts_pinned_then_recent_first() {
+        let entries = vec![
+            PaletteEntry {
+                id: "table.new",
+                label: "New table",
+                command: Command::CreateTable,
+            },
+            PaletteEntry {
+                id: "row.add",
+                label: "Add row",
+                command: Command::AddRow,
+            },
+            PaletteEntry {
+                id: "table.save",
+                label: "Save",
+                command: Command::Save,
+            },
+            PaletteEntry {
+                id: "table.rename",
+                label: "Rename table",
+                command: Command::BeginRename,
+            },
+        ];
+        let ordered = ordered_entry_indexes(&entries, &["table.save"], &["row.add", "table.new"]);
+        assert_eq!(
+            ordered,
+            [2, 1, 0, 3],
+            "pinned, then recent MRU, then the rest"
+        );
+    }
+
+    #[test]
+    fn recent_commands_are_lru_capped_and_pinning_toggles() {
+        let mut recent: Vec<&'static str> = Vec::new();
+        for id in ["a", "b", "c", "d", "e", "f"] {
+            record_recent(&mut recent, id);
+        }
+        assert_eq!(
+            recent,
+            ["f", "e", "d", "c", "b"],
+            "oldest evicted at the cap"
+        );
+        record_recent(&mut recent, "c");
+        assert_eq!(recent.first(), Some(&"c"), "reused command moves to front");
+
+        let mut pinned: Vec<&'static str> = Vec::new();
+        toggle_pin(&mut pinned, "row.add");
+        toggle_pin(&mut pinned, "table.new");
+        assert_eq!(pinned, ["row.add", "table.new"]);
+        toggle_pin(&mut pinned, "row.add");
+        assert_eq!(pinned, ["table.new"], "toggling a pinned command unpins it");
+    }
+
+    #[test]
+    fn tree_includes_empty_directories_from_the_loader() {
+        let tree = tree_from_files(&[
+            loaded_file("notes/inbox.md", "# Inbox"),
+            TreeFile {
+                path: std::path::PathBuf::from("archive/2026"),
+                content: None,
+            },
+        ]);
+        let archive = tree
+            .iter()
+            .find(|n| n.name == "archive")
+            .expect("archive dir");
+        let y2026 = archive
+            .children
+            .iter()
+            .find(|n| n.name == "2026")
+            .expect("empty nested dir listed");
+        assert!(y2026.content.is_none() && y2026.children.is_empty());
+    }
+
+    #[test]
+    fn new_folder_paths_are_sanitised() {
+        assert_eq!(
+            sanitized_dir_path("  archive/2026  "),
+            Some(std::path::PathBuf::from("archive/2026"))
+        );
+        assert_eq!(sanitized_dir_path(""), None);
+        assert_eq!(sanitized_dir_path("/absolute"), None);
+        assert_eq!(sanitized_dir_path("../escape"), None);
+        assert_eq!(sanitized_dir_path("a//b"), None);
+    }
+
+    #[test]
+    fn moving_a_file_repaths_it_under_the_target_folder() {
+        let mut files = vec![
+            loaded_file("notes/inbox.md", "# Inbox"),
+            loaded_file("archive/old.md", "# Old"),
+        ];
+        assert!(move_file_path(
+            &mut files,
+            std::path::Path::new("notes/inbox.md"),
+            std::path::Path::new("archive")
+        ));
+        assert!(
+            files
+                .iter()
+                .any(|f| f.path == std::path::Path::new("archive/inbox.md"))
+        );
+        assert!(
+            !move_file_path(
+                &mut files,
+                std::path::Path::new("archive/inbox.md"),
+                std::path::Path::new("archive")
+            ),
+            "moving onto itself is rejected"
+        );
+    }
+
+    #[test]
+    fn tree_reload_picks_up_notes_created_after_startup() {
+        let notes = frontend::memory_notes();
+        pollster::block_on(notes.open()).expect("open the notes session");
+        let sheet = session();
+        assert!(
+            !load_tree_files(&notes, &sheet)
+                .iter()
+                .any(|f| f.path == std::path::Path::new("notes/later.md"))
+        );
+        pollster::block_on(notes.create_note("later", "# Later")).expect("create");
+        assert!(
+            load_tree_files(&notes, &sheet)
+                .iter()
+                .any(|f| f.path == std::path::Path::new("notes/later.md")),
+            "reload sees the new note"
+        );
     }
 
     #[test]
