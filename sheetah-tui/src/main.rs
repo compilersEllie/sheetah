@@ -1,4 +1,5 @@
 mod cli;
+mod frontend;
 mod ui;
 
 use crossterm::{
