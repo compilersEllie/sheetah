@@ -119,6 +119,18 @@ jobs:
       if: steps.changes.outputs.code == 'true'
       run: cargo test --locked -- --include-ignored
 
+    # Per-package runs (contract plan Phase 0, docs/contract_plan.md): each
+    # package must pass on its own, not only under workspace feature
+    # unification. Backend-feature jobs (memory-only/SQLite/CSV) join this
+    # step when the cargo features land in Phase 1.
+    - name: Run per-package tests
+      if: steps.changes.outputs.code == 'true'
+      run: |
+        cargo test -p sheetah-model --locked
+        cargo test -p sheetah-tui --locked
+        cargo test -p sheetah-gpui --locked
+        cargo test -p sheetah-parallax --locked
+
     - name: Build
       if: steps.changes.outputs.code == 'true'
       run: cargo build --locked
