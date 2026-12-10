@@ -207,19 +207,18 @@ follow-up work; new shell actions must use dispatch.
   (test: `editing_a_note_commits_through_the_session`), entering the tab
   refreshes from the store.
 - There are **no edit/preview modes**: the note fills the pane rendered
-  line by line, and the tapped (cursor) line — only that line — switches to
-  a raw-Markdown field. **Enter splits** the line at the caret and edits the
-  new line; **Backspace at column 0 merges** into the previous line;
-  Up/Down move between lines. These keys are intercepted by shell actions
-  bound after the widgets' own TextField bindings (which win dispatch in
-  that context), delegating plain caret deletion elsewhere. Rendered and
-  editing rows share fixed per-kind heights so lines do not jump when
-  editing starts. Lines are rendered independently, so multi-line
-  constructs (fenced blocks) render per line.
-  Seams: `replace_line`, `split_at_caret`, `merge_previous_line`,
-  `begin_line_edit`, `handle_line_backspace`.
-  Tests: `replacing_one_line_keeps_the_rest_of_the_note`,
-  `splitting_a_line_at_the_caret_creates_the_next_line`,
-  `merging_deletes_back_into_the_previous_line`.
+  line by line. Tapping a line edits the **whole note** in the row's
+  multi-line raw-Markdown field (seeded with the full source, so the field
+  is for the whole file). The field is wrapped in a `SearchBar` host, so it
+  draws borderless and unfilled; rendered and editing rows share fixed
+  per-kind heights, and no negative-margin offset hack is needed.
+  **Enter inserts a newline; Backspace at column 0 joins with the
+  previous line** — both are native to the multi-line field, and a
+  selection can span lines. Edits autosave through the session on every
+  change.
+  Lines are rendered independently, so multi-line constructs (fenced
+  blocks) render per line; the field itself shows plain text per line.
+  Seams: `begin_line_edit`, the `line_field` subscription autosave,
+  `line_row_height`.
 - Quick switch, full-text search, backlinks UI and note deletion are not
   in the shell yet. Note renaming lives in the drawer (see File tree).
