@@ -127,6 +127,8 @@ async fn handle_app_key<S: NoteStore>(
             View::Tables if app.spreadsheet.state().input_mode() == InputMode::Grid => {
                 app.view = View::Notes;
                 app.notes_scroll = 0;
+                // Entering the notes surface resyncs from the store (external edits/renames).
+                let _ = app.notes.refresh().await;
             }
             View::Notes if app.notes.state().input_mode() == NotesInputMode::List => {
                 app.view = View::Tables;
@@ -787,6 +789,46 @@ mod tests {
 
         assert!(!handle_app_key(&mut app, key(KeyCode::Tab)).await?);
         assert!(handle_app_key(&mut app, key(KeyCode::Char('q'))).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn entering_the_notes_tab_refreshes_from_the_store() -> Result<(), Box<dyn Error>> {
+        let mut store = InMemoryNoteStore::new();
+        store
+            .put_note(
+                &note_id("Alpha"),
+                "---\ntitle: Alpha\n---\n\n# Alpha\n".to_owned(),
+            )
+            .await?;
+        let store_arc = Arc::new(RwLock::new(store));
+        let notes = NotesSession::opened(Arc::clone(&store_arc)).await?;
+        let (spreadsheet, _db) = opened_session().await?;
+        let mut app = App {
+            view: View::Tables,
+            spreadsheet,
+            notes,
+            notes_scroll: 0,
+        };
+        let alpha_uid = app.notes.state().selected.expect("alpha selected").uid;
+
+        // Rename the note behind the session's back, then enter the notes tab.
+        let alpha_id = note_id("Alpha");
+        store_arc
+            .write()
+            .await
+            .put_note(
+                &alpha_id.with_name("Gamma")?,
+                "---\ntitle: Gamma\n---\n\n# Gamma\n".to_owned(),
+            )
+            .await?;
+        handle_app_key(&mut app, key(KeyCode::Tab)).await?;
+
+        assert_eq!(app.view, View::Notes);
+        let state = app.notes.state();
+        assert_eq!(state.selected.as_ref().map(|id| id.uid), Some(alpha_uid));
+        assert_eq!(state.selected.as_ref().map(|id| id.as_str()), Some("gamma"));
+        assert_eq!(state.title(), "Gamma");
         Ok(())
     }
 
