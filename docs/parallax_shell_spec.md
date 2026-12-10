@@ -206,12 +206,12 @@ follow-up work; new shell actions must use dispatch.
 - Notes run on `NotesSession`: create/edit/save commit through the session
   (test: `editing_a_note_commits_through_the_session`), entering the tab
   refreshes from the store.
-- There are **no edit/preview modes**: the note fills the pane rendered
-  line by line. Tapping a line edits the **whole note** in the row's
-  multi-line raw-Markdown field (seeded with the full source, so the field
-  is for the whole file). The field is wrapped in a `SearchBar` host, so it
-  draws borderless and unfilled; rendered and editing rows share fixed
-  per-kind heights, and no negative-margin offset hack is needed.
+- There are **no separate edit/preview modes**. While idle, the note
+  fills the pane rendered line by line. Tapping a line switches the pane
+  to one multi-line raw-Markdown field for the **whole note** (seeded
+  with the full source, so the field is for the whole file). The field is
+  wrapped in a `SearchBar` host, so it draws borderless and unfilled; no
+  negative-margin offset hack is needed.
   **Enter inserts a newline; Backspace at column 0 joins with the
   previous line** — both are native to the multi-line field, and a
   selection can span lines. Edits autosave through the session on every
