@@ -167,10 +167,6 @@ fn dispatch_add_column(session: &MemorySession) {
     dispatch(session, Command::AddColumn);
 }
 
-fn dispatch_select_adjacent_table(session: &MemorySession, direction: i32) {
-    dispatch(session, Command::SelectAdjacentTable(direction));
-}
-
 /// Autosave one cell-field change: replace the draft and commit it through
 /// the session in one step (no Save button). A programmatic echo of the
 /// already-displayed value is skipped.
@@ -1405,32 +1401,12 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         self.after_table_command(window, cx);
     }
 
-    fn select_adjacent_table(
-        &mut self,
-        direction: i32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        dispatch_select_adjacent_table(&self.session, direction);
-        self.after_table_command(window, cx);
-    }
-
-    fn request_table_delete(&mut self, cx: &mut Context<Self>) {
-        self.session.request_delete();
-        cx.notify();
-    }
-
-    fn cancel_table_delete(&mut self, cx: &mut Context<Self>) {
-        self.session.cancel_delete();
-        cx.notify();
-    }
-
-    /// Delete the pending table, then resync the grid and edit field.
-    fn confirm_table_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match pollster::block_on(self.session.confirm_delete()) {
-            Ok(()) => log::info!("table deleted"),
-            Err(error) => log::error!("table delete failed: {error}"),
-        }
+    /// Delete the active table, then resync the grid and edit field.
+    /// (Dispatches `Command::RequestDelete` + `Command::ConfirmDelete`;
+    /// no separate confirmation panel.)
+    fn delete_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        dispatch(&self.session, Command::RequestDelete);
+        dispatch(&self.session, Command::ConfirmDelete);
         self.sync_cell_field(window, cx);
         self.refresh_tree();
         cx.notify();
@@ -1510,7 +1486,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
     fn notes_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.notes.state();
         let source = state.displayed_source().to_string();
-        let (chars, line_count) = note_counts(&source);
         // No separate edit/preview modes: rendered per-line view when idle;
         // tapping a line switches the pane to one multi-line raw-Markdown
         // field for the whole note. Enter inserts newlines and Backspace at
@@ -1598,22 +1573,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .flex_1()
                     .min_h_0()
                     .child(div().flex().flex_col().gap_1().children(rows)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_sm()
-                            .child(format!("{chars} chars · {line_count} lines")),
-                    )
-                    .child(
-                        Button::new("new-note")
-                            .child("New")
-                            .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx))),
-                    ),
             )
             .into_any_element()
     }
@@ -2285,7 +2244,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         );
         let status = state.status.clone();
         let renaming = state.renaming;
-        let pending_delete = state.pending_delete.is_some();
         let table_name = state.active_table_name().to_string();
         let rename_row = if renaming {
             div()
@@ -2304,25 +2262,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         .child("Cancel")
                         .on_click(cx.listener(|this, _, _window, cx| this.cancel_table_rename(cx))),
                 )
-        } else if pending_delete {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_sm()
-                        .child(format!("Delete {table_name}?")),
-                )
-                .child(Button::new("delete-confirm").child("Delete").on_click(
-                    cx.listener(|this, _, window, cx| this.confirm_table_delete(window, cx)),
-                ))
-                .child(
-                    Button::new("delete-cancel")
-                        .child("Cancel")
-                        .on_click(cx.listener(|this, _, _window, cx| this.cancel_table_delete(cx))),
-                )
         } else {
             div()
                 .flex()
@@ -2333,9 +2272,9 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     cx.listener(|this, _, window, cx| this.begin_table_rename(window, cx)),
                 ))
                 .child(
-                    Button::new("delete").child("Delete").on_click(
-                        cx.listener(|this, _, _window, cx| this.request_table_delete(cx)),
-                    ),
+                    Button::new("delete")
+                        .child("Delete")
+                        .on_click(cx.listener(|this, _, window, cx| this.delete_table(window, cx))),
                 )
         };
 
@@ -2364,18 +2303,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        Button::new("prev-table")
-                            .child("◀ Table")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.select_adjacent_table(-1, window, cx)
-                            })),
-                    )
-                    .child(Button::new("next-table").child("Table ▶").on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.select_adjacent_table(1, window, cx)
-                        }),
-                    ))
                     .child(
                         Button::new("add-row")
                             .child("+ Row")
@@ -2433,6 +2360,15 @@ impl Render for Demo {
             }
         }
         let colors = cx.theme().colors;
+        let insets = window.insets().effective();
+        let note_active = matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_)));
+        let note_status = if note_active {
+            let source = self.notes.state().displayed_source().to_string();
+            let (chars, line_count) = note_counts(&source);
+            format!("{chars} chars · {line_count} lines")
+        } else {
+            String::new()
+        };
         let content = match self.tabs.get(self.active_tab) {
             Some(Pane::Note(_)) => self.notes_tab(cx),
             Some(Pane::Sheet(_)) => self.sheet_tab(cx),
@@ -2453,6 +2389,12 @@ impl Render for Demo {
             .relative()
             .bg(colors.background)
             .text_color(colors.foreground)
+            // Keep content clear of system UI / keyboard / edges; more
+            // space at the top, bottom bar pushed above the keyboard.
+            .pt(insets.top + px(4.))
+            .pb(insets.bottom + px(4.))
+            .pl(insets.left)
+            .pr(insets.right)
             .child(tab_strip)
             .child(
                 div()
@@ -2462,56 +2404,89 @@ impl Render for Demo {
                     .children(drawer)
                     .child(div().flex_1().min_h_0().child(content)),
             )
-            // Floating chrome at the bottom; nothing reserves a bar.
-            .child(
-                div()
-                    .id("menu-float")
-                    .absolute()
-                    .left(px(12.))
-                    .bottom(px(12.))
-                    .child(
-                        Button::new("menu")
-                            .size(ControlSize::Small)
-                            .variant(ButtonVariant::Ghost)
-                            .child(glyph("☰"))
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                if !this.show_menu {
-                                    this.refresh_tree();
-                                }
-                                this.show_menu = !this.show_menu;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .id("commands-float")
-                    .absolute()
-                    .right(px(12.))
-                    .bottom(px(12.))
-                    .child(
-                        Button::new("palette")
-                            .size(ControlSize::Small)
-                            .variant(ButtonVariant::Ghost)
-                            .child(glyph("⌘"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                open_palette(&this.session);
-                                this.palette_field
-                                    .update(cx, |field, cx| field.set_text("", window, cx));
-                                cx.notify();
-                            })),
-                    ),
-            )
             .child(
                 div()
                     .id("commands-panel")
                     .absolute()
                     .left(px(12.))
                     .right(px(12.))
-                    .bottom(px(52.))
+                    .bottom(insets.bottom + px(56.))
                     .max_h(px(320.))
                     .overflow_y_scroll()
                     .child(self.palette_panel(cx)),
+            )
+            // One shared bottom line; everything fits, nothing overlaps.
+            .child(
+                div()
+                    .id("bottom-bar")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(colors.border)
+                    .bg(colors.background)
+                    // Left: sidebar + word/char count.
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Button::new("menu")
+                                    .size(ControlSize::Small)
+                                    .variant(ButtonVariant::Ghost)
+                                    .child(glyph("☰"))
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if !this.show_menu {
+                                            this.refresh_tree();
+                                        }
+                                        this.show_menu = !this.show_menu;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(colors.muted_foreground)
+                                    .overflow_hidden()
+                                    .child(note_status),
+                            ),
+                    )
+                    // Right: new + commands.
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_none()
+                            .when(note_active, |row| {
+                                row.child(
+                                    Button::new("new-note")
+                                        .size(ControlSize::Small)
+                                        .child("New")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.new_note(window, cx)
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("palette")
+                                    .size(ControlSize::Small)
+                                    .variant(ButtonVariant::Ghost)
+                                    .child(glyph("⌘"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        open_palette(&this.session);
+                                        this.palette_field
+                                            .update(cx, |field, cx| field.set_text("", window, cx));
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
             )
     }
 }
@@ -2844,10 +2819,10 @@ mod tests {
         let session = session();
         pollster::block_on(session.create_table()).expect("create a second table");
         let first = session.state().active_table_name().to_owned();
-        dispatch_select_adjacent_table(&session, 1);
+        dispatch(&session, Command::SelectAdjacentTable(1));
         let second = session.state().active_table_name().to_owned();
         assert_ne!(first, second, "next table selects the other table");
-        dispatch_select_adjacent_table(&session, -1);
+        dispatch(&session, Command::SelectAdjacentTable(-1));
         assert_eq!(session.state().active_table_name(), first);
     }
 
