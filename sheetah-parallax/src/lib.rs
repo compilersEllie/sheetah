@@ -773,16 +773,14 @@ Drag the preview up and down to scroll it.
         if state.column_editor.is_some() {
             self.seed_column_field = true;
         }
-        if state.renaming || state.column_editor.is_some() {
-            if let Some(id) = state.table_id {
-                if let Some(ix) = self
-                    .tabs
-                    .iter()
-                    .position(|p| matches!(p, Pane::Sheet(t) if *t == id))
-                {
-                    self.active_tab = ix;
-                }
-            }
+        if (state.renaming || state.column_editor.is_some())
+            && let Some(id) = state.table_id
+            && let Some(ix) = self
+                .tabs
+                .iter()
+                .position(|p| matches!(p, Pane::Sheet(t) if *t == id))
+        {
+            self.active_tab = ix;
         }
         cx.notify();
     }
@@ -794,8 +792,6 @@ Drag the preview up and down to scroll it.
         self.cell_field
             .update(cx, |field, cx| field.set_text(text, window, cx));
     }
-
-    /// Push the field's text into the session draft, then commit it through the backend.
 
     /// Start renaming the active table and show its name in the rename field.
     fn begin_table_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1015,8 +1011,6 @@ Drag the preview up and down to scroll it.
         }
         self.open_tab(Pane::Note(name), window, cx);
     }
-
-    /// Save the editor draft, then show the committed source.
 
     /// Command palette panel: query field plus the ranked entries. Tapping
     /// an entry selects and runs it; typing filters via the session.
