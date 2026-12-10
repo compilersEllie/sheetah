@@ -95,6 +95,30 @@ reference left dangling by an external deletion still renders as a placeholder.
   (`Note 'name' is missing`) with a Remove action. Deletion never blocks, and references are
   never silently dropped.
 
+#### Refresh (lazy label resync)
+
+`NotesSession::refresh()` is the pull-based resync that makes visible state match the store:
+frontends call it when the user **enters the notes surface** (GPUI switching to the Notes view,
+TUI Tab into the notes tab, Parallax selecting the notes tab). There is no file watcher.
+
+- The note list, cached `NoteId` labels (selection, pending delete, backlinks, search hits,
+  transclusions), and the identity report reload from the store; the selection is preserved by
+  uid, so an external rename keeps the same note selected under its new name.
+- While editing — body editor **or** a frontmatter property edit in progress — refresh updates
+  the list and labels only; drafts, cursor, and selection anchor are never clobbered.
+- If the selected note was deleted externally and the user is not editing, the selection clears.
+  If the user *is* editing, the draft is kept and a later save resurrects the file under the
+  same uid.
+- An open quick-switch/full-text search re-runs against the reloaded list.
+- An active tag filter and a pending delete confirmation survive (the filter re-applies to the
+  new list; the pending id's label refreshes).
+- A successful refresh preserves an existing `error:` status instead of overwriting it with
+  `ready`; identity repairs found by the scan surface via the status line and
+  `NotesState::identity_report`.
+- A store error leaves state unchanged apart from `status = "error: …"`. Refresh is
+  version-guarded like the other session commands: a newer select/save wins over a stale
+  refresh completion.
+
 ### 5.2 Reference representation
 
 In stored table cells:
