@@ -228,9 +228,9 @@ fn sheet_csv(session: &MemorySession) -> String {
 }
 
 /// Load the file tree's contents from the live sessions: every note (by
-/// name, with its stored source) under `notes/`, and the active sheet as
-/// CSV under `sheets/`. Until Android storage exists these come from the
-/// in-memory sessions seeded at startup.
+/// name, with its stored source) under `notes/`, and every table as CSV
+/// under `sheets/<table name>.csv`. Until Android storage exists these
+/// come from the in-memory sessions seeded at startup.
 fn load_tree_files(notes: &MemoryNotesSession, session: &MemorySession) -> Vec<TreeFile> {
     let mut files = Vec::new();
     for summary in notes.state().notes.iter() {
@@ -242,12 +242,59 @@ fn load_tree_files(notes: &MemoryNotesSession, session: &MemorySession) -> Vec<T
             Err(error) => log::error!("loading {} for the file tree failed: {error}", summary.id),
         }
     }
-    files.push(TreeFile {
-        path: std::path::PathBuf::from("sheets/sheet1.csv"),
-        content: sheet_csv(session),
-    });
+    // Every table as a CSV file under sheets/, named by table. Loading them
+    // walks the session's table switcher; restore the active table afterwards.
+    let tables = session.state().tables.clone();
+    let active = session.state().table_id;
+    for table in &tables {
+        if let Err(error) = pollster::block_on(session.select_table(table.id)) {
+            log::error!("loading {} for the file tree failed: {error}", table.name);
+            continue;
+        }
+        let safe_name = table.name.replace('/', "-");
+        files.push(TreeFile {
+            path: std::path::PathBuf::from("sheets").join(format!("{safe_name}.csv")),
+            content: sheet_csv(session),
+        });
+    }
+    if let Some(active) = active {
+        let _ = pollster::block_on(session.select_table(active));
+    }
     files
 }
+
+/// What picking a tree entry switches to, derived from its path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TreeActivation {
+    Folder,
+    Note(String),
+    Sheet(String),
+    File,
+}
+
+/// Map a tree path label (`notes / inbox.md`, separators in either form) to
+/// the switch action picking it performs in the side menu.
+fn activation_for_label(label: &str) -> TreeActivation {
+    let path = label.replace(" / ", "/");
+    if let Some(rest) = path.strip_prefix("notes/") {
+        return TreeActivation::Note(rest.strip_suffix(".md").unwrap_or(rest).to_string());
+    }
+    if let Some(rest) = path.strip_prefix("sheets/") {
+        return TreeActivation::Sheet(rest.strip_suffix(".csv").unwrap_or(rest).to_string());
+    }
+    if path.contains('/') || path.ends_with(".md") || path.ends_with(".csv") {
+        TreeActivation::File
+    } else {
+        TreeActivation::Folder
+    }
+}
+
+const TAB_NOTES: usize = 0;
+const TAB_SHEET: usize = 1;
+const TAB_FILES: usize = 2;
+/// Settings lives outside the tab bar; it is reached from the side menu's
+/// gear button.
+const TAB_SETTINGS: usize = 3;
 
 /// One visible line of the tree: index path, depth, label, and whether it is an
 /// expanded folder.
@@ -323,6 +370,8 @@ fn glyph(icon: &'static str) -> impl IntoElement {
 
 struct Demo {
     tab: usize,
+    /// The autohide side menu (file/table switcher) is open.
+    show_menu: bool,
     /// Show the selected note rendered as Markdown instead of in the editor.
     preview: bool,
     note_field: Entity<TextField>,
@@ -403,7 +452,8 @@ Drag the preview up and down to scroll it.
         let tree = tree_from_files(&load_tree_files(&notes, &session));
 
         let mut demo = Self {
-            tab: 0,
+            tab: TAB_NOTES,
+            show_menu: false,
             preview: false,
             note_field,
             cell_field,
@@ -802,7 +852,10 @@ Drag the preview up and down to scroll it.
         cx.notify();
     }
 
-    fn files_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The autohide side menu: the file/table switcher. Picking a note or a
+    /// table switches to it and closes the menu; the gear button opens the
+    /// Settings page.
+    fn side_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows = Vec::new();
         flatten_tree(&self.tree, 0, &mut Vec::new(), &mut rows);
         let selected_path = self.selected.as_ref().map(|file| file.path.clone());
@@ -832,12 +885,48 @@ Drag the preview up and down to scroll it.
                     .child(div().text_sm().child(marker))
                     .child(div().text_sm().child(row.name))
                     .id(ElementId::named_usize("tree", ix))
-                    .on_click(cx.listener(move |this, _, _window, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some((_, content)) = activate_node(node_mut(&mut this.tree, &path)) {
+                            let label = path_label(&this.tree, &path);
                             this.selected = Some(SelectedFile {
                                 path: path.clone(),
                                 content,
                             });
+                            match activation_for_label(&label) {
+                                TreeActivation::Note(name) => {
+                                    if let Err(error) =
+                                        pollster::block_on(this.notes.select_note_by_name(&name))
+                                    {
+                                        log::error!("select note {name} failed: {error}");
+                                    }
+                                    let source = this.notes.state().displayed_source().to_string();
+                                    this.note_field.update(cx, |field, cx| {
+                                        field.set_text(&source, window, cx)
+                                    });
+                                    this.tab = TAB_NOTES;
+                                }
+                                TreeActivation::Sheet(name) => {
+                                    let id = this
+                                        .session
+                                        .state()
+                                        .tables
+                                        .iter()
+                                        .find(|table| table.name == name)
+                                        .map(|table| table.id);
+                                    if let Some(id) = id {
+                                        if let Err(error) =
+                                            pollster::block_on(this.session.select_table(id))
+                                        {
+                                            log::error!("select table {name} failed: {error}");
+                                        }
+                                    }
+                                    this.sync_cell_field(window, cx);
+                                    this.tab = TAB_SHEET;
+                                }
+                                TreeActivation::File => this.tab = TAB_FILES,
+                                TreeActivation::Folder => {}
+                            }
+                            this.show_menu = false;
                         }
                         cx.notify();
                     }))
@@ -845,6 +934,49 @@ Drag the preview up and down to scroll it.
             })
             .collect();
 
+        div()
+            .w(px(260.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .border_r_1()
+            .border_color(cx.theme().colors.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().text_sm().child("Files"))
+                    .child(
+                        Button::new("menu-settings")
+                            .child(glyph("⚙"))
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.tab = TAB_SETTINGS;
+                                this.show_menu = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("menu-close")
+                            .child(glyph("✕"))
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.show_menu = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                ScrollView::new("file-tree")
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex().flex_col().children(tree)),
+            )
+            .into_any_element()
+    }
+
+    fn files_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let preview: AnyElement = match &self.selected {
             Some(file) => {
                 let label = path_label(&self.tree, &file.path);
@@ -864,16 +996,41 @@ Drag the preview up and down to scroll it.
                     .child(body)
                     .into_any_element()
             }
-            None => div().text_sm().child("Select a file").into_any_element(),
+            None => div()
+                .text_sm()
+                .child("Select a file from the side menu (top left).")
+                .into_any_element(),
         };
 
-        // Sidebar layout: the loaded file tree stays pinned on the left (with
-        // settings at its foot); the selected file previews on the right.
-        let settings_block = div()
+        div()
+            .size_full()
+            .flex()
+            .gap_2()
+            .p_4()
+            .child(
+                ScrollView::new("file-preview").flex_1().min_h_0().child(
+                    div()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().colors.border)
+                        .child(preview),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// Settings page, reached from the side menu's gear button. Appearance
+    /// mode lives here (its persistent home is the app config/workspace file;
+    /// see `docs/workspace_backends_plan.md`).
+    fn settings_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .size_full()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_sm().child("Settings"))
+            .gap_3()
+            .p_4()
+            .child(div().text_xl().child("Settings"))
             .child(div().text_sm().child("Appearance"))
             .child(
                 SegmentedControl::new("appearance-mode")
@@ -891,37 +1048,18 @@ Drag the preview up and down to scroll it.
                             .ok();
                         }
                     }),
-            );
-        div()
-            .size_full()
-            .flex()
-            .gap_2()
-            .p_4()
-            .child(
-                div()
-                    .w(px(180.))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(div().text_sm().child("Files"))
-                    .child(
-                        ScrollView::new("file-tree")
-                            .flex_1()
-                            .min_h_0()
-                            .child(div().flex().flex_col().children(tree)),
-                    )
-                    .child(div().h(px(1.)).bg(cx.theme().colors.border))
-                    .child(settings_block),
             )
             .child(
-                ScrollView::new("file-preview").flex_1().min_h_0().child(
-                    div()
-                        .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(cx.theme().colors.border)
-                        .child(preview),
-                ),
+                div()
+                    .text_sm()
+                    .child("Auto follows the OS light/dark setting."),
+            )
+            .child(div().h(px(1.)).bg(cx.theme().colors.border))
+            .child(div().text_sm().child("Storage"))
+            .child(
+                div()
+                    .text_sm()
+                    .child("In-memory sessions until workspace backends land on Android."),
             )
             .into_any_element()
     }
@@ -1213,9 +1351,15 @@ impl Render for Demo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors;
         let content = match self.tab {
-            0 => self.notes_tab(cx),
-            1 => self.sheet_tab(cx),
+            TAB_NOTES => self.notes_tab(cx),
+            TAB_SHEET => self.sheet_tab(cx),
+            TAB_SETTINGS => self.settings_tab(cx),
             _ => self.files_tab(cx),
+        };
+        let drawer = if self.show_menu {
+            vec![self.side_menu(cx)]
+        } else {
+            Vec::new()
         };
 
         div()
@@ -1224,8 +1368,25 @@ impl Render for Demo {
             .flex_col()
             .bg(colors.background)
             .text_color(colors.foreground)
-            .child(AppBar::new("app-bar").title("Sheetah").safe_area(true))
-            .child(div().flex_1().min_h_0().child(content))
+            .child(
+                AppBar::new("app-bar")
+                    .title("Sheetah")
+                    .safe_area(true)
+                    .leading(Button::new("menu").child(glyph("☰")).on_click(cx.listener(
+                        |this, _, _window, cx| {
+                            this.show_menu = !this.show_menu;
+                            cx.notify();
+                        },
+                    ))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .children(drawer)
+                    .child(div().flex_1().min_h_0().child(content)),
+            )
             .child(
                 TabBar::new("nav")
                     .safe_area(true)
@@ -1238,7 +1399,7 @@ impl Render for Demo {
                         move |ix, _window, cx| {
                             demo.update(cx, |this, cx| {
                                 this.tab = ix;
-                                if ix == 0 {
+                                if ix == TAB_NOTES {
                                     // Entering the notes tab resyncs from the store.
                                     let _ = pollster::block_on(this.notes.refresh());
                                 }
@@ -1447,9 +1608,63 @@ mod tests {
         assert!(
             files
                 .iter()
-                .any(|f| f.path == std::path::Path::new("sheets/sheet1.csv")),
-            "active sheet exposed as csv"
+                .any(|f| f.path == std::path::Path::new("sheets/Sheet1.csv")),
+            "active sheet exposed as csv under its table name, got: {:?}",
+            files.iter().map(|f| &f.path).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn load_tree_files_lists_every_table_and_restores_the_active_one() {
+        let notes = frontend::memory_notes();
+        pollster::block_on(notes.open()).expect("open the notes session");
+        let sheet = session();
+        pollster::block_on(sheet.create_table()).expect("create a second table");
+        let active_before = sheet.state().table_id;
+        let names: Vec<String> = sheet
+            .state()
+            .tables
+            .iter()
+            .map(|t| t.name.clone())
+            .collect();
+        assert_eq!(names.len(), 2, "seeded Sheet1 plus the created table");
+
+        let files = load_tree_files(&notes, &sheet);
+        for name in &names {
+            let expected = std::path::PathBuf::from("sheets").join(format!("{name}.csv"));
+            assert!(
+                files.iter().any(|f| f.path == expected),
+                "tree lists table {name} at {expected:?}, got: {:?}",
+                files.iter().map(|f| &f.path).collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(
+            sheet.state().table_id,
+            active_before,
+            "loading the tree must not change the active table"
+        );
+    }
+
+    #[test]
+    fn drawer_activation_maps_notes_and_sheets_to_switch_actions() {
+        assert_eq!(
+            activation_for_label("notes/inbox.md"),
+            TreeActivation::Note("inbox".to_string())
+        );
+        assert_eq!(
+            activation_for_label("sheets/Budget.csv"),
+            TreeActivation::Sheet("Budget".to_string())
+        );
+        assert_eq!(activation_for_label("archive/q4.md"), TreeActivation::File);
+        assert_eq!(activation_for_label("notes"), TreeActivation::Folder);
+    }
+
+    #[test]
+    fn settings_page_is_a_tab_outside_the_tab_bar() {
+        assert_eq!(TAB_NOTES, 0);
+        assert_eq!(TAB_SHEET, 1);
+        assert_eq!(TAB_FILES, 2);
+        assert_eq!(TAB_SETTINGS, 3);
     }
 
     #[test]
