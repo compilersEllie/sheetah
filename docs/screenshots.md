@@ -46,7 +46,8 @@ Edit opens the source pane. Arrows, Home, and End move the cursor; Shift extends
 selection; clicking a line jumps the cursor to it. The block cursor and selection background
 render inline, Enter inserts a newline, and Ctrl+S saves, Ctrl+V pastes, Ctrl+A selects all,
 Ctrl+Z/Y undo and redo. The status line marks unsaved drafts (`edited`). Seeded from the same
-temporary vault as the notes view:
+temporary vault as the notes view, so the seeded notes carry their adopted `uid:` frontmatter
+line:
 
 ```bash
 scripts/capture-screenshot.sh notes-editing.png --state notes-editing
