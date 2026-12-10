@@ -8,7 +8,7 @@
 //! `load_tree_files`) until the workspace filesystem backends land.
 
 use parallax::gpui::{
-    Autocapitalize, FontWeight, InteractiveElement, Subscription, TextInputAction,
+    Autocapitalize, FontWeight, InteractiveElement, KeyDownEvent, Subscription, TextInputAction,
     TextInputConfiguration,
 };
 use parallax::prelude::*;
@@ -269,6 +269,69 @@ fn replace_line(source: &str, ix: usize, text: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Split line `ix` at byte caret `caret`, returning the new source and the
+/// new line's index. The trailing-newline shape of the source is preserved.
+fn split_at_caret(source: &str, ix: usize, caret: usize) -> Option<(String, usize)> {
+    let mut lines: Vec<String> = source.lines().map(|l| l.to_string()).collect();
+    let line = lines.get(ix)?;
+    let caret = caret.min(line.len());
+    let caret = line.floor_char_boundary(caret);
+    let second = line[caret..].to_string();
+    lines[ix] = line[..caret].to_string();
+    lines.insert(ix + 1, second);
+    let mut out = lines.join("\n");
+    if source.ends_with('\n') {
+        out.push('\n');
+    }
+    Some((out, ix + 1))
+}
+
+/// Merge line `ix` into the previous line (backspace at column 0), returning
+/// the new source and the caret byte offset at the junction.
+fn merge_previous_line(source: &str, ix: usize) -> Option<(String, usize)> {
+    if ix == 0 {
+        return None;
+    }
+    let mut lines: Vec<String> = source.lines().map(|l| l.to_string()).collect();
+    let current = lines.get(ix)?.clone();
+    let caret = lines[ix - 1].len();
+    lines[ix - 1].push_str(&current);
+    lines.remove(ix);
+    let mut out = lines.join("\n");
+    if source.ends_with('\n') {
+        out.push('\n');
+    }
+    Some((out, caret))
+}
+
+/// Collapse a field's selection to a caret at byte offset `caret`. (The
+/// `Selection` type itself lives in `parallax_ext` and is not re-exported
+/// at the gpui root, so mutate a copy of the field's current selection.)
+fn set_caret(
+    field: &mut TextField,
+    caret: usize,
+    window: &mut Window,
+    cx: &mut Context<TextField>,
+) {
+    let mut selection = field.selection();
+    selection.base = caret;
+    selection.extent = caret;
+    field.set_selection(selection, window, cx);
+}
+
+/// Fixed row height (dp) for a note line, by heading level. Rendered and
+/// editing rows share it so entering edit mode does not shift other lines.
+fn line_row_height(line: &str) -> f32 {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("# ") {
+        44.0
+    } else if trimmed.starts_with("## ") {
+        40.0
+    } else {
+        36.0
+    }
 }
 
 /// Character and line counts for the notes footer (not bytes).
@@ -748,6 +811,8 @@ struct Demo {
     /// line renders. `None` = fully rendered, scrollable note.
     editing_line: Option<usize>,
     line_field: Entity<TextField>,
+    /// (text, caret byte offset) to seed into the line field at next render.
+    pending_line_seed: Option<(String, usize)>,
     cell_field: Entity<TextField>,
     rename_field: Entity<TextField>,
     column_field: Entity<TextField>,
@@ -885,6 +950,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             show_menu: false,
             editing_line: None,
             line_field,
+            pending_line_seed: None,
             cell_field,
             rename_field,
             column_field,
@@ -928,7 +994,18 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         cx.notify();
                     }
                     TextFieldEvent::Submit => {
-                        this.editing_line = None;
+                        // Enter splits the line at the caret and edits the new line.
+                        if let Some(ix) = this.editing_line {
+                            let caret = this.line_field.read(cx).selection().extent;
+                            let source = this.notes.state().displayed_source().to_string();
+                            if let Some((new_source, new_ix)) = split_at_caret(&source, ix, caret) {
+                                autosave_note(&this.notes, &new_source);
+                                let new_line =
+                                    new_source.lines().nth(new_ix).unwrap_or("").to_string();
+                                this.editing_line = Some(new_ix);
+                                this.pending_line_seed = Some((new_line, 0));
+                            }
+                        }
                         cx.notify();
                     }
                     _ => {}
@@ -1415,18 +1492,26 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         let editing = self.editing_line;
         let mut rows: Vec<AnyElement> = Vec::new();
         for (ix, line) in source.lines().enumerate() {
+            let height = px(line_row_height(line));
             if editing == Some(ix) {
+                // Same height as the rendered row, field centred in it with
+                // a small negative left margin cancelling the field box's
+                // border+padding so text does not jump sideways.
                 rows.push(
                     div()
-                        .flex_1()
-                        .child(self.line_field.clone())
+                        .h(height)
+                        .flex()
+                        .items_center()
+                        .child(div().flex_1().ml(px(-9.)).child(self.line_field.clone()))
                         .into_any_element(),
                 );
             } else {
                 let raw = line.to_string();
                 rows.push(
                     div()
-                        .min_h(px(20.))
+                        .min_h(height)
+                        .flex()
+                        .items_center()
                         .child(self.markdown_view(line, cx))
                         .id(ElementId::named_usize("note-line", ix))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1439,7 +1524,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         if source.is_empty() {
             rows.push(
                 div()
-                    .min_h(px(20.))
+                    .min_h(px(line_row_height("")))
                     .child(div().text_sm().child("Tap to start writing."))
                     .id(ElementId::named_usize("note-line", 0))
                     .on_click(
@@ -1449,6 +1534,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             );
         }
         div()
+            .id("notes-pane")
+            .on_key_down(cx.listener(Self::handle_note_key))
             .size_full()
             .flex()
             .flex_col()
@@ -1493,6 +1580,66 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             field.focus(window, cx);
         });
         cx.notify();
+    }
+
+    /// Move raw-line editing to another line, keeping the caret column.
+    fn move_line_edit(
+        &mut self,
+        to_ix: usize,
+        caret: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = self.notes.state().displayed_source().to_string();
+        let Some(line) = source.lines().nth(to_ix).map(|l| l.to_string()) else {
+            return;
+        };
+        self.editing_line = Some(to_ix);
+        self.line_field.update(cx, |field, cx| {
+            field.set_text(&line, window, cx);
+            set_caret(field, caret.min(line.len()), window, cx);
+            field.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Key handling while a line is being edited: backspace at column 0
+    /// merges into the previous line; Up/Down move between lines.
+    fn handle_note_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.editing_line else {
+            return;
+        };
+        let selection = self.line_field.read(cx).selection();
+        let caret = selection.extent;
+        match event.keystroke.key.as_str() {
+            "backspace" if selection.base == selection.extent && caret == 0 => {
+                let source = self.notes.state().displayed_source().to_string();
+                if let Some((new_source, junction)) = merge_previous_line(&source, ix) {
+                    autosave_note(&self.notes, &new_source);
+                    self.editing_line = Some(ix - 1);
+                    let merged = new_source.lines().nth(ix - 1).unwrap_or("").to_string();
+                    self.line_field.update(cx, |field, cx| {
+                        field.set_text(&merged, window, cx);
+                        set_caret(field, junction, window, cx);
+                        field.focus(window, cx);
+                    });
+                    cx.notify();
+                }
+            }
+            "up" if ix > 0 => self.move_line_edit(ix - 1, caret, window, cx),
+            "down" => {
+                let count = self.notes.state().displayed_source().lines().count();
+                if ix + 1 < count {
+                    self.move_line_edit(ix + 1, caret, window, cx);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Create a note and show it in the editor.
@@ -2278,6 +2425,13 @@ impl Render for Demo {
                     .update(cx, |field, cx| field.set_text(&editor.name, window, cx));
             }
         }
+        if let Some((text, caret)) = self.pending_line_seed.take() {
+            self.line_field.update(cx, |field, cx| {
+                field.set_text(&text, window, cx);
+                set_caret(field, caret, window, cx);
+                field.focus(window, cx);
+            });
+        }
         let colors = cx.theme().colors;
         let content = match self.tabs.get(self.active_tab) {
             Some(Pane::Note(_)) => self.notes_tab(cx),
@@ -3017,6 +3171,28 @@ mod tests {
             "a\nc\n",
             "trailing newline preserved"
         );
+    }
+
+    #[test]
+    fn splitting_a_line_at_the_caret_creates_the_next_line() {
+        let (source, ix) = split_at_caret("Buy milk\nFix the build", 0, 4).expect("split");
+        assert_eq!(source, "Buy \nmilk\nFix the build");
+        assert_eq!(ix, 1);
+        let (source, ix) = split_at_caret("abc", 0, 3).expect("split at end");
+        assert_eq!(source, "abc\n");
+        assert_eq!(ix, 1);
+        assert_eq!(split_at_caret("abc", 9, 0), None);
+    }
+
+    #[test]
+    fn merging_deletes_back_into_the_previous_line() {
+        let (source, caret) = merge_previous_line("Buy milk\nFix the build", 1).expect("merge");
+        assert_eq!(source, "Buy milkFix the build");
+        assert_eq!(caret, 8, "caret lands at the junction");
+        assert_eq!(merge_previous_line("only line", 0), None);
+        let (source, caret) = merge_previous_line("a\n\nb", 1).expect("merge into empty line");
+        assert_eq!(source, "a\nb");
+        assert_eq!(caret, 1);
     }
 
     #[test]
