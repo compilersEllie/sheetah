@@ -13,7 +13,7 @@ use parallax::gpui::{
 };
 use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent};
-use parallax::widgets::{AppBar, ScrollView, SegmentItem, SegmentedControl};
+use parallax::widgets::{AppBar, ScrollView, SearchBar, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
     self, ColorMode, Command, InlineStyle, InputMode, MarkdownLineKind, MemoryNotesSession,
     MemorySession, PaletteEntry, TableId, TableSummary, looks_like_markdown,
@@ -257,56 +257,6 @@ fn appearance_mode_at(ix: usize) -> ColorMode {
     }
 }
 
-/// Replace one line (0-based) of `source`, preserving a trailing newline.
-/// Out-of-range indexes return the source unchanged.
-fn replace_line(source: &str, ix: usize, text: &str) -> String {
-    let mut lines: Vec<&str> = source.lines().collect();
-    if ix >= lines.len() {
-        return source.to_string();
-    }
-    lines[ix] = text;
-    let mut out = lines.join("\n");
-    if source.ends_with('\n') {
-        out.push('\n');
-    }
-    out
-}
-
-/// Split line `ix` at byte caret `caret`, returning the new source and the
-/// new line's index. The trailing-newline shape of the source is preserved.
-fn split_at_caret(source: &str, ix: usize, caret: usize) -> Option<(String, usize)> {
-    let mut lines: Vec<String> = source.lines().map(|l| l.to_string()).collect();
-    let line = lines.get(ix)?;
-    let caret = caret.min(line.len());
-    let caret = line.floor_char_boundary(caret);
-    let second = line[caret..].to_string();
-    lines[ix] = line[..caret].to_string();
-    lines.insert(ix + 1, second);
-    let mut out = lines.join("\n");
-    if source.ends_with('\n') {
-        out.push('\n');
-    }
-    Some((out, ix + 1))
-}
-
-/// Merge line `ix` into the previous line (backspace at column 0), returning
-/// the new source and the caret byte offset at the junction.
-fn merge_previous_line(source: &str, ix: usize) -> Option<(String, usize)> {
-    if ix == 0 {
-        return None;
-    }
-    let mut lines: Vec<String> = source.lines().map(|l| l.to_string()).collect();
-    let current = lines.get(ix)?.clone();
-    let caret = lines[ix - 1].len();
-    lines[ix - 1].push_str(&current);
-    lines.remove(ix);
-    let mut out = lines.join("\n");
-    if source.ends_with('\n') {
-        out.push('\n');
-    }
-    Some((out, caret))
-}
-
 /// Collapse a field's selection to a caret at byte offset `caret`. (The
 /// `Selection` type itself lives in `parallax_ext` and is not re-exported
 /// at the gpui root, so mutate a copy of the field's current selection.)
@@ -320,36 +270,6 @@ fn set_caret(
     selection.base = caret;
     selection.extent = caret;
     field.set_selection(selection, window, cx);
-}
-
-/// Delete the selection, or the character before the caret, in `field`.
-/// (Delegation target for fields whose backspace our action intercepted.)
-fn delete_before_caret(field: &Entity<TextField>, window: &mut Window, cx: &mut Context<Demo>) {
-    field.update(cx, |field, cx| {
-        let text = field.text().to_string();
-        let selection = field.selection();
-        let (start, end) = if selection.base != selection.extent {
-            (
-                selection.base.min(selection.extent),
-                selection.base.max(selection.extent),
-            )
-        } else {
-            let caret = selection.extent;
-            if caret == 0 {
-                return;
-            }
-            let prev = text[..caret]
-                .char_indices()
-                .last()
-                .map(|(byte_ix, _)| byte_ix)
-                .unwrap_or(0);
-            (prev, caret)
-        };
-        let mut new_text = text.clone();
-        new_text.replace_range(start..end, "");
-        field.set_text(&new_text, window, cx);
-        set_caret(field, start, window, cx);
-    });
 }
 
 /// Fixed row height (dp) for a note line, by heading level. Rendered and
@@ -838,12 +758,10 @@ struct Demo {
     active_tab: usize,
     /// The autohide side menu (file/table switcher) is open.
     show_menu: bool,
-    /// The note line currently being edited as raw Markdown; every other
-    /// line renders. `None` = fully rendered, scrollable note.
+    /// The row whose edit field is shown (the tapped line). The field is
+    /// a multi-line raw-Markdown editor for the whole note.
     editing_line: Option<usize>,
     line_field: Entity<TextField>,
-    /// (text, caret byte offset) to seed into the line field at next render.
-    pending_line_seed: Option<(String, usize)>,
     cell_field: Entity<TextField>,
     rename_field: Entity<TextField>,
     column_field: Entity<TextField>,
@@ -864,8 +782,6 @@ struct Demo {
     rename_target: Option<RenameTarget>,
     /// Last tapped tree entry (file or folder), by index path.
     selected_entry: Option<Vec<usize>>,
-    /// Which text field currently has IME focus (for key-action delegation).
-    focused_field: Option<FieldKind>,
     /// Set when a palette run opened the rename/column form; consumed in
     /// `render` (which has the window needed to seed the field).
     seed_rename_field: bool,
@@ -890,7 +806,9 @@ struct Demo {
 impl Demo {
     fn new(cx: &mut Context<Self>) -> Self {
         let line_field = cx.new(|cx| {
-            TextField::new("note-line", cx).configuration(ime_configuration(FieldKind::Note))
+            TextField::new("note-line", cx)
+                .configuration(ime_configuration(FieldKind::Note))
+                .multi_line(1, None, None)
         });
         let cell_field = cx
             .new(|cx| TextField::new("cell", cx).configuration(ime_configuration(FieldKind::Cell)));
@@ -984,7 +902,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             show_menu: false,
             editing_line: None,
             line_field,
-            pending_line_seed: None,
             cell_field,
             rename_field,
             column_field,
@@ -999,7 +916,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             show_rename_form: false,
             rename_target: None,
             selected_entry: None,
-            focused_field: None,
             seed_rename_field: false,
             seed_column_field: false,
             recent_commands: Vec::new(),
@@ -1017,86 +933,37 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         let note_sub = cx.subscribe(
             &demo.line_field,
             |this, field, event: &TextFieldEvent, cx| {
-                // The tapped line edits as raw Markdown and autosaves on
-                // every change; submitting the line returns it to rendered.
-                match event {
-                    TextFieldEvent::Change => {
-                        this.focused_field = Some(FieldKind::Note);
-                        let text = field.read(cx).text().to_string();
-                        if let Some(ix) = this.editing_line {
-                            let source = this.notes.state().displayed_source().to_string();
-                            autosave_note(&this.notes, &replace_line(&source, ix, &text));
-                        }
-                        cx.notify();
-                    }
-                    TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Note),
-                    TextFieldEvent::Blur if this.focused_field == Some(FieldKind::Note) => {
-                        this.focused_field = None;
-                    }
-                    TextFieldEvent::Submit => {
-                        // Enter splits the line at the caret and edits the new line.
-                        if let Some(ix) = this.editing_line {
-                            let caret = this.line_field.read(cx).selection().extent;
-                            let source = this.notes.state().displayed_source().to_string();
-                            if let Some((new_source, new_ix)) = split_at_caret(&source, ix, caret) {
-                                autosave_note(&this.notes, &new_source);
-                                let new_line =
-                                    new_source.lines().nth(new_ix).unwrap_or("").to_string();
-                                this.editing_line = Some(new_ix);
-                                this.pending_line_seed = Some((new_line, 0));
-                            }
-                        }
-                        cx.notify();
-                    }
-                    _ => {}
+                if matches!(event, TextFieldEvent::Change) {
+                    let text = field.read(cx).text().to_string();
+                    autosave_note(&this.notes, &text);
+                    cx.notify();
                 }
             },
         );
         let cell_sub = cx.subscribe(
             &demo.cell_field,
-            |this, field, event: &TextFieldEvent, cx| match event {
-                TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Cell),
-                TextFieldEvent::Blur if this.focused_field == Some(FieldKind::Cell) => {
-                    this.focused_field = None;
-                }
-                TextFieldEvent::Change | TextFieldEvent::Submit => {
+            |this, field, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::Change | TextFieldEvent::Submit) {
                     let text = field.read(cx).text().to_string();
                     autosave_cell(&this.session, &text);
                     cx.notify();
                 }
-                _ => {}
             },
         );
-        let rename_sub =
-            cx.subscribe(
-                &demo.rename_field,
-                |this, _, event: &TextFieldEvent, cx| match event {
-                    TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Rename),
-                    TextFieldEvent::Blur if this.focused_field == Some(FieldKind::Rename) => {
-                        this.focused_field = None;
-                    }
-                    TextFieldEvent::Submit => this.commit_table_rename(cx),
-                    _ => {}
-                },
-            );
-        let column_sub =
-            cx.subscribe(
-                &demo.column_field,
-                |this, _, event: &TextFieldEvent, cx| match event {
-                    TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Column),
-                    TextFieldEvent::Blur if this.focused_field == Some(FieldKind::Column) => {
-                        this.focused_field = None;
-                    }
-                    TextFieldEvent::Submit => this.commit_column_editor(cx),
-                    _ => {}
-                },
-            );
+        let rename_sub = cx.subscribe(&demo.rename_field, |this, _, event: &TextFieldEvent, cx| {
+            if matches!(event, TextFieldEvent::Submit) {
+                this.commit_table_rename(cx);
+            }
+        });
+        let column_sub = cx.subscribe(&demo.column_field, |this, _, event: &TextFieldEvent, cx| {
+            if matches!(event, TextFieldEvent::Submit) {
+                this.commit_column_editor(cx);
+            }
+        });
         let palette_sub = cx.subscribe(
             &demo.palette_field,
             |this, field, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::Change => {
-                    this.focused_field = Some(FieldKind::Palette);
-                    this.focused_field = Some(FieldKind::Palette);
                     let text = field.read(cx).text().to_string();
                     sync_palette_query(&this.session, &text);
                     cx.notify();
@@ -1111,33 +978,23 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         .unwrap_or(0);
                     this.run_palette_ix(selected, cx);
                 }
-                TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Palette),
-                TextFieldEvent::Blur if this.focused_field == Some(FieldKind::Palette) => {
-                    this.focused_field = None;
-                }
                 _ => {}
             },
         );
         let folder_sub = cx.subscribe(
             &demo.new_folder_field,
-            |this, _, event: &TextFieldEvent, cx| match event {
-                TextFieldEvent::Focus => this.focused_field = Some(FieldKind::NewFolder),
-                TextFieldEvent::Blur if this.focused_field == Some(FieldKind::NewFolder) => {
-                    this.focused_field = None;
+            |this, _, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::Submit) {
+                    this.create_folder_from_field(cx);
                 }
-                TextFieldEvent::Submit => this.create_folder_from_field(cx),
-                _ => {}
             },
         );
         let tree_rename_sub = cx.subscribe(
             &demo.tree_rename_field,
-            |this, _, event: &TextFieldEvent, cx| match event {
-                TextFieldEvent::Focus => this.focused_field = Some(FieldKind::TreeRename),
-                TextFieldEvent::Blur if this.focused_field == Some(FieldKind::TreeRename) => {
-                    this.focused_field = None;
+            |this, _, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::Submit) {
+                    this.apply_tree_rename(cx);
                 }
-                TextFieldEvent::Submit => this.apply_tree_rename(cx),
-                _ => {}
             },
         );
         demo._subs = vec![
@@ -1557,23 +1414,25 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         let state = self.notes.state();
         let source = state.displayed_source().to_string();
         let (chars, line_count) = note_counts(&source);
-        // Inline rendering: every line renders as Markdown filling the pane;
-        // the tapped line (the cursor's line) edits as raw source instead.
-        // No separate edit/preview modes.
+        // Inline rendering: every line renders as Markdown filling the pane.
+        // Tapping a line edits the whole note in the row's multi-line
+        // raw-Markdown field (seeded with the full source). Enter inserts
+        // newlines and Backspace at column 0 joins with the previous line
+        // natively, and the selection can span lines.
         let editing = self.editing_line;
         let mut rows: Vec<AnyElement> = Vec::new();
         for (ix, line) in source.lines().enumerate() {
             let height = px(line_row_height(line));
             if editing == Some(ix) {
-                // Same height as the rendered row, field centred in it with
-                // a small negative left margin cancelling the field box's
-                // border+padding so text does not jump sideways.
+                // Same height as the rendered row; the multi-line field is
+                // borderless and unfilled (SearchBar host), so no offset
+                // hack is needed to align its text with the rendered rows.
                 rows.push(
                     div()
                         .h(height)
                         .flex()
                         .items_center()
-                        .child(div().flex_1().ml(px(-16.)).child(self.line_field.clone()))
+                        .child(SearchBar::new("note-line-bar", &self.line_field.clone()))
                         .into_any_element(),
                 );
             } else {
@@ -1640,113 +1499,20 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
     fn begin_line_edit(
         &mut self,
         ix: usize,
-        line: &str,
+        _line: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The tapped line edits as a raw-Markdown field for the whole
+        // note: seed the multi-line field with the full source.
         self.editing_line = Some(ix);
-        // The Focus event may not fire for a field focused before its first
-        // render, so record focus explicitly here.
-        self.focused_field = Some(FieldKind::Note);
-        self.line_field.update(cx, |field, cx| {
-            field.set_text(line, window, cx);
-            field.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    /// Move raw-line editing to another line, keeping the caret column.
-    fn move_line_edit(
-        &mut self,
-        to_ix: usize,
-        caret: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let source = self.notes.state().displayed_source().to_string();
-        let Some(line) = source.lines().nth(to_ix).map(|l| l.to_string()) else {
-            return;
-        };
-        self.editing_line = Some(to_ix);
         self.line_field.update(cx, |field, cx| {
-            field.set_text(&line, window, cx);
-            set_caret(field, caret.min(line.len()), window, cx);
+            field.set_text(&source, window, cx);
+            set_caret(field, 0, window, cx);
             field.focus(window, cx);
         });
         cx.notify();
-    }
-
-    /// Key handling while a line is being edited: backspace at column 0
-    /// merges into the previous line; Up/Down move between lines.
-    /// The entity for the currently focused field kind, if any.
-    fn focused_field_entity(&self) -> Option<Entity<TextField>> {
-        match self.focused_field? {
-            FieldKind::Note => Some(self.line_field.clone()),
-            FieldKind::Cell => Some(self.cell_field.clone()),
-            FieldKind::Rename => Some(self.rename_field.clone()),
-            FieldKind::Column => Some(self.column_field.clone()),
-            FieldKind::Palette => Some(self.palette_field.clone()),
-            FieldKind::NewFolder => Some(self.new_folder_field.clone()),
-            FieldKind::TreeRename => Some(self.tree_rename_field.clone()),
-        }
-    }
-
-    /// Backspace action (bound in the TextField context by `launch`): at a
-    /// note line's start with no selection, merge into the previous line;
-    /// everywhere else, delete before the caret in the focused field.
-    fn handle_line_backspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focused_field == Some(FieldKind::Note)
-            && let Some(ix) = self.editing_line
-        {
-            let selection = self.line_field.read(cx).selection();
-            if selection.base == selection.extent && selection.extent == 0 && ix > 0 {
-                let source = self.notes.state().displayed_source().to_string();
-                if let Some((new_source, junction)) = merge_previous_line(&source, ix) {
-                    autosave_note(&self.notes, &new_source);
-                    self.editing_line = Some(ix - 1);
-                    let merged = new_source.lines().nth(ix - 1).unwrap_or("").to_string();
-                    self.line_field.update(cx, |field, cx| {
-                        field.set_text(&merged, window, cx);
-                        set_caret(field, junction, window, cx);
-                        field.focus(window, cx);
-                    });
-                    cx.notify();
-                    return;
-                }
-            }
-        }
-        if let Some(field) = self.focused_field_entity() {
-            delete_before_caret(&field, window, cx);
-            cx.notify();
-        }
-    }
-
-    /// Up/Down actions: move between note lines while editing one;
-    /// otherwise caret to field start/end on the focused field.
-    fn handle_line_vertical(
-        &mut self,
-        direction: i32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.focused_field == Some(FieldKind::Note)
-            && let Some(ix) = self.editing_line
-        {
-            let caret = self.line_field.read(cx).selection().extent;
-            let target = ix as i32 + direction;
-            let count = self.notes.state().displayed_source().lines().count();
-            if target >= 0 && (target as usize) < count {
-                self.move_line_edit(target as usize, caret, window, cx);
-            }
-            return;
-        }
-        if let Some(field) = self.focused_field_entity() {
-            field.update(cx, |field, cx| {
-                let caret = if direction < 0 { 0 } else { field.text().len() };
-                set_caret(field, caret, window, cx);
-            });
-            cx.notify();
-        }
     }
 
     /// Create a note and show it in the editor.
@@ -2532,13 +2298,6 @@ impl Render for Demo {
                     .update(cx, |field, cx| field.set_text(&editor.name, window, cx));
             }
         }
-        if let Some((text, caret)) = self.pending_line_seed.take() {
-            self.line_field.update(cx, |field, cx| {
-                field.set_text(&text, window, cx);
-                set_caret(field, caret, window, cx);
-                field.focus(window, cx);
-            });
-        }
         let colors = cx.theme().colors;
         let content = match self.tabs.get(self.active_tab) {
             Some(Pane::Note(_)) => self.notes_tab(cx),
@@ -2559,21 +2318,6 @@ impl Render for Demo {
             .flex_col()
             .bg(colors.background)
             .text_color(colors.foreground)
-            .on_action(
-                cx.listener(|this: &mut Self, _action: &LineBackspace, window, cx| {
-                    this.handle_line_backspace(window, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this: &mut Self, _action: &LineUp, window, cx| {
-                    this.handle_line_vertical(-1, window, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this: &mut Self, _action: &LineDown, window, cx| {
-                    this.handle_line_vertical(1, window, cx);
-                }),
-            )
             .child(
                 AppBar::new("app-bar")
                     .title("Sheetah")
@@ -2618,21 +2362,8 @@ impl Render for Demo {
     }
 }
 
-parallax::gpui::actions!(sheetah_parallax, [LineBackspace, LineUp, LineDown]);
-
 pub fn launch(cx: &mut App) {
     parallax::widgets::init(cx);
-    // The widgets bind backspace/up/down for their fields in the TextField
-    // context; binding the same keys again afterwards wins dispatch within
-    // that context (verified on device). The Demo view's action handlers
-    // then decide: at a note line's start, backspace merges into the
-    // previous line and Up/Down move between lines; everywhere else the
-    // handlers delegate to plain caret deletion / home/end movement.
-    cx.bind_keys([
-        parallax::gpui::KeyBinding::new("backspace", LineBackspace, Some("TextField")),
-        parallax::gpui::KeyBinding::new("up", LineUp, Some("TextField")),
-        parallax::gpui::KeyBinding::new("down", LineDown, Some("TextField")),
-    ]);
 }
 
 pub fn open_window(cx: &mut App) {
@@ -3283,51 +3014,6 @@ mod tests {
         let state = sheet.state();
         assert_eq!(state.table_id, Some(id_before));
         assert_eq!(state.active_table_name(), "Budget");
-    }
-
-    #[test]
-    fn replacing_one_line_keeps_the_rest_of_the_note() {
-        let source = "# Title\n\nBuy **milk**\nReply to Ellie";
-        assert_eq!(
-            replace_line(source, 2, "Buy oat milk"),
-            "# Title\n\nBuy oat milk\nReply to Ellie"
-        );
-        assert_eq!(
-            replace_line(source, 0, "# New"),
-            "# New\n\nBuy **milk**\nReply to Ellie"
-        );
-        assert_eq!(
-            replace_line(source, 99, "nope"),
-            source,
-            "out of range is unchanged"
-        );
-        assert_eq!(
-            replace_line("a\nb\n", 1, "c"),
-            "a\nc\n",
-            "trailing newline preserved"
-        );
-    }
-
-    #[test]
-    fn splitting_a_line_at_the_caret_creates_the_next_line() {
-        let (source, ix) = split_at_caret("Buy milk\nFix the build", 0, 4).expect("split");
-        assert_eq!(source, "Buy \nmilk\nFix the build");
-        assert_eq!(ix, 1);
-        let (source, ix) = split_at_caret("abc", 0, 3).expect("split at end");
-        assert_eq!(source, "abc\n");
-        assert_eq!(ix, 1);
-        assert_eq!(split_at_caret("abc", 9, 0), None);
-    }
-
-    #[test]
-    fn merging_deletes_back_into_the_previous_line() {
-        let (source, caret) = merge_previous_line("Buy milk\nFix the build", 1).expect("merge");
-        assert_eq!(source, "Buy milkFix the build");
-        assert_eq!(caret, 8, "caret lands at the junction");
-        assert_eq!(merge_previous_line("only line", 0), None);
-        let (source, caret) = merge_previous_line("a\n\nb", 1).expect("merge into empty line");
-        assert_eq!(source, "a\nb");
-        assert_eq!(caret, 1);
     }
 
     #[test]
