@@ -19,7 +19,7 @@ lands in the main workspace.
 
 | Feature | sheetah-model | GPUI | TUI | CLI | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| Frontend contract facade | ⏳ | ⏳ | ⏳ | ⏳ | Planned | `sheetah_model::frontend` does not exist yet; shells import `sheetah_model` modules directly. Planned in [`contract_plan.md`](contract_plan.md) Phase 1; see [`frontend_backend_traits.md`](frontend_backend_traits.md). |
+| Frontend contract facade | ✅ | ✅ | ✅ | ✅ | Shipped | `sheetah_model::frontend`; see planned `frontend_contract.md`. |
 | Cross-frontend conformance scenarios | ⏳ | ⏳ | ⏳ | ➖ | Planned | No `sheetah-conformance` crate or shared key scripts yet. Planned in [`contract_plan.md`](contract_plan.md) Phases 2–3. |
 | Golden output snapshots | ➖ | ➖ | ⏳ | ⏳ | Planned | No golden tests exist yet (`sheetah-tui/tests/golden/` is not present). Planned in [`contract_plan.md`](contract_plan.md) Phase 4. |
 | Screenshot harness | ➖ | ✅ | ✅ | ➖ | Shipped | GPUI is opt-in; TUI capture script. See [`screenshots.md`](screenshots.md). |

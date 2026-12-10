@@ -1,11 +1,13 @@
-//! Phase 0 contract cross-checks (see `docs/contract_plan.md`).
+//! Contract doc cross-checks (see `docs/contract_plan.md`).
 //!
 //! These tests keep the capability matrices in `docs/feature_status.md`, the
-//! rosters in `docs/frontend_backend_traits.md`, and relative links in the
-//! contract docs in agreement. They read only documentation under `docs/`;
-//! when the `FrontendFeature`/`BackendFeature` enums land (Phase 1), the
-//! expected rosters below must match their `id()` values exactly.
+//! `BackendFeature`/`FrontendFeature` enum rosters, the concrete backend
+//! declarations, and relative links in the contract docs in agreement.
 
+use crate::backend::{Backend, BackendFeature, BackendOptions};
+use crate::backends::in_memory::InMemoryBackend;
+use crate::backends::sqlite::SqliteBackend;
+use crate::frontend::FrontendFeature;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -58,28 +60,16 @@ fn feature_id(feature_cell: &str) -> String {
         .to_owned()
 }
 
-const FRONTEND_ROSTER: &[(&str, &str)] = &[
-    ("grid", "Grid"),
-    ("cell-editing", "CellEditing"),
-    ("table-management", "TableManagement"),
-    ("column-schema", "ColumnSchema"),
-    ("column-editor", "ColumnEditor"),
-    ("views", "Views"),
-    ("table-tags", "TableTags"),
-    ("csv", "Csv"),
-    ("command-palette", "CommandPalette"),
-    ("notes-browse", "NotesBrowse"),
-    ("notes-edit", "NotesEdit"),
-    ("notes-search", "NotesSearch"),
-    ("clipboard", "Clipboard"),
-    ("file-dialog", "FileDialog"),
-    ("task-spawn", "TaskSpawn"),
-    ("quit", "Quit"),
-];
-
-const BACKEND_ROSTER: &[(&str, &str)] = &[("tags", "Tags"), ("views", "Views")];
-
 const DOCUMENTED_MARKERS: &[&str] = &["✅", "🚧", "⏳", "➖", "🌿"];
+
+/// The label text of a matrix feature cell (everything before the backticked id).
+fn feature_label(feature_cell: &str) -> &str {
+    feature_cell
+        .split(" `")
+        .next()
+        .unwrap_or(feature_cell)
+        .trim()
+}
 
 #[test]
 fn contract_docs_cross_check() {
@@ -94,13 +84,28 @@ fn contract_docs_cross_check() {
         .iter()
         .map(|row| feature_id(&row[1]))
         .collect();
-    let expected_frontend_ids: Vec<&str> = FRONTEND_ROSTER.iter().map(|(id, _)| *id).collect();
+    let expected_frontend_ids: Vec<&str> = FrontendFeature::ALL
+        .iter()
+        .map(|feature| feature.id())
+        .collect();
     assert_eq!(
         frontend_ids, expected_frontend_ids,
-        "frontend capability ids in feature_status.md drifted from the contract roster"
+        "frontend capability ids in feature_status.md drifted from FrontendFeature::ALL"
     );
-    for row in &frontend_rows {
+    let unique_frontend_ids: BTreeSet<&str> = expected_frontend_ids.iter().copied().collect();
+    assert_eq!(
+        unique_frontend_ids.len(),
+        FrontendFeature::ALL.len(),
+        "FrontendFeature ids are not unique"
+    );
+    for (row, feature) in frontend_rows.iter().zip(FrontendFeature::ALL.iter()) {
         assert_eq!(row.len(), 7, "unexpected frontend matrix row: {row:?}");
+        assert_eq!(
+            feature_label(&row[1]),
+            feature.label(),
+            "frontend matrix label for `{}` drifted from FrontendFeature::label()",
+            feature.id()
+        );
         for marker in &row[2..6] {
             assert!(
                 DOCUMENTED_MARKERS.contains(&marker.as_str()),
@@ -112,13 +117,22 @@ fn contract_docs_cross_check() {
     // Backend capability matrix: same checks against BackendFeature.
     let backend_rows = matrix_rows(&section_lines(&status, "### Backend capability matrix"));
     let backend_ids: Vec<String> = backend_rows.iter().map(|row| feature_id(&row[1])).collect();
-    let expected_backend_ids: Vec<&str> = BACKEND_ROSTER.iter().map(|(id, _)| *id).collect();
+    let expected_backend_ids: Vec<&str> = BackendFeature::ALL
+        .iter()
+        .map(|feature| feature.id())
+        .collect();
     assert_eq!(
         backend_ids, expected_backend_ids,
-        "backend capability ids in feature_status.md drifted from the contract roster"
+        "backend capability ids in feature_status.md drifted from BackendFeature::ALL"
     );
-    for row in &backend_rows {
+    for (row, feature) in backend_rows.iter().zip(BackendFeature::ALL.iter()) {
         assert_eq!(row.len(), 6, "unexpected backend matrix row: {row:?}");
+        assert_eq!(
+            feature_label(&row[1]),
+            feature.label(),
+            "backend matrix label for `{}` drifted from BackendFeature::label()",
+            feature.id()
+        );
         for marker in &row[2..5] {
             assert!(
                 DOCUMENTED_MARKERS.contains(&marker.as_str()),
@@ -127,8 +141,29 @@ fn contract_docs_cross_check() {
         }
     }
 
+    // Concrete backends declare exactly the groups the backend matrix credits
+    // them with (CsvBackend does not exist yet; its matrix column stays ⏳).
+    let options = BackendOptions::local_sqlite();
+    let memory = InMemoryBackend::new(options.clone());
+    assert_eq!(memory.supported_features(), BackendFeature::ALL);
+    assert!(memory.supports(BackendFeature::Tags));
+    assert!(memory.supports(BackendFeature::Views));
+    let sqlite = SqliteBackend::new(options);
+    assert_eq!(sqlite.supported_features(), BackendFeature::ALL);
+    assert!(sqlite.supports(BackendFeature::Tags));
+    assert!(sqlite.supports(BackendFeature::Views));
+
     // The trait contract names every roster variant (section 7.3 / 6.3 tables).
-    for (_, variant) in FRONTEND_ROSTER.iter().chain(BACKEND_ROSTER.iter()) {
+    let variant_names: Vec<String> = FrontendFeature::ALL
+        .iter()
+        .map(|variant| format!("{variant:?}"))
+        .chain(
+            BackendFeature::ALL
+                .iter()
+                .map(|variant| format!("{variant:?}")),
+        )
+        .collect();
+    for variant in &variant_names {
         let needle = format!("| `{variant}` |");
         assert!(
             contract.contains(&needle),

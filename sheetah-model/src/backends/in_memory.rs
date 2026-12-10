@@ -1,4 +1,4 @@
-use crate::backend::{Backend, BackendKind, BackendOptions, TableSummary};
+use crate::backend::{Backend, BackendFeature, BackendKind, BackendOptions, TableSummary};
 use crate::editor::{Index, Pos, View};
 use crate::error::{Result, SheetahError};
 use crate::schema::{ColumnSchema, infer_column};
@@ -154,6 +154,10 @@ impl Backend for InMemoryBackend {
 
     fn kind(&self) -> &str {
         "In Memory (volatile)"
+    }
+
+    fn supported_features(&self) -> &'static [BackendFeature] {
+        &[BackendFeature::Tags, BackendFeature::Views]
     }
 
     async fn get<'a>(&'a self, table_id: &TableId) -> Result<&'a Table> {
