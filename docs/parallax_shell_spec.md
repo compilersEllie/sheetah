@@ -41,6 +41,8 @@ guide note's "tap a column header to edit its schema" is true again.
   adding a pane kind is a compile error until its render branch, title and
   icon exist. Activating a tab applies its selection side effects (note
   refresh/select, table select) in `activate_tab`.
+- The tab strip **scrolls horizontally** (`overflow_x_scroll`): swipe it
+  sideways to reach tabs beyond the window width.
 
 ## Autosave and the command palette
 
@@ -129,12 +131,25 @@ guide note's "tap a column header to edit its schema" is true again.
   Test: `tree_reload_picks_up_notes_created_after_startup`.
 - **Directories and moves** exist at the presentation layer: "+ Folder"
   creates an (empty) directory via a sanitised path form (`sanitized_dir_path`
-  rejects absolute/traversal paths), and Move mode repaths the selected file
-  under the next tapped folder (`move_file_path`), remembered across
+  rejects absolute/traversal paths), and Move mode repaths the selected entry
+  — file **or directory**, with its contents — under the next tapped folder
+  (`move_path_under_dir`, rejecting moves into itself), remembered across
   refreshes. Real filesystem semantics arrive with Phase B.
   Tests: `new_folder_paths_are_sanitised`,
   `moving_a_file_repaths_it_under_the_target_folder`,
+  `moving_a_directory_repaths_its_contents`,
   `tree_includes_empty_directories_from_the_loader`.
+- **Rename is general**: every tree row's ✎ opens a rename form for that
+  entry. Notes rename through `NotesSession::rename_note` and sheets
+  through the table rename form (session identity preserved, open tabs
+  retitled); directories and other files rewrite their loaded paths
+  (`rename_path_prefix`, remembered across refreshes).
+  Seams: `rename_target_for_label`, `rename_note_to`, `rename_sheet_to`,
+  `sanitized_file_name`.
+  Tests: `rename_targets_classify_notes_sheets_dirs_and_files`,
+  `renaming_a_note_through_the_shell_keeps_its_identity`,
+  `renaming_a_sheet_through_the_shell_keeps_its_identity`,
+  `renaming_a_directory_rewrites_every_path_under_it`.
 
 Known limits (by design until the workspace/filesystem phases in
 [`workspace_backends_plan.md`](workspace_backends_plan.md)): the loader

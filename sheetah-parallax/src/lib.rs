@@ -8,7 +8,8 @@
 //! `load_tree_files`) until the workspace filesystem backends land.
 
 use parallax::gpui::{
-    Autocapitalize, FontWeight, Subscription, TextInputAction, TextInputConfiguration,
+    Autocapitalize, FontWeight, InteractiveElement, Subscription, TextInputAction,
+    TextInputConfiguration,
 };
 use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent};
@@ -287,9 +288,63 @@ fn sanitized_dir_path(input: &str) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(trimmed))
 }
 
-/// Move the file at `from` under directory `to_dir` in the loaded entry
-/// list. Returns false when the source is missing or the target exists.
-fn move_file_path(
+/// Rewrite every entry path equal to `from` or under `from/` to the same
+/// suffix under `to`. Returns the number of entries rewritten.
+fn rewrite_path_prefix(
+    files: &mut [TreeFile],
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> usize {
+    let mut rewritten = 0;
+    for entry in files.iter_mut() {
+        if entry.path == from {
+            entry.path = to.to_path_buf();
+            rewritten += 1;
+        } else if let Ok(suffix) = entry.path.strip_prefix(from) {
+            entry.path = to.join(suffix);
+            rewritten += 1;
+        }
+    }
+    rewritten
+}
+
+/// Rename a file or directory path prefix in the loaded entries. Returns
+/// false when nothing matches or a target path already exists.
+fn rename_path_prefix(
+    files: &mut [TreeFile],
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> bool {
+    if from == to {
+        return false;
+    }
+    let targets: Vec<std::path::PathBuf> = files
+        .iter()
+        .filter_map(|f| {
+            if f.path == from {
+                Some(to.to_path_buf())
+            } else {
+                f.path.strip_prefix(from).ok().map(|suffix| to.join(suffix))
+            }
+        })
+        .collect();
+    if targets.is_empty()
+        || targets.iter().any(|t| {
+            files
+                .iter()
+                .any(|f| &f.path == t && !targets.contains(&f.path))
+        })
+    {
+        return false;
+    }
+    rewrite_path_prefix(files, from, to) > 0
+}
+
+/// Move the file or directory at `from` under directory `to_dir`. A file
+/// keeps its name under the target; a directory moves with its contents.
+/// Returns false for missing sources, existing targets, or moving a
+/// directory into itself.
+fn move_path_under_dir(
     files: &mut [TreeFile],
     from: &std::path::Path,
     to_dir: &std::path::Path,
@@ -297,15 +352,83 @@ fn move_file_path(
     let Some(file_name) = from.file_name() else {
         return false;
     };
-    let target = to_dir.join(file_name);
-    if target == from || files.iter().any(|f| f.path == target) {
+    if to_dir == from || to_dir.starts_with(from) {
         return false;
     }
-    let Some(entry) = files.iter_mut().find(|f| f.path == from) else {
+    let target = to_dir.join(file_name);
+    if files.iter().any(|f| f.path == target) {
         return false;
-    };
-    entry.path = target;
-    true
+    }
+    rename_path_prefix(files, from, &target)
+}
+
+/// What a tree entry renames through: notes and sheets keep their session
+/// identity; directories and other files are path rewrites.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RenameTarget {
+    Note(String),
+    Sheet(String),
+    Directory(std::path::PathBuf),
+    File(std::path::PathBuf),
+}
+
+fn rename_target_for_label(label: &str) -> RenameTarget {
+    let path = label.replace(" / ", "/");
+    if let Some(rest) = path.strip_prefix("notes/")
+        && let Some(name) = rest.strip_suffix(".md")
+    {
+        return RenameTarget::Note(name.to_string());
+    }
+    if let Some(rest) = path.strip_prefix("sheets/")
+        && let Some(name) = rest.strip_suffix(".csv")
+    {
+        return RenameTarget::Sheet(name.to_string());
+    }
+    let path_buf = std::path::PathBuf::from(&path);
+    let is_file = path_buf
+        .file_name()
+        .map(|n| n.to_string_lossy().contains('.'))
+        .unwrap_or(false);
+    if is_file {
+        RenameTarget::File(path_buf)
+    } else {
+        RenameTarget::Directory(path_buf)
+    }
+}
+
+/// A single-component file/new name: trimmed, no separators or traversal.
+fn sanitized_file_name(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed == "."
+        || trimmed == ".."
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Rename the selected note (uid preserved by the session) and return its
+/// new slug label.
+fn rename_note_to(notes: &MemoryNotesSession, new_name: &str) -> Option<String> {
+    if pollster::block_on(notes.rename_note(new_name)).is_err() {
+        return None;
+    }
+    notes.state().selected.map(|id| id.as_str().to_string())
+}
+
+/// Rename a table (identity preserved) through the session rename form API.
+fn rename_sheet_to(session: &MemorySession, id: TableId, new_name: &str) {
+    if pollster::block_on(session.select_table(id)).is_err() {
+        return;
+    }
+    session.begin_rename();
+    replace_rename_draft(session, new_name);
+    if let Err(error) = pollster::block_on(session.commit_rename()) {
+        log::error!("rename table failed: {error}");
+    }
 }
 
 /// One node of the vault tree. `content` is `Some` for files.
@@ -623,8 +746,13 @@ struct Demo {
     /// Presentation moves: (loaded path, moved-to path), reapplied on refresh.
     moved_files: Vec<(std::path::PathBuf, std::path::PathBuf)>,
     show_new_folder: bool,
-    /// When set, the next folder tap in the tree moves this file there.
+    /// When set, the next folder tap in the tree moves this entry there.
     move_from: Option<std::path::PathBuf>,
+    tree_rename_field: Entity<TextField>,
+    show_rename_form: bool,
+    rename_target: Option<RenameTarget>,
+    /// Last tapped tree entry (file or folder), by index path.
+    selected_entry: Option<Vec<usize>>,
     /// Set when a palette run opened the rename/column form; consumed in
     /// `render` (which has the window needed to seed the field).
     seed_rename_field: bool,
@@ -666,6 +794,9 @@ impl Demo {
         });
         let new_folder_field = cx.new(|cx| {
             TextField::new("new-folder", cx).configuration(ime_configuration(FieldKind::NewFolder))
+        });
+        let tree_rename_field = cx.new(|cx| {
+            TextField::new("tree-rename", cx).configuration(ime_configuration(FieldKind::Rename))
         });
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
@@ -754,6 +885,10 @@ Drag the preview up and down to scroll it.
             moved_files: Vec::new(),
             show_new_folder: false,
             move_from: None,
+            tree_rename_field,
+            show_rename_form: false,
+            rename_target: None,
+            selected_entry: None,
             seed_rename_field: false,
             seed_column_field: false,
             recent_commands: Vec::new(),
@@ -829,6 +964,14 @@ Drag the preview up and down to scroll it.
                 }
             },
         );
+        let tree_rename_sub = cx.subscribe(
+            &demo.tree_rename_field,
+            |this, _, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::Submit) {
+                    this.apply_tree_rename(cx);
+                }
+            },
+        );
         demo._subs = vec![
             note_sub,
             cell_sub,
@@ -836,6 +979,7 @@ Drag the preview up and down to scroll it.
             column_sub,
             palette_sub,
             folder_sub,
+            tree_rename_sub,
         ];
         demo
     }
@@ -967,12 +1111,79 @@ Drag the preview up and down to scroll it.
     fn refresh_tree(&mut self) {
         let mut files = load_tree_files(&self.notes, &self.session);
         for (from, to) in &self.moved_files {
-            if let Some(entry) = files.iter_mut().find(|f| &f.path == from) {
-                entry.path = to.clone();
-            }
+            rewrite_path_prefix(&mut files, from, to);
         }
         self.files = files;
         self.rebuild_tree();
+    }
+
+    /// The workspace path of the currently selected tree entry, if any.
+    fn selected_entry_path(&self) -> Option<std::path::PathBuf> {
+        let entry = self.selected_entry.as_ref()?;
+        Some(std::path::PathBuf::from(
+            path_label(&self.tree, entry).replace(" / ", "/"),
+        ))
+    }
+
+    /// Apply the drawer rename form to its target: notes and sheets rename
+    /// through their sessions (identity preserved); directories and other
+    /// files rewrite loaded paths (remembered across refreshes).
+    fn apply_tree_rename(&mut self, cx: &mut Context<Self>) {
+        let text = self.tree_rename_field.read(cx).text().to_string();
+        let Some(target) = self.rename_target.take() else {
+            return;
+        };
+        self.show_rename_form = false;
+        match target {
+            RenameTarget::Note(old) => {
+                let _ = pollster::block_on(self.notes.select_note_by_name(&old));
+                if let Some(new_slug) = sanitized_file_name(&text)
+                    && let Some(slug) = rename_note_to(&self.notes, &new_slug)
+                {
+                    for pane in self.tabs.iter_mut() {
+                        if let Pane::Note(name) = pane
+                            && *name == old
+                        {
+                            *name = slug.clone();
+                        }
+                    }
+                }
+                self.refresh_tree();
+            }
+            RenameTarget::Sheet(old) => {
+                let id = self
+                    .session
+                    .state()
+                    .tables
+                    .iter()
+                    .find(|table| table.name == old)
+                    .map(|table| table.id);
+                if let (Some(id), Some(new_name)) = (id, sanitized_file_name(&text)) {
+                    rename_sheet_to(&self.session, id, &new_name);
+                }
+                self.refresh_tree();
+            }
+            RenameTarget::Directory(path) | RenameTarget::File(path) => {
+                if let Some(new_name) = sanitized_file_name(&text) {
+                    let new_path = path
+                        .parent()
+                        .map(|parent| parent.join(&new_name))
+                        .unwrap_or_else(|| std::path::PathBuf::from(&new_name));
+                    if rename_path_prefix(&mut self.files, &path, &new_path) {
+                        self.moved_files.push((path.clone(), new_path.clone()));
+                    }
+                    for dir in self.extra_dirs.iter_mut() {
+                        if dir.as_path() == path {
+                            *dir = new_path.clone();
+                        } else if let Ok(suffix) = dir.strip_prefix(&path) {
+                            *dir = new_path.join(suffix);
+                        }
+                    }
+                    self.rebuild_tree();
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn create_folder_from_field(&mut self, cx: &mut Context<Self>) {
@@ -1370,6 +1581,7 @@ Drag the preview up and down to scroll it.
             chips.push(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_2()
                     .px_2()
@@ -1383,14 +1595,14 @@ Drag the preview up and down to scroll it.
                     .into_any_element(),
             );
         }
+        // Horizontally scrollable: swipe the strip sideways to reach tabs
+        // that overflow the window width.
         div()
-            .flex()
-            .gap_1()
-            .px_2()
-            .py_1()
+            .id("tab-strip")
+            .overflow_x_scroll()
             .border_b_1()
             .border_color(cx.theme().colors.border)
-            .children(chips)
+            .child(div().flex().gap_1().px_2().py_1().children(chips))
             .into_any_element()
     }
 
@@ -1415,6 +1627,7 @@ Drag the preview up and down to scroll it.
                 };
                 let is_selected = selected_path.as_deref() == Some(&row.path[..]);
                 let path = row.path;
+                let rename_path = path.clone();
                 div()
                     .flex()
                     .items_center()
@@ -1425,15 +1638,41 @@ Drag the preview up and down to scroll it.
                         line.bg(primary).text_color(primary_foreground)
                     })
                     .child(div().text_sm().child(marker))
-                    .child(div().text_sm().child(row.name))
+                    .child(div().flex_1().text_sm().child(row.name.clone()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .child("✎")
+                            .id(ElementId::named_usize("tree-rename", ix))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                let label = path_label(&this.tree, &rename_path);
+                                let target = rename_target_for_label(&label);
+                                let seed = match &target {
+                                    RenameTarget::Note(name) | RenameTarget::Sheet(name) => {
+                                        name.clone()
+                                    }
+                                    RenameTarget::Directory(p) | RenameTarget::File(p) => p
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_default(),
+                                };
+                                this.rename_target = Some(target);
+                                this.show_rename_form = true;
+                                this.tree_rename_field
+                                    .update(cx, |field, cx| field.set_text(&seed, window, cx));
+                                cx.notify();
+                            })),
+                    )
                     .id(ElementId::named_usize("tree", ix))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.selected_entry = Some(path.clone());
                         let was_dir = node_mut(&mut this.tree, &path).content.is_none();
                         if was_dir && this.move_from.is_some() {
                             let from = this.move_from.take().expect("move source checked");
                             let label = path_label(&this.tree, &path).replace(" / ", "/");
                             let dest_dir = std::path::PathBuf::from(label);
-                            if move_file_path(&mut this.files, &from, &dest_dir) {
+                            if move_path_under_dir(&mut this.files, &from, &dest_dir) {
                                 if let Some(name) = from.file_name() {
                                     this.moved_files.push((from.clone(), dest_dir.join(name)));
                                 }
@@ -1548,6 +1787,39 @@ Drag the preview up and down to scroll it.
                         )),
                 )
             })
+            .when(self.show_rename_form, |menu| {
+                let heading = match &self.rename_target {
+                    Some(RenameTarget::Note(_)) => "Rename note",
+                    Some(RenameTarget::Sheet(_)) => "Rename sheet",
+                    Some(RenameTarget::Directory(_)) => "Rename folder",
+                    Some(RenameTarget::File(_)) => "Rename file",
+                    None => "Rename",
+                };
+                menu.child(div().text_sm().child(heading)).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(self.tree_rename_field.clone()))
+                        .child(
+                            Button::new("tree-rename-save")
+                                .variant(ButtonVariant::Primary)
+                                .child("Save")
+                                .on_click(
+                                    cx.listener(|this, _, _window, cx| this.apply_tree_rename(cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("tree-rename-cancel")
+                                .child(glyph("✕"))
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.show_rename_form = false;
+                                    this.rename_target = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -1570,8 +1842,8 @@ Drag the preview up and down to scroll it.
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 if this.move_from.is_some() {
                                     this.move_from = None;
-                                } else if let Some(selected) = &this.selected {
-                                    this.move_from = Some(selected.file_path.clone());
+                                } else if let Some(path) = this.selected_entry_path() {
+                                    this.move_from = Some(path);
                                 }
                                 cx.notify();
                             })),
@@ -2526,7 +2798,7 @@ mod tests {
             loaded_file("notes/inbox.md", "# Inbox"),
             loaded_file("archive/old.md", "# Old"),
         ];
-        assert!(move_file_path(
+        assert!(move_path_under_dir(
             &mut files,
             std::path::Path::new("notes/inbox.md"),
             std::path::Path::new("archive")
@@ -2537,7 +2809,7 @@ mod tests {
                 .any(|f| f.path == std::path::Path::new("archive/inbox.md"))
         );
         assert!(
-            !move_file_path(
+            !move_path_under_dir(
                 &mut files,
                 std::path::Path::new("archive/inbox.md"),
                 std::path::Path::new("archive")
@@ -2563,6 +2835,113 @@ mod tests {
                 .any(|f| f.path == std::path::Path::new("notes/later.md")),
             "reload sees the new note"
         );
+    }
+
+    #[test]
+    fn renaming_a_directory_rewrites_every_path_under_it() {
+        let mut files = vec![
+            loaded_file("notes/inbox.md", "# Inbox"),
+            loaded_file("archive/2025/q4.md", "# Q4"),
+            loaded_file("archive/2025/q3.md", "# Q3"),
+        ];
+        assert!(rename_path_prefix(
+            &mut files,
+            std::path::Path::new("archive/2025"),
+            std::path::Path::new("archive/twenty-twenty-five")
+        ));
+        assert!(
+            files
+                .iter()
+                .any(|f| f.path == std::path::Path::new("archive/twenty-twenty-five/q4.md"))
+        );
+        assert!(
+            files
+                .iter()
+                .any(|f| f.path == std::path::Path::new("notes/inbox.md"))
+        );
+    }
+
+    #[test]
+    fn moving_a_directory_repaths_its_contents() {
+        let mut files = vec![
+            loaded_file("notes/sub/a.md", "a"),
+            loaded_file("notes/sub/deep/b.md", "b"),
+            loaded_file("notes/inbox.md", "i"),
+        ];
+        assert!(move_path_under_dir(
+            &mut files,
+            std::path::Path::new("notes/sub"),
+            std::path::Path::new("archive")
+        ));
+        assert!(
+            files
+                .iter()
+                .any(|f| f.path == std::path::Path::new("archive/sub/a.md"))
+        );
+        assert!(
+            files
+                .iter()
+                .any(|f| f.path == std::path::Path::new("archive/sub/deep/b.md"))
+        );
+        assert!(
+            !move_path_under_dir(
+                &mut files,
+                std::path::Path::new("archive/sub"),
+                std::path::Path::new("archive/sub/inner")
+            ),
+            "a directory cannot move into itself"
+        );
+    }
+
+    #[test]
+    fn rename_targets_classify_notes_sheets_dirs_and_files() {
+        assert_eq!(
+            rename_target_for_label("notes/inbox.md"),
+            RenameTarget::Note("inbox".to_string())
+        );
+        assert_eq!(
+            rename_target_for_label("sheets/Budget.csv"),
+            RenameTarget::Sheet("Budget".to_string())
+        );
+        assert_eq!(
+            rename_target_for_label("archive"),
+            RenameTarget::Directory(std::path::PathBuf::from("archive"))
+        );
+        assert_eq!(
+            rename_target_for_label("archive/README.md"),
+            RenameTarget::File(std::path::PathBuf::from("archive/README.md"))
+        );
+        assert_eq!(
+            sanitized_file_name("  My Note  "),
+            Some("My Note".to_string())
+        );
+        assert_eq!(sanitized_file_name("../x"), None);
+        assert_eq!(sanitized_file_name("a/b"), None);
+        assert_eq!(sanitized_file_name("   "), None);
+    }
+
+    #[test]
+    fn renaming_a_note_through_the_shell_keeps_its_identity() {
+        let notes = frontend::memory_notes();
+        pollster::block_on(notes.open()).expect("open the notes session");
+        pollster::block_on(notes.create_note("inbox", "# Inbox")).expect("create");
+        pollster::block_on(notes.select_note_by_name("inbox")).expect("select");
+        let uid_before = notes.state().selected.expect("selected").uid;
+        let new_slug = rename_note_to(&notes, "groceries").expect("rename");
+        assert_eq!(new_slug, "groceries");
+        let state = notes.state();
+        assert_eq!(state.selected.expect("still selected").uid, uid_before);
+        assert!(state.notes.iter().any(|n| n.id.as_str() == "groceries"));
+    }
+
+    #[test]
+    fn renaming_a_sheet_through_the_shell_keeps_its_identity() {
+        let sheet = session();
+        let id_before = sheet.state().table_id.expect("seeded table");
+        rename_sheet_to(&sheet, id_before, "Budget");
+        let state = sheet.state();
+        assert_eq!(state.table_id, Some(id_before));
+        assert_eq!(state.active_table_name(), "Budget");
     }
 
     #[test]
