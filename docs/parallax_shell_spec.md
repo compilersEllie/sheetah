@@ -52,7 +52,7 @@ guide note's "tap a column header to edit its schema" is true again.
   Seams: `autosave_cell`, `autosave_note`.
   Tests: `autosaving_a_cell_commits_without_a_save_step`,
   `autosaving_a_note_commits_without_a_save_step`.
-- The **command palette** is available on Android from the app-bar
+- The **command palette** is available on Android from the bottom
   Commands button. Typing filters entries through the session; tapping an
   entry (or IME-submit on the highlighted entry) selects and runs it. The
   panel has an ✕ close button (dispatches `Command::Cancel`). With an
@@ -104,7 +104,7 @@ guide note's "tap a column header to edit its schema" is true again.
 ## File tree (autohide side menu, loader-backed)
 
 - The file tree is an **autohide side menu**: hidden by default, opened with
-  the app bar's ☰ button as a left drawer beside the content. It is the
+  the bottom ☰ button as a left drawer beside the content. It is the
   switcher for both files and tables.
 - The tree is built by a loader, not hardcoded content:
   `tree_from_files(&[TreeFile])` groups workspace-relative paths into the
@@ -168,7 +168,7 @@ for preview only.
   `auto_color_mode_parses_and_resolves_against_the_system` (model).
 - The mode is chosen on the **Settings page** (Auto/Light/Dark segmented
   control), reached from the gear icon button in the side menu — not from
-  always-visible app-bar chrome. There is no app-bar appearance button.
+  always-visible chrome. There is no extra appearance button.
   Seam: `appearance_index` / `appearance_mode_at`.
   Tests: `appearance_mode_cycles_auto_light_dark`,
   `settings_page_is_a_tab_outside_the_tab_bar`.
@@ -183,17 +183,21 @@ for preview only.
 - Grid rendering, tap/pad selection and cell edit commit go through the
   session (existing tests: `committing_a_cell_writes_it_through_the_session`,
   `replacing_the_draft_keeps_only_the_new_text`).
-- Add row, add column and previous/next table are **dispatched as
-  `Command`s** through `SpreadsheetSession::dispatch`, not called as
-  session mutators from the shell.
-  Seams: `dispatch_add_row`, `dispatch_add_column`,
-  `dispatch_select_adjacent_table`.
+- Add row, add column are **dispatched as `Command`s** through
+  `SpreadsheetSession::dispatch`, not called as session mutators from the
+  shell.
+  Seams: `dispatch_add_row`, `dispatch_add_column`.
   Tests: `shell_add_row_dispatch_grows_the_grid`,
-  `shell_add_column_dispatch_grows_the_columns`,
-  `shell_table_switch_dispatch_cycles_tables`.
-- Table rename and delete confirmation exist (tests:
-  `renaming_a_table_writes_it_through_the_session`,
-  `deleting_a_table_through_the_session_leaves_a_table`).
+  `shell_add_column_dispatch_grows_the_columns`.
+- **Previous/next table buttons are dropped** - document tabs already
+  switch between sheets; the session still honours
+  `Command::SelectAdjacentTable` (test:
+  `shell_table_switch_dispatch_cycles_tables`).
+- Table rename exists (test: `renaming_a_table_writes_it_through_the_session`).
+- **Delete** is a one-click table-delete command: it dispatches
+  `Command::RequestDelete` + `Command::ConfirmDelete` (no separate
+  confirmation panel), then resyncs; seam `Demo::delete_table`.
+  Session-level test: `deleting_a_table_through_the_session_leaves_a_table`.
 
 Still missing (tracked in [`feature_status.md`](feature_status.md)):
 table list/create UI, sort/filter/tag-filter UI, command palette,

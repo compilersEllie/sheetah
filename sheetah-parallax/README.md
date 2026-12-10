@@ -14,11 +14,8 @@ Sheetah's Parallax (GPUI) shell for Android, backed by the shared
 | ![The spreadsheet grid in dark mode](docs/screenshots/sheet-dark.png) | ![The rename field open](docs/screenshots/rename-dark.png) | ![The table renamed to Budget](docs/screenshots/renamed-dark.png) |
 
 
-Deleting the active table asks for confirmation first:
-
-| Delete confirmation |
-|---|
-| ![The delete confirmation row](docs/screenshots/delete-confirm-dark.png) |
+Deleting the active table runs delete directly (no separate confirmation
+panel); it is available from the table toolbar or the command palette.
 
 The autohide side menu switches between files and tables:
 
@@ -26,7 +23,7 @@ The autohide side menu switches between files and tables:
 |---|
 | ![The side menu with the loaded vault tree](docs/screenshots/files-tree-dark.png) |
 
-The command palette, reached from the app bar:
+The command palette, reached from the bottom Commands button:
 
 | Command palette |
 |---|
@@ -51,9 +48,9 @@ Settings, from the side menu's Settings button:
   tree loaded from the notes session, plus every table as a sheet);
   picking one opens or activates its tab. Its gear button opens Settings.
 - **Notes**: a `NotesSession`-backed editor filling the pane — lines render
-  as Markdown, tap a line to edit it as raw Markdown (autosaves as you
-  type). New creates and opens a tab.
-- **Commands**: the app-bar Commands button opens the command palette —
+  as Markdown; tapping a line opens the whole note in a multi-line
+  raw-Markdown field (autosaves as you type). New creates and opens a tab.
+- **Commands**: the bottom Commands button opens the command palette —
   including Rename table, which switches to the sheet tab and opens the
   rename form.
 - **Files**: the preview pane for the active file tab.
