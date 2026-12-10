@@ -136,9 +136,8 @@ pub fn local_notes(root: impl Into<PathBuf>) -> LocalNotesSession {
 
 /// A capability group a frontend shell may declare (see
 /// `docs/frontend_backend_traits.md` sections 7.3 and 8.1). A group is
-/// supported only when every function in it is implemented. The `Frontend`
-/// trait that consumes this roster lands in Phase 1b of
-/// `docs/contract_plan.md`; ids and labels already mirror the frontend
+/// supported only when every function in it is implemented. The [`Frontend`]
+/// trait below consumes this roster; ids and labels mirror the frontend
 /// capability matrix in `docs/feature_status.md` and are cross-checked
 /// against it by the contract doc tests.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -225,4 +224,40 @@ impl FrontendFeature {
         Self::TaskSpawn,
         Self::Quit,
     ];
+}
+
+/// Capability declaration for a frontend shell (contract D3, D8, D13).
+///
+/// This trait is deliberately declaration-only in Phase 1b: shells own their
+/// event loops and rendering, and the trait states what a shell can do so
+/// shared helpers, tests, and the Phase 2 probe harness can check parity.
+/// The per-group render/spawn/dialog methods sketched in
+/// `docs/frontend_backend_traits.md` section 7.3 are deferred until a real
+/// sync seam exists in at least two shells; groups are declared through
+/// [`Frontend::supported_features`] in the meantime (see
+/// `docs/contract_plan.md` Phase 1b).
+pub trait Frontend {
+    /// Stable shell name used in panic messages (e.g. `"cli"`).
+    fn name(&self) -> &'static str;
+
+    /// Capability groups this shell implements. Exact, not aspirational;
+    /// cross-checked against the frontend capability matrix in
+    /// `docs/feature_status.md`.
+    fn supported_features(&self) -> &'static [FrontendFeature];
+
+    /// Whether this shell lists `feature` in
+    /// [`Frontend::supported_features`].
+    fn supports(&self, feature: FrontendFeature) -> bool {
+        self.supported_features().contains(&feature)
+    }
+
+    /// Panics with the standard `todo!` message when `feature` is not
+    /// supported by this shell. For shared helpers that cannot proceed
+    /// without the capability; callers should normally gate on
+    /// [`Frontend::supports`] first.
+    fn require(&self, feature: FrontendFeature) {
+        if !self.supports(feature) {
+            todo!("feat: {} not implemented for {}", feature.id(), self.name());
+        }
+    }
 }

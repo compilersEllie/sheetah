@@ -75,9 +75,15 @@ clean; no ✅ row in `feature_status.md` points at code that does not exist.
   backend declarations. No duplicate work found: no
   `BackendFeature`/`FrontendFeature`/`supported_features` existed on any
   branch before 1a.
-- [ ] **1b:** Introduce the `Frontend` trait in `src/frontend.rs` (decide the
-  method surface first — the §7.3 `render_*` sketches are not implementable by
-  GPUI/ratatui as drawn) and migrate shells' capability declarations.
+- [ ] **1b:** Introduce the `Frontend` trait in `src/frontend.rs` and migrate
+  shells' capability declarations. Decision taken: the trait is
+  **declaration-only** (`name()`/`supported_features()`/`supports()`/
+  `require()`) — the §7.3 `render_*`/spawn/dialog sketches are not
+  implementable by GPUI/ratatui as drawn (no shared sync drawing seam), so
+  per-group methods wait until a real sync seam exists in at least two
+  shells. Done so far: trait + `CliFrontend` declaration in `sheetah-tui`
+  (matrix ✅ cells only: `table-management`, `quit`). Remaining: TUI, GPUI,
+  and Parallax declaration types in their migration slices.
 - [x] Unsupported-call policy decided for 1a: keep behaviour graceful
   (defaults return empty/`Ok`) for session call sites that run today
   (`persist_view`'s `set_view`, `load_table`'s implicit-view fallback, tag
