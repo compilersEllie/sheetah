@@ -40,12 +40,13 @@ The synthetic vault tree, with a Markdown file selected:
 
 ## What it does
 
-- **Notes**: a `NotesSession`-backed note switcher and editor (Save commits
-  through the note store), with a Markdown preview.
-- **Files**: the ☰ side menu is the switcher — a vault tree loaded from the
-  notes session plus every table as a sheet (folders collapse; picking a
-  note or table switches to it, other files preview under Files). Its gear
-  button opens Settings.
+- **Tabs are documents, not modes**: each tab is one open note, table,
+  previewed file, or Settings. The ☰ side menu picks documents (a vault
+  tree loaded from the notes session, plus every table as a sheet);
+  picking one opens or activates its tab. Its gear button opens Settings.
+- **Notes**: a `NotesSession`-backed editor (Save commits through the note
+  store), with a Markdown preview. New creates and opens a tab.
+- **Files**: the preview pane for the active file tab.
 - **Sheet**: the `SpreadsheetSession` grid. Tap a cell to select it, the
   `< ^ v >` pad moves the selection, the field above the grid edits and
   commits the selected cell, and the toolbar adds rows/columns and switches
