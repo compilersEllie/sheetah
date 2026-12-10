@@ -49,6 +49,10 @@ migration PR fills the column.
 | Native file dialog `file-dialog` | ⏳ | ⏳ | ➖ | ⏳ |
 | Async task spawning `task-spawn` | ⏳ | ⏳ | ➖ | ⏳ |
 | Quit `quit` | ⏳ | ⏳ | ✅ | ⏳ |
+| Workspace file tree `workspace-tree` | ⏳ | ⏳ | ➖ | ⏳ |
+| Node create/rename/delete/move `node-crud` | ⏳ | ⏳ | ⏳ | ⏳ |
+| Node links and backlinks `node-links` | ⏳ | ⏳ | ➖ | ⏳ |
+| Attachment preview (image/PDF) `attachment-preview` | ⏳ | ⏳ | ➖ | ⏳ |
 
 ## Spreadsheet
 

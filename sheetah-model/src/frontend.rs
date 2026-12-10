@@ -273,6 +273,14 @@ pub enum FrontendFeature {
     FileDialog,
     TaskSpawn,
     Quit,
+    /// Render and expand the workspace node tree.
+    WorkspaceTree,
+    /// Create, rename, move and delete workspace nodes.
+    NodeCrud,
+    /// Show and edit links between nodes.
+    NodeLinks,
+    /// Render image/PDF file attachments.
+    AttachmentPreview,
 }
 
 impl FrontendFeature {
@@ -295,6 +303,10 @@ impl FrontendFeature {
             Self::FileDialog => "file-dialog",
             Self::TaskSpawn => "task-spawn",
             Self::Quit => "quit",
+            Self::WorkspaceTree => "workspace-tree",
+            Self::NodeCrud => "node-crud",
+            Self::NodeLinks => "node-links",
+            Self::AttachmentPreview => "attachment-preview",
         }
     }
 
@@ -317,6 +329,10 @@ impl FrontendFeature {
             Self::FileDialog => "Native file dialog",
             Self::TaskSpawn => "Async task spawning",
             Self::Quit => "Quit",
+            Self::WorkspaceTree => "Workspace file tree",
+            Self::NodeCrud => "Node create/rename/delete/move",
+            Self::NodeLinks => "Node links and backlinks",
+            Self::AttachmentPreview => "Attachment preview (image/PDF)",
         }
     }
 
@@ -338,6 +354,10 @@ impl FrontendFeature {
         Self::FileDialog,
         Self::TaskSpawn,
         Self::Quit,
+        Self::WorkspaceTree,
+        Self::NodeCrud,
+        Self::NodeLinks,
+        Self::AttachmentPreview,
     ];
 }
 

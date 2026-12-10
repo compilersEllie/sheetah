@@ -52,6 +52,15 @@ pub enum SheetahError {
     #[error("Note store error: {0}")]
     NoteStoreError(String),
 
+    #[error("Tree node not found: {0}")]
+    TreeNodeNotFound(String),
+
+    #[error("Tree node already exists: {0}")]
+    TreeNodeExists(String),
+
+    #[error("Invalid tree operation: {0}")]
+    InvalidTreeOperation(String),
+
     #[error("Settings error: {0}")]
     SettingsError(String),
 
