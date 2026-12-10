@@ -89,13 +89,23 @@ clean; no ✅ row in `feature_status.md` points at code that does not exist.
   (`persist_view`'s `set_view`, `load_table`'s implicit-view fallback, tag
   reads/writes), unless a call site is changed deliberately in its own PR.
   `require()` exists for future callers that truly need a capability.
-- [ ] Cargo features `backend-memory` / `backend-sqlite` / `backend-csv` on
-  `sheetah-model` (§9.1 of the contract), forwarded by frontend crates, with
-  the per-package CI matrix jobs (§9.2) — feature-unified workspace builds
-  must not be the only evidence a platform set compiles.
+- [x] **1c:** Cargo features `backend-memory` / `backend-sqlite` (implies
+  memory) / `backend-csv` on `sheetah-model` (§9.1 of the contract), forwarded
+  by frontend crates (desktop default memory+SQLite, Parallax memory-only;
+  model dependency is `default-features = false` in each frontend crate),
+  with the per-package CI matrix jobs (§9.2) in `.github/workflows/rust.yml`
+  — feature-unified workspace builds must not be the only evidence a platform
+  set compiles. Backend modules and facade constructors are cfg-gated;
+  the session test module is gated whole on `backend-sqlite` (finer gating
+  is a follow-up). Verified locally: memory-only (375 tests), SQLite-only
+  (500), CSV-only check, TUI/GPUI-Parallax checks; Parallax host *test*
+  linking needs `libxkbcommon-x11-dev` (present in CI, absent in some local
+  containers).
 
 Exit gate: capability lists cross-check against both matrices in
-`feature_status.md`; memory-only and SQLite test jobs pass per package.
+`feature_status.md`; memory-only and SQLite test jobs pass per package. —
+**Met for the backend half in 1a+1c**; frontend declarations (1b remainder)
+and per-shell matrix columns follow in their migration slices.
 
 ### Phase 2 — Probe harness (`sheetah-conformance` crate)
 

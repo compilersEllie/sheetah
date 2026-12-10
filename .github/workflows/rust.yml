@@ -121,8 +121,7 @@ jobs:
 
     # Per-package runs (contract plan Phase 0, docs/contract_plan.md): each
     # package must pass on its own, not only under workspace feature
-    # unification. Backend-feature jobs (memory-only/SQLite/CSV) join this
-    # step when the cargo features land in Phase 1.
+    # unification.
     - name: Run per-package tests
       if: steps.changes.outputs.code == 'true'
       run: |
@@ -130,6 +129,17 @@ jobs:
         cargo test -p sheetah-tui --locked
         cargo test -p sheetah-gpui --locked
         cargo test -p sheetah-parallax --locked
+
+    # Backend feature matrix (contract plan Phase 1c): each backend feature
+    # set must compile/pass on its own; workspace feature unification must not
+    # hide a broken platform set (e.g. Parallax memory-only on Android).
+    - name: Run backend feature matrix
+      if: steps.changes.outputs.code == 'true'
+      run: |
+        cargo test -p sheetah-model --no-default-features --features backend-memory --locked
+        cargo test -p sheetah-model --no-default-features --features backend-sqlite --locked
+        cargo check -p sheetah-model --no-default-features --features backend-csv --locked
+        cargo test -p sheetah-parallax --no-default-features --features backend-memory --locked
 
     - name: Build
       if: steps.changes.outputs.code == 'true'

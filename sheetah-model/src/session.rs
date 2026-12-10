@@ -2517,7 +2517,10 @@ pub fn seed_table() -> Result<Table> {
     new_table("Sheet1", 4, 4)
 }
 
-#[cfg(test)]
+// The session tests exercise the SQLite-backed session helpers; under a
+// memory-only build they are compiled out (in-memory paths stay covered by
+// command_test and the backend tests).
+#[cfg(all(test, feature = "backend-sqlite"))]
 mod tests {
     use super::*;
     use crate::backend::BackendOptions;

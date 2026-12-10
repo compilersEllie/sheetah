@@ -259,8 +259,12 @@ mod tests {
             assert_eq!(guard.name(), options.name);
             assert_eq!(guard.kind(), kind.name);
         }
-        assert!(names.contains(&"In Memory (volatile)"));
-        assert!(names.contains(&"SQLite"));
+        if cfg!(feature = "backend-memory") {
+            assert!(names.contains(&"In Memory (volatile)"));
+        }
+        if cfg!(feature = "backend-sqlite") {
+            assert!(names.contains(&"SQLite"));
+        }
     }
 
     /// Minimal backend that overrides nothing beyond the required methods, so the trait's

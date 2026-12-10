@@ -5,7 +5,9 @@
 //! declarations, and relative links in the contract docs in agreement.
 
 use crate::backend::{Backend, BackendFeature, BackendOptions};
+#[cfg(feature = "backend-memory")]
 use crate::backends::in_memory::InMemoryBackend;
+#[cfg(feature = "backend-sqlite")]
 use crate::backends::sqlite::SqliteBackend;
 use crate::frontend::FrontendFeature;
 use std::collections::BTreeSet;
@@ -144,14 +146,20 @@ fn contract_docs_cross_check() {
     // Concrete backends declare exactly the groups the backend matrix credits
     // them with (CsvBackend does not exist yet; its matrix column stays ⏳).
     let options = BackendOptions::local_sqlite();
-    let memory = InMemoryBackend::new(options.clone());
-    assert_eq!(memory.supported_features(), BackendFeature::ALL);
-    assert!(memory.supports(BackendFeature::Tags));
-    assert!(memory.supports(BackendFeature::Views));
-    let sqlite = SqliteBackend::new(options);
-    assert_eq!(sqlite.supported_features(), BackendFeature::ALL);
-    assert!(sqlite.supports(BackendFeature::Tags));
-    assert!(sqlite.supports(BackendFeature::Views));
+    #[cfg(feature = "backend-memory")]
+    {
+        let memory = InMemoryBackend::new(options.clone());
+        assert_eq!(memory.supported_features(), BackendFeature::ALL);
+        assert!(memory.supports(BackendFeature::Tags));
+        assert!(memory.supports(BackendFeature::Views));
+    }
+    #[cfg(feature = "backend-sqlite")]
+    {
+        let sqlite = SqliteBackend::new(options);
+        assert_eq!(sqlite.supported_features(), BackendFeature::ALL);
+        assert!(sqlite.supports(BackendFeature::Tags));
+        assert!(sqlite.supports(BackendFeature::Views));
+    }
 
     // The trait contract names every roster variant (section 7.3 / 6.3 tables).
     let variant_names: Vec<String> = FrontendFeature::ALL

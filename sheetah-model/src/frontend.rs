@@ -10,6 +10,7 @@
 //! that must be justified in that document, while `SqliteBackend` and `BackendOptions` stay
 //! private so shells cannot grow their own storage setup.
 
+#[cfg(feature = "backend-sqlite")]
 use crate::error::Result;
 use std::path::PathBuf;
 
@@ -48,10 +49,12 @@ pub use crate::note_store::FileNoteStore;
 pub use crate::notes_session::{NotesInputMode, NotesSearchMode, NotesSession, NotesState};
 
 /// The spreadsheet session every shipped frontend drives.
+#[cfg(feature = "backend-sqlite")]
 pub type LocalSession = crate::session::SpreadsheetSession<crate::backends::sqlite::SqliteBackend>;
 
 /// A spreadsheet session backed by memory instead of disk. The Parallax Android shell uses it
 /// until Sheetah's storage runs on Android; every other frontend uses [`LocalSession`].
+#[cfg(feature = "backend-memory")]
 pub type MemorySession =
     crate::session::SpreadsheetSession<crate::backends::in_memory::InMemoryBackend>;
 
@@ -64,6 +67,7 @@ pub type MemoryNotesSession = NotesSession<crate::note_store::InMemoryNoteStore>
 
 /// Build the local spreadsheet session before its backend is opened, so a frontend can render the
 /// loading state immediately and call [`LocalSession::open`] from an async task.
+#[cfg(feature = "backend-sqlite")]
 pub fn local() -> LocalSession {
     use crate::backend::BackendOptions;
     use crate::backends::sqlite::SqliteBackend;
@@ -76,6 +80,7 @@ pub fn local() -> LocalSession {
 }
 
 /// Open the local spreadsheet database (`sheetah.sqlite` in the working directory).
+#[cfg(feature = "backend-sqlite")]
 pub async fn open_local() -> Result<LocalSession> {
     let session = local();
     session.open().await?;
@@ -84,6 +89,7 @@ pub async fn open_local() -> Result<LocalSession> {
 
 /// Open a spreadsheet database at `path`. Frontend tests use this to get an isolated store
 /// without naming a backend; production shells use [`open_local`].
+#[cfg(feature = "backend-sqlite")]
 pub async fn open_local_at(path: impl Into<PathBuf>) -> Result<LocalSession> {
     use crate::backend::BackendOptions;
     use crate::backends::sqlite::SqliteBackend;
@@ -99,6 +105,7 @@ pub async fn open_local_at(path: impl Into<PathBuf>) -> Result<LocalSession> {
 
 /// Build an in-memory spreadsheet session before it is opened, for shells that have no storage
 /// path yet (currently the Parallax Android shell). It seeds `Sheet1` on [`MemorySession::open`].
+#[cfg(feature = "backend-memory")]
 pub fn memory() -> MemorySession {
     use crate::backend::BackendOptions;
     use crate::backends::in_memory::InMemoryBackend;
