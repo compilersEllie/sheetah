@@ -1030,10 +1030,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         cx.notify();
                     }
                     TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Note),
-                    TextFieldEvent::Blur => {
-                        if this.focused_field == Some(FieldKind::Note) {
-                            this.focused_field = None;
-                        }
+                    TextFieldEvent::Blur if this.focused_field == Some(FieldKind::Note) => {
+                        this.focused_field = None;
                     }
                     TextFieldEvent::Submit => {
                         // Enter splits the line at the caret and edits the new line.
@@ -1058,10 +1056,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             &demo.cell_field,
             |this, field, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Cell),
-                TextFieldEvent::Blur => {
-                    if this.focused_field == Some(FieldKind::Cell) {
-                        this.focused_field = None;
-                    }
+                TextFieldEvent::Blur if this.focused_field == Some(FieldKind::Cell) => {
+                    this.focused_field = None;
                 }
                 TextFieldEvent::Change | TextFieldEvent::Submit => {
                     let text = field.read(cx).text().to_string();
@@ -1076,10 +1072,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 &demo.rename_field,
                 |this, _, event: &TextFieldEvent, cx| match event {
                     TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Rename),
-                    TextFieldEvent::Blur => {
-                        if this.focused_field == Some(FieldKind::Rename) {
-                            this.focused_field = None;
-                        }
+                    TextFieldEvent::Blur if this.focused_field == Some(FieldKind::Rename) => {
+                        this.focused_field = None;
                     }
                     TextFieldEvent::Submit => this.commit_table_rename(cx),
                     _ => {}
@@ -1090,10 +1084,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 &demo.column_field,
                 |this, _, event: &TextFieldEvent, cx| match event {
                     TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Column),
-                    TextFieldEvent::Blur => {
-                        if this.focused_field == Some(FieldKind::Column) {
-                            this.focused_field = None;
-                        }
+                    TextFieldEvent::Blur if this.focused_field == Some(FieldKind::Column) => {
+                        this.focused_field = None;
                     }
                     TextFieldEvent::Submit => this.commit_column_editor(cx),
                     _ => {}
@@ -1120,10 +1112,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     this.run_palette_ix(selected, cx);
                 }
                 TextFieldEvent::Focus => this.focused_field = Some(FieldKind::Palette),
-                TextFieldEvent::Blur => {
-                    if this.focused_field == Some(FieldKind::Palette) {
-                        this.focused_field = None;
-                    }
+                TextFieldEvent::Blur if this.focused_field == Some(FieldKind::Palette) => {
+                    this.focused_field = None;
                 }
                 _ => {}
             },
@@ -1132,10 +1122,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             &demo.new_folder_field,
             |this, _, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::Focus => this.focused_field = Some(FieldKind::NewFolder),
-                TextFieldEvent::Blur => {
-                    if this.focused_field == Some(FieldKind::NewFolder) {
-                        this.focused_field = None;
-                    }
+                TextFieldEvent::Blur if this.focused_field == Some(FieldKind::NewFolder) => {
+                    this.focused_field = None;
                 }
                 TextFieldEvent::Submit => this.create_folder_from_field(cx),
                 _ => {}
@@ -1145,10 +1133,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             &demo.tree_rename_field,
             |this, _, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::Focus => this.focused_field = Some(FieldKind::TreeRename),
-                TextFieldEvent::Blur => {
-                    if this.focused_field == Some(FieldKind::TreeRename) {
-                        this.focused_field = None;
-                    }
+                TextFieldEvent::Blur if this.focused_field == Some(FieldKind::TreeRename) => {
+                    this.focused_field = None;
                 }
                 TextFieldEvent::Submit => this.apply_tree_rename(cx),
                 _ => {}
