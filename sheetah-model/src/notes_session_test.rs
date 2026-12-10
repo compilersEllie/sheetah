@@ -1476,6 +1476,165 @@ async fn external_rename_refreshes_the_cached_label_on_refresh() {
 }
 
 #[tokio::test]
+async fn refresh_preserves_a_property_edit_and_only_updates_labels() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    session
+        .select_note(note_id("Trip"))
+        .await
+        .expect("selects trip");
+    session.begin_property_edit(FrontmatterKey::Title);
+    session.set_property_draft("My Draft Title");
+
+    // The note changes behind the session's back.
+    let trip_id = store
+        .read()
+        .await
+        .resolve_link("trip")
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .write()
+        .await
+        .put_note(
+            &trip_id,
+            "---\ntitle: External Title\n---\n\nChanged.\n".to_owned(),
+        )
+        .await
+        .unwrap();
+    session.refresh().await.expect("refresh");
+
+    let state = session.state();
+    let edit = state.property_edit.expect("property edit survives refresh");
+    assert_eq!(edit.key, FrontmatterKey::Title);
+    assert_eq!(edit.draft, "My Draft Title");
+    // The saved frontmatter is untouched while editing; the list label moved on.
+    assert_eq!(state.frontmatter.title.as_deref(), Some("Trip"));
+    assert_eq!(
+        state
+            .notes
+            .iter()
+            .find(|note| note.id.uid == trip_id.uid)
+            .map(|note| note.title.as_str()),
+        Some("External Title")
+    );
+}
+
+#[tokio::test]
+async fn refresh_reruns_an_open_search() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    session.begin_quick_switch();
+    session.set_search_query("trip");
+    session.run_search().await.expect("search runs");
+    assert_eq!(session.state().search_results.len(), 1);
+    assert_eq!(session.state().search_results[0].title, "Trip");
+
+    // Rename Trip to Journey behind the session's back.
+    let mut store_lock = store.write().await;
+    let trip_id = store_lock.resolve_link("trip").await.unwrap().unwrap();
+    let journey_id = trip_id.with_name("Journey").unwrap();
+    store_lock
+        .put_note(
+            &journey_id,
+            "---\ntitle: Journey\n---\n\nPacking list.\n".to_owned(),
+        )
+        .await
+        .unwrap();
+    drop(store_lock);
+
+    session.refresh().await.expect("refresh");
+
+    let state = session.state();
+    assert_eq!(state.search_mode, Some(NotesSearchMode::QuickSwitch));
+    assert_eq!(state.search_query, "trip");
+    // "trip" no longer matches any title; the stale Trip hit is gone.
+    assert!(state.search_results.is_empty());
+}
+
+#[tokio::test]
+async fn refresh_preserves_an_error_status() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    session
+        .select_note(note_id("Missing"))
+        .await
+        .expect_err("missing note errors");
+    let error_status = session.state().status;
+    assert!(error_status.starts_with("error:"), "status: {error_status}");
+
+    session.refresh().await.expect("refresh succeeds");
+
+    assert_eq!(session.state().status, error_status);
+}
+
+#[tokio::test]
+async fn refresh_keeps_an_editing_draft_when_the_note_is_deleted_externally() {
+    let root = notes_temp_dir("session-delete-while-editing");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    let mut file_store = FileNoteStore::new(root.clone());
+    let created = file_store
+        .create_note("Trip", "---\ntitle: Trip\n---\n\nPlan.\n".to_owned())
+        .await
+        .unwrap();
+    let uid = created.id.uid;
+    let store = Arc::new(RwLock::new(file_store));
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    session.start_edit();
+    session.set_draft("---\ntitle: Trip\n---\n\nEdited plan.\n");
+
+    tokio::fs::remove_file(root.join("trip.md")).await.unwrap();
+    session.refresh().await.expect("refresh");
+
+    let state = session.state();
+    assert!(state.editing);
+    assert_eq!(state.draft, "---\ntitle: Trip\n---\n\nEdited plan.\n");
+    assert_eq!(state.selected.as_ref().map(|id| id.uid), Some(uid));
+
+    // Saving resurrects the file under the same uid.
+    session.commit_edit().await.expect("save resurrects");
+    assert!(root.join("trip.md").exists());
+    assert_eq!(store.read().await.get_note(&uid).await.unwrap().id.uid, uid);
+
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn refresh_clears_the_selection_when_the_note_is_deleted_externally() {
+    let root = notes_temp_dir("session-delete-not-editing");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    let mut file_store = FileNoteStore::new(root.clone());
+    file_store
+        .create_note("Trip", "---\ntitle: Trip\n---\n\nPlan.\n".to_owned())
+        .await
+        .unwrap();
+    let store = Arc::new(RwLock::new(file_store));
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    assert!(session.state().selected.is_some());
+
+    tokio::fs::remove_file(root.join("trip.md")).await.unwrap();
+    session.refresh().await.expect("refresh");
+
+    let state = session.state();
+    assert_eq!(state.selected, None);
+    assert!(state.source.is_empty());
+    assert_eq!(state.title(), "Untitled");
+
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
 async fn duplicate_uid_report_surfaces_in_session_state() {
     let root = notes_temp_dir("session-duplicate-report");
     let _ = tokio::fs::remove_dir_all(&root).await;

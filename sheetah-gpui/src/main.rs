@@ -351,10 +351,16 @@ impl SheetahApp {
     }
 
     fn select_note(&mut self, id: NoteId, cx: &mut Context<Self>) {
+        // Entering the notes surface resyncs from the store (external renames/edits), chained
+        // after the selection so the refresh preserves the just-selected note by uid.
+        let entering = self.view != AppView::Notes;
         self.view = AppView::Notes;
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes.select_note(id).await;
+            if entering {
+                let _ = notes.refresh().await;
+            }
         });
     }
 

@@ -553,21 +553,32 @@ impl<S: NoteStore> NotesSession<S> {
     /// Reload the note list from the store, preserving the selection by uid. Cached labels in
     /// visible state refresh from the reloaded list (an externally renamed note keeps its uid
     /// and picks up its new name); a note that no longer exists clears the selection. While an
-    /// edit is in progress only the list and labels refresh — the draft is never clobbered.
+    /// edit is in progress — body editor or frontmatter property edit — only the list and labels
+    /// refresh: drafts are never clobbered, and an externally deleted note being edited can be
+    /// resurrected by saving. An open search re-runs against the new list, and an existing
+    /// `error:` status survives a successful refresh. See the refresh spec in
+    /// `docs/cross_surface_notes_tables.md` §5.1.
     pub async fn refresh(&self) -> Result<()> {
-        let (selected_uid, editing) = {
+        let (selected_uid, guarded, search) = {
             let state = self.state.lock().expect("notes state lock");
-            (state.selected.as_ref().map(|id| id.uid), state.editing)
+            (
+                state.selected.as_ref().map(|id| id.uid),
+                state.editing || state.property_edit.is_some(),
+                state
+                    .search_mode
+                    .map(|mode| (mode, state.search_query.clone())),
+            )
         };
         let expected = self.bump();
         let store = Arc::clone(&self.store);
+        let search_for_apply = search.clone();
 
         let result = async move {
             let store = store.read().await;
             let notes = store.list_notes().await?;
             let report = store.identity_report();
             let loaded = match selected_uid {
-                Some(uid) if !editing => match store.get_note(&uid).await {
+                Some(uid) if !guarded => match store.get_note(&uid).await {
                     Ok(note) => {
                         let view = load_note_view(&*store, &note).await?;
                         Some((note, view))
@@ -577,18 +588,34 @@ impl<S: NoteStore> NotesSession<S> {
                 },
                 _ => None,
             };
-            Ok::<_, SheetahError>((notes, loaded, report))
+            let hits = match &search {
+                Some((mode, query)) => Some(match mode {
+                    NotesSearchMode::QuickSwitch => quick_switch_hits(query, &notes),
+                    NotesSearchMode::FullText if query.trim().is_empty() => Vec::new(),
+                    NotesSearchMode::FullText => {
+                        let mut parsed = Vec::new();
+                        for summary in &notes {
+                            if let Ok(note) = store.get_note(&summary.id.uid).await {
+                                parsed.push(note);
+                            }
+                        }
+                        body_search_hits(query, &parsed)
+                    }
+                }),
+                None => None,
+            };
+            Ok::<_, SheetahError>((notes, loaded, report, hits))
         }
         .await;
 
         match result {
-            Ok((notes, loaded, report)) => {
+            Ok((notes, loaded, report, hits)) => {
                 self.try_apply(expected, |state| {
-                    let was_editing = state.editing;
+                    let was_guarded = state.editing || state.property_edit.is_some();
                     state.replace_notes(notes);
                     state.identity_report = report.clone();
-                    if was_editing {
-                        // Labels only: the draft and saved source stay as they are.
+                    if was_guarded {
+                        // Labels only: drafts and the saved source stay as they are.
                     } else {
                         match &loaded {
                             Some((note, view)) => state.load_note(note, view.clone()),
@@ -601,11 +628,20 @@ impl<S: NoteStore> NotesSession<S> {
                             }
                         }
                     }
-                    state.status = if report.is_empty() {
-                        "ready".to_owned()
-                    } else {
-                        report.join("; ")
-                    };
+                    if let (Some(hits), Some((mode, query))) = (hits, &search_for_apply)
+                        && state.search_mode == Some(*mode)
+                        && &state.search_query == query
+                    {
+                        state.search_results = hits;
+                        state.search_selected = 0;
+                    }
+                    if !state.status.starts_with("error:") {
+                        state.status = if report.is_empty() {
+                            "ready".to_owned()
+                        } else {
+                            report.join("; ")
+                        };
+                    }
                 });
                 Ok(())
             }

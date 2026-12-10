@@ -55,7 +55,9 @@ The plan's Phase 2 line item ("Implement search") and Obsidian's most-used surfa
 
 - [ ] Vault path configurable (CLI arg and/or config file) instead of hardcoded `notes/`.
 - [ ] The last-opened note is restored on launch.
-- [ ] External edits to vault files reload into the open session.
+- [x] External edits to vault files reload into the open session. (Pull-based: frontends call
+      `NotesSession::refresh()` when entering the notes surface — by uid, preserving edits in
+      progress; no file watcher. See `cross_surface_notes_tables.md` §5.1 "Refresh".)
 - [x] TUI gains a notes tab from the shared session.
 
 ## Non-goals (post-MVP)

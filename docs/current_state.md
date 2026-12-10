@@ -25,7 +25,8 @@ are historical/future targets; the shipped thin slice is described in
   [`cross_surface_notes_tables.md`](cross_surface_notes_tables.md) §5. `notes_session` owns note
   selection, editing, links/backlinks, tag filtering, the find overlays, media-embed path
   resolution against the vault root, one-level note transclusion, task-checkbox toggling, and
-  frontmatter property editing; `note_search` ranks fuzzy quick-switch matches and full-text body
+  frontmatter property editing; every frontend calls `refresh()` when entering the notes surface
+  so external edits/renames resync by uid (no file watcher). `note_search` ranks fuzzy quick-switch matches and full-text body
   hits.
   `SpreadsheetState` also exposes `InputMode`, backend/tree metadata, tag filter/results,
   `displayed_cell`, `column_schema`, `desired_column_width`, and `column_schemas`, so both frontends
@@ -93,13 +94,13 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 488 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 500 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
 markdown rendering, view sorting and view-definition storage, note parsing/store/session,
 media-embed path resolution, note transclusion, task-checkbox toggling, frontmatter property
 editing, fuzzy quick-switch ranking, full-text body search, layered settings with global/workspace
 overlays and key chords, and defensive no-op/error paths), 35
-`sheetah-gpui` tests, and 50 `sheetah-tui` tests. The `sheetah-parallax` suite adds 11 tests
+`sheetah-gpui` tests, and 51 `sheetah-tui` tests. The `sheetah-parallax` suite adds 11 tests
 (session edit bridge, table rename/delete, column schema, note counts, note commit and the vault
 tree). The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
