@@ -371,10 +371,12 @@ fn rename_path_prefix(
 
 /// Move the file or directory at `from` under directory `to_dir`. A file
 /// keeps its name under the target; a directory moves with its contents.
-/// Returns false for missing sources, existing targets, or moving a
+/// `extra_dirs` (created directories with no entries) are rewritten in
+/// place. Returns false for missing sources, existing targets, or moving a
 /// directory into itself.
 fn move_path_under_dir(
     files: &mut [TreeFile],
+    extra_dirs: &mut [std::path::PathBuf],
     from: &std::path::Path,
     to_dir: &std::path::Path,
 ) -> bool {
@@ -385,10 +387,30 @@ fn move_path_under_dir(
         return false;
     }
     let target = to_dir.join(file_name);
-    if files.iter().any(|f| f.path == target) {
+    let source_in_files = files.iter().any(|f| f.path.strip_prefix(from).is_ok());
+    let source_in_dirs = extra_dirs.iter().any(|d| d.strip_prefix(from).is_ok());
+    if !source_in_files && !source_in_dirs {
         return false;
     }
-    rename_path_prefix(files, from, &target)
+    if files.iter().any(|f| f.path == target) || extra_dirs.iter().any(|d| d == &target) {
+        return false;
+    }
+    let rewritten_files = if source_in_files {
+        rename_path_prefix(files, from, &target)
+    } else {
+        false
+    };
+    let mut rewritten_dirs = false;
+    for dir in extra_dirs.iter_mut() {
+        if dir.as_path() == from {
+            *dir = target.clone();
+            rewritten_dirs = true;
+        } else if let Ok(suffix) = dir.strip_prefix(from) {
+            *dir = target.join(suffix);
+            rewritten_dirs = true;
+        }
+    }
+    rewritten_files || rewritten_dirs
 }
 
 /// What a tree entry renames through: notes and sheets keep their session
@@ -1745,7 +1767,12 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                             let from = this.move_from.take().expect("move source checked");
                             let label = path_label(&this.tree, &path).replace(" / ", "/");
                             let dest_dir = std::path::PathBuf::from(label);
-                            if move_path_under_dir(&mut this.files, &from, &dest_dir) {
+                            if move_path_under_dir(
+                                &mut this.files,
+                                &mut this.extra_dirs,
+                                &from,
+                                &dest_dir,
+                            ) {
                                 if let Some(name) = from.file_name() {
                                     this.moved_files.push((from.clone(), dest_dir.join(name)));
                                 }
@@ -2870,8 +2897,10 @@ mod tests {
             loaded_file("notes/inbox.md", "# Inbox"),
             loaded_file("archive/old.md", "# Old"),
         ];
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
         assert!(move_path_under_dir(
             &mut files,
+            &mut dirs,
             std::path::Path::new("notes/inbox.md"),
             std::path::Path::new("archive")
         ));
@@ -2883,6 +2912,7 @@ mod tests {
         assert!(
             !move_path_under_dir(
                 &mut files,
+                &mut dirs,
                 std::path::Path::new("archive/inbox.md"),
                 std::path::Path::new("archive")
             ),
@@ -2940,8 +2970,10 @@ mod tests {
             loaded_file("notes/sub/deep/b.md", "b"),
             loaded_file("notes/inbox.md", "i"),
         ];
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
         assert!(move_path_under_dir(
             &mut files,
+            &mut dirs,
             std::path::Path::new("notes/sub"),
             std::path::Path::new("archive")
         ));
@@ -2958,10 +2990,53 @@ mod tests {
         assert!(
             !move_path_under_dir(
                 &mut files,
+                &mut dirs,
                 std::path::Path::new("archive/sub"),
                 std::path::Path::new("archive/sub/inner")
             ),
             "a directory cannot move into itself"
+        );
+    }
+
+    #[test]
+    fn moving_an_empty_created_directory_repaths_it_under_the_target_folder() {
+        let mut files: Vec<TreeFile> = Vec::new();
+        let mut dirs = vec![
+            std::path::PathBuf::from("notes/sub"),
+            std::path::PathBuf::from("archive"),
+        ];
+        assert!(move_path_under_dir(
+            &mut files,
+            &mut dirs,
+            std::path::Path::new("notes/sub"),
+            std::path::Path::new("archive")
+        ));
+        assert!(
+            dirs.iter()
+                .any(|d| d == std::path::Path::new("archive/sub"))
+        );
+        assert!(!dirs.iter().any(|d| d == std::path::Path::new("notes/sub")));
+        assert!(dirs.iter().any(|d| d == std::path::Path::new("archive")));
+    }
+
+    #[test]
+    fn moving_a_directory_repaths_created_dirs_under_it() {
+        let mut files = vec![loaded_file("notes/sub/a.md", "a")];
+        let mut dirs = vec![std::path::PathBuf::from("notes/sub/inner")];
+        assert!(move_path_under_dir(
+            &mut files,
+            &mut dirs,
+            std::path::Path::new("notes/sub"),
+            std::path::Path::new("archive")
+        ));
+        assert!(
+            dirs.iter()
+                .any(|d| d == std::path::Path::new("archive/sub/inner"))
+        );
+        assert!(
+            files
+                .iter()
+                .any(|f| f.path == std::path::Path::new("archive/sub/a.md"))
         );
     }
 
