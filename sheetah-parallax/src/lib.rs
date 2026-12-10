@@ -934,6 +934,10 @@ impl Render for Demo {
                         move |ix, _window, cx| {
                             demo.update(cx, |this, cx| {
                                 this.tab = ix;
+                                if ix == 0 {
+                                    // Entering the notes tab resyncs from the store.
+                                    let _ = pollster::block_on(this.notes.refresh());
+                                }
                                 cx.notify();
                             })
                             .ok();
