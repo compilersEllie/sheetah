@@ -173,16 +173,18 @@ pub enum TreeEvent {
 
 ## 9. Migration slices
 
-1. **This branch:** `tree.rs` node model, `TreeCommand`, `TreeDelta`, `TreeView`, capability
-   groups, matrix rows and tests.
-2. Enumerate real `Workspace` backends/tables into the tree.
-3. Index the note vault into the tree.
-4. Attachment content store and preview capability.
-5. TUI tree renderer and CRUD keys.
-6. GPUI tree renderer with entity subscriptions.
-7. Parallax tree renderer.
-8. Persist directories, links and file ids.
-9. Fold `TreeCommand` into `Command::Tree` behind `WorkspaceSession`.
+1. ✅ `tree.rs` node model, `TreeCommand`, `TreeDelta`, `TreeView`, capability groups, matrix
+   rows and tests.
+2. ✅ Mirror real `Workspace` backends/tables into the tree (`sync_workspace`).
+3. ✅ Index the note vault into the tree (`sync_notes`).
+4. 🚧 Attachment content store (`FileContentStore`) and the `AttachmentPreview` capability;
+   shell preview UI still pending.
+5. ⏳ TUI tree renderer and CRUD keys.
+6. ⏳ GPUI tree renderer with entity subscriptions.
+7. ⏳ Parallax tree renderer.
+8. ⏳ Persist directories, links and file ids.
+9. 🚧 `TreeCommand` folded into `Command::Tree` and dispatched by `WorkspaceSession`; remaining
+   sync/controller wiring follows.
 
 ## 10. Acceptance criteria for slice 1
 
