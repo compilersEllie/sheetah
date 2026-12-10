@@ -2,8 +2,8 @@ use crate::command::{Command, Key};
 use crate::error::SheetahError;
 use crate::session::{ColumnFilterDraft, SpreadsheetState};
 use crate::settings::{
-    AppearanceSettings, ColorMode, KeyChord, KeyModifiers, Keybindings, Settings,
-    WORKSPACE_SETTINGS_FILE, config_dir_in,
+    AppearanceSettings, BackendConfig, ColorMode, KeyChord, KeyModifiers, Keybindings, Settings,
+    WORKSPACE_CONFIG_FILE, WORKSPACE_SETTINGS_FILE, WorkspaceConfig, config_dir_in,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -88,6 +88,59 @@ fn partial_file_overrides_only_given_fields() {
     assert_eq!(settings.editor.sidebar_width, 220.0);
     assert_eq!(settings.appearance.color_mode, ColorMode::Light);
     assert_eq!(settings.notes.vault_path, PathBuf::from("notes"));
+}
+
+#[test]
+fn auto_color_mode_parses_and_resolves_against_the_system() {
+    let dir = TempDir::new("auto");
+    let global = dir.write("settings.json", r#"{"appearance": {"color_mode": "auto"}}"#);
+
+    let settings = Settings::load_from(Some(&global), None).expect("auto settings load");
+    assert_eq!(settings.appearance.color_mode, ColorMode::Auto);
+    assert_eq!(ColorMode::Auto.resolved(true), ColorMode::Dark);
+    assert_eq!(ColorMode::Auto.resolved(false), ColorMode::Light);
+    // Forced modes ignore the system appearance.
+    assert_eq!(ColorMode::Light.resolved(true), ColorMode::Light);
+    assert_eq!(ColorMode::Dark.resolved(false), ColorMode::Dark);
+}
+
+#[test]
+fn workspace_config_roundtrips_through_one_file() {
+    let dir = TempDir::new("workspace-config");
+    let path = dir.path().join(WORKSPACE_CONFIG_FILE);
+    let mut config = WorkspaceConfig::default();
+    config.settings.appearance.color_mode = ColorMode::Auto;
+    config.backends = vec![
+        BackendConfig {
+            name: "local".to_string(),
+            kind: "SQLite".to_string(),
+            version: "0".to_string(),
+            relative_path: PathBuf::from("sheetah.sqlite"),
+        },
+        BackendConfig {
+            name: "scratch".to_string(),
+            kind: "In Memory (volatile)".to_string(),
+            version: "0".to_string(),
+            relative_path: PathBuf::from("scratch"),
+        },
+    ];
+
+    config.write_to(&path).expect("write workspace config");
+    let loaded = WorkspaceConfig::load_from(&path).expect("load workspace config");
+    assert_eq!(loaded, config);
+    assert_eq!(loaded.backends.len(), 2);
+    assert_eq!(loaded.backends[1].options().name, "scratch");
+}
+
+#[test]
+fn workspace_config_missing_file_loads_the_local_default() {
+    let dir = TempDir::new("workspace-config-missing");
+    let path = dir.path().join(WORKSPACE_CONFIG_FILE);
+
+    let loaded = WorkspaceConfig::load_or_default(&path).expect("default workspace config");
+    assert_eq!(loaded.backends.len(), 1);
+    assert_eq!(loaded.backends[0].name, "local");
+    assert!(WorkspaceConfig::load_from(&path).is_err());
 }
 
 #[test]

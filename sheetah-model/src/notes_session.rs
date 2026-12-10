@@ -512,6 +512,14 @@ impl<S: NoteStore> NotesSession<S> {
     /// Resolve a name or alias to its note and select it. The store's name index produces the
     /// note's [`NoteId`]; unknown names are an error (unlike [`NotesSession::follow_link`],
     /// which creates the missing note).
+    /// Load one note's stored source by id, without changing the selection.
+    /// Frontends building file trees or search indexes use this to read every
+    /// note; rendering/input still goes through the selected-note state.
+    pub async fn note_source(&self, id: &NoteId) -> Result<String> {
+        let store = self.store.read().await;
+        Ok(store.get_note(&id.uid).await?.source)
+    }
+
     pub async fn select_note_by_name(&self, name: &str) -> Result<()> {
         let store = Arc::clone(&self.store);
         let wanted = name.to_owned();
