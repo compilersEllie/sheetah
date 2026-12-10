@@ -10,8 +10,14 @@ homepage = "https://github.com/compilersEllie/sheetah"
 keywords = ["tui", "spreadsheet", "database", "ratatui"]
 categories = ["command-line-interface", "text-editors"]
 
+[features]
+default = ["backend-memory", "backend-sqlite"]
+backend-memory = ["sheetah-model/backend-memory"]
+backend-sqlite = ["sheetah-model/backend-sqlite"]
+backend-csv = ["sheetah-model/backend-csv"]
+
 [dependencies]
-sheetah-model = { path = "../sheetah-model", version = "0.1.1-pre-alpha" }
+sheetah-model = { path = "../sheetah-model", version = "0.1.1-pre-alpha", default-features = false }
 crossterm = "0.29"
 ratatui = "0.30"
 tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread", "sync"] }

@@ -14,6 +14,7 @@ fn temp_dir(label: &str) -> std::path::PathBuf {
 }
 
 #[test]
+#[cfg(feature = "backend-sqlite")]
 fn local_session_starts_unopened() {
     let session = frontend::local();
     assert_eq!(session.state().status, "loading");
@@ -37,6 +38,7 @@ fn memory_notes_session_starts_empty() {
 }
 
 #[tokio::test]
+#[cfg(feature = "backend-memory")]
 async fn memory_session_opens_without_naming_a_backend() {
     let session = frontend::memory();
     session.open().await.expect("open memory session");
@@ -48,6 +50,7 @@ async fn memory_session_opens_without_naming_a_backend() {
 }
 
 #[tokio::test]
+#[cfg(feature = "backend-sqlite")]
 async fn opens_and_drives_a_local_database_at_a_path() {
     let directory = temp_dir("db");
     std::fs::create_dir_all(&directory).expect("create temp directory");
