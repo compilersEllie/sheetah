@@ -23,6 +23,39 @@ directly. The seams above are the shell's own helpers, so a dropped header
 handler or field fails these tests instead of passing silently. The seeded
 guide note's "tap a column header to edit its schema" is true again.
 
+## Navigation (document tabs, not modes)
+
+- Tabs are **documents, not modes**: each tab is one open note, table,
+  previewed file, or the Settings pane. There is no Notes/Sheet/Files mode
+  switcher. The active pane's kind decides what renders (note editor,
+  sheet grid, file preview, settings).
+- Opening a document that is already open activates its tab instead of
+  duplicating it; closing the active tab activates its neighbour.
+  Seams: `Pane`, `open_or_activate_tab`, `close_tab`, `pane_title`,
+  `pane_icon` (icon practices: every tab carries a kind glyph plus its
+  document title, never icon-only).
+  Tests: `opening_a_document_twice_activates_its_existing_tab`,
+  `closing_the_active_tab_activates_its_neighbour`,
+  `pane_titles_and_icons_name_the_document_not_a_mode`.
+- Routing is exhaustive over `Pane` (the gpui-starter `Page` pattern):
+  adding a pane kind is a compile error until its render branch, title and
+  icon exist. Activating a tab applies its selection side effects (note
+  refresh/select, table select) in `activate_tab`.
+
+## Text entry (IME, minimal chrome)
+
+- Every text field is the platform `TextField`, so Android IME features —
+  swipe typing, speech-to-text, multi-language keyboards, composition —
+  come from the platform IME. Drafts move through the model's Unicode
+  scalar char APIs; nothing assumes ASCII or byte lengths.
+  Test: `unicode_text_from_an_ime_commits_through_the_draft_api`.
+- Chrome stays minimal: icon+label buttons for primary actions, icon-only
+  buttons only for ☰/⚙/✕/pad glyphs, and commit failures surface in the
+  session status line instead of dialogues. Full localization (message
+  catalog, system-locale detection) is future work modelled on the
+  gpui-starter i18n design; user-visible strings currently live in the
+  shell and should move behind one strings seam with that work.
+
 ## File tree (autohide side menu, loader-backed)
 
 - The file tree is an **autohide side menu**: hidden by default, opened with

@@ -10,10 +10,10 @@
 use parallax::gpui::{FontWeight, Subscription};
 use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent};
-use parallax::widgets::{AppBar, ScrollView, SegmentItem, SegmentedControl, TabBar, TabBarItem};
+use parallax::widgets::{AppBar, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
     self, ColorMode, Command, InlineStyle, MarkdownLineKind, MemoryNotesSession, MemorySession,
-    looks_like_markdown, render_markdown_cached, spreadsheet_column_name,
+    TableId, TableSummary, looks_like_markdown, render_markdown_cached, spreadsheet_column_name,
 };
 
 /// Replace the session's edit draft with `text`, using the session's char-level
@@ -289,12 +289,67 @@ fn activation_for_label(label: &str) -> TreeActivation {
     }
 }
 
-const TAB_NOTES: usize = 0;
-const TAB_SHEET: usize = 1;
-const TAB_FILES: usize = 2;
-/// Settings lives outside the tab bar; it is reached from the side menu's
-/// gear button.
-const TAB_SETTINGS: usize = 3;
+/// One open document (or the Settings page). Tabs are documents, not modes:
+/// each tab is a note, a table, a previewed file, or Settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Pane {
+    /// A note, by its (slug) name.
+    Note(String),
+    /// A spreadsheet table, by id.
+    Sheet(TableId),
+    /// A previewed file, by tree index path.
+    File(Vec<usize>),
+    Settings,
+}
+
+fn pane_title(pane: &Pane, tables: &[TableSummary]) -> String {
+    match pane {
+        Pane::Note(name) => name.clone(),
+        Pane::Sheet(id) => tables
+            .iter()
+            .find(|t| t.id == *id)
+            .map(|t| t.name.clone())
+            .unwrap_or_else(|| "Sheet".to_string()),
+        Pane::File(_) => "File".to_string(),
+        Pane::Settings => "Settings".to_string(),
+    }
+}
+
+fn pane_icon(pane: &Pane) -> &'static str {
+    match pane {
+        Pane::Note(_) => "▤",
+        Pane::Sheet(_) => "▦",
+        Pane::File(_) => "▥",
+        Pane::Settings => "⚙",
+    }
+}
+
+/// Open `pane` as a tab, or activate its existing tab if it is already open.
+/// Returns the activated index.
+fn open_or_activate_tab(tabs: &mut Vec<Pane>, active: &mut usize, pane: Pane) -> usize {
+    if let Some(ix) = tabs.iter().position(|p| p == &pane) {
+        *active = ix;
+    } else {
+        tabs.push(pane);
+        *active = tabs.len() - 1;
+    }
+    *active
+}
+
+/// Close the tab at `ix`, keeping `active` pointing at a sensible tab.
+fn close_tab(tabs: &mut Vec<Pane>, active: &mut usize, ix: usize) {
+    if ix >= tabs.len() {
+        return;
+    }
+    tabs.remove(ix);
+    if tabs.is_empty() {
+        *active = 0;
+    } else if ix < *active {
+        *active -= 1;
+    } else if ix == *active {
+        *active = ix.min(tabs.len() - 1);
+    }
+}
 
 /// One visible line of the tree: index path, depth, label, and whether it is an
 /// expanded folder.
@@ -369,7 +424,10 @@ fn glyph(icon: &'static str) -> impl IntoElement {
 }
 
 struct Demo {
-    tab: usize,
+    /// Open documents (notes, tables, files) plus the Settings pane. Tabs
+    /// are documents, not modes.
+    tabs: Vec<Pane>,
+    active_tab: usize,
     /// The autohide side menu (file/table switcher) is open.
     show_menu: bool,
     /// Show the selected note rendered as Markdown instead of in the editor.
@@ -451,8 +509,19 @@ Drag the preview up and down to scroll it.
         pollster::block_on(session.open()).expect("open the in-memory session");
         let tree = tree_from_files(&load_tree_files(&notes, &session));
 
+        let first_note = notes
+            .state()
+            .notes
+            .first()
+            .map(|summary| summary.id.as_str().to_string())
+            .unwrap_or_else(|| "inbox".to_string());
+        let first_sheet = session
+            .state()
+            .table_id
+            .expect("the memory session seeds a first table");
         let mut demo = Self {
-            tab: TAB_NOTES,
+            tabs: vec![Pane::Note(first_note), Pane::Sheet(first_sheet)],
+            active_tab: 0,
             show_menu: false,
             preview: false,
             note_field,
@@ -544,6 +613,54 @@ Drag the preview up and down to scroll it.
             ColorMode::Light => Theme::neutral(Appearance::Light, &row).set(cx),
             ColorMode::Dark => Theme::neutral(Appearance::Dark, &row).set(cx),
         }
+    }
+
+    /// Activate the tab at `ix`, applying its document's selection side
+    /// effects (note refresh + select, or table select) and field syncs.
+    fn activate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.active_tab = ix;
+        match self.tabs.get(ix).cloned() {
+            Some(Pane::Note(name)) => {
+                let _ = pollster::block_on(self.notes.refresh());
+                if let Err(error) = pollster::block_on(self.notes.select_note_by_name(&name)) {
+                    log::error!("select note {name} failed: {error}");
+                }
+                let source = self.notes.state().displayed_source().to_string();
+                self.note_field
+                    .update(cx, |field, cx| field.set_text(&source, window, cx));
+            }
+            Some(Pane::Sheet(id)) => {
+                if let Err(error) = pollster::block_on(self.session.select_table(id)) {
+                    log::error!("select table failed: {error}");
+                }
+                self.sync_cell_field(window, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn open_tab(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = open_or_activate_tab(&mut self.tabs, &mut self.active_tab, pane);
+        self.activate_tab(ix, window, cx);
+    }
+
+    fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        close_tab(&mut self.tabs, &mut self.active_tab, ix);
+        if self.tabs.is_empty() {
+            // Keep one pane on screen: reopen the first note.
+            let first = self
+                .notes
+                .state()
+                .notes
+                .first()
+                .map(|summary| summary.id.as_str().to_string())
+                .unwrap_or_else(|| "inbox".to_string());
+            self.tabs.push(Pane::Note(first));
+            self.active_tab = 0;
+        }
+        let active = self.active_tab;
+        self.activate_tab(active, window, cx);
     }
 
     fn set_appearance_mode(
@@ -738,10 +855,6 @@ Drag the preview up and down to scroll it.
 
     fn notes_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.notes.state();
-        let visible = state.visible_notes();
-        let selected = visible
-            .iter()
-            .position(|note| Some(&note.id) == state.selected.as_ref());
         let (chars, lines) = note_counts(state.displayed_source());
         let body: AnyElement = if self.preview {
             ScrollView::new("preview-scroll")
@@ -758,36 +871,6 @@ Drag the preview up and down to scroll it.
             .flex_col()
             .gap_3()
             .p_4()
-            .child(
-                SegmentedControl::new("notes")
-                    .segments(
-                        visible
-                            .iter()
-                            .map(|note| SegmentItem::new(note.title.clone())),
-                    )
-                    .selected(selected)
-                    .on_change({
-                        let demo = cx.entity().downgrade();
-                        move |ix, window, cx| {
-                            demo.update(cx, |this, cx| {
-                                let notes = this.notes.state().visible_notes();
-                                if let Some(summary) = notes.get(ix) {
-                                    if let Err(error) = pollster::block_on(
-                                        this.notes.select_note(summary.id.clone()),
-                                    ) {
-                                        log::error!("select note failed: {error}");
-                                    }
-                                    let source = this.notes.state().displayed_source().to_string();
-                                    this.note_field.update(cx, |field, cx| {
-                                        field.set_text(&source, window, cx)
-                                    });
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                        }
-                    }),
-            )
             .child(body)
             .child(
                 div()
@@ -834,10 +917,7 @@ Drag the preview up and down to scroll it.
         if let Err(error) = pollster::block_on(self.notes.create_note(&name, "# New note\n\n")) {
             log::error!("new note failed: {error}");
         }
-        let source = self.notes.state().displayed_source().to_string();
-        self.note_field
-            .update(cx, |field, cx| field.set_text(&source, window, cx));
-        cx.notify();
+        self.open_tab(Pane::Note(name), window, cx);
     }
 
     /// Save the editor draft, then show the committed source.
@@ -850,6 +930,59 @@ Drag the preview up and down to scroll it.
         self.note_field
             .update(cx, |field, cx| field.set_text(&source, window, cx));
         cx.notify();
+    }
+
+    /// Document tab strip: one chip per open note/table/file plus Settings.
+    /// The title half activates the tab; the ✕ half closes it.
+    fn tab_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let tables = self.session.state().tables.clone();
+        let active = self.active_tab;
+        let primary = cx.theme().colors.primary;
+        let primary_foreground = cx.theme().colors.primary_foreground;
+        let mut chips: Vec<AnyElement> = Vec::new();
+        for (ix, pane) in self.tabs.iter().enumerate() {
+            let title = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(glyph(pane_icon(pane)))
+                .child(div().text_sm().child(pane_title(pane, &tables)))
+                .id(ElementId::named_usize("tab", ix))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.activate_tab(ix, window, cx)),
+                );
+            let close = div()
+                .text_sm()
+                .child("✕")
+                .id(ElementId::named_usize("tab-close", ix))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.close_tab_at(ix, window, cx)),
+                );
+            chips.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .when(ix == active, |chip| {
+                        chip.bg(primary).text_color(primary_foreground)
+                    })
+                    .child(title)
+                    .child(close)
+                    .into_any_element(),
+            );
+        }
+        div()
+            .flex()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().colors.border)
+            .children(chips)
+            .into_any_element()
     }
 
     /// The autohide side menu: the file/table switcher. Picking a note or a
@@ -894,16 +1027,7 @@ Drag the preview up and down to scroll it.
                             });
                             match activation_for_label(&label) {
                                 TreeActivation::Note(name) => {
-                                    if let Err(error) =
-                                        pollster::block_on(this.notes.select_note_by_name(&name))
-                                    {
-                                        log::error!("select note {name} failed: {error}");
-                                    }
-                                    let source = this.notes.state().displayed_source().to_string();
-                                    this.note_field.update(cx, |field, cx| {
-                                        field.set_text(&source, window, cx)
-                                    });
-                                    this.tab = TAB_NOTES;
+                                    this.open_tab(Pane::Note(name), window, cx)
                                 }
                                 TreeActivation::Sheet(name) => {
                                     let id = this
@@ -914,16 +1038,12 @@ Drag the preview up and down to scroll it.
                                         .find(|table| table.name == name)
                                         .map(|table| table.id);
                                     if let Some(id) = id {
-                                        if let Err(error) =
-                                            pollster::block_on(this.session.select_table(id))
-                                        {
-                                            log::error!("select table {name} failed: {error}");
-                                        }
+                                        this.open_tab(Pane::Sheet(id), window, cx);
                                     }
-                                    this.sync_cell_field(window, cx);
-                                    this.tab = TAB_SHEET;
                                 }
-                                TreeActivation::File => this.tab = TAB_FILES,
+                                TreeActivation::File => {
+                                    this.open_tab(Pane::File(path.clone()), window, cx)
+                                }
                                 TreeActivation::Folder => {}
                             }
                             this.show_menu = false;
@@ -952,8 +1072,8 @@ Drag the preview up and down to scroll it.
                     .child(
                         Button::new("menu-settings")
                             .child(glyph("⚙"))
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.tab = TAB_SETTINGS;
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_tab(Pane::Settings, window, cx);
                                 this.show_menu = false;
                                 cx.notify();
                             })),
@@ -1350,12 +1470,13 @@ Drag the preview up and down to scroll it.
 impl Render for Demo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors;
-        let content = match self.tab {
-            TAB_NOTES => self.notes_tab(cx),
-            TAB_SHEET => self.sheet_tab(cx),
-            TAB_SETTINGS => self.settings_tab(cx),
+        let content = match self.tabs.get(self.active_tab) {
+            Some(Pane::Note(_)) => self.notes_tab(cx),
+            Some(Pane::Sheet(_)) => self.sheet_tab(cx),
+            Some(Pane::Settings) => self.settings_tab(cx),
             _ => self.files_tab(cx),
         };
+        let tab_strip = self.tab_strip(cx);
         let drawer = if self.show_menu {
             vec![self.side_menu(cx)]
         } else {
@@ -1379,6 +1500,7 @@ impl Render for Demo {
                         },
                     ))),
             )
+            .child(tab_strip)
             .child(
                 div()
                     .flex_1()
@@ -1386,28 +1508,6 @@ impl Render for Demo {
                     .flex()
                     .children(drawer)
                     .child(div().flex_1().min_h_0().child(content)),
-            )
-            .child(
-                TabBar::new("nav")
-                    .safe_area(true)
-                    .selected(self.tab)
-                    .item(TabBarItem::new("Notes").icon(glyph("▤")))
-                    .item(TabBarItem::new("Sheet").icon(glyph("▦")))
-                    .item(TabBarItem::new("Files").icon(glyph("▥")))
-                    .on_select({
-                        let demo = cx.entity().downgrade();
-                        move |ix, _window, cx| {
-                            demo.update(cx, |this, cx| {
-                                this.tab = ix;
-                                if ix == TAB_NOTES {
-                                    // Entering the notes tab resyncs from the store.
-                                    let _ = pollster::block_on(this.notes.refresh());
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                        }
-                    }),
             )
     }
 }
@@ -1660,11 +1760,56 @@ mod tests {
     }
 
     #[test]
-    fn settings_page_is_a_tab_outside_the_tab_bar() {
-        assert_eq!(TAB_NOTES, 0);
-        assert_eq!(TAB_SHEET, 1);
-        assert_eq!(TAB_FILES, 2);
-        assert_eq!(TAB_SETTINGS, 3);
+    fn opening_a_document_twice_activates_its_existing_tab() {
+        let mut tabs = vec![Pane::Note("inbox".to_string())];
+        let mut active = 0;
+        assert_eq!(
+            open_or_activate_tab(&mut tabs, &mut active, Pane::Settings),
+            1
+        );
+        assert_eq!(
+            open_or_activate_tab(&mut tabs, &mut active, Pane::Note("inbox".to_string())),
+            0
+        );
+        assert_eq!(tabs.len(), 2, "no duplicate tab for an open document");
+        assert_eq!(active, 0);
+    }
+
+    #[test]
+    fn closing_the_active_tab_activates_its_neighbour() {
+        let mut tabs = vec![
+            Pane::Note("inbox".to_string()),
+            Pane::Settings,
+            Pane::Note("ideas".to_string()),
+        ];
+        let mut active = 1;
+        close_tab(&mut tabs, &mut active, 1);
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(active, 1, "the next tab slides into the active slot");
+        close_tab(&mut tabs, &mut active, 0);
+        assert_eq!(active, 0);
+    }
+
+    #[test]
+    fn pane_titles_and_icons_name_the_document_not_a_mode() {
+        assert_eq!(pane_title(&Pane::Note("inbox".to_string()), &[]), "inbox");
+        assert_eq!(pane_title(&Pane::Settings, &[]), "Settings");
+        assert_ne!(
+            pane_icon(&Pane::Note("inbox".to_string())),
+            pane_icon(&Pane::Settings)
+        );
+        assert_ne!(pane_icon(&Pane::Settings), pane_icon(&Pane::File(vec![0])));
+    }
+
+    #[test]
+    fn unicode_text_from_an_ime_commits_through_the_draft_api() {
+        // Swipe typing, speech-to-text and non-English IMEs deliver composed
+        // Unicode text; the draft API is char-based, never byte-based.
+        let session = session();
+        session.select_cell(0, 0);
+        replace_draft(&session, "héllo 🌍");
+        pollster::block_on(session.commit_edit()).expect("commit unicode");
+        assert_eq!(session.state().displayed_cell(0, 0), "héllo 🌍");
     }
 
     #[test]
