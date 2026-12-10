@@ -290,7 +290,11 @@ fn cell_plain(cell: &[sheetah_model::markdown::MarkdownSpan]) -> String {
 
 /// Render one GFM table block (header + divider + body, no surrounding
 /// blank lines) as a real grid.
-fn render_markdown_table(block: &str, cx: &mut Context<Demo>) -> Div {
+fn render_markdown_table(
+    block: &str,
+    ix: usize,
+    cx: &mut Context<Demo>,
+) -> parallax::gpui::Stateful<Div> {
     let colors = cx.theme().colors;
     let document = render_markdown_cached(block);
     let mut grid: Vec<AnyElement> = Vec::new();
@@ -319,7 +323,13 @@ fn render_markdown_table(block: &str, cx: &mut Context<Demo>) -> Div {
         }
         grid.push(row_div.into_any_element());
     }
-    div().flex().flex_col().w_full().children(grid)
+    let table = div().flex().flex_col().w_full().children(grid);
+    // Wide tables scroll horizontally instead of overflowing.
+    div()
+        .id(ElementId::named_usize("note-table-scroll", ix))
+        .w_full()
+        .overflow_x_scroll()
+        .child(table)
 }
 
 /// Fixed row height (dp) for a note line, by heading level. Rendered and
@@ -720,7 +730,7 @@ fn pane_icon(pane: &Pane) -> &'static str {
         Pane::Note(_) => "▤",
         Pane::Sheet(_) => "▦",
         Pane::File(_) => "▥",
-        Pane::Settings => "⚙",
+        Pane::Settings => "⚙\u{FE0E}",
     }
 }
 
@@ -1393,6 +1403,27 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         self.after_table_command(window, cx);
     }
 
+    /// Move the `move_from` source under `dest_dir` (a folder path);
+    /// shared by in-tree drops + the folder picker; remembers the repath
+    /// across refreshes.
+    fn move_entry_under(
+        &mut self,
+        dest_dir: std::path::PathBuf,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.move_from.take() else {
+            return;
+        };
+        if move_path_under_dir(&mut self.files, &mut self.extra_dirs, &from, &dest_dir) {
+            if let Some(name) = from.file_name() {
+                self.moved_files.push((from.clone(), dest_dir.join(name)));
+            }
+            self.rebuild_tree();
+        }
+        cx.notify();
+    }
+
     /// Delete a drawer target, shared across kinds (notes/sheets/dirs/
     /// files); one click, no separate confirmation panel.
     fn delete_target(&mut self, target: RenameTarget, window: &mut Window, cx: &mut Context<Self>) {
@@ -1561,8 +1592,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     }
                     let block = source_lines[ix..end].join("\n");
                     rows.push(
-                        render_markdown_table(&block, cx)
-                            .id(ElementId::named_usize("note-line", ix))
+                        render_markdown_table(&block, ix, cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.begin_line_edit(ix, "", window, cx)
                             }))
@@ -1897,21 +1927,9 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         this.selected_entry = Some(path.clone());
                         let was_dir = node_mut(&mut this.tree, &path).content.is_none();
                         if was_dir && this.move_from.is_some() {
-                            let from = this.move_from.take().expect("move source checked");
                             let label = path_label(&this.tree, &path).replace(" / ", "/");
                             let dest_dir = std::path::PathBuf::from(label);
-                            if move_path_under_dir(
-                                &mut this.files,
-                                &mut this.extra_dirs,
-                                &from,
-                                &dest_dir,
-                            ) {
-                                if let Some(name) = from.file_name() {
-                                    this.moved_files.push((from.clone(), dest_dir.join(name)));
-                                }
-                                this.rebuild_tree();
-                            }
-                            cx.notify();
+                            this.move_entry_under(dest_dir, window, cx);
                             return;
                         }
                         if let Some((_, content)) = activate_node(node_mut(&mut this.tree, &path)) {
@@ -1949,6 +1967,40 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             })
             .collect();
 
+        let move_picker: Vec<AnyElement> = if self.move_from.is_some() {
+            let mut rendered_rows = Vec::new();
+            flatten_tree(&self.tree, 0, &mut Vec::new(), &mut rendered_rows);
+            let mut targets: Vec<(String, std::path::PathBuf)> = Vec::new();
+            // Root of the vault, then every directory (sorted as rendered).
+            targets.push(("(root)".to_string(), std::path::PathBuf::new()));
+            for row in rendered_rows.iter().filter(|row| row.is_dir) {
+                let label = path_label(&self.tree, &row.path);
+                let dest = std::path::PathBuf::from(label.replace(" / ", "/"));
+                targets.push((label, dest));
+            }
+            targets
+                .into_iter()
+                .enumerate()
+                .map(|(pick_ix, (label, dest))| {
+                    div()
+                        .text_sm()
+                        .px_1()
+                        .py_1()
+                        .rounded_sm()
+                        .child(format!("→ {label}"))
+                        .id(ElementId::named_usize("move-pick", pick_ix))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            let dest = dest.clone();
+                            this.move_entry_under(dest, window, cx);
+                        }))
+                        .into_any_element()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         div()
             .w(px(260.))
             .h_full()
@@ -1984,7 +2036,17 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 menu.child(
                     div()
                         .text_sm()
-                        .child("Tap a folder to move the file there."),
+                        .child("Tap a folder (or pick one) to move it there."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .max_h(px(200.))
+                        .id("move-picker")
+                        .overflow_y_scroll()
+                        .children(move_picker),
                 )
             })
             .when(self.show_new_folder, |menu| {
@@ -2076,7 +2138,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .child(
                         Button::new("menu-settings")
                             .size(ControlSize::Small)
-                            .child(glyph("⚙"))
+                            .child(glyph("⚙\u{FE0E}"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_tab(Pane::Settings, window, cx);
                                 this.show_menu = false;
@@ -2197,7 +2259,22 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .when(editor_column == Some(c as u32), |cell| {
                         cell.bg(primary).text_color(primary_foreground)
                     })
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .child(state.column_names[c].clone())
+                    .child(
+                        div()
+                            .text_sm()
+                            .px_1()
+                            .py_1()
+                            .child(glyph("✎"))
+                            .id(ElementId::named_usize("column-edit", c))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.begin_column_editor(c as u32, window, cx);
+                            })),
+                    )
                     .id(ElementId::named_usize("column", c))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.begin_column_editor(c as u32, window, cx)
@@ -2349,10 +2426,21 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             .child(header)
             .children(editor_row)
             .child(
-                ScrollView::new("grid-scroll")
+                // Wide sheets scroll horizontally; the scroll view keeps
+                // vertical scrolling; inner width grows with column count.
+                div()
+                    .id("grid-x-scroll")
+                    .w_full()
                     .flex_1()
                     .min_h_0()
-                    .child(div().children(rows)),
+                    .overflow_x_scroll()
+                    .child(
+                        ScrollView::new("grid-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .w(px((columns as f32) * 96.))
+                            .child(div().w(px((columns as f32) * 96.)).children(rows)),
+                    ),
             )
             // Table identity and its actions.
             .child(rename_row)
