@@ -780,8 +780,8 @@ struct Demo {
     active_tab: usize,
     /// The autohide side menu (file/table switcher) is open.
     show_menu: bool,
-    /// The row whose edit field is shown (the tapped line). The field is
-    /// a multi-line raw-Markdown editor for the whole note.
+    /// `Some(tapped line)` while editing: the pane shows one multi-line
+    /// raw-Markdown field for the whole note instead of rendered lines.
     editing_line: Option<usize>,
     line_field: Entity<TextField>,
     cell_field: Entity<TextField>,
@@ -1436,28 +1436,25 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         let state = self.notes.state();
         let source = state.displayed_source().to_string();
         let (chars, line_count) = note_counts(&source);
-        // Inline rendering: every line renders as Markdown filling the pane.
-        // Tapping a line edits the whole note in the row's multi-line
-        // raw-Markdown field (seeded with the full source). Enter inserts
-        // newlines and Backspace at column 0 joins with the previous line
-        // natively, and the selection can span lines.
+        // No separate edit/preview modes: rendered per-line view when idle;
+        // tapping a line switches the pane to one multi-line raw-Markdown
+        // field for the whole note. Enter inserts newlines and Backspace at
+        // column 0 joins with the previous line natively, and a selection
+        // can span lines. The field is wrapped in a `SearchBar` host, so it
+        // draws borderless and unfilled; no offset hack is needed.
         let editing = self.editing_line;
         let mut rows: Vec<AnyElement> = Vec::new();
-        for (ix, line) in source.lines().enumerate() {
-            let height = px(line_row_height(line));
-            if editing == Some(ix) {
-                // Same height as the rendered row; the multi-line field is
-                // borderless and unfilled (SearchBar host), so no offset
-                // hack is needed to align its text with the rendered rows.
-                rows.push(
-                    div()
-                        .h(height)
-                        .flex()
-                        .items_center()
-                        .child(SearchBar::new("note-line-bar", &self.line_field.clone()))
-                        .into_any_element(),
-                );
-            } else {
+        if editing.is_some() {
+            rows.push(
+                div()
+                    .w_full()
+                    .min_h(px(line_row_height("")))
+                    .child(SearchBar::new("note-line-bar", &self.line_field.clone()))
+                    .into_any_element(),
+            );
+        } else {
+            for (ix, line) in source.lines().enumerate() {
+                let height = px(line_row_height(line));
                 let raw = line.to_string();
                 rows.push(
                     div()
@@ -1472,18 +1469,18 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         .into_any_element(),
                 );
             }
-        }
-        if source.is_empty() {
-            rows.push(
-                div()
-                    .min_h(px(line_row_height("")))
-                    .child(div().text_sm().child("Tap to start writing."))
-                    .id(ElementId::named_usize("note-line", 0))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.begin_line_edit(0, "", window, cx)),
-                    )
-                    .into_any_element(),
-            );
+            if source.is_empty() {
+                rows.push(
+                    div()
+                        .min_h(px(line_row_height("")))
+                        .child(div().text_sm().child("Tap to start writing."))
+                        .id(ElementId::named_usize("note-line", 0))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.begin_line_edit(0, "", window, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
         }
         div()
             .id("notes-pane")
@@ -1517,7 +1514,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             .into_any_element()
     }
 
-    /// Start editing note line `ix` as raw Markdown (tap a rendered line).
+    /// Start editing the whole note as raw Markdown (tap a rendered
+    /// line); `ix` records which line was tapped.
     fn begin_line_edit(
         &mut self,
         ix: usize,
@@ -1525,8 +1523,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The tapped line edits as a raw-Markdown field for the whole
-        // note: seed the multi-line field with the full source.
+        // Seed the multi-line field with the full note source.
         self.editing_line = Some(ix);
         let source = self.notes.state().displayed_source().to_string();
         self.line_field.update(cx, |field, cx| {
