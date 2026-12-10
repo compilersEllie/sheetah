@@ -210,7 +210,7 @@ follow-up work; new shell actions must use dispatch.
   fills the pane rendered line by line. Tapping a line switches the pane
   to one multi-line raw-Markdown field for the **whole note** (seeded
   with the full source, so the field is for the whole file). The field is
-  wrapped in a `SearchBar` host, so it draws borderless and unfilled; no
+  restyled with a borderless, unfilled `Field` part; no
   negative-margin offset hack is needed.
   **Enter inserts a newline; Backspace at column 0 joins with the
   previous line** — both are native to the multi-line field, and a

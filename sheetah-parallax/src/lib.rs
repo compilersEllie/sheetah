@@ -9,11 +9,11 @@
 
 use parallax::gpui::{
     Autocapitalize, FontWeight, InteractiveElement, Subscription, TextInputAction,
-    TextInputConfiguration,
+    TextInputConfiguration, transparent_black,
 };
 use parallax::prelude::*;
-use parallax::widgets::text_field::{TextField, TextFieldEvent};
-use parallax::widgets::{AppBar, ScrollView, SearchBar, SegmentItem, SegmentedControl};
+use parallax::widgets::text_field::{TextField, TextFieldEvent, TextFieldPart};
+use parallax::widgets::{AppBar, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
     self, ColorMode, Command, InlineStyle, InputMode, MarkdownLineKind, MemoryNotesSession,
     MemorySession, PaletteEntry, TableId, TableSummary, looks_like_markdown,
@@ -831,6 +831,13 @@ impl Demo {
             TextField::new("note-line", cx)
                 .configuration(ime_configuration(FieldKind::Note))
                 .multi_line(1, None, None)
+                // Lose the input box border/fill/padding for in-place editing.
+                .part(TextFieldPart::Field, |s| {
+                    s.border_0()
+                        .bg(transparent_black())
+                        .px(px(0.))
+                        .min_h(px(0.))
+                })
         });
         let cell_field = cx
             .new(|cx| TextField::new("cell", cx).configuration(ime_configuration(FieldKind::Cell)));
@@ -1440,8 +1447,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         // tapping a line switches the pane to one multi-line raw-Markdown
         // field for the whole note. Enter inserts newlines and Backspace at
         // column 0 joins with the previous line natively, and a selection
-        // can span lines. The field is wrapped in a `SearchBar` host, so it
-        // draws borderless and unfilled; no offset hack is needed.
+        // can span lines. The field's `Field` part is restyled borderless
+        // and unfilled; no offset hack is needed.
         let editing = self.editing_line;
         let mut rows: Vec<AnyElement> = Vec::new();
         if editing.is_some() {
@@ -1449,7 +1456,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 div()
                     .w_full()
                     .min_h(px(line_row_height("")))
-                    .child(SearchBar::new("note-line-bar", &self.line_field.clone()))
+                    .child(self.line_field.clone())
                     .into_any_element(),
             );
         } else {
