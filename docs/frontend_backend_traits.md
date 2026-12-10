@@ -3,7 +3,8 @@
 Status: **proposed** (planning only; no code changes in this document's PR).
 
 Related: [`feature_status.md`](feature_status.md),
-[`cross_surface_notes_tables.md`](cross_surface_notes_tables.md), [`commands.md`](commands.md),
+[`cross_surface_notes_tables.md`](cross_surface_notes_tables.md),
+[`workspace_tree.md`](workspace_tree.md), [`commands.md`](commands.md),
 [`current_state.md`](current_state.md), [`contract_plan.md`](contract_plan.md),
 [`AGENTS.md`](../AGENTS.md).
 
@@ -268,6 +269,10 @@ This roster is the part of the spec most likely to change during review.
 | `FileDialog` | `pick_file(prompt) -> Option<PathBuf>` | Native file picking (GUI only) |
 | `TaskSpawn` | `spawn(task: Box<dyn Future<Output = ()> + Send + 'static>)` | Async shell work |
 | `Quit` | `request_quit()` | Quit command |
+| `WorkspaceTree` | `render_tree(state, area)`, `toggle(node)` | Workspace file tree |
+| `NodeCrud` | `create_node`, `rename_node`, `move_node`, `remove_node` | Node create/rename/delete/move |
+| `NodeLinks` | `render_links(node, area)`, `link_nodes`, `unlink_nodes` | Node links and backlinks |
+| `AttachmentPreview` | `render_attachment(node, area)` | Attachment preview (image/PDF) |
 
 `Save`, `Add row / add column`, sort/filter application, tag application and CSV parsing are
 session behaviour: the shell translates input and the session acts. They map to `session` unless a

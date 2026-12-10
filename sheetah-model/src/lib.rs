@@ -94,6 +94,10 @@ pub mod tags;
 
 #[cfg(test)]
 mod tags_test;
+pub mod tree;
+
+#[cfg(test)]
+mod tree_test;
 pub mod value;
 
 #[cfg(test)]
