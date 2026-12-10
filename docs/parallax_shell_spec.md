@@ -70,9 +70,8 @@ guide note's "tap a column header to edit its schema" is true again.
   Tests: `running_a_palette_entry_executes_its_command`,
   `palette_rename_entry_opens_the_rename_form_state`.
 - **Renaming a table** is an interactive form, not inline chrome: run
-  "Rename table" in the palette (or the sheet's Rename button), which
-  switches to the table's tab and opens the seeded rename form with
-  Save/Cancel. A long-press on the tab name would be the other natural
+  "Rename table" in the palette, or the sheet row's ✎ in the drawer;
+  renames open the seeded rename form with Save/Cancel. A long-press on the tab name would be the other natural
   entry point, but this GPUI fork exposes no general long-press element
   handler (only tooltip long-press), so the palette is the path until the
   widget gains one. Schema forms (column editor) likewise submit
@@ -142,13 +141,18 @@ guide note's "tap a column header to edit its schema" is true again.
   `moving_a_file_repaths_it_under_the_target_folder`,
   `moving_a_directory_repaths_its_contents`,
   `tree_includes_empty_directories_from_the_loader`.
-- **Rename is general**: every tree row's ✎ opens a rename form for that
-  entry. Notes rename through `NotesSession::rename_note` and sheets
-  through the table rename form (session identity preserved, open tabs
-  retitled); directories and other files rewrite their loaded paths
-  (`rename_path_prefix`, remembered across refreshes).
+- **Rename + delete are shared in the drawer**: every tree row has ✎
+  (rename) and ✕ (delete); per-kind routing in `rename_target_for_label`.
+  Notes rename through `NotesSession::rename_note` / delete through
+  `NotesSession::request_delete` + `confirm_delete`; sheets rename
+  through `rename_sheet_to` / delete through `Command::RequestDelete` +
+  `ConfirmDelete`; directories/files rewrite loaded paths
+  (`rename_path_prefix`, remembered across refreshes); created + loaded
+  entries under a directory are removed on directory delete. Open tabs
+  for deleted notes/sheets close. The custom sheet-tab rename/delete
+  buttons are removed.
   Seams: `rename_target_for_label`, `rename_note_to`, `rename_sheet_to`,
-  `sanitized_file_name`.
+  `sanitized_file_name`, `Demo::delete_target`.
   Tests: `rename_targets_classify_notes_sheets_dirs_and_files`,
   `renaming_a_note_through_the_shell_keeps_its_identity`,
   `renaming_a_sheet_through_the_shell_keeps_its_identity`,
@@ -196,11 +200,13 @@ for preview only.
   switch between sheets; the session still honours
   `Command::SelectAdjacentTable` (test:
   `shell_table_switch_dispatch_cycles_tables`).
-- Table rename exists (test: `renaming_a_table_writes_it_through_the_session`).
-- **Delete** is a one-click table-delete command: it dispatches
-  `Command::RequestDelete` + `Command::ConfirmDelete` (no separate
-  confirmation panel), then resyncs; seam `Demo::delete_table`.
-  Session-level test: `deleting_a_table_through_the_session_leaves_a_table`.
+- Table rename + delete live in the shared drawer, not sheet-tab
+  buttons; delete is one-click (`Demo::delete_target` dispatches
+  `Command::RequestDelete` + `Command::ConfirmDelete` for sheets; no
+  separate confirmation panel). Session-level tests:
+  `renaming_a_table_writes_it_through_the_session`,
+  `deleting_a_table_through_the_session_leaves_a_table`. Table rename
+  also from palette `table.rename`.
 
 Still missing (tracked in [`feature_status.md`](feature_status.md)):
 table list/create UI, sort/filter/tag-filter UI, command palette,
