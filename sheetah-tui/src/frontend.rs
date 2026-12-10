@@ -50,4 +50,9 @@ mod tests {
     fn cli_require_panics_for_unlisted_feature() {
         CliFrontend.require(FrontendFeature::Grid);
     }
+
+    #[test]
+    fn cli_declaration_passes_conformance_check() {
+        sheetah_conformance::check_frontend(&CliFrontend);
+    }
 }
