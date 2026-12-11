@@ -259,7 +259,8 @@ fn palette_entries_follow_the_active_table() {
         .into_iter()
         .map(|entry| entry.id)
         .collect();
-    assert_eq!(ids, vec!["table.new", "tag.filter"]);
+    // Only the Always-context entries are usable with no tables at all.
+    assert_eq!(ids, vec!["table.new", "table.new-named"]);
 
     let state = crate::session::SpreadsheetState {
         table_id: Some(crate::table::TableId::new(1)),
@@ -267,6 +268,7 @@ fn palette_entries_follow_the_active_table() {
             id: crate::table::TableId::new(1),
             name: "Sheet1".to_string(),
         }],
+        column_names: vec!["A".to_string()],
         ..empty
     };
     let ids: Vec<_> = palette_entries(&state)
@@ -277,8 +279,82 @@ fn palette_entries_follow_the_active_table() {
     assert!(ids.contains(&"table.delete"));
     assert!(ids.contains(&"row.add"));
     assert!(ids.contains(&"column.edit"));
+    assert!(ids.contains(&"table.export"));
+    assert!(ids.contains(&"tag.filter"));
+    // One table cannot be switched away from and back.
+    assert!(!ids.contains(&"table.next"));
+    assert!(!ids.contains(&"table.previous"));
+    assert!(!ids.contains(&"table.switch"));
+
+    let two_tables = crate::session::SpreadsheetState {
+        tables: vec![
+            crate::backend::TableSummary {
+                id: crate::table::TableId::new(1),
+                name: "Sheet1".to_string(),
+            },
+            crate::backend::TableSummary {
+                id: crate::table::TableId::new(2),
+                name: "Sheet2".to_string(),
+            },
+        ],
+        ..state
+    };
+    let ids: Vec<_> = palette_entries(&two_tables)
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
     assert!(ids.contains(&"table.next"));
     assert!(ids.contains(&"table.previous"));
+    assert!(ids.contains(&"table.switch"));
+}
+
+#[test]
+fn palette_entries_require_a_selected_column_for_column_commands() {
+    // An active table whose grid has no columns yet (state before load) must
+    // not offer the commands that act on the selected column.
+    let state = crate::session::SpreadsheetState {
+        table_id: Some(crate::table::TableId::new(1)),
+        tables: vec![crate::backend::TableSummary {
+            id: crate::table::TableId::new(1),
+            name: "Sheet1".to_string(),
+        }],
+        ..Default::default()
+    };
+    let ids: Vec<_> = palette_entries(&state)
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert!(ids.contains(&"row.add"));
+    assert!(ids.contains(&"column.add"));
+    assert!(!ids.contains(&"column.edit"));
+    assert!(!ids.contains(&"column.sort"));
+    assert!(!ids.contains(&"column.filter"));
+    assert!(!ids.contains(&"cell.edit"));
+}
+
+#[test]
+fn command_contexts_gate_each_entry() {
+    use crate::command::CommandContext;
+    let empty = crate::session::SpreadsheetState::default();
+    assert!(CommandContext::Always.allows(&empty));
+    assert!(!CommandContext::ActiveTable.allows(&empty));
+    assert!(!CommandContext::ActiveTableWithColumns.allows(&empty));
+    assert!(!CommandContext::MultipleTables.allows(&empty));
+    assert!(!CommandContext::AnyTable.allows(&empty));
+
+    let state = crate::session::SpreadsheetState {
+        table_id: Some(crate::table::TableId::new(1)),
+        tables: vec![crate::backend::TableSummary {
+            id: crate::table::TableId::new(1),
+            name: "Sheet1".to_string(),
+        }],
+        column_names: vec!["A".to_string()],
+        ..empty
+    };
+    assert!(CommandContext::ActiveTable.allows(&state));
+    assert!(CommandContext::ActiveTableWithColumns.allows(&state));
+    assert!(CommandContext::AnyTable.allows(&state));
+    assert!(!CommandContext::MultipleTables.allows(&state));
 }
 
 #[test]
@@ -302,7 +378,13 @@ fn palette_query_filters_and_ranks_entries() {
 
 #[test]
 fn palette_selection_wraps_and_clamps() {
-    let state = crate::session::SpreadsheetState::default();
+    let state = crate::session::SpreadsheetState {
+        tables: vec![crate::backend::TableSummary {
+            id: crate::table::TableId::new(1),
+            name: "Sheet1".to_string(),
+        }],
+        ..Default::default()
+    };
     let mut palette = crate::command::CommandPalette::open(&state);
     assert_eq!(palette.selected, 0);
 
@@ -663,6 +745,188 @@ async fn dispatch_commit_with_no_palette_match_just_closes_it() -> Result<()> {
     session.dispatch(Command::Commit).await?;
     assert!(session.state().command_palette.is_none());
     assert_eq!(session.state().tables.len(), tables);
+    Ok(())
+}
+
+#[test]
+fn command_step_keys_route_text_navigation_commit_and_cancel() {
+    let state = crate::session::SpreadsheetState {
+        tables: vec![crate::backend::TableSummary {
+            id: crate::table::TableId::new(1),
+            name: "Sheet1".to_string(),
+        }],
+        command_step: crate::command::multi_step_flow(
+            "table.switch",
+            &crate::session::SpreadsheetState {
+                tables: vec![crate::backend::TableSummary {
+                    id: crate::table::TableId::new(1),
+                    name: "Sheet1".to_string(),
+                }],
+                ..Default::default()
+            },
+        ),
+        ..Default::default()
+    };
+    assert_eq!(state.input_mode(), InputMode::CommandStep);
+    assert_eq!(
+        command_for_key(&state, &Key::Down),
+        Some(Command::MoveCommandStepSelection(1))
+    );
+    assert_eq!(
+        command_for_key(&state, &Key::Up),
+        Some(Command::MoveCommandStepSelection(-1))
+    );
+    assert_eq!(
+        command_for_key(&state, &Key::text("ab")),
+        Some(Command::InsertText("ab".to_string()))
+    );
+    assert_eq!(
+        command_for_key(&state, &Key::Backspace),
+        Some(Command::Backspace)
+    );
+    assert_eq!(command_for_key(&state, &Key::Enter), Some(Command::Commit));
+    assert_eq!(command_for_key(&state, &Key::Escape), Some(Command::Cancel));
+    assert_eq!(command_for_key(&state, &Key::Left), None);
+}
+
+#[tokio::test]
+async fn multi_step_new_named_table_asks_then_creates() -> Result<()> {
+    let session = opened_session().await?;
+    let tables = session.state().tables.len();
+
+    session
+        .dispatch(Command::BeginMultiStep("table.new-named"))
+        .await?;
+    let state = session.state();
+    assert_eq!(state.input_mode(), InputMode::CommandStep);
+    let step = state.command_step.expect("step open");
+    assert!(step.free_text);
+    assert_eq!(step.prompt, "Table name");
+
+    session
+        .dispatch(Command::InsertText("Budget".to_string()))
+        .await?;
+    session.dispatch(Command::Commit).await?;
+
+    let state = session.state();
+    assert!(state.command_step.is_none());
+    assert_eq!(state.tables.len(), tables + 1);
+    assert_eq!(state.active_table_name(), "Budget");
+    Ok(())
+}
+
+#[tokio::test]
+async fn multi_step_blank_answer_keeps_the_step_open() -> Result<()> {
+    let session = opened_session().await?;
+    session
+        .dispatch(Command::BeginMultiStep("table.new-named"))
+        .await?;
+
+    session.dispatch(Command::Commit).await?;
+    let state = session.state();
+    assert!(state.command_step.is_some());
+    assert_eq!(state.status, "error: enter a value");
+
+    session.dispatch(Command::Cancel).await?;
+    assert!(session.state().command_step.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn multi_step_switch_table_picks_from_options() -> Result<()> {
+    let session = opened_session().await?;
+    session.dispatch(Command::CreateTable).await?;
+    let second = session.state().table_id.expect("second table");
+    session.dispatch(Command::SelectAdjacentTable(-1)).await?;
+    assert_ne!(session.state().table_id, Some(second));
+
+    session
+        .dispatch(Command::BeginMultiStep("table.switch"))
+        .await?;
+    session.select_command_step_option(1);
+    session.dispatch(Command::Commit).await?;
+
+    let state = session.state();
+    assert!(state.command_step.is_none());
+    assert_eq!(state.table_id, Some(second));
+    Ok(())
+}
+
+#[tokio::test]
+async fn multi_step_export_asks_table_then_path() -> Result<()> {
+    let session = opened_session().await?;
+    let path = std::env::temp_dir().join(format!("sheetah-step-export-{}.csv", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+
+    session
+        .dispatch(Command::BeginMultiStep("table.export"))
+        .await?;
+    session.dispatch(Command::Commit).await?;
+    // The second step asks for the destination path.
+    let step = session.state().command_step.expect("path step");
+    assert!(step.free_text);
+    assert_eq!(step.prompt, "Export path");
+    assert_eq!(step.answers.len(), 1);
+
+    session
+        .dispatch(Command::InsertText(path.display().to_string()))
+        .await?;
+    session.dispatch(Command::Commit).await?;
+
+    let state = session.state();
+    assert!(state.command_step.is_none());
+    assert_eq!(state.status, "saved");
+    assert!(path.exists(), "exported file at {}", path.display());
+    let text = std::fs::read_to_string(&path).expect("read exported csv");
+    assert!(text.contains(','), "csv content: {text:?}");
+    std::fs::remove_file(&path).expect("remove exported csv");
+    Ok(())
+}
+
+#[tokio::test]
+async fn palette_selection_can_start_a_multi_step_flow() -> Result<()> {
+    let session = opened_session().await?;
+    session.dispatch(Command::CreateTable).await?;
+
+    session.dispatch(Command::BeginCommandPalette).await?;
+    session
+        .dispatch(Command::InsertText("switch table".to_string()))
+        .await?;
+    let entry = session
+        .state()
+        .command_palette
+        .expect("palette open")
+        .selected_entry()
+        .expect("switch entry")
+        .clone();
+    assert_eq!(entry.id, "table.switch");
+
+    session.dispatch(Command::Commit).await?;
+    let state = session.state();
+    assert_eq!(state.input_mode(), InputMode::CommandStep);
+    assert_eq!(
+        state.command_step.expect("step open").flow_id,
+        "table.switch"
+    );
+    session.dispatch(Command::Cancel).await?;
+    assert!(session.state().command_step.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn begin_multi_step_is_grid_only_and_unknown_flows_are_noops() -> Result<()> {
+    let session = opened_session().await?;
+    session.dispatch(Command::StartEdit).await?;
+    session
+        .dispatch(Command::BeginMultiStep("table.new-named"))
+        .await?;
+    assert!(session.state().command_step.is_none());
+    session.dispatch(Command::Cancel).await?;
+
+    session
+        .dispatch(Command::BeginMultiStep("no.such-flow"))
+        .await?;
+    assert!(session.state().command_step.is_none());
     Ok(())
 }
 

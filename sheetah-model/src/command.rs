@@ -86,6 +86,12 @@ pub enum Command {
     BeginCommandPalette,
     /// Move the palette highlight by a delta, wrapping.
     MovePaletteSelection(i32),
+    /// Start the multi-step command flow registered under this id (see
+    /// [`multi_step_flow`]). Steps are answered with `Commit` until the flow
+    /// finishes and runs its final action.
+    BeginMultiStep(&'static str),
+    /// Move the multi-step option highlight by a delta, wrapping.
+    MoveCommandStepSelection(i32),
     /// Ask the frontend to exit. GUI frontends may ignore this.
     Quit,
 }
@@ -99,105 +105,181 @@ pub enum CommandOutcome {
     Quit,
 }
 
+/// When a palette entry may be offered: the precondition on the session state
+/// that makes its command meaningful. The palette only shows entries whose
+/// context allows the current state, so it never offers a no-op.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CommandContext {
+    /// Usable in every state.
+    #[default]
+    Always,
+    /// An active table is selected.
+    ActiveTable,
+    /// An active table with a selected column: column and cell commands act on
+    /// the selected column/cell, so they need one to exist.
+    ActiveTableWithColumns,
+    /// More than one table exists, so switching can actually switch.
+    MultipleTables,
+    /// At least one table exists (not necessarily the active one).
+    AnyTable,
+}
+
+impl CommandContext {
+    /// Whether an entry requiring this context is usable in `state`.
+    pub fn allows(self, state: &SpreadsheetState) -> bool {
+        match self {
+            Self::Always => true,
+            Self::ActiveTable => state.table_id.is_some(),
+            Self::ActiveTableWithColumns => {
+                state.table_id.is_some()
+                    && (state.selected.column.raw() as usize) < state.column_names.len()
+            }
+            Self::MultipleTables => state.tables.len() > 1,
+            Self::AnyTable => !state.tables.is_empty(),
+        }
+    }
+}
+
 /// One command offered by the command palette.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaletteEntry {
     /// Stable identifier for tests and future user keybindings.
     pub id: &'static str,
-    /// Human-readable name shown in the palette.
+    /// Human-readable name shown in the palette. Multi-step entries end in
+    /// `…` to signal that choosing one asks follow-up questions.
     pub label: &'static str,
     /// The command run when the entry is chosen.
     pub command: Command,
+    /// The precondition that must hold for the entry to be offered.
+    pub context: CommandContext,
 }
 
-/// Every command the palette offers for the current state, in display order. Entries that need an
-/// active table are left out when there is none, so the palette never offers a no-op.
+impl PaletteEntry {
+    /// Whether this entry is usable (and should be shown) in `state`.
+    pub fn is_available(&self, state: &SpreadsheetState) -> bool {
+        self.context.allows(state)
+    }
+}
+
+/// Every command the palette offers for the current state, in display order.
+/// Entries are filtered by their [`CommandContext`], so the palette never
+/// offers a command that cannot run now.
 pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
-    let has_table = state.table_id.is_some();
-    let mut entries = vec![PaletteEntry {
-        id: "table.new",
-        label: "New table",
-        command: Command::CreateTable,
-    }];
-    if has_table {
-        entries.extend([
-            PaletteEntry {
-                id: "table.rename",
-                label: "Rename table",
-                command: Command::BeginRename,
-            },
-            PaletteEntry {
-                id: "table.delete",
-                label: "Delete table",
-                command: Command::RequestDelete,
-            },
-            PaletteEntry {
-                id: "table.import-csv",
-                label: "Import CSV",
-                command: Command::BeginImportCsv,
-            },
-            PaletteEntry {
-                id: "table.export-csv",
-                label: "Export CSV",
-                command: Command::BeginExportCsv,
-            },
-            PaletteEntry {
-                id: "table.save",
-                label: "Save",
-                command: Command::Save,
-            },
-            PaletteEntry {
-                id: "row.add",
-                label: "Add row",
-                command: Command::AddRow,
-            },
-            PaletteEntry {
-                id: "column.add",
-                label: "Add column",
-                command: Command::AddColumn,
-            },
-            PaletteEntry {
-                id: "column.edit",
-                label: "Edit column",
-                command: Command::BeginColumnEditor,
-            },
-            PaletteEntry {
-                id: "column.sort",
-                label: "Cycle sort",
-                command: Command::CycleSort,
-            },
-            PaletteEntry {
-                id: "column.filter",
-                label: "Filter column",
-                command: Command::BeginFilter,
-            },
-            PaletteEntry {
-                id: "cell.edit",
-                label: "Edit cell",
-                command: Command::StartEdit,
-            },
-        ]);
-    }
-    if !state.tables.is_empty() {
-        entries.extend([
-            PaletteEntry {
-                id: "table.next",
-                label: "Next table",
-                command: Command::SelectAdjacentTable(1),
-            },
-            PaletteEntry {
-                id: "table.previous",
-                label: "Previous table",
-                command: Command::SelectAdjacentTable(-1),
-            },
-        ]);
-    }
-    entries.push(PaletteEntry {
-        id: "tag.filter",
-        label: "Filter by tag",
-        command: Command::BeginTagFilter,
-    });
+    use CommandContext::{ActiveTable, ActiveTableWithColumns, Always, AnyTable, MultipleTables};
+    let entries = vec![
+        PaletteEntry {
+            id: "table.new",
+            label: "New table",
+            command: Command::CreateTable,
+            context: Always,
+        },
+        PaletteEntry {
+            id: "table.new-named",
+            label: "New named table…",
+            command: Command::BeginMultiStep("table.new-named"),
+            context: Always,
+        },
+        PaletteEntry {
+            id: "table.rename",
+            label: "Rename table",
+            command: Command::BeginRename,
+            context: ActiveTable,
+        },
+        PaletteEntry {
+            id: "table.delete",
+            label: "Delete table",
+            command: Command::RequestDelete,
+            context: ActiveTable,
+        },
+        PaletteEntry {
+            id: "table.import-csv",
+            label: "Import CSV",
+            command: Command::BeginImportCsv,
+            context: ActiveTable,
+        },
+        PaletteEntry {
+            id: "table.export-csv",
+            label: "Export CSV",
+            command: Command::BeginExportCsv,
+            context: ActiveTable,
+        },
+        PaletteEntry {
+            id: "table.export",
+            label: "Export table to file…",
+            command: Command::BeginMultiStep("table.export"),
+            context: AnyTable,
+        },
+        PaletteEntry {
+            id: "table.save",
+            label: "Save",
+            command: Command::Save,
+            context: ActiveTable,
+        },
+        PaletteEntry {
+            id: "row.add",
+            label: "Add row",
+            command: Command::AddRow,
+            context: ActiveTable,
+        },
+        PaletteEntry {
+            id: "column.add",
+            label: "Add column",
+            command: Command::AddColumn,
+            context: ActiveTable,
+        },
+        PaletteEntry {
+            id: "column.edit",
+            label: "Edit column",
+            command: Command::BeginColumnEditor,
+            context: ActiveTableWithColumns,
+        },
+        PaletteEntry {
+            id: "column.sort",
+            label: "Cycle sort",
+            command: Command::CycleSort,
+            context: ActiveTableWithColumns,
+        },
+        PaletteEntry {
+            id: "column.filter",
+            label: "Filter column",
+            command: Command::BeginFilter,
+            context: ActiveTableWithColumns,
+        },
+        PaletteEntry {
+            id: "cell.edit",
+            label: "Edit cell",
+            command: Command::StartEdit,
+            context: ActiveTableWithColumns,
+        },
+        PaletteEntry {
+            id: "table.next",
+            label: "Next table",
+            command: Command::SelectAdjacentTable(1),
+            context: MultipleTables,
+        },
+        PaletteEntry {
+            id: "table.previous",
+            label: "Previous table",
+            command: Command::SelectAdjacentTable(-1),
+            context: MultipleTables,
+        },
+        PaletteEntry {
+            id: "table.switch",
+            label: "Switch table…",
+            command: Command::BeginMultiStep("table.switch"),
+            context: MultipleTables,
+        },
+        PaletteEntry {
+            id: "tag.filter",
+            label: "Filter by tag",
+            command: Command::BeginTagFilter,
+            context: AnyTable,
+        },
+    ];
     entries
+        .into_iter()
+        .filter(|entry| entry.is_available(state))
+        .collect()
 }
 
 /// Palette entries ranked for `query`: a case-insensitive fuzzy match over each label. An empty
@@ -261,6 +343,156 @@ impl CommandPalette {
     }
 }
 
+/// One choosable option in a multi-step command (see [`CommandStep`]).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StepOption {
+    /// Text shown to the user.
+    pub label: String,
+    /// Machine value recorded as the answer when chosen.
+    pub value: String,
+}
+
+/// One question in a multi-step command. The session collects answers step by
+/// step; when [`next_command_step`] returns `None` the flow is complete and
+/// the session runs the flow's final action with every answer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommandStep {
+    /// The flow this step belongs to (`table.export`, ...).
+    pub flow_id: &'static str,
+    /// Short heading shown above the prompt.
+    pub title: &'static str,
+    /// The current question.
+    pub prompt: String,
+    /// Typed text: the free-text answer, or the filter over `options`.
+    pub draft: String,
+    /// Answers collected by earlier steps of this flow.
+    pub answers: Vec<String>,
+    /// Choices for this step; empty for a free-text step.
+    pub options: Vec<StepOption>,
+    /// Highlight index into [`Self::filtered_options`].
+    pub selected: usize,
+    /// This step takes typed text instead of picking an option.
+    pub free_text: bool,
+}
+
+impl CommandStep {
+    /// Options matching the draft, ranked like the palette (fuzzy over the
+    /// label, registry order for an empty draft).
+    pub fn filtered_options(&self) -> Vec<StepOption> {
+        let query = self.draft.trim();
+        let mut scored: Vec<(i32, usize, StepOption)> = self
+            .options
+            .iter()
+            .enumerate()
+            .filter_map(|(index, option)| {
+                fuzzy_score(query, &option.label).map(|score| (score, index, option.clone()))
+            })
+            .collect();
+        scored.sort_by(
+            |(left_score, left_index, _), (right_score, right_index, _)| {
+                right_score
+                    .cmp(left_score)
+                    .then_with(|| left_index.cmp(right_index))
+            },
+        );
+        scored.into_iter().map(|(_, _, option)| option).collect()
+    }
+
+    /// The current answer: the highlighted option on a choice step, or the
+    /// trimmed draft on a free-text step. `None` means nothing to submit yet.
+    pub fn answer(&self) -> Option<String> {
+        if self.free_text {
+            let answer = self.draft.trim();
+            return (!answer.is_empty()).then(|| answer.to_string());
+        }
+        let filtered = self.filtered_options();
+        filtered
+            .get(self.selected.min(filtered.len().saturating_sub(1)))
+            .map(|option| option.value.clone())
+    }
+
+    /// Move the option highlight by `delta`, wrapping around the matches.
+    pub fn move_selection(&mut self, delta: i32) {
+        let count = self.filtered_options().len();
+        if count == 0 {
+            self.selected = 0;
+            return;
+        }
+        self.selected = (self.selected as i32 + delta).rem_euclid(count as i32) as usize;
+    }
+}
+
+fn table_step_options(state: &SpreadsheetState) -> Vec<StepOption> {
+    state
+        .tables
+        .iter()
+        .map(|table| StepOption {
+            label: table.name.clone(),
+            value: table.id.raw().to_string(),
+        })
+        .collect()
+}
+
+/// The first step of the multi-step flow registered under `id`, if any.
+/// Flows whose first step needs a choice return `None` when there is nothing
+/// to choose.
+pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep> {
+    let step = |prompt: &str, options: Vec<StepOption>, free_text: bool| CommandStep {
+        flow_id: match id {
+            "table.new-named" => "table.new-named",
+            "table.switch" => "table.switch",
+            _ => "table.export",
+        },
+        title: match id {
+            "table.new-named" => "New named table",
+            "table.switch" => "Switch table",
+            _ => "Export table",
+        },
+        prompt: prompt.to_string(),
+        draft: String::new(),
+        answers: Vec::new(),
+        options,
+        selected: 0,
+        free_text,
+    };
+    match id {
+        "table.new-named" => Some(step("Table name", Vec::new(), true)),
+        "table.switch" => {
+            let options = table_step_options(state);
+            (!options.is_empty()).then(|| step("Choose a table", options, false))
+        }
+        "table.export" => {
+            let options = table_step_options(state);
+            (!options.is_empty()).then(|| step("Choose a table to export", options, false))
+        }
+        _ => None,
+    }
+}
+
+/// The step after `current` once `answer` is recorded, or `None` when the
+/// flow is complete and its final action should run with all answers.
+pub fn next_command_step(
+    current: &CommandStep,
+    answer: String,
+    _state: &SpreadsheetState,
+) -> Option<CommandStep> {
+    let mut answers = current.answers.clone();
+    answers.push(answer);
+    match current.flow_id {
+        "table.export" if answers.len() == 1 => Some(CommandStep {
+            flow_id: "table.export",
+            title: "Export table",
+            prompt: "Export path".to_string(),
+            draft: String::new(),
+            answers,
+            options: Vec::new(),
+            selected: 0,
+            free_text: true,
+        }),
+        _ => None,
+    }
+}
+
 /// The default keymap: what a platform-neutral key means in the session's current mode. `None`
 /// means the key does nothing.
 pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
@@ -280,6 +512,15 @@ pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
             Key::Backspace => Some(Command::Backspace),
             Key::Up => Some(Command::MovePaletteSelection(-1)),
             Key::Down => Some(Command::MovePaletteSelection(1)),
+            Key::Text(text) => Some(Command::InsertText(text.clone())),
+            _ => None,
+        },
+        InputMode::CommandStep => match key {
+            Key::Enter => Some(Command::Commit),
+            Key::Escape => Some(Command::Cancel),
+            Key::Backspace => Some(Command::Backspace),
+            Key::Up => Some(Command::MoveCommandStepSelection(-1)),
+            Key::Down => Some(Command::MoveCommandStepSelection(1)),
             Key::Text(text) => Some(Command::InsertText(text.clone())),
             _ => None,
         },

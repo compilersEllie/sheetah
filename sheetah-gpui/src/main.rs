@@ -16,7 +16,7 @@ use gpui::{
 use gpui_platform::application;
 use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
-use sheetah_model::command::{Command, CommandPalette, Key};
+use sheetah_model::command::{Command, CommandPalette, CommandStep, Key};
 use sheetah_model::cursor::{selection_range, CursorMovement};
 use sheetah_model::markdown::{
     render_markdown_cached, ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind,
@@ -1126,6 +1126,10 @@ impl SheetahApp {
             .command_palette
             .clone()
             .map(|palette| self.command_palette_panel(&palette, &theme, cx));
+        let step_panel = state
+            .command_step
+            .clone()
+            .map(|step| self.command_step_panel(&step, &theme, cx));
 
         let mut main = div()
             .id("tables-main")
@@ -1147,6 +1151,7 @@ impl SheetahApp {
                 filter_draft_line(state).map(|line| div().px_4().py_1().text_sm().child(line)),
             )
             .children(palette_panel)
+            .children(step_panel)
             .child(
                 div()
                     .flex_1()
@@ -1370,6 +1375,81 @@ impl SheetahApp {
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child("Type to filter · ↑↓ choose · Enter run · Esc close"),
+        )
+    }
+
+    /// One step of a multi-step command: the prompt, the typed draft (or the
+    /// filtered choices, clickable as well as Enter-runnable), and the keys.
+    fn command_step_panel(
+        &self,
+        step: &CommandStep,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut panel = div()
+            .id("command-step")
+            .mx_4()
+            .mb_2()
+            .p_3()
+            .w(px(420.))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.selected)
+            .bg(theme.editor_background)
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!("{}: {}", step.title, step.prompt)),
+            )
+            .child(
+                div()
+                    .id("command-step-draft")
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(theme.surface)
+                    .child(format!("> {}", step.draft)),
+            );
+        if !step.free_text {
+            let options = step.filtered_options();
+            if options.is_empty() {
+                panel = panel.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("No matching choices"),
+                );
+            } else {
+                for (index, option) in options.iter().enumerate() {
+                    let mut row = div()
+                        .id(format!("command-step-option-{index}"))
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            this.session.select_command_step_option(index);
+                            this.run_command(Command::Commit, cx);
+                        }))
+                        .child(option.label.clone());
+                    row = if index == step.selected {
+                        row.bg(theme.selected)
+                    } else {
+                        row.bg(theme.surface)
+                            .hover(|style| style.bg(theme.surface_hover))
+                    };
+                    panel = panel.child(row);
+                }
+            }
+        }
+        panel.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Type to answer/filter · ↑↓ choose · Enter next · Esc cancel"),
         )
     }
 

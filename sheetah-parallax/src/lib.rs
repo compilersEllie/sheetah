@@ -1281,6 +1281,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     if let Some(flow) = this.palette_flow.as_mut() {
                         flow.query = text;
                         flow.selected = 0;
+                    } else if this.session.state().command_step.is_some() {
+                        this.session.set_command_step_draft(text);
                     } else {
                         sync_palette_query(&this.session, &text);
                     }
@@ -1289,6 +1291,10 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 TextFieldEvent::Submit => {
                     if this.palette_flow.is_some() {
                         this.submit_palette_flow(cx);
+                    } else if this.session.state().command_step.is_some() {
+                        dispatch(&this.session, Command::Commit);
+                        this.pending_palette_clear = true;
+                        this.finish_palette_run(cx);
                     } else {
                         let selected = this
                             .session
@@ -2391,9 +2397,82 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
 
     /// Command palette panel: query field plus the ranked entries. Tapping
     /// an entry selects and runs it; typing filters via the session.
+    /// Render one step of a model multi-step command (`table.export`, ...):
+    /// the prompt, any choices (tappable), and the shared palette field.
+    fn render_command_step(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(step) = self.session.state().command_step.clone() else {
+            return div().into_any_element();
+        };
+        let primary = cx.theme().colors.primary;
+        let primary_foreground = cx.theme().colors.primary_foreground;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if !step.free_text {
+            let options = step.filtered_options();
+            if options.is_empty() {
+                rows.push(
+                    div()
+                        .text_sm()
+                        .child("No matching choices")
+                        .into_any_element(),
+                );
+            }
+            for (ix, option) in options.iter().enumerate() {
+                rows.push(
+                    div()
+                        .text_sm()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .when(ix == step.selected, |row| {
+                            row.bg(primary).text_color(primary_foreground)
+                        })
+                        .child(option.label.clone())
+                        .id(ElementId::named_usize("command-step-option", ix))
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            cx.stop_propagation();
+                            this.session.select_command_step_option(ix);
+                            dispatch(&this.session, Command::Commit);
+                            this.pending_palette_clear = true;
+                            this.finish_palette_run(cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_1()
+            .border_1()
+            .rounded_md()
+            .bg(cx.theme().colors.background)
+            .border_color(cx.theme().colors.border)
+            .text_sm()
+            .child(
+                div()
+                    .text_sm()
+                    .px_2()
+                    .py_1()
+                    .child(format!("{}: {}", step.title, step.prompt)),
+            )
+            .child(div().flex().flex_col().gap_1().children(rows))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(self.palette_field.clone())),
+            )
+            .into_any_element()
+    }
+
     fn palette_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.palette_flow.is_some() {
             return self.render_palette_flow(cx);
+        }
+        if self.session.state().command_step.is_some() {
+            return self.render_command_step(cx);
         }
         let Some(palette) = self.session.state().command_palette else {
             return div().into_any_element();
@@ -3318,8 +3397,9 @@ impl Render for Demo {
         let colors = cx.theme().colors;
         let insets = window.insets().effective();
         let note_active = matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_)));
-        let palette_open =
-            self.session.state().command_palette.is_some() || self.palette_flow.is_some();
+        let palette_open = self.session.state().command_palette.is_some()
+            || self.session.state().command_step.is_some()
+            || self.palette_flow.is_some();
         let note_status = if note_active {
             let source = self.notes.state().displayed_source().to_string();
             let (chars, line_count) = note_counts(&source);
@@ -3492,6 +3572,7 @@ impl Render for Demo {
                                     })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if this.session.state().command_palette.is_some()
+                                            || this.session.state().command_step.is_some()
                                             || this.palette_flow.is_some()
                                         {
                                             dispatch(&this.session, Command::Cancel);
@@ -3960,21 +4041,25 @@ mod tests {
                 id: "table.new",
                 label: "New table",
                 command: Command::CreateTable,
+                context: frontend::CommandContext::Always,
             },
             PaletteEntry {
                 id: "row.add",
                 label: "Add row",
                 command: Command::AddRow,
+                context: frontend::CommandContext::Always,
             },
             PaletteEntry {
                 id: "table.save",
                 label: "Save",
                 command: Command::Save,
+                context: frontend::CommandContext::Always,
             },
             PaletteEntry {
                 id: "table.rename",
                 label: "Rename table",
                 command: Command::BeginRename,
+                context: frontend::CommandContext::Always,
             },
         ];
         let ordered = ordered_entry_indexes(&entries, &["table.save"], &["row.add", "table.new"]);

@@ -70,6 +70,7 @@ pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
     }
     draw_column_editor(frame, state, body[1]);
     draw_command_palette(frame, state, body[1]);
+    draw_command_step(frame, state, body[1]);
 
     frame.render_widget(Paragraph::new(help_line()), vertical[2]);
 }
@@ -392,6 +393,44 @@ fn draw_command_palette(frame: &mut Frame, state: &SpreadsheetState, area: Rect)
     let Some(lines) = command_palette_lines(state) else {
         return;
     };
+    draw_popup(frame, &lines, " Commands ", area);
+}
+
+/// Lines for the multi-step command popup: the flow title is the block title,
+/// then the prompt, the typed draft (or the filtered choices), and the keys.
+pub fn command_step_lines(state: &SpreadsheetState) -> Option<Vec<String>> {
+    let step = state.command_step.as_ref()?;
+    let mut lines = vec![
+        step.prompt.clone(),
+        format!("> {}", step.draft),
+        String::new(),
+    ];
+    if !step.free_text {
+        let options = step.filtered_options();
+        if options.is_empty() {
+            lines.push("No matching choices".to_string());
+        } else {
+            lines.extend(options.iter().enumerate().map(|(index, option)| {
+                let marker = if index == step.selected { ">" } else { " " };
+                format!("{marker} {}", option.label)
+            }));
+        }
+    }
+    lines.push("Type to answer/filter  ↑↓ choose  Enter next  Esc cancel".to_string());
+    Some(lines)
+}
+
+fn draw_command_step(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
+    let Some(step) = state.command_step.as_ref() else {
+        return;
+    };
+    let Some(lines) = command_step_lines(state) else {
+        return;
+    };
+    draw_popup(frame, &lines, &format!(" {} ", step.title), area);
+}
+
+fn draw_popup(frame: &mut Frame, lines: &[String], title: &str, area: Rect) {
     let width = area.width.saturating_sub(4).min(52);
     let height = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
     if width < 20 || height == 0 {
@@ -407,7 +446,7 @@ fn draw_command_palette(frame: &mut Frame, state: &SpreadsheetState, area: Rect)
     frame.render_widget(
         Paragraph::new(lines.join("\n")).block(
             Block::default()
-                .title(" Commands ")
+                .title(title.to_string())
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(Color::Yellow)),
         ),
@@ -1146,7 +1185,7 @@ mod tests {
     fn draw_renders_the_command_palette() {
         let mut state = state();
         state.command_palette = Some(sheetah_model::command::CommandPalette::open(&state));
-        let screen = render_text(&state, 80, 24);
+        let screen = render_text(&state, 80, 32);
         assert!(screen.contains("Commands"));
         assert!(screen.contains("New table"));
         assert!(screen.contains("Type to filter"));
@@ -1176,7 +1215,26 @@ mod tests {
                 .count(),
             1
         );
-        assert!(lines.iter().any(|line| line == "> Rename table"));
+        assert!(lines.iter().any(|line| line == "> New named table…"));
+    }
+
+    #[test]
+    fn command_step_lines_show_prompt_choices_and_selection() {
+        assert_eq!(command_step_lines(&state()), None);
+
+        let mut choice = state();
+        choice.command_step = sheetah_model::command::multi_step_flow("table.switch", &choice);
+        let lines = command_step_lines(&choice).expect("step lines");
+        assert_eq!(lines[0], "Choose a table");
+        assert!(lines.iter().any(|line| line == "> Budget"));
+        assert!(lines.iter().any(|line| line == "  Notes"));
+        assert!(lines.last().expect("hint").contains("Enter next"));
+
+        let mut named = state();
+        named.command_step = sheetah_model::command::multi_step_flow("table.new-named", &named);
+        let lines = command_step_lines(&named).expect("free-text step lines");
+        assert_eq!(lines[0], "Table name");
+        assert!(!lines.iter().any(|line| line.contains("Budget")));
     }
 
     #[test]

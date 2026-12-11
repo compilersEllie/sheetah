@@ -65,6 +65,9 @@ pub struct SpreadsheetState {
     /// Open command palette, if any. A Grid sub-mode: Enter runs the highlighted entry, Escape
     /// closes it.
     pub command_palette: Option<crate::command::CommandPalette>,
+    /// Open multi-step command flow, if any: Enter answers the current step,
+    /// Escape abandons the flow.
+    pub command_step: Option<crate::command::CommandStep>,
     /// User-visible command result: `loading`, `ready`, `saved`, or `error: ...`. Frontends render
     /// this instead of interpreting command `Result`s.
     pub status: String,
@@ -124,6 +127,7 @@ impl ColumnEditor {
 pub enum InputMode {
     ConfirmDelete,
     CommandPalette,
+    CommandStep,
     ColumnEditor,
     Renaming,
     PathPrompt,
@@ -259,6 +263,8 @@ impl SpreadsheetState {
             InputMode::ConfirmDelete
         } else if self.command_palette.is_some() {
             InputMode::CommandPalette
+        } else if self.command_step.is_some() {
+            InputMode::CommandStep
         } else if self.column_editor.is_some() {
             InputMode::ColumnEditor
         } else if self.renaming {
@@ -341,6 +347,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                 renaming: false,
                 pending_delete: None,
                 command_palette: None,
+                command_step: None,
                 status: "loading".to_string(),
                 available_tags: Vec::new(),
                 selected_table_tags: Vec::new(),
@@ -730,6 +737,17 @@ impl<B: Backend> SpreadsheetSession<B> {
     }
 
     pub async fn create_table(&self) -> Result<()> {
+        self.create_table_inner(None).await
+    }
+
+    /// Create a table with a user-chosen name (de-duplicated against existing
+    /// names) and select it. This is the final action of the
+    /// `table.new-named` multi-step flow.
+    pub async fn create_table_named(&self, name: &str) -> Result<()> {
+        self.create_table_inner(Some(name.trim())).await
+    }
+
+    async fn create_table_inner(&self, requested_name: Option<&str>) -> Result<()> {
         {
             let state = self.state.lock().expect("session state lock");
             if state.table_id.is_none() {
@@ -741,7 +759,10 @@ impl<B: Backend> SpreadsheetSession<B> {
         let result = async {
             let mut guard = self.backend.write().await;
             let tables = guard.list_tables().await?;
-            let name = next_table_name(&tables);
+            let name = match requested_name {
+                Some(name) if !name.is_empty() => unique_table_name(name, &tables),
+                _ => next_table_name(&tables),
+            };
             let id = next_table_id(&tables);
             guard.insert(id, new_table(&name, 4, 4)?).await?;
             guard.flush().await?;
@@ -1683,6 +1704,13 @@ impl<B: Backend> SpreadsheetSession<B> {
             };
             id
         };
+        self.export_table_csv(id, path).await
+    }
+
+    /// Write one table's displayed values to `path` as RFC 4180 CSV text. This
+    /// is the final action of the `table.export` multi-step flow, which lets
+    /// the user export any table, not only the active one.
+    pub async fn export_table_csv(&self, id: TableId, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref().to_path_buf();
         let expected = self.bump(Guard::Data);
         self.set_status("loading");
@@ -1763,6 +1791,123 @@ impl<B: Backend> SpreadsheetSession<B> {
             .command_palette = None;
     }
 
+    /// Start the multi-step flow registered under `id` in Grid mode (the mode
+    /// a palette selection runs in, and the only mode that owns no draft).
+    /// Unknown ids and flows with nothing to choose are no-ops.
+    pub fn begin_multi_step(&self, id: &'static str) {
+        let mut state = self.state.lock().expect("session state lock");
+        if state.input_mode() != InputMode::Grid {
+            return;
+        }
+        let Some(step) = crate::command::multi_step_flow(id, &state) else {
+            return;
+        };
+        state.command_palette = None;
+        state.command_step = Some(step);
+    }
+
+    pub fn push_command_step_char(&self, character: char) {
+        let mut state = self.state.lock().expect("session state lock");
+        if let Some(step) = state.command_step.as_mut() {
+            step.draft.push(character);
+            step.selected = 0;
+        }
+    }
+
+    pub fn pop_command_step_char(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        if let Some(step) = state.command_step.as_mut() {
+            step.draft.pop();
+            step.selected = 0;
+        }
+    }
+
+    /// Replace the step draft wholesale (touch frontends sync a text field
+    /// this way, mirroring `push_palette_char` syncing).
+    pub fn set_command_step_draft(&self, text: impl Into<String>) {
+        let mut state = self.state.lock().expect("session state lock");
+        if let Some(step) = state.command_step.as_mut() {
+            step.draft = text.into();
+            step.selected = 0;
+        }
+    }
+
+    pub fn move_command_step_selection(&self, delta: i32) {
+        if let Some(step) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .command_step
+            .as_mut()
+        {
+            step.move_selection(delta);
+        }
+    }
+
+    /// Highlight one filtered step option, ignoring out-of-range taps. Touch
+    /// frontends pair this with a `Commit` dispatch to answer the step.
+    pub fn select_command_step_option(&self, index: usize) {
+        let mut state = self.state.lock().expect("session state lock");
+        if let Some(step) = state.command_step.as_mut()
+            && index < step.filtered_options().len()
+        {
+            step.selected = index;
+        }
+    }
+
+    pub fn cancel_command_step(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        state.command_step = None;
+        if state.status.starts_with("error:") {
+            state.status = "ready".to_string();
+        }
+    }
+
+    /// Answer the current step. A blank free-text answer reports an error and
+    /// keeps the step open; otherwise the answer advances the flow, or runs
+    /// its final action when no step remains.
+    pub async fn commit_command_step(&self) -> Result<()> {
+        let (step, snapshot) = {
+            let state = self.state.lock().expect("session state lock");
+            let Some(step) = state.command_step.clone() else {
+                return Ok(());
+            };
+            (step, state.clone())
+        };
+        let Some(answer) = step.answer() else {
+            if step.free_text {
+                self.state.lock().expect("session state lock").status =
+                    "error: enter a value".to_string();
+            }
+            return Ok(());
+        };
+        if let Some(next) = crate::command::next_command_step(&step, answer.clone(), &snapshot) {
+            self.state.lock().expect("session state lock").command_step = Some(next);
+            return Ok(());
+        }
+        self.state.lock().expect("session state lock").command_step = None;
+        let mut answers = step.answers.clone();
+        answers.push(answer);
+        match step.flow_id {
+            "table.new-named" => self.create_table_named(&answers[0]).await,
+            "table.switch" => {
+                let id = answers[0]
+                    .parse::<u128>()
+                    .map(TableId::new)
+                    .unwrap_or_else(|_| TableId::new(0));
+                self.select_table(id).await
+            }
+            "table.export" => {
+                let id = answers[0]
+                    .parse::<u128>()
+                    .map(TableId::new)
+                    .unwrap_or_else(|_| TableId::new(0));
+                self.export_table_csv(id, &answers[1]).await
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Close the palette and return the highlighted command, if any.
     fn take_palette_command(&self) -> Option<Command> {
         let mut state = self.state.lock().expect("session state lock");
@@ -1821,6 +1966,11 @@ impl<B: Backend> SpreadsheetSession<B> {
                         self.push_palette_char(character);
                     }
                 }
+                InputMode::CommandStep => {
+                    for character in text.chars() {
+                        self.push_command_step_char(character);
+                    }
+                }
                 InputMode::Grid if filter_open => {
                     for character in text.chars() {
                         self.push_filter_char(character);
@@ -1839,6 +1989,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                 InputMode::ColumnEditor => self.pop_column_editor_char(),
                 InputMode::PathPrompt => self.pop_path_char(),
                 InputMode::CommandPalette => self.pop_palette_char(),
+                InputMode::CommandStep => self.pop_command_step_char(),
                 InputMode::Grid if filter_open => self.pop_filter_char(),
                 InputMode::Grid if tag_filter_open => self.pop_tag_filter_char(),
                 _ => {}
@@ -1846,6 +1997,7 @@ impl<B: Backend> SpreadsheetSession<B> {
             Command::Commit => match mode {
                 InputMode::ConfirmDelete => self.confirm_delete().await?,
                 InputMode::CommandPalette => return Ok(self.take_palette_command()),
+                InputMode::CommandStep => self.commit_command_step().await?,
                 InputMode::ColumnEditor => self.commit_column_editor().await?,
                 InputMode::Renaming => self.commit_rename().await?,
                 InputMode::PathPrompt => self.commit_path_prompt().await?,
@@ -1857,6 +2009,7 @@ impl<B: Backend> SpreadsheetSession<B> {
             Command::Cancel => match mode {
                 InputMode::ConfirmDelete => self.cancel_delete(),
                 InputMode::CommandPalette => self.cancel_command_palette(),
+                InputMode::CommandStep => self.cancel_command_step(),
                 InputMode::ColumnEditor => self.cancel_column_editor(),
                 InputMode::Renaming => self.cancel_rename(),
                 InputMode::PathPrompt => self.cancel_path_prompt(),
@@ -1907,6 +2060,8 @@ impl<B: Backend> SpreadsheetSession<B> {
             Command::Save => self.save().await?,
             Command::BeginCommandPalette => self.begin_command_palette(),
             Command::MovePaletteSelection(delta) => self.move_palette_selection(delta),
+            Command::BeginMultiStep(id) => self.begin_multi_step(id),
+            Command::MoveCommandStepSelection(delta) => self.move_command_step_selection(delta),
             // `dispatch` handles Quit before a command reaches this point.
             Command::Quit => {}
         }
@@ -2461,6 +2616,19 @@ pub fn next_table_name(tables: &[TableSummary]) -> String {
         .expect("table names are unbounded")
 }
 
+/// `base` de-duplicated against existing table names by appending a counter
+/// (`Budget`, `Budget 2`, ...), mirroring `next_table_name`'s first-free-slot
+/// rule.
+fn unique_table_name(base: &str, tables: &[TableSummary]) -> String {
+    if tables.iter().all(|table| table.name != base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|counter| format!("{base} {counter}"))
+        .find(|name| tables.iter().all(|table| table.name != *name))
+        .expect("table names are unbounded")
+}
+
 /// The table name for an imported CSV file: the trimmed file stem, de-duplicated against existing
 /// table names by appending a counter, mirroring `next_table_name`'s first-free-slot rule.
 fn imported_table_name(path: &Path, tables: &[TableSummary]) -> Result<String> {
@@ -2474,14 +2642,7 @@ fn imported_table_name(path: &Path, tables: &[TableSummary]) -> Result<String> {
             path.display()
         )));
     }
-    if tables.iter().all(|table| table.name != stem) {
-        return Ok(stem);
-    }
-    let name = (2..)
-        .map(|counter| format!("{stem} {counter}"))
-        .find(|name| tables.iter().all(|table| table.name != *name))
-        .expect("table names are unbounded");
-    Ok(name)
+    Ok(unique_table_name(&stem, tables))
 }
 
 /// CSV file failures carry the path so the status line points at the file the user named.

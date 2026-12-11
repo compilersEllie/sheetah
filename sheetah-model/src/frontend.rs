@@ -23,8 +23,8 @@ pub use crate::csv;
 // Commands and input ------------------------------------------------------------------------
 
 pub use crate::command::{
-    Command, CommandOutcome, CommandPalette, Key, PaletteEntry, command_for_key,
-    matching_palette_entries, palette_entries,
+    Command, CommandContext, CommandOutcome, CommandPalette, CommandStep, Key, PaletteEntry,
+    StepOption, command_for_key, matching_palette_entries, palette_entries,
 };
 
 // Spreadsheet state -------------------------------------------------------------------------
