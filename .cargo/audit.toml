@@ -1,0 +1,12 @@
+# Advisories accepted from third-party platform stacks, never from Sheetah code.
+# Each entry names the upstream chain; remove it when that chain updates.
+[advisories]
+ignore = [
+    "RUSTSEC-2026-0543", # chrono: via parallax-gpui
+    "RUSTSEC-2024-0436", # paste: via image -> ravif -> rav1e
+    "RUSTSEC-2026-0206", # rustybuzz: via usvg -> gpui-fast
+    "RUSTSEC-2026-0192", # ttf-parser: via cosmic-text -> gpui-fast
+    "RUSTSEC-2026-0371", # zbus_names: via atspi -> gpui-fast-linux
+    "RUSTSEC-2026-0370", # zvariant: via zbus -> atspi -> gpui-fast-linux
+    "RUSTSEC-2026-0372", # zvariant_derive: via zvariant
+]
