@@ -132,11 +132,12 @@ scripts/capture-tui-screenshot.sh tui-command-palette.png --state commands
 
 ## Terminal UI
 
-![Sheetah TUI with the table list and edited cells](screenshots/tui.png)
+![Sheetah TUI with the workspace tree and edited cells](screenshots/tui.png)
 
-The terminal frontend shows the same two persisted tables, with `Sheet1` active and two edited
-cells (`42` and `hello`). The status line, grid selection, and key help line are all part of the
-TUI; the screenshot is generated from a fresh temporary database, not the runtime `sheetah.sqlite`.
+The terminal frontend shows the shared workspace tree (`local` backend with `Sheet1` and
+`Budget`), with `Sheet1` active and two edited cells (`42` and `hello`). The status line, grid
+selection, and key help line are all part of the TUI; the screenshot is generated from a fresh
+temporary database, not the runtime `sheetah.sqlite`.
 
 ## Invalid draft, column headings, and column editor
 
