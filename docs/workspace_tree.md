@@ -1,7 +1,8 @@
 # Workspace tree: one navigable surface over backends, files and links
 
-Status: **proposed**; slice 1 (tree model, commands, incremental view, capability groups) is
-implemented on `feat/workspace-tree`.
+Status: **in progress**; slice 1 (tree model, commands, incremental view, capability groups),
+workspace/vault sync, and the TUI/GPUI tree rendering merged to `main` in PR #136. Remaining
+work is tracked in §9 (attachment store/preview, CRUD keys, Parallax renderer, persistence).
 
 Related: [`frontend_backend_traits.md`](frontend_backend_traits.md),
 [`cross_surface_notes_tables.md`](cross_surface_notes_tables.md),
@@ -179,13 +180,14 @@ pub enum TreeEvent {
 3. ✅ Index the note vault into the tree (`sync_notes`).
 4. 🚧 Attachment content store (`FileContentStore`) and the `AttachmentPreview` capability;
    shell preview UI still pending.
-5. 🚧 TUI tree sidebar and pane navigation; CRUD keys pending.
-6. 🚧 GPUI tree sidebar synced from spreadsheet state; entity-subscription polish
+5. 🚧 TUI tree sidebar and pane navigation shipped (Workspace pane beside the grid); CRUD keys
+   pending.
+6. 🚧 GPUI tree sidebar shipped, synced from spreadsheet state; entity-subscription polish
    pending.
 7. ⏳ Parallax tree renderer.
 8. ⏳ Persist directories, links and file ids.
-9. 🚧 `TreeCommand` folded into `Command::Tree` and dispatched by `WorkspaceSession`; remaining
-   sync/controller wiring follows.
+9. ✅ `TreeCommand` folded into `Command::Tree` and dispatched by `WorkspaceSession`; remaining
+   sync/controller wiring follows from slices 4–8.
 
 ## 10. Acceptance criteria for slice 1
 

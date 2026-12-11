@@ -6,11 +6,13 @@ TDD, shared session logic for both frontends, `cargo test`/fmt/clippy green befo
 crate-scoped conventional commits. This document is the spec for each branch; the shipped
 docs (`spreadsheet_mvp.md`, `multi_table.md`) are updated by the slice that ships, not here.
 
-1. [Per-view row filters](#1-per-view-row-filters) — `ViewSpec` grows a filter list.
-2. [Row and column delete, insert, reorder](#2-row-and-column-delete-insert-reorder) — `Dimension` order becomes live.
-3. [CSV import and export](#3-csv-import-and-export) — tables in and out as files.
-4. [Named views](#4-named-views) — the Wayfinder Table → Views level.
-5. [Formula basics](#5-formula-basics) — `=`-cells that recalculate.
+Status snapshot (2026-12-12, verified against this checkout):
+
+1. ✅ Shipped — [Per-view row filters](#1-per-view-row-filters) — `ViewSpec` grows a filter list.
+2. ⏳ Not implemented — [Row and column delete, insert, reorder](#2-row-and-column-delete-insert-reorder) — `Dimension` order becomes live. An unmerged implementation exists on `origin/feat/row-column-ops` (stacked on named views and formulas); it needs rebasing onto the current command/session contract and its own PR. Check `git branch -a --no-merged main` before starting.
+3. ✅ Shipped — [CSV import and export](#3-csv-import-and-export) — tables in and out as files (session import/export through the SQLite workspace; a registered `CsvBackend` remains out of scope, see the slice).
+4. ⏳ Not implemented — [Named views](#4-named-views) — the Wayfinder Table → Views level. Unmerged implementation on `origin/feat/named-views` (stacked on formulas); same rebase/PR gap as slice 2.
+5. ⏳ Not implemented — [Formula basics](#5-formula-basics) — `=`-cells that recalculate. Unmerged implementation on `origin/feat/formula-basics`; same rebase/PR gap as slice 2.
 
 ---
 

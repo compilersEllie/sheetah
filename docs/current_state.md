@@ -39,13 +39,18 @@ are historical/future targets; the shipped thin slice is described in
   appearance, editor sizing, per-view keybindings), partial JSON overlays merged from the global
   config file and the workspace `sheetah.settings.json`, and the keymap adapter that applies user
   chords on top of the shared command layer. See [`settings.md`](settings.md).
+  `tree` defines the shared workspace tree (`WorkspaceTree`, `TreeCommand`/`TreeDelta`,
+  `TreeView`) and its capability groups; `content` syncs workspace backends/tables and the note
+  vault into the tree, and `workspace_session` coordinates tree commands with spreadsheet
+  dispatch (notes commands are dispatched by `NotesSession` directly until its keymap moves into
+  the model). See [`workspace_tree.md`](workspace_tree.md).
   `BackendOptions::local_sqlite()` supplies the default database options (the settings layer can
   override the path), and table navigation wraps in the session. The persistence seam is `Backend` (`insert`, `get`,
   `list_tables`, `rename_table`, `remove_table`, tag methods, `set_column_schema`, `active_table`,
   `set_active_table`, `snapshot`, `get_data`, `set_data`, `add_row`, `add_column`, `setup`, `flush`);
   active-table, tag, and snapshot support are implemented by `InMemoryBackend` and `SqliteBackend`,
-  with stubs in the test-only `MockBackend`. `session.rs` provides `SpreadsheetSession<B: Backend>`
-  and `SpreadsheetState`, which own table lifecycle (select/create/rename/delete), tag
+  with stubs in the test-only `MockBackend`. `session.rs` provides `SpreadsheetSession`
+  (dyn-backend) and `SpreadsheetState`, which own table lifecycle (select/create/rename/delete), tag
   filter/set commands, cell editing, row/column growth, display-only view sorting (ascending,
   descending, then unsorted; numeric and natural-order comparison) stored as per-table view
   definitions in `sheetah_views`, save, startup seeding/active-table restore, status messages,
@@ -54,17 +59,20 @@ are historical/future targets; the shipped thin slice is described in
   live in `backends/` (`in_memory`, `sqlite`, and a planned `csv` stub). SQLite now stores cells in
   wide native typed columns and metadata in relational tables; legacy JSON-format databases are
   rejected instead of migrated. See [`auto_schema.md`](auto_schema.md).
-- `sheetah-gpui`: the GPUI desktop shell (`main.rs`, `fonts.rs`). It maps input to
-  `SpreadsheetSession` and `NotesSession`, renders the sidebar, table grid, notes pane, quick
-  switcher/find overlays, and titlebar, and hosts the opt-in headless screenshot test.
-- `sheetah-tui`: the terminal shell (`main.rs`, `ui.rs`, `cli.rs`) built with `ratatui` 0.29 and
-  `crossterm` 0.28. It uses the same `SqliteBackend` and `SpreadsheetSession`, plus `NotesSession`
-  over `FileNoteStore` for the notes tab; `main.rs` translates key presses into the shared command
-  layer and switches tabs, `ui.rs` contains pure rendering helpers for the spreadsheet, the
-  rendered notes view, the notes editor, and the Markdown cell renderer, and `cli.rs` is the
-  headless frontend (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`).
+- `sheetah-gpui`: the GPUI desktop shell (`main.rs`, `fonts.rs`, `icons.rs`, `theme.rs`). It maps
+  input to `SpreadsheetSession` and `NotesSession`, renders the sidebar (including the shared
+  workspace tree), table grid, notes pane, quick switcher/find overlays, and titlebar, and hosts
+  the opt-in headless screenshot test.
+- `sheetah-tui`: the terminal shell (`main.rs`, `ui.rs`, `cli.rs`, `frontend.rs`) built with
+  `ratatui` 0.30 and `crossterm` 0.29. It uses the same `SqliteBackend` and `SpreadsheetSession`,
+  plus `NotesSession` over `FileNoteStore` for the notes tab; `main.rs` translates key presses
+  into the shared command layer, switches tabs, and routes keys between the workspace-tree pane
+  and the grid, `ui.rs` contains pure rendering helpers for the spreadsheet, the workspace tree,
+  the rendered notes view, the notes editor, and the Markdown cell renderer, and `cli.rs` is the
+  headless frontend (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`,
+  `completions`, `help`). `frontend.rs` holds the CLI's `Frontend`-trait capability declaration.
 - `sheetah-parallax`: the Parallax (GPUI) Android shell (`src/lib.rs`), built with
-  `cargo parallax`. It renders `SpreadsheetSession<InMemoryBackend>` and
+  `cargo parallax`. It renders `SpreadsheetSession` and
   `NotesSession<InMemoryNoteStore>`, with a synthetic vault tree and on-device screenshots under
   `docs/screenshots/`. It does not dispatch the shared command layer yet, and it uses no SQLite or
   file storage on Android yet; `src/main.rs` is the desktop entry for quick checks.
@@ -75,9 +83,9 @@ are historical/future targets; the shipped thin slice is described in
   workspace root uses `sheetah.sqlite` in the workspace root (the backend's `relative_path`). The
   TUI adds no separate database, so the two frontends can be used against the same file.
 - Cargo tests, including the screenshot harness, run with the crate directory as the working
-  directory, so GPUI tests use `sheetah-gpui/sheetah.sqlite`. TUI tests only exercise pure UI
-  helpers and do not create a database. See [`screenshots.md`](screenshots.md) for the capture
-  script and its `--keep-db` flag.
+  directory, so GPUI tests use `sheetah-gpui/sheetah.sqlite`. TUI tests exercise pure UI
+  helpers, key translation, and the notes/tree panes against test backends and do not create a
+  database. See [`screenshots.md`](screenshots.md) for the capture script and its `--keep-db` flag.
 - `sheetah-parallax` currently opens in-memory backends (`InMemoryBackend`, `InMemoryNoteStore`),
   so it creates no database file; Android storage paths are still to wire.
 
@@ -94,26 +102,30 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 500 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 553 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
-markdown rendering, view sorting and view-definition storage, note parsing/store/session,
-media-embed path resolution, note transclusion, task-checkbox toggling, frontmatter property
-editing, fuzzy quick-switch ranking, full-text body search, layered settings with global/workspace
-overlays and key chords, and defensive no-op/error paths), 35
-`sheetah-gpui` tests, and 51 `sheetah-tui` tests. The `sheetah-parallax` suite adds 11 tests
-(session edit bridge, table rename/delete, column schema, note counts, note commit and the vault
-tree). The frontend
+markdown rendering, view sorting/filtering and view-definition storage, workspace-tree model/
+content sync/session, note parsing/store/session with `NoteUid` identity, media-embed path
+resolution, note transclusion, task-checkbox toggling, frontmatter property editing, fuzzy
+quick-switch ranking, trigram full-text/regex search, layered settings with global/workspace
+overlays and key chords, contract-doc cross-checks, and defensive no-op/error paths), 35
+`sheetah-gpui` tests, 57 `sheetah-tui` tests, and 51 `sheetah-parallax` tests (session edit
+bridge, table rename/delete, column schema, note counts, note commit and the vault tree; host
+runs need `libxkbcommon-x11-dev`, which CI installs). Counts verified 2026-12-12 with
+`cargo test --locked -- --list` per crate. The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
-titlebar/window options, fonts, and TUI rendering with `TestBackend`; GPUI window/render wiring
-remains covered by the opt-in screenshot harness. The coverage figures below predate the notes and
-search work; regenerate rather than quoting them as current.
-Coverage of `sheetah-model` is 2096/2237 lines (93.70%) with the ptrace engine and 1914/2120
-lines (90.28%) with the documented LLVM engine. Frontend ptrace coverage is
-`sheetah-gpui/src/main.rs` 109/507 (21.50%) plus `fonts.rs` 1/1, and `sheetah-tui/src/main.rs`
-50/74 (67.57%) plus `ui.rs` 122/122; LLVM reports 118/540 plus 2/2 and 54/82 plus 132/132.
+titlebar/window options, fonts, icons, themes, and TUI rendering with `TestBackend`; GPUI
+window/render wiring remains covered by the opt-in screenshot harness.
+Coverage was regenerated 2026-12-12: tarpaulin prints 6229/7009 lines (88.87%) for
+`sheetah-model` with the documented LLVM engine and 6407/7023 (91.23%) with the ptrace engine
+(both including frontend/conformance lines the command pulls in). Every critical-core module in
+`AGENTS.md` is at 100% under LLVM. Frontend ptrace coverage is `sheetah-gpui/src/main.rs`
+365/1447 plus `fonts.rs` 1/1, `icons.rs` 36/41, and `theme.rs` 73/80, and
+`sheetah-tui/src/main.rs` 105/215 plus `ui.rs` 477/541, `cli.rs` 86/185, and `frontend.rs` 2/2.
+Regenerate rather than quoting these figures after structural changes.
 `cargo fmt --all -- --check`, `cargo test --locked`, `cargo clippy --all-features -- -D
 warnings`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` all pass. The TUI was also smoke-tested in a pty:
-it renders the table list, grid, and status line and quits on `q`. `tarpaulin` defaults to the
+it renders the workspace tree, table list, grid, and status line and quits on `q`. `tarpaulin` defaults to the
 `ptrace` engine, which needs tracing permissions and may fail in containers or CI; use `--engine
 llvm` when `ptrace` is unavailable. Test counts change as tests are added; list current tests with
 `cargo test --locked -- --list`. GPUI screenshots are opt-in via `SHEETAH_SCREENSHOT_DIR` /
@@ -129,3 +141,38 @@ be preserved; never recompute them as storage keys. Column schema metadata is de
 from the stable hash. The
 shared session allocates new storage ids from the highest existing stored id instead, so both
 frontends follow the same rule.
+
+## Unfinished work (index)
+
+Snapshot verified against this checkout on 2026-12-12. Each item links to its owning listing;
+update the owner, not just this index, when work lands. Always check
+`git branch -a --no-merged main` before starting a slice — several roadmapped features exist on
+unmerged branches.
+
+- **Tables:** row/column delete, insert, reorder; named views; formula basics —
+  [`table_roadmap.md`](table_roadmap.md) slices 2, 4, 5 (per-view filters and CSV import/export,
+  slices 1 and 3, have shipped).
+- **Spreadsheet undo/redo:** planned design in
+  [`commands.md`](commands.md#undo--redo-planned) (notes-editor undo already ships).
+- **Notes:** configurable vault path and last-opened-note restore remain —
+  [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md) slice E (rich rendering, external-edit refresh,
+  and the TUI notes tab have shipped). Graph view is post-MVP.
+- **Workspace tree:** slice 1, sync, and TUI/GPUI rendering shipped (PR #136); attachment
+  store/preview, CRUD keys, Parallax renderer, and directory/link persistence remain —
+  [`workspace_tree.md`](workspace_tree.md) §9.
+- **Frontend/backend trait migration:** GPUI, TUI, and Parallax still have to implement the
+  `Frontend` trait (the CLI declaration exists); shared conformance key scripts and golden tests
+  are pending phases — [`frontend_backend_traits.md`](frontend_backend_traits.md),
+  [`contract_plan.md`](contract_plan.md), and the matrix in
+  [`feature_status.md`](feature_status.md#frontend-capability-matrix).
+- **Cross-surface notes ↔ tables:** note UUID identity (step 1) has landed; reference types,
+  the Note column kind, `WorkspaceSession` surface stack, embeds, and `BackendNoteStore` have
+  not — [`cross_surface_notes_tables.md`](cross_surface_notes_tables.md).
+- **Storage/backup:** a registered CSV backend (the `backends/csv.rs` stub; the CSV codec and
+  session import/export shipped), Postgres/`sqlx`, Borg backup/restore, encryption at rest, and
+  Android on-device storage for Parallax are planned — [`feature_status.md`](feature_status.md).
+- **App surfaces:** query console, charts, forms, and graph view are planned. Branding: the
+  Rising Bars icon is wired into packaging/GPUI/Parallax; Warm Pelt palette promotion remains
+  an open experiment — [`branding.md`](branding.md).
+- **Long-term engine:** the N-dimensional projection research under `../.wayfinder/` is design
+  material only; no archetype/columnar implementation exists in `sheetah-model`.
