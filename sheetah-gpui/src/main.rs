@@ -4,7 +4,7 @@ mod fonts;
 mod icons;
 mod theme;
 
-use crate::icons::{icon, Assets, IconName};
+use crate::icons::{app_icon, icon, Assets, IconName};
 use crate::theme::{ActiveTheme, Theme};
 use gpui::{
     div, img, prelude::*, px, size, AnyElement, App, Bounds, ClickEvent, Context, Decorations, Div,
@@ -1084,7 +1084,18 @@ impl SheetahApp {
                         .child("⊂"),
                 );
             if state.selected_column() == column {
-                header = header.bg(theme.selected);
+                // The edit pencil shows only on the selected column.
+                header = header.bg(theme.selected).child(
+                    div()
+                        .id(format!("column-edit-{column}"))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            let row = this.session.state().selected_row();
+                            this.session.select_cell(column, row);
+                            this.run_command(Command::BeginColumnEditor, cx);
+                        }))
+                        .child(icon(IconName::Pencil, theme.foreground, 14.0)),
+                );
             }
 
             let mut column_element = div()
@@ -1144,7 +1155,14 @@ impl SheetahApp {
                     .pb_0()
                     .child(button(&theme, "Add row", cx.listener(Self::add_row)))
                     .child(button(&theme, "Add column", cx.listener(Self::add_column)))
-                    .child(button(&theme, "Save", cx.listener(Self::save))),
+                    .child(button(&theme, "Save", cx.listener(Self::save)))
+                    .child(commands_button(
+                        &theme,
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.session.begin_command_palette();
+                            cx.notify();
+                        }),
+                    )),
             )
             .child(div().px_4().py_1().text_sm().child(status_line(state)))
             .children(
@@ -2135,6 +2153,27 @@ fn button(
         .child(label)
 }
 
+/// The commands launcher: the Sheetah logo (Rising Bars) is the command icon.
+fn commands_button(
+    theme: &Theme,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id("open-commands")
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .bg(theme.surface)
+        .hover(|style| style.bg(theme.surface_hover))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap_2()
+        .on_click(listener)
+        .child(app_icon(16.0))
+        .child("Commands")
+}
+
 fn field_label(theme: &Theme, label: &'static str) -> impl IntoElement {
     div()
         .w(px(48.))
@@ -2506,7 +2545,7 @@ fn titlebar(window: &mut Window, cx: &mut Context<SheetahApp>) -> impl IntoEleme
         .items_center()
         .justify_center()
         .gap_2()
-        .child(icon(IconName::RisingBars, theme.foreground, 20.0))
+        .child(app_icon(20.0))
         .child("Sheetah");
 
     if uses_explicit_titlebar_actions() {
