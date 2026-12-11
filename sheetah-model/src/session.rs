@@ -795,6 +795,14 @@ impl SpreadsheetSession {
         }
     }
 
+    /// Read one table's cells without changing the active table or session state. Shells use
+    /// this to preview or index a table from a render pass instead of selecting it first.
+    pub async fn snapshot_table(&self, id: TableId) -> Result<Vec<Vec<String>>> {
+        let backend = self.backend().await;
+        let guard = backend.read().await;
+        guard.snapshot(&id).await
+    }
+
     /// Take a snapshot of the state for rendering or input handling.
     pub fn state(&self) -> SpreadsheetState {
         self.state.lock().expect("session state lock").clone()
@@ -8158,6 +8166,24 @@ mod tests {
         assert_eq!(memory.selected_row(), sqlite.selected_row());
         assert_eq!(memory.status, sqlite.status);
         std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn snapshot_table_reads_without_switching_the_active_table() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let first = session.state().table_id.expect("first table");
+        session.create_table().await?;
+        let second = session.state().table_id.expect("second table");
+        assert_ne!(first, second);
+
+        let snapshot = session.snapshot_table(first).await?;
+        assert_eq!(snapshot, vec![vec!["0".to_string(); 4]; 4]);
+        assert_eq!(
+            session.state().table_id,
+            Some(second),
+            "reading another table must not switch the active one"
+        );
         Ok(())
     }
 }
