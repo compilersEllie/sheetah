@@ -2122,6 +2122,7 @@ enum ScreenshotState {
     SortAscending,
     SortDescending,
     FilterDraft,
+    Formula,
     CsvPathPrompt,
     CommandPalette,
 }
@@ -2137,6 +2138,7 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "sort" => ScreenshotState::SortAscending,
         "sort-desc" => ScreenshotState::SortDescending,
         "filter-draft" => ScreenshotState::FilterDraft,
+        "formula" => ScreenshotState::Formula,
         "csv-path-prompt" => ScreenshotState::CsvPathPrompt,
         "command-palette" => ScreenshotState::CommandPalette,
         _ => ScreenshotState::Default,
@@ -3079,6 +3081,7 @@ mod tests {
             screenshot_state("csv-path-prompt"),
             ScreenshotState::CsvPathPrompt
         );
+        assert_eq!(screenshot_state("formula"), ScreenshotState::Formula);
         assert_eq!(
             screenshot_state("command-palette"),
             ScreenshotState::CommandPalette
@@ -3464,6 +3467,43 @@ mod tests {
                         this.session.push_filter_char(character);
                     }
                     cx.notify();
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::Formula => {
+                let spreadsheet = window.entity(&cx).expect("screenshot entity");
+                let session = spreadsheet.update(&mut cx, |this, _| this.session.clone());
+                let weak = spreadsheet.downgrade();
+                cx.update(|app| {
+                    app.spawn(async move |cx| {
+                        for (row, text) in ["10", "20", "30", "40"].into_iter().enumerate() {
+                            session.select_cell(0, row as u32);
+                            session.start_edit();
+                            session.pop_edit_char();
+                            for character in text.chars() {
+                                session.push_edit_char(character);
+                            }
+                            session
+                                .commit_edit()
+                                .await
+                                .expect("commit demo input for screenshot");
+                        }
+                        for (column, row, text) in [(1, 0, "=SUM(A1:A4)"), (1, 1, "=A1*2+5")] {
+                            session.select_cell(column, row);
+                            session.start_edit();
+                            session.pop_edit_char();
+                            for character in text.chars() {
+                                session.push_edit_char(character);
+                            }
+                            session
+                                .commit_edit()
+                                .await
+                                .expect("commit demo formula for screenshot");
+                        }
+                        session.select_cell(1, 0);
+                        weak.update(cx, |_, cx| cx.notify()).ok();
+                    })
+                    .detach();
                 });
                 cx.run_until_parked();
             }
