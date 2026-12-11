@@ -2756,6 +2756,11 @@ impl SpreadsheetSession {
                         self.push_rename_char(character);
                     }
                 }
+                InputMode::RenamingView => {
+                    for character in text.chars() {
+                        self.push_view_rename_char(character);
+                    }
+                }
                 InputMode::ColumnEditor => {
                     for character in text.chars() {
                         self.push_column_editor_char(character);
@@ -2791,6 +2796,7 @@ impl SpreadsheetSession {
             Command::Backspace => match mode {
                 InputMode::Editing => self.pop_edit_char(),
                 InputMode::Renaming => self.pop_rename_char(),
+                InputMode::RenamingView => self.pop_view_rename_char(),
                 InputMode::ColumnEditor => self.pop_column_editor_char(),
                 InputMode::PathPrompt => self.pop_path_char(),
                 InputMode::CommandPalette => self.pop_palette_char(),
@@ -2805,6 +2811,7 @@ impl SpreadsheetSession {
                 InputMode::CommandStep => self.commit_command_step().await?,
                 InputMode::ColumnEditor => self.commit_column_editor().await?,
                 InputMode::Renaming => self.commit_rename().await?,
+                InputMode::RenamingView => self.commit_view_rename().await?,
                 InputMode::PathPrompt => self.commit_path_prompt().await?,
                 InputMode::Editing => self.commit_edit().await?,
                 InputMode::Grid if filter_open => self.apply_filter().await?,
@@ -2817,6 +2824,7 @@ impl SpreadsheetSession {
                 InputMode::CommandStep => self.cancel_command_step(),
                 InputMode::ColumnEditor => self.cancel_column_editor(),
                 InputMode::Renaming => self.cancel_rename(),
+                InputMode::RenamingView => self.cancel_view_rename(),
                 InputMode::PathPrompt => self.cancel_path_prompt(),
                 InputMode::Editing => self.cancel_edit(),
                 InputMode::Grid if filter_open => self.cancel_filter(),
@@ -2827,6 +2835,9 @@ impl SpreadsheetSession {
             Command::CycleColumnKind(delta) => self.cycle_column_editor_kind(delta),
             Command::SelectAdjacentTable(direction) => {
                 self.select_adjacent_table(direction).await?
+            }
+            Command::SelectAdjacentView(direction) => {
+                self.select_adjacent_view(direction).await;
             }
             Command::StartEdit => self.start_edit(),
             Command::BeginColumnEditor => {

@@ -69,6 +69,8 @@ pub enum Command {
     CycleColumnKind(i32),
     /// Switch to the next or previous table, wrapping.
     SelectAdjacentTable(i32),
+    /// Switch to the next or previous view of the active table, wrapping.
+    SelectAdjacentView(i32),
     StartEdit,
     BeginColumnEditor,
     CycleSort,
@@ -818,6 +820,7 @@ pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
                 "s" => Some(Command::Save),
                 "[" => Some(Command::SelectAdjacentTable(-1)),
                 "]" => Some(Command::SelectAdjacentTable(1)),
+                "v" => Some(Command::SelectAdjacentView(1)),
                 ":" => Some(Command::BeginCommandPalette),
                 "q" => Some(Command::Quit),
                 _ => None,

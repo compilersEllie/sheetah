@@ -944,7 +944,11 @@ impl SheetahApp {
                 };
                 // The active table lists its views beneath it, in the same row style.
                 if active {
-                    let mut column = div().flex().flex_col().child(item);
+                    let mut column = div()
+                        .id("active-table-views")
+                        .flex()
+                        .flex_col()
+                        .child(item);
                     for view in &state.views {
                         let view_id = view.id;
                         let (row_id, label, is_active) = view_row(state, view);

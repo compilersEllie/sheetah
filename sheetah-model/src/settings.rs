@@ -322,6 +322,7 @@ pub struct GridKeybindings {
     pub add_column: KeyChord,
     pub next_table: KeyChord,
     pub previous_table: KeyChord,
+    pub next_view: KeyChord,
     pub command_palette: KeyChord,
 }
 
@@ -344,6 +345,7 @@ impl Default for GridKeybindings {
             add_column: KeyChord::plain("c"),
             next_table: KeyChord::plain("]"),
             previous_table: KeyChord::plain("["),
+            next_view: KeyChord::plain("v"),
             command_palette: KeyChord::plain(":"),
         }
     }
@@ -370,6 +372,7 @@ impl GridKeybindings {
             (&self.add_column, Command::AddColumn),
             (&self.next_table, Command::SelectAdjacentTable(1)),
             (&self.previous_table, Command::SelectAdjacentTable(-1)),
+            (&self.next_view, Command::SelectAdjacentView(1)),
             (&self.command_palette, Command::BeginCommandPalette),
         ];
         bindings
