@@ -301,14 +301,15 @@ fn note_link_label(link: &NoteLink) -> String {
 
 impl SheetahApp {
     fn new(settings: Settings, cx: &mut Context<Self>) -> Self {
-        let notes_root = settings.notes.vault_path.clone();
+        let notes_root = settings.resolve_in_workspace(&settings.notes.vault_path);
         Self::with_notes_root(settings, notes_root, cx)
     }
 
     /// Construct the app with an explicit notes directory so the screenshot harness can seed a
     /// temporary vault instead of touching the runtime one.
     fn with_notes_root(settings: Settings, notes_root: PathBuf, cx: &mut Context<Self>) -> Self {
-        let database_path = settings.database.path.clone();
+        let database_path = settings.resolve_in_workspace(&settings.database.path);
+        let workspace_dir = settings.workspace_dir();
         let this = Self {
             session: sheetah_model::frontend::local_at(database_path.clone()),
             notes: sheetah_model::frontend::local_notes(notes_root),
@@ -331,9 +332,10 @@ impl SheetahApp {
         cx.spawn(async move |this, cx| {
             // Attach the workspace (backend manager) when one is configured;
             // the session still opens on the settings backend either way.
-            let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let dir = workspace_dir;
             let _ = sheetah_model::frontend::attach_local_workspace(&session, &dir, first_backend)
                 .await;
+            let _ = Settings::record_workspace_in_global(&dir);
             let _ = session.open().await;
             this.update(cx, |_, cx| cx.notify()).ok();
         })
