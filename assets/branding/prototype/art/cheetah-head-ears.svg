@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 360" role="img" aria-label="Sheetah v4 faceted cheetah head draft">
+  <!-- V4: same reference palette/line language as the whole cheetah. Ink slate #1F2F3D outlines/spots, mustard #C9972C fill, white ground.
+       Angular polygon face with mitered outline, triangular ears, facet lines, slit triangular eyes, straight tear marks, no mouth curve. -->
+  <rect x="4" y="4" width="352" height="352" rx="24" fill="#FFFFFF"/>
+
+  <!-- triangular ears -->
+  <polygon points="94,98 80,52 134,58" fill="#C9972C" stroke="#1F2F3D" stroke-width="12" stroke-linejoin="miter"/>
+  <polygon points="266,98 280,52 226,58" fill="#C9972C" stroke="#1F2F3D" stroke-width="12" stroke-linejoin="miter"/>
+  <polygon points="96,82 92,64 114,70" fill="#1F2F3D"/>
+  <polygon points="264,82 268,64 246,70" fill="#1F2F3D"/>
+
+  <!-- angular face -->
+  <polygon points="104,84 256,84 292,148 268,232 180,286 92,232 68,148" fill="#C9972C" stroke="#1F2F3D" stroke-width="14" stroke-linejoin="miter"/>
+
+
+  <!-- round spots -->
+  <g fill="#1F2F3D">
+    <circle cx="134" cy="112" r="8"/>
+    <circle cx="226" cy="112" r="8"/>
+    <circle cx="102" cy="192" r="7"/>
+    <circle cx="258" cy="192" r="7"/>
+  </g>
+
+  <!-- slit eyes -->
+  <polygon points="112,150 154,160 116,172" fill="#1F2F3D"/>
+  <polygon points="248,150 206,160 244,172" fill="#1F2F3D"/>
+  <!-- straight tear marks -->
+  <polygon points="146,174 158,178 150,212 138,208" fill="#1F2F3D"/>
+  <polygon points="214,174 202,178 210,212 222,208" fill="#1F2F3D"/>
+
+  <!-- muzzle block, angular nose, straight mouth line (no smile) -->
+  <polygon points="132,200 228,200 210,254 150,254" fill="#FFFFFF" stroke="#1F2F3D" stroke-width="10" stroke-linejoin="miter"/>
+  <polygon points="158,208 202,208 180,234" fill="#1F2F3D"/>
+  <path d="M180 234 V248" stroke="#1F2F3D" stroke-width="8"/>
+</svg>

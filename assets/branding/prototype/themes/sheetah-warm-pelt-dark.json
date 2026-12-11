@@ -1,0 +1,21 @@
+{
+  "name": "Sheetah Warm Pelt Dark (prototype)",
+  "mode": "dark",
+  "colors": {
+    "background": "#1A1512",
+    "foreground": "#F5E9DC",
+    "panel.background": "#231B16",
+    "editor.background": "#2A211B",
+    "surface.background": "#3B2E25",
+    "surface.hover": "#544033",
+    "border": "#544033",
+    "selected.background": "#6B4423",
+    "muted.foreground": "#B8A08E",
+    "danger.background": "#5C211B",
+    "base.red": "#E5534B",
+    "link": "#F09A3E",
+    "code.background": "#FFFFFF14",
+    "accent": "#F07F24",
+    "brand.orange": "#F07F24"
+  }
+}

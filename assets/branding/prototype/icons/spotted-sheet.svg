@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Sheetah v3 sheet of cells icon draft">
+  <!-- V3 (strict 90-degree): perfect portrait sheet rectangle, rectangular header band, exact 2x3 cell grid inside (36px cells, 12px gaps, equal 16px side margins), one outlined orange cell. No rotations, no offsets, no diagonal fold. -->
+  <rect x="8" y="8" width="240" height="240" rx="24" fill="#17120F"/>
+  <rect x="68" y="28" width="120" height="200" rx="4" fill="#F7EBD7"/>
+  <rect x="68" y="28" width="120" height="28" fill="#D9C4A3"/>
+  <rect x="84" y="76" width="36" height="36" fill="#8A6642"/>
+  <rect x="132" y="76" width="36" height="36" fill="#A97C50"/>
+  <rect x="84" y="124" width="36" height="36" fill="#A97C50"/>
+  <rect x="132" y="124" width="36" height="36" fill="#8A6642"/>
+  <rect x="84" y="172" width="36" height="36" fill="#8A6642"/>
+  <rect x="132" y="172" width="36" height="36" fill="#F07F24" stroke="#17120F" stroke-width="6"/>
+</svg>
