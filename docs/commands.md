@@ -25,7 +25,10 @@ the same commands with the same semantics.
   - `CommandOutcome`: `Continue` or `Quit`; GUI frontends may ignore `Quit`.
   - `PaletteEntry`, `palette_entries(state)`, `matching_palette_entries(query, state)`,
     `CommandPalette`: the command registry and its fuzzy search, reused by the palette UI and
-    by `sheetah-tui commands`.
+    by `sheetah-tui commands`. Every entry carries a `CommandContext` (the state precondition
+    that makes it usable: always, an active table, a selected column, more than one table, any
+    table); `palette_entries` only returns entries whose context allows the current state, so
+    the palette never offers a command that cannot run now.
 - `sheetah-model/src/session.rs`
   - `SpreadsheetSession::dispatch(command)`: runs a command, routing draft commands
     (`InsertText`, `Backspace`, `Commit`, `Cancel`) by `InputMode`. Palette selection is run as
@@ -33,6 +36,16 @@ the same commands with the same semantics.
   - `begin_command_palette`, `push_palette_char`, `pop_palette_char`,
     `move_palette_selection`, `select_palette_entry`, `cancel_command_palette`.
   - `InputMode::CommandPalette`: the palette outranks every editor but a delete confirmation.
+  - Multi-step flows: `CommandStep`/`StepOption` in `command.rs`, the flow registry
+    (`multi_step_flow`, `next_command_step`), and the session's `begin_multi_step`,
+    `push_command_step_char`, `pop_command_step_char`, `set_command_step_draft`,
+    `move_command_step_selection`, `select_command_step_option`, `commit_command_step`,
+    `cancel_command_step`. A palette entry whose command is `BeginMultiStep(id)` (labels end
+    in `…`) asks one question (`CommandStep`) at a time; each `Commit` records the answer
+    and advances, and the final answer runs the flow's action (`table.new-named` creates a
+    named table, `table.switch` selects a chosen table, `table.export` exports a chosen
+    table to a chosen path). `InputMode::CommandStep` outranks every editor but the palette
+    and a delete confirmation.
 
 ## Frontends
 
@@ -41,8 +54,9 @@ the same commands with the same semantics.
 - `sheetah-gpui`: translates GPUI keystrokes with `translate_key` (the tables view), then calls
   `command_for_key` + `run_command`, which dispatches on the entity context and repaints when the
   command completes. The palette is rendered as a panel with clickable rows.
-- `sheetah-parallax`: not wired to the command layer yet; it calls session methods directly
-  (the known gap called out in `AGENTS.md`).
+- `sheetah-parallax`: renders the model palette (so contexts apply there too) and the model
+  multi-step panel for `BeginMultiStep` flows, but its file-manager flows (folder move,
+  rename, create folder) still use the shell-local `PaletteFlow`.
 - `sheetah-tui` CLI (no subcommand runs the TUI):
   - `sheetah-tui commands` lists the shared registry.
   - `sheetah-tui tables` lists stored tables.
@@ -69,8 +83,15 @@ and should be converted as their frontends grow:
 2. Map the key(s) to it in `command_for_key` (or add it only to the registry if it is
    palette/CLI-only).
 3. Handle it in `SpreadsheetSession::dispatch_one`.
-4. Add a `PaletteEntry` in `palette_entries` when it takes no arguments.
+4. Add a `PaletteEntry` in `palette_entries` when it takes no arguments, with the
+   `CommandContext` that makes it usable.
 5. Cover the mapping and dispatch in `command_test.rs`; frontends only need translation tests.
+
+For a command that needs follow-up answers, register a multi-step flow instead of a new
+prompt mode: add the flow id to `multi_step_flow`/`next_command_step` (choice steps carry
+`StepOption`s built from state; free-text steps set `free_text`), run its final action in
+`commit_command_step`, and add a palette entry with `Command::BeginMultiStep(id)` and a
+`…`-suffixed label.
 
 ## Undo / redo (planned)
 

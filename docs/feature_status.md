@@ -63,7 +63,7 @@ migration PR fills the column.
 | Display sort and filters | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Persisted per view. |
 | Table tag filter | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | |
 | CSV import/export | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | GPUI/TUI path prompts; CLI takes paths. Parallax only previews synthetic CSV text in the file tree. |
-| Command palette | ✅ | ✅ | ✅ | 🚧 | ⏳ | Partial | CLI `commands` lists the registry; it cannot run palette entries interactively. |
+| Command palette | ✅ | ✅ | ✅ | 🚧 | 🚧 | Partial | Context-gated entries and multi-step flows (`table.new-named`, `table.switch`, `table.export`) in the model; GPUI/TUI render palette + step panels, Parallax renders both for model flows (its file-manager flows stay shell-local). CLI `commands` lists the registry; it cannot run palette entries interactively. |
 | Add row / add column | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Keys and palette entries. |
 | Save / flush persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | Mutations flush; `s` saves explicitly. Parallax commits into the in-memory backend only; nothing persists on device yet. |
 | Path prompt | ✅ | ✅ | ✅ | ➖ | ➖ | Shipped | CLI receives paths as arguments instead. No file paths on the Android shell. |
