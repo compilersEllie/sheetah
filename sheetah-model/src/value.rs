@@ -3,7 +3,7 @@ use crate::error::{Result, SheetahError};
 use crate::optic::OpticId;
 use smol_str::SmolStr;
 use stable_hash::{StableHash, StableHasher, impl_stable_hash};
-use std::any::{Any, TypeId};
+use std::any::Any;
 use std::fmt::Debug;
 use time::Date;
 
@@ -25,9 +25,7 @@ pub trait Value: Debug + Sync + Send + Any + 'static {
     fn make_info(&self) -> ValueInfo {
         ValueInfo {
             name: self.name(),
-            type_id_hash: unsafe {
-                std::mem::transmute::<std::any::TypeId, u128>(Any::type_id(self))
-            },
+            type_id_hash: type_id_hash::<Self>(),
             chosen_format: None,
         }
     }
@@ -384,10 +382,29 @@ impl Value for FormulaValue {
     }
 }
 
+/// Stable 128-bit fingerprint for a value type.
+///
+/// `TypeId` is opaque and its layout is not guaranteed to be a `u128`, so it is
+/// never transmuted. The fully qualified type name is hashed with FNV-1a
+/// instead: deterministic across runs and builds, and dependency-free. The
+/// result is persisted in SQLite field metadata, so the algorithm must not
+/// change casually.
+pub(crate) fn type_id_hash<T: ?Sized>() -> u128 {
+    const OFFSET_BASIS: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+
+    let mut hash = OFFSET_BASIS;
+    for byte in std::any::type_name::<T>().bytes() {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
+}
+
 #[derive(Default, Clone, Debug, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ValueInfo {
     name: String,
-    type_id_hash: u128, // TypeId (but can be stablehashed etc.)
+    type_id_hash: u128, // stable type fingerprint, see type_id_hash()
     chosen_format: Option<OpticId>,
 }
 
@@ -408,10 +425,6 @@ impl ValueInfo {
 
     pub fn name(&self) -> &str {
         &self.name
-    }
-
-    pub fn type_id(&self) -> TypeId {
-        unsafe { std::mem::transmute(self.type_id_hash) }
     }
 
     #[inline]
