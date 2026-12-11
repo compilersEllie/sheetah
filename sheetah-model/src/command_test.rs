@@ -913,6 +913,81 @@ async fn palette_selection_can_start_a_multi_step_flow() -> Result<()> {
     Ok(())
 }
 
+async fn set_cell_via_dispatch(
+    session: &SpreadsheetSession<InMemoryBackend>,
+    column: u32,
+    row: u32,
+    text: &str,
+) -> Result<()> {
+    let (current_column, current_row) = {
+        let state = session.state();
+        (state.selected_column(), state.selected_row())
+    };
+    session
+        .dispatch(Command::MoveSelection {
+            columns: column as i32 - current_column as i32,
+            rows: row as i32 - current_row as i32,
+        })
+        .await?;
+    session.dispatch(Command::StartEdit).await?;
+    for _ in 0..16 {
+        session.dispatch(Command::Backspace).await?;
+    }
+    session
+        .dispatch(Command::InsertText(text.to_string()))
+        .await?;
+    session.dispatch(Command::Commit).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cell_search_finds_literal_and_regex_matches_and_selects_first() -> Result<()> {
+    let session = opened_session().await?;
+    set_cell_via_dispatch(&session, 0, 0, "42").await?;
+    set_cell_via_dispatch(&session, 1, 0, "1234").await?;
+
+    let hits = session.search_cells("42");
+    assert_eq!(hits.len(), 1);
+    assert_eq!((hits[0].column, hits[0].row), (0, 0));
+    assert!(session.state().is_selected(0, 0));
+    assert_eq!(session.state().status, "search: 1 match(es)");
+
+    let hits = session.search_cells("/12.4/");
+    assert_eq!(hits.len(), 1);
+    assert_eq!((hits[0].column, hits[0].row), (1, 0));
+    assert!(session.state().is_selected(1, 0));
+
+    // Editing the cell away invalidates the maintained index.
+    set_cell_via_dispatch(&session, 1, 0, "9999").await?;
+    assert!(session.search_cells("/12.4/").is_empty());
+    assert_eq!(session.state().status, "search: no matches");
+
+    // An invalid regex reports an error and matches nothing.
+    assert!(session.search_cells("/([/").is_empty());
+    assert!(session.state().status.starts_with("error: invalid regex"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn multi_step_search_flow_selects_the_first_hit() -> Result<()> {
+    let session = opened_session().await?;
+    set_cell_via_dispatch(&session, 2, 1, "424242").await?;
+
+    session
+        .dispatch(Command::BeginMultiStep("table.search"))
+        .await?;
+    session
+        .dispatch(Command::InsertText("424242".to_string()))
+        .await?;
+    session.dispatch(Command::Commit).await?;
+
+    let state = session.state();
+    assert!(state.command_step.is_none());
+    assert_eq!(state.cell_search_hits.len(), 1);
+    assert!(state.is_selected(2, 1));
+    Ok(())
+}
+
 #[tokio::test]
 async fn begin_multi_step_is_grid_only_and_unknown_flows_are_noops() -> Result<()> {
     let session = opened_session().await?;

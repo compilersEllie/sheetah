@@ -1,5 +1,8 @@
 use crate::note::{NoteId, NoteSummary, NoteUid, parse_note};
-use crate::note_search::{body_search_hits, fuzzy_score, quick_switch_hits};
+use crate::note_search::{
+    body_search_hits, fuzzy_score, indexed_body_search_hits, quick_switch_hits,
+};
+use crate::search_index::SearchQuery;
 
 fn note(id: &str, title: &str, tags: &[&str], aliases: &[&str]) -> NoteSummary {
     NoteSummary {
@@ -121,6 +124,30 @@ fn body_search_returns_one_row_per_note() {
     let hits = body_search_hits("tent", &[note]);
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].line, 1);
+}
+
+#[test]
+fn indexed_body_search_supports_regex_and_rejects_invalid_patterns() {
+    let note = parse_note(
+        "trip",
+        "---\ntitle: Trip\n---\n\nfirst line\nTent 42 and tent 7\n",
+    )
+    .unwrap();
+
+    let hits = indexed_body_search_hits(
+        &SearchQuery::Regex("tent \\d+".to_string()),
+        std::slice::from_ref(&note),
+    );
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].line, 2);
+    assert!(hits[0].detail.contains("42"));
+
+    // Case-sensitive as written; an invalid pattern matches nothing.
+    assert!(
+        indexed_body_search_hits(&SearchQuery::Regex("TENT".to_string()), &[note.clone()])
+            .is_empty()
+    );
+    assert!(indexed_body_search_hits(&SearchQuery::Regex("(".to_string()), &[note]).is_empty());
 }
 
 #[test]

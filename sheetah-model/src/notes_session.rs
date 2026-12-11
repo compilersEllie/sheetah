@@ -13,8 +13,9 @@ use crate::note::{
     normalize_note_id, resolve_media_path, retitle_source, rewrite_note_links,
     set_frontmatter_property,
 };
-use crate::note_search::{SearchHit, body_search_hits, quick_switch_hits};
+use crate::note_search::{SearchHit, indexed_body_search_hits, quick_switch_hits};
 use crate::note_store::NoteStore;
+use crate::search_index::parse_search_query;
 use crate::session::error_status;
 use crate::tags::parse_tag_query;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -607,7 +608,7 @@ impl<S: NoteStore> NotesSession<S> {
                                 parsed.push(note);
                             }
                         }
-                        body_search_hits(query, &parsed)
+                        indexed_body_search_hits(&parse_search_query(query), &parsed)
                     }
                 }),
                 None => None,
@@ -1004,7 +1005,7 @@ impl<S: NoteStore> NotesSession<S> {
                         parsed.push(note);
                     }
                 }
-                body_search_hits(&query, &parsed)
+                indexed_body_search_hits(&parse_search_query(&query), &parsed)
             }
         };
         let mut state = self.state.lock().expect("notes state lock");
