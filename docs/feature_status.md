@@ -71,6 +71,7 @@ migration PR fills the column.
 | Command palette | ✅ | ✅ | ✅ | 🚧 | 🚧 | Partial | Context-gated entries and multi-step flows (`table.new-named`, `table.switch`, `table.export`) in the model; GPUI/TUI render palette + step panels, Parallax renders both for model flows (its file-manager flows stay shell-local). CLI `commands` lists the registry; it cannot run palette entries interactively. |
 | Cell search (index-backed) | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Palette **Search cells…** multi-step flow; literal via trigram index, `/regex/` supported; selects first hit, count in status. See [`search.md`](search.md). |
 | Add row / add column | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Keys and palette entries. |
+| Structural edits (delete/insert/move rows and columns) | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | GPUI toolbar buttons; TUI `x`/`X`/`A`/`C`/`<`/`>`. Column deletion is confirmation-gated; field ids never rekey. See [`table_roadmap.md`](table_roadmap.md) slice 2. |
 | Save / flush persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | Mutations flush; `s` saves explicitly. Parallax commits into the in-memory backend only; nothing persists on device yet. |
 | Path prompt | ✅ | ✅ | ✅ | ➖ | ➖ | Shipped | CLI receives paths as arguments instead. No file paths on the Android shell. |
 | Undo / redo | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | Design in [`commands.md`](commands.md#undo--redo-planned). |

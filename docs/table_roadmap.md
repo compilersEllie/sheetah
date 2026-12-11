@@ -9,7 +9,7 @@ docs (`spreadsheet_mvp.md`, `multi_table.md`) are updated by the slice that ship
 Status snapshot (2026-12-12, verified against this checkout):
 
 1. ✅ Shipped — [Per-view row filters](#1-per-view-row-filters) — `ViewSpec` grows a filter list.
-2. ⏳ Not implemented — [Row and column delete, insert, reorder](#2-row-and-column-delete-insert-reorder) — `Dimension` order becomes live. An unmerged implementation exists on `origin/feat/row-column-ops`; its formula/named-view base commits are superseded (slices 5 and 4 shipped), so only its top structural-ops commits still need rebasing onto the current command/session contract and their own PR. Check `git branch -a --no-merged main` before starting.
+2. ✅ Shipped — [Row and column delete, insert, reorder](#2-row-and-column-delete-insert-reorder) — `Dimension` order becomes live.
 3. ✅ Shipped — [CSV import and export](#3-csv-import-and-export) — tables in and out as files (session import/export through the SQLite workspace; a registered `CsvBackend` remains out of scope, see the slice).
 4. ✅ Shipped — [Named views](#4-named-views) — the Wayfinder Table → Views level.
 5. ✅ Shipped — [Formula basics](#5-formula-basics) — `=`-cells that recalculate.
