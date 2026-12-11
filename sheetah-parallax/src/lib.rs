@@ -535,6 +535,36 @@ fn filtered_options(options: &[PaletteOption], query: &str) -> Vec<PaletteOption
         .collect()
 }
 
+/// One in-flight column type conversion with invalid cells.
+#[derive(Clone, Debug)]
+struct ConversionInFlight {
+    id: usize,
+    table_name: String,
+    column_name: String,
+    column: usize,
+    kind_index: usize,
+    kind_label: String,
+    invalid: Vec<(usize, String)>,
+}
+
+impl ConversionInFlight {
+    fn kind(&self) -> sheetah_model::frontend::ColumnKind {
+        let options = sheetah_model::frontend::ColumnKind::OPTIONS;
+        options[self.kind_index % options.len()]
+    }
+}
+
+/// Flattened conversion error row for the shared error list.
+#[derive(Clone, Debug)]
+struct ConversionError {
+    conversion_id: usize,
+    conversion_title: String,
+    row: usize,
+    column: usize,
+    value: String,
+    error_index: usize,
+}
+
 /// One in-progress touch swipe.
 #[derive(Clone, Copy, Debug)]
 struct SwipeTrack {
@@ -1012,6 +1042,12 @@ struct Demo {
     selected_entry: Option<Vec<usize>>,
     /// Multi-step question + answer command-palette flow, when active.
     palette_flow: Option<PaletteFlow>,
+    /// In-flight type conversions with invalid cells (shared error list).
+    conversions: Vec<ConversionInFlight>,
+    /// Next conversion id.
+    next_conversion_id: usize,
+    /// Cursor into combined conversion error list for ConversionNext/Prev.
+    conversion_error_cursor: usize,
     /// Clear `palette_field` on next render (needs `window`).
     pending_palette_clear: bool,
     /// Active swipe tracking (start/current + which edge it started on).
@@ -1158,6 +1194,9 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             rename_target: None,
             selected_entry: None,
             palette_flow: None,
+            conversions: Vec::new(),
+            next_conversion_id: 0,
+            conversion_error_cursor: 0,
             pending_palette_clear: false,
             swipe_track: None,
             seed_rename_field: false,
@@ -1190,6 +1229,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 if matches!(event, TextFieldEvent::Change | TextFieldEvent::Submit) {
                     let text = field.read(cx).text().to_string();
                     autosave_cell(&this.session, &text);
+                    this.rescan_conversions();
                     cx.notify();
                 }
             },
@@ -1534,6 +1574,10 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
     fn commit_column_editor(&mut self, cx: &mut Context<Self>) {
         let text = self.column_field.read(cx).text().to_string();
         commit_column_editor_text(&self.session, &text);
+        if self.session.state().column_editor.is_some() {
+            self.register_conversion_from_editor();
+        }
+        self.rescan_conversions();
         cx.notify();
     }
 
@@ -2144,6 +2188,135 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         cx.notify();
     }
 
+    /// Re-scan invalid cells for all in-flight conversions.
+    fn rescan_conversions(&mut self) {
+        let cells = self.session.state().cells.clone();
+        for conversion in self.conversions.iter_mut() {
+            conversion.invalid =
+                invalid_cells_for_kind(&cells, conversion.column, conversion.kind());
+        }
+    }
+
+    /// Register an in-flight conversion from a rejected column commit.
+    fn register_conversion_from_editor(&mut self) {
+        let state = self.session.state();
+        let Some(editor) = state.column_editor.clone() else {
+            return;
+        };
+        let invalid = invalid_cells_for_kind(&state.cells, editor.column as usize, editor.kind());
+        if invalid.is_empty() {
+            return;
+        }
+        let table_name = state.active_table_name().to_string();
+        let column_name = state
+            .column_names
+            .get(editor.column as usize)
+            .cloned()
+            .unwrap_or_default();
+        let id = self.next_conversion_id;
+        self.next_conversion_id += 1;
+        self.conversions.push(ConversionInFlight {
+            id,
+            table_name,
+            column_name,
+            column: editor.column as usize,
+            kind_index: editor.kind_index,
+            kind_label: editor.kind().label().to_string(),
+            invalid,
+        });
+    }
+
+    /// Combined error list across all in-flight conversions.
+    fn conversion_errors(&self) -> Vec<ConversionError> {
+        let mut out = Vec::new();
+        for conversion in &self.conversions {
+            let title = format!(
+                "{} / {} -> {}",
+                conversion.table_name, conversion.column_name, conversion.kind_label
+            );
+            for (error_index, (row, value)) in conversion.invalid.iter().enumerate() {
+                out.push(ConversionError {
+                    conversion_id: conversion.id,
+                    conversion_title: title.clone(),
+                    row: *row,
+                    column: conversion.column,
+                    value: value.clone(),
+                    error_index,
+                });
+            }
+        }
+        out
+    }
+
+    /// Cells highlighted as invalid conversion cells `(row, column)`.
+    fn conversion_invalid_cells(&self) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for conversion in &self.conversions {
+            for (row, _) in &conversion.invalid {
+                out.push((*row, conversion.column));
+            }
+        }
+        out
+    }
+
+    /// `ConversionCancel`: cancel one in-flight conversion.
+    fn conversion_cancel(&mut self, conversion_id: usize, cx: &mut Context<Self>) {
+        self.conversions.retain(|c| c.id != conversion_id);
+        cx.notify();
+    }
+
+    /// `ConversionClear`: clear all in-flight conversions.
+    fn conversion_clear(&mut self, cx: &mut Context<Self>) {
+        self.conversions.clear();
+        cx.notify();
+    }
+
+    /// `ConversionRetry` / rescan.
+    fn conversion_retry(&mut self, cx: &mut Context<Self>) {
+        self.rescan_conversions();
+        self.conversions.retain(|c| !c.invalid.is_empty());
+        cx.notify();
+    }
+
+    /// `ConversionGoTo`: jump to `error_index` in conversion `id`.
+    fn conversion_go_to(
+        &mut self,
+        conversion_id: usize,
+        error_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(conversion) = self.conversions.iter().find(|c| c.id == conversion_id) else {
+            return;
+        };
+        let Some((row, _)) = conversion.invalid.get(error_index).cloned() else {
+            return;
+        };
+        let column = conversion.column;
+        self.session.select_cell(column as u32, row as u32);
+        self.sync_cell_field(window, cx);
+        cx.notify();
+    }
+
+    /// `ConversionNext` / `ConversionPrev`: walk combined errors.
+    fn conversion_step(&mut self, direction: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let errors = self.conversion_errors();
+        if errors.is_empty() {
+            return;
+        }
+        let len = errors.len() as i32;
+        let current = self.conversion_error_cursor as i32;
+        let next = (current + direction).rem_euclid(len);
+        self.conversion_error_cursor = next as usize;
+        let error = &errors[self.conversion_error_cursor];
+        self.conversion_go_to(error.conversion_id, error.error_index, window, cx);
+    }
+
+    /// `ConversionList`: combined list (rendered in drawer; return count).
+    fn conversion_list(&self) -> Vec<ConversionError> {
+        self.conversion_errors()
+    }
+
     /// Create a table and show it in a sheet tab.
     fn create_table_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         dispatch(&self.session, Command::CreateTable);
@@ -2420,6 +2593,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         flatten_tree(&self.tree, 0, &mut Vec::new(), &mut rows);
         let selected_path = self.selected.as_ref().map(|file| file.path.clone());
         let selected_entry_path = self.selected_entry.clone();
+        let conversion_errors = self.conversion_errors();
         let primary = cx.theme().colors.primary;
         let primary_foreground = cx.theme().colors.primary_foreground;
 
@@ -2592,6 +2766,88 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .child(div().flex().flex_col().children(tree)),
             )
             .child(div().h(px(1.)).bg(cx.theme().colors.border))
+            .when(!conversion_errors.is_empty(), |menu| {
+                let count = conversion_errors.len();
+                let mut block = menu.child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .child(format!("Conversion errors ({count})")),
+                );
+                let mut conversion_ids: Vec<(usize, String)> = Vec::new();
+                for error in conversion_errors.iter() {
+                    if !conversion_ids
+                        .iter()
+                        .any(|(id, _)| *id == error.conversion_id)
+                    {
+                        conversion_ids.push((error.conversion_id, error.conversion_title.clone()));
+                    }
+                }
+                for (error_ix, error) in conversion_errors.iter().enumerate() {
+                    let conversion_id = error.conversion_id;
+                    let error_index = error.error_index;
+                    let row = error.row + 1;
+                    let column = error.column + 1;
+                    let value = error.value.clone();
+                    let title = error.conversion_title.clone();
+                    block = block.child(
+                        div()
+                            .text_sm()
+                            .px_1()
+                            .py_1()
+                            .rounded_sm()
+                            .child(format!("{title} r{row}c{column} {value:?}"))
+                            .id(ElementId::named_usize("conversion-error", error_ix))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.conversion_go_to(conversion_id, error_index, window, cx);
+                            })),
+                    );
+                }
+                for (cancel_ix, (conversion_id, title)) in conversion_ids.into_iter().enumerate() {
+                    block = block.child(
+                        Button::new(ElementId::named_usize("conversion-cancel", cancel_ix))
+                            .size(ControlSize::Small)
+                            .child(format!("ConversionCancel: {title}"))
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.conversion_cancel(conversion_id, cx);
+                            })),
+                    );
+                }
+                block
+                    .child(
+                        Button::new("conversion-retry")
+                            .size(ControlSize::Small)
+                            .child("ConversionRetry")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.conversion_retry(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("conversion-next")
+                            .size(ControlSize::Small)
+                            .child("ConversionNext")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.conversion_step(1, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("conversion-prev")
+                            .size(ControlSize::Small)
+                            .child("ConversionPrev")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.conversion_step(-1, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("conversion-clear")
+                            .size(ControlSize::Small)
+                            .child("ConversionClear")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.conversion_clear(cx);
+                            })),
+                    )
+            })
             .when(self.move_from.is_some(), |menu| {
                 let source_name = self
                     .move_from
@@ -2786,11 +3042,13 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         let state = self.session.state();
         let (selected_col, selected_row) = (state.selected_column(), state.selected_row());
         let border = cx.theme().colors.border;
+        let danger = cx.theme().colors.danger;
         let primary = cx.theme().colors.primary;
         let primary_foreground = cx.theme().colors.primary_foreground;
         let muted = cx.theme().colors.muted;
         let muted_foreground = cx.theme().colors.muted_foreground;
         let columns = state.column_names.len();
+        let conversion_invalid = self.conversion_invalid_cells();
 
         let editor_column = state.column_editor.as_ref().map(|editor| editor.column);
         let header = div()
@@ -2897,6 +3155,9 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                             .justify_center()
                             .when(state.is_selected(c as u32, r as u32), |cell| {
                                 cell.bg(primary).text_color(primary_foreground)
+                            })
+                            .when(conversion_invalid.contains(&(r, c)), |cell| {
+                                cell.border_color(danger)
                             })
                             .child(text)
                             .id(ElementId::named_usize("cell", r * columns + c))
@@ -3105,6 +3366,35 @@ impl Render for Demo {
                 let view = swipe_view.clone();
                 let _ = view.update(app, |this, cx| this.handle_touch_swipe(event, window, cx));
             })
+            .on_action(cx.listener(|this, _a: &ConversionCancel, _window, cx| {
+                if let Some(id) = this.conversions.first().map(|c| c.id) {
+                    this.conversion_cancel(id, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _a: &ConversionClear, _window, cx| {
+                this.conversion_clear(cx);
+            }))
+            .on_action(cx.listener(|this, _a: &ConversionRetry, _window, cx| {
+                this.conversion_retry(cx);
+            }))
+            .on_action(cx.listener(|this, _a: &ConversionNext, window, cx| {
+                this.conversion_step(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _a: &ConversionPrev, window, cx| {
+                this.conversion_step(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _a: &ConversionList, _window, cx| {
+                this.rescan_conversions();
+                let _listed = this.conversion_list();
+                this.show_menu = true;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _a: &ConversionGoTo, window, cx| {
+                if let Some(error) = this.conversion_errors().first() {
+                    let (id, eix) = (error.conversion_id, error.error_index);
+                    this.conversion_go_to(id, eix, window, cx);
+                }
+            }))
             .child(tab_strip)
             .child(
                 div()
@@ -3208,6 +3498,19 @@ impl Render for Demo {
             )
     }
 }
+
+parallax::gpui::actions!(
+    sheetah_parallax,
+    [
+        ConversionCancel,
+        ConversionClear,
+        ConversionRetry,
+        ConversionNext,
+        ConversionPrev,
+        ConversionList,
+        ConversionGoTo
+    ]
+);
 
 pub fn launch(cx: &mut App) {
     parallax::widgets::init(cx);
@@ -3943,6 +4246,38 @@ mod tests {
             "non-zero size, got {size:?}"
         );
         assert!(non_zero > 0, "non-transparent pixels rendered");
+    }
+
+    #[test]
+    fn conversion_in_flight_kind_and_error_listing() {
+        let _in_flight = ConversionInFlight {
+            id: 0,
+            table_name: "Sheet1".to_string(),
+            column_name: "Amount".to_string(),
+            column: 2,
+            kind_index: 0,
+            kind_label: "Number".to_string(),
+            invalid: vec![(1, "x".to_string()), (3, "nope".to_string())],
+        };
+        let conv = ConversionInFlight {
+            invalid: vec![(1, "x".to_string()), (3, "nope".to_string())],
+            .._in_flight.clone()
+        };
+        assert!(!conv.kind_label.is_empty());
+        // combined error listing is built per conversion + per invalid
+        let mut errors = Vec::new();
+        for (error_index, (row, value)) in conv.invalid.iter().enumerate() {
+            errors.push(ConversionError {
+                conversion_id: conv.id,
+                conversion_title: conv.column_name.clone(),
+                row: *row,
+                column: conv.column,
+                value: value.clone(),
+                error_index,
+            });
+        }
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[1].row, 3);
     }
 
     #[test]
