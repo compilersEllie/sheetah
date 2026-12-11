@@ -46,25 +46,30 @@ struct App<S: NoteStore> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let (workspace, args) = cli::split_workspace_flag(&args);
     if !args.is_empty() {
         return match cli::parse(&args) {
-            Ok(command) => cli::run(command).await,
+            Ok(command) => cli::run_in(command, workspace).await,
             Err(message) => {
                 eprintln!("{message}\n\n{}", cli::HELP);
                 std::process::exit(2);
             }
         };
     }
-    run_tui().await
+    run_tui(workspace).await
 }
 
 /// Open the interactive terminal UI on the local database.
-async fn run_tui() -> Result<(), Box<dyn Error>> {
-    let settings = Settings::load().unwrap_or_else(|error| {
+async fn run_tui(workspace: Option<std::path::PathBuf>) -> Result<(), Box<dyn Error>> {
+    let mut settings = Settings::load().unwrap_or_else(|error| {
         eprintln!("sheetah: {error}; using default settings");
         Settings::default()
     });
-    let spreadsheet = sheetah_model::frontend::local_at(settings.database.path.clone());
+    if let Some(dir) = workspace {
+        settings.active_workspace = Some(dir);
+    }
+    let spreadsheet =
+        sheetah_model::frontend::local_at(settings.resolve_in_workspace(&settings.database.path));
     // Attach the workspace when configured (backend manager); opening still
     // proceeds on the settings backend when anything goes wrong.
     let first_backend = sheetah_model::frontend::BackendConfig {
@@ -73,15 +78,18 @@ async fn run_tui() -> Result<(), Box<dyn Error>> {
         version: "0".to_string(),
         relative_path: settings.database.path.clone(),
     };
-    let workspace_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let workspace_dir = settings.workspace_dir();
     if let Err(error) =
         sheetah_model::frontend::attach_local_workspace(&spreadsheet, &workspace_dir, first_backend)
             .await
     {
         eprintln!("sheetah: workspace attach failed: {error}; using the local backend only");
     }
+    let _ = Settings::record_workspace_in_global(&workspace_dir);
     spreadsheet.open().await?;
-    let notes = sheetah_model::frontend::local_notes(settings.notes.vault_path.clone());
+    let notes = sheetah_model::frontend::local_notes(
+        settings.resolve_in_workspace(&settings.notes.vault_path),
+    );
     notes.open().await?;
     let mut tree = WorkspaceTree::new();
     tree.sync_tables("local", &spreadsheet.state().tables)?;
