@@ -12,6 +12,7 @@ use ratatui::{
 };
 use sheetah_model::{
     cursor::selection_range,
+    frontend::{FileKind, NodeId, NodeKind, TreeView, WorkspaceTree},
     markdown::{
         ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind, MarkdownTableRow,
         render_markdown_cached,
@@ -22,7 +23,13 @@ use sheetah_model::{
     session::{PathPrompt, SpreadsheetState},
 };
 
-pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
+pub fn draw(
+    frame: &mut Frame,
+    state: &SpreadsheetState,
+    tree: &WorkspaceTree,
+    tree_view: &TreeView,
+    tree_focused: bool,
+) {
     let vertical = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -41,7 +48,7 @@ pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(24), Constraint::Min(0)])
         .split(vertical[1]);
-    draw_tables(frame, state, body[0]);
+    draw_tree(frame, state, tree, tree_view, tree_focused, body[0]);
     draw_grid(frame, state, body[1]);
 
     if let Some(prompt) = delete_prompt(state) {
@@ -75,57 +82,70 @@ pub fn draw(frame: &mut Frame, state: &SpreadsheetState) {
     frame.render_widget(Paragraph::new(help_line()), vertical[2]);
 }
 
-fn draw_tables(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
+fn draw_tree(
+    frame: &mut Frame,
+    state: &SpreadsheetState,
+    tree: &WorkspaceTree,
+    tree_view: &TreeView,
+    focused: bool,
+    area: Rect,
+) {
     let mut items = Vec::new();
-    for backend in &state.backends {
-        let selected = state.selected_backend.as_deref() == Some(backend.name.as_str());
-        let marker = if selected { ">" } else { " " };
-        items.push(
-            ListItem::new(format!("{marker} {} ({})", backend.name, backend.kind)).style(
-                if selected {
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD)
+    for row in tree_view.rows() {
+        let Some(node) = tree.node(&row.id) else {
+            continue;
+        };
+        let indent = "  ".repeat(row.depth);
+        let glyph = match node.kind {
+            NodeKind::Backend => "◈",
+            NodeKind::Vault => "⌂",
+            NodeKind::Directory => {
+                if tree_view.is_expanded(&row.id) {
+                    "▾"
                 } else {
-                    Style::default().fg(Color::Cyan)
-                },
-            ),
-        );
-    }
-    items.extend(state.tables.iter().map(|table| {
-        let selected = Some(table.id) == state.table_id;
-        let marker = if selected { "*" } else { " " };
-        ListItem::new(format!("  {marker} {}", table.name)).style(if selected {
-            Style::default()
+                    "▸"
+                }
+            }
+            NodeKind::Table => "▦",
+            NodeKind::Note => "▤",
+            NodeKind::File(FileKind::Image) => "▧",
+            NodeKind::File(FileKind::Pdf) => "▤",
+            NodeKind::File(_) => "▢",
+        };
+        let active = matches!(row.id, NodeId::Table(id) if Some(id) == state.table_id);
+        let selected = focused && tree_view.selected() == Some(&row.id);
+        let mut style = Style::default();
+        if active {
+            style = style.fg(Color::Cyan).add_modifier(Modifier::BOLD);
+        }
+        if selected {
+            style = style
                 .fg(Color::Black)
                 .bg(Color::White)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-        })
-    }));
+                .add_modifier(Modifier::BOLD);
+        }
+        items.push(ListItem::new(format!("{indent}{glyph} {}", node.name)).style(style));
+    }
 
     if !state.tag_results.is_empty() || state.tag_filter.is_some() {
-        items.push(ListItem::new("  # results").style(Style::default().fg(Color::DarkGray)));
+        items.push(ListItem::new("# results").style(Style::default().fg(Color::DarkGray)));
         for table in &state.tag_results {
-            items.push(ListItem::new(format!("    # {}", table.name)));
+            items.push(ListItem::new(format!("  # {}", table.name)));
         }
     }
 
+    let border = if focused {
+        Style::default().fg(Color::Yellow)
+    } else {
+        Style::default().fg(Color::Blue)
+    };
     let list = List::new(items).block(
         Block::default()
-            .title(" Tables ")
+            .title(" Workspace ")
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Blue)),
+            .border_style(border),
     );
-    let mut list_state = ListState::default();
-    let selected = state
-        .tables
-        .iter()
-        .position(|table| Some(table.id) == state.table_id)
-        .map(|index| index + state.backends.len());
-    list_state.select(selected);
-    frame.render_stateful_widget(list, area, &mut list_state);
+    frame.render_widget(list, area);
 }
 
 fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
@@ -309,7 +329,7 @@ fn markdown_span_style(style: InlineStyle, base: Style) -> Style {
 }
 
 pub fn help_line() -> &'static str {
-    "↑↓←→ move  Enter edit  e column  o sort  / filter  : commands  n new  r rename  i import  w export  d delete  a row  c col  s save  [ ] switch  Tab notes  q quit"
+    "↑↓←→ move  Enter edit  e column  o sort  / filter  : commands  n new  r rename  i import  w export  d delete  a row  c col  s save  [ ] switch  Tab pane  q quit"
 }
 
 /// The line shown while a CSV path prompt is open: the operation, the typed draft, and how to
@@ -955,8 +975,16 @@ mod tests {
     }
 
     fn render_text(state: &SpreadsheetState, width: u16, height: u16) -> String {
+        let mut tree = WorkspaceTree::new();
+        tree.sync_tables("local", &state.tables).expect("sync tree");
+        let mut view = TreeView::new(&tree);
+        if let Some(id) = state.table_id {
+            view.select(&NodeId::Table(id));
+        }
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
-        terminal.draw(|frame| draw(frame, state)).expect("draw");
+        terminal
+            .draw(|frame| draw(frame, state, &tree, &view, false))
+            .expect("draw");
         terminal
             .backend()
             .buffer()

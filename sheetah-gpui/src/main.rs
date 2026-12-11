@@ -18,6 +18,7 @@ use sheetah_model::backend::BackendOptions;
 use sheetah_model::backends::sqlite::SqliteBackend;
 use sheetah_model::command::{Command, CommandPalette, CommandStep, Key};
 use sheetah_model::cursor::{selection_range, CursorMovement};
+use sheetah_model::frontend::{NodeId, NodeKind, TreeView, WorkspaceTree};
 use sheetah_model::markdown::{
     render_markdown_cached, ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind,
     MarkdownTableRow, TaskMarker,
@@ -51,6 +52,10 @@ enum AppView {
 struct SheetahApp {
     session: SpreadsheetSession,
     notes: NotesSession<FileNoteStore>,
+    /// Unified workspace tree mirrored from the spreadsheet state.
+    tree: WorkspaceTree,
+    /// Flattened visible rows and expansion state for the sidebar.
+    tree_view: TreeView,
     settings: Settings,
     view: AppView,
     /// Notes storage uses `tokio::fs`, which needs a real Tokio reactor; GPUI's executor is not
@@ -313,6 +318,8 @@ impl SheetahApp {
         let this = Self {
             session: SpreadsheetSession::new(backend),
             notes: NotesSession::new(notes_store),
+            tree: WorkspaceTree::new(),
+            tree_view: TreeView::new(&WorkspaceTree::new()),
             settings,
             view: AppView::Tables,
             tokio: Arc::new(tokio::runtime::Runtime::new().expect("start tokio runtime")),
@@ -742,6 +749,20 @@ impl Render for SheetahApp {
         let notes = self.notes.state();
         let theme = cx.theme().clone();
 
+        let backend_name = spreadsheet
+            .backends
+            .first()
+            .map_or("local", |backend| backend.name.as_str())
+            .to_string();
+        if let Ok(delta) = self.tree.sync_tables(&backend_name, &spreadsheet.tables) {
+            self.tree_view.apply(&self.tree, &delta);
+        }
+        if self.tree_view.selected().is_none() {
+            if let Some(id) = spreadsheet.table_id {
+                self.tree_view.select(&NodeId::Table(id));
+            }
+        }
+
         let mut root = div()
             .id("sheetah")
             .key_context("Sheetah")
@@ -754,7 +775,7 @@ impl Render for SheetahApp {
         if uses_custom_titlebar(window) {
             root = root.child(titlebar(window, cx));
         }
-        let sidebar = self.sidebar(&spreadsheet, &notes, cx);
+        let sidebar = self.sidebar(&spreadsheet, &notes, &self.tree, &self.tree_view, cx);
         let main = match self.view {
             AppView::Tables => self.tables_main(&spreadsheet, cx),
             AppView::Notes => self.notes_main(&notes, cx),
@@ -771,6 +792,8 @@ impl SheetahApp {
         &self,
         state: &SpreadsheetState,
         notes: &NotesState,
+        tree: &WorkspaceTree,
+        tree_view: &TreeView,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme().clone();
@@ -832,37 +855,56 @@ impl SheetahApp {
                         state.tag_filter_draft.clone()
                     }),
             )
-            .children(state.tables.iter().map(|table| {
-                let id = table.id;
-                let selected = Some(id) == state.table_id;
+            .children(tree_view.rows().iter().filter_map(|row| {
+                let node = tree.node(&row.id)?;
+                let expanded = tree_view.is_expanded(&row.id);
+                let selected = tree_view.selected() == Some(&row.id);
+                let active = matches!(row.id, NodeId::Table(id) if Some(id) == state.table_id);
+                let glyph = match node.kind {
+                    NodeKind::Backend => "◈",
+                    NodeKind::Vault => "⌂",
+                    NodeKind::Directory => {
+                        if expanded {
+                            "▾"
+                        } else {
+                            "▸"
+                        }
+                    }
+                    NodeKind::Table => "▦",
+                    NodeKind::Note => "▤",
+                    NodeKind::File(_) => "▢",
+                };
+                let node_id = node.id.clone();
+                let label = node.name.clone();
                 let mut item = div()
-                    .id(format!("table-{}", id.raw()))
+                    .id(format!("node-{node_id}"))
                     .flex()
                     .items_center()
                     .gap_1()
-                    .px_2()
+                    .pl(px(8.0 + row.depth as f32 * 12.0))
+                    .pr_2()
                     .py_1()
                     .rounded_md()
-                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                        this.select_table(id, cx);
-                    }))
-                    .child(icon(
-                        IconName::Table,
-                        if selected {
-                            theme.foreground
-                        } else {
-                            theme.muted_foreground
-                        },
-                        14.0,
-                    ))
-                    .child(table.name.clone());
+                    .on_click(
+                        cx.listener(move |this: &mut Self, _, _, cx| match node_id.clone() {
+                            NodeId::Table(id) => this.select_table(id, cx),
+                            other => {
+                                this.tree_view.toggle(&this.tree, other);
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(glyph)
+                    .child(label);
                 item = if selected {
                     item.bg(theme.selected)
+                } else if active {
+                    item.bg(theme.surface_hover)
                 } else {
                     item.bg(theme.surface)
                         .hover(|style| style.bg(theme.surface_hover))
                 };
-                item
+                Some(item)
             }))
             .children(
                 (!state.tag_results.is_empty() || state.tag_filter.is_some())

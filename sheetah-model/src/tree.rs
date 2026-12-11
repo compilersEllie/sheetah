@@ -264,6 +264,20 @@ impl WorkspaceTree {
         })
     }
 
+    /// Reconcile one backend root with a flat table list, leaving other backends alone. The
+    /// TUI and GPUI shells use this with `SpreadsheetState::tables`.
+    pub fn sync_tables(&mut self, backend: &str, tables: &[TableSummary]) -> Result<TreeDelta> {
+        let mut commands = Vec::new();
+        let backend_id = NodeId::Backend(backend.to_string());
+        if self.node(&backend_id).is_none() {
+            commands.push(TreeCommand::AddBackend {
+                name: backend.to_string(),
+            });
+        }
+        self.reconcile_tables(&backend_id, tables, &mut commands);
+        self.run_commands(commands)
+    }
+
     fn sync_snapshot(
         &mut self,
         snapshot: &BTreeMap<String, Vec<TableSummary>>,
@@ -283,41 +297,54 @@ impl WorkspaceTree {
                     name: backend_name.clone(),
                 });
             }
-            let existing: Vec<NodeId> = self.children(&backend_id).to_vec();
-            let desired: BTreeSet<NodeId> =
-                tables.iter().map(|table| NodeId::Table(table.id)).collect();
-            for child in &existing {
-                if matches!(child, NodeId::Table(_)) && !desired.contains(child) {
-                    commands.push(TreeCommand::Remove {
-                        node: child.clone(),
-                    });
-                }
+            self.reconcile_tables(&backend_id, tables, &mut commands);
+        }
+        self.run_commands(commands)
+    }
+
+    fn reconcile_tables(
+        &self,
+        backend_id: &NodeId,
+        tables: &[TableSummary],
+        commands: &mut Vec<TreeCommand>,
+    ) {
+        let existing: Vec<NodeId> = self.children(backend_id).to_vec();
+        let desired: BTreeSet<NodeId> =
+            tables.iter().map(|table| NodeId::Table(table.id)).collect();
+        for child in &existing {
+            if matches!(child, NodeId::Table(_)) && !desired.contains(child) {
+                commands.push(TreeCommand::Remove {
+                    node: child.clone(),
+                });
             }
-            for table in tables {
-                let id = NodeId::Table(table.id);
-                match self.node(&id) {
-                    None => commands.push(TreeCommand::AttachTable {
-                        parent: backend_id.clone(),
-                        table: table.id,
-                        name: table.name.clone(),
-                    }),
-                    Some(node) => {
-                        if node.parent.as_ref() != Some(&backend_id) {
-                            commands.push(TreeCommand::Move {
-                                node: id.clone(),
-                                parent: backend_id.clone(),
-                            });
-                        }
-                        if node.name != table.name {
-                            commands.push(TreeCommand::Rename {
-                                node: id,
-                                name: table.name.clone(),
-                            });
-                        }
+        }
+        for table in tables {
+            let id = NodeId::Table(table.id);
+            match self.node(&id) {
+                None => commands.push(TreeCommand::AttachTable {
+                    parent: backend_id.clone(),
+                    table: table.id,
+                    name: table.name.clone(),
+                }),
+                Some(node) => {
+                    if node.parent.as_ref() != Some(backend_id) {
+                        commands.push(TreeCommand::Move {
+                            node: id.clone(),
+                            parent: backend_id.clone(),
+                        });
+                    }
+                    if node.name != table.name {
+                        commands.push(TreeCommand::Rename {
+                            node: id,
+                            name: table.name.clone(),
+                        });
                     }
                 }
             }
         }
+    }
+
+    fn run_commands(&mut self, commands: Vec<TreeCommand>) -> Result<TreeDelta> {
         let mut events = Vec::new();
         for command in commands {
             events.extend(command.apply(self)?.events);
@@ -802,6 +829,7 @@ pub struct TreeView {
     expanded: BTreeSet<NodeId>,
     rows: Vec<VisibleNode>,
     dirty: BTreeSet<NodeId>,
+    selected: Option<NodeId>,
 }
 
 impl TreeView {
@@ -816,6 +844,50 @@ impl TreeView {
 
     pub fn rows(&self) -> &[VisibleNode] {
         &self.rows
+    }
+
+    pub fn selected(&self) -> Option<&NodeId> {
+        self.selected.as_ref()
+    }
+
+    pub fn selected_row(&self) -> Option<&VisibleNode> {
+        let selected = self.selected.as_ref()?;
+        self.rows.iter().find(|row| &row.id == selected)
+    }
+
+    /// Select `node` when it is visible; returns whether it was.
+    pub fn select(&mut self, node: &NodeId) -> bool {
+        if self.rows.iter().any(|row| &row.id == node) {
+            self.selected = Some(node.clone());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Move the selection by `delta` rows, clamped to the visible list.
+    pub fn move_selection(&mut self, delta: i32) {
+        if self.rows.is_empty() {
+            self.selected = None;
+            return;
+        }
+        let current = self
+            .selected
+            .as_ref()
+            .and_then(|selected| self.rows.iter().position(|row| &row.id == selected))
+            .unwrap_or(0) as i32;
+        let next = (current + delta).clamp(0, self.rows.len() as i32 - 1) as usize;
+        self.selected = Some(self.rows[next].id.clone());
+    }
+
+    fn ensure_selection(&mut self) {
+        let visible = self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| self.rows.iter().any(|row| &row.id == selected));
+        if !visible {
+            self.selected = self.rows.first().map(|row| row.id.clone());
+        }
     }
 
     pub fn is_expanded(&self, node: &NodeId) -> bool {
@@ -874,6 +946,7 @@ impl TreeView {
             self.collect(tree, root, 0, &mut rows);
         }
         self.rows = rows;
+        self.ensure_selection();
     }
 
     fn refresh(&mut self, tree: &WorkspaceTree) {
@@ -894,6 +967,7 @@ impl TreeView {
             self.collect(tree, node, depth, &mut fresh);
             self.rows.splice(position..end, fresh);
         }
+        self.ensure_selection();
     }
 
     fn collect(

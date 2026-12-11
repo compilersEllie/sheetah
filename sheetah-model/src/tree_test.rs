@@ -422,3 +422,55 @@ async fn sync_notes_mirrors_the_vault() {
     tree.sync_notes("Vault", &store).await.expect("sync notes");
     assert_eq!(tree.children(&root).len(), 1);
 }
+
+#[test]
+fn view_selection_moves_and_falls_back_when_rows_disappear() {
+    let mut tree = WorkspaceTree::new();
+    let backend = backend(&mut tree, "Finance");
+    let mut view = TreeView::new(&tree);
+    assert_eq!(view.selected(), Some(&backend));
+
+    let delta = TreeCommand::CreateDirectory {
+        parent: backend.clone(),
+        name: "2026".to_string(),
+    }
+    .apply(&mut tree)
+    .expect("create directory");
+    view.apply(&tree, &delta);
+    let directory = tree.children(&backend)[0].clone();
+    view.move_selection(1);
+    assert_eq!(view.selected(), Some(&directory));
+
+    let delta = TreeCommand::Remove {
+        node: directory.clone(),
+    }
+    .apply(&mut tree)
+    .expect("remove directory");
+    view.apply(&tree, &delta);
+    assert_eq!(view.selected(), Some(&backend));
+    assert!(!view.select(&directory), "removed rows cannot be selected");
+}
+
+#[tokio::test]
+async fn sync_tables_leaves_other_backends_alone() {
+    use crate::backend::TableSummary;
+
+    let mut tree = WorkspaceTree::new();
+    let other = backend(&mut tree, "Other");
+    let table = NodeId::Table(TableId::new(5));
+    let delta = tree
+        .sync_tables(
+            "Finance",
+            &[TableSummary {
+                id: TableId::new(5),
+                name: "Budget".to_string(),
+            }],
+        )
+        .expect("sync tables");
+    assert!(!delta.events.is_empty());
+    assert!(tree.node(&other).is_some());
+    assert_eq!(
+        tree.children(&NodeId::Backend("Finance".to_string())),
+        std::slice::from_ref(&table)
+    );
+}
