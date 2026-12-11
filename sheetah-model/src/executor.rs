@@ -12,8 +12,6 @@
 //! Shells own the UI bridge: they submit work here and receive results over a channel they
 //! poll or await on their own executor.
 
-#![allow(dead_code)] // shells wire these in the async UI slice.
-
 use crate::error::{Result, SheetahError};
 use std::future::Future;
 use std::pin::Pin;
