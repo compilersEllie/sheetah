@@ -1170,7 +1170,8 @@ impl SpreadsheetSession {
 
         // Persist the selection; the display state is already applied above.
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             guard.set_active_view(table_id, Some(id)).await?;
             Ok::<_, SheetahError>(())
         }
@@ -1223,7 +1224,8 @@ impl SpreadsheetSession {
         self.set_status("loading");
 
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             let mut stored = guard.list_views(table_id).await?;
             // A table with nothing stored yet still lists the implicit default view; keep it
             // listed by storing it alongside the first user-created view.
@@ -1295,7 +1297,8 @@ impl SpreadsheetSession {
         self.set_status("loading");
 
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             guard.remove_view(table_id, id).await?;
             guard.flush().await?;
             if was_active {
@@ -1391,7 +1394,8 @@ impl SpreadsheetSession {
         self.set_status("loading");
 
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             guard.set_view(&view).await?;
             guard.flush().await?;
             reload_views(&*guard, table_id).await
@@ -2944,7 +2948,6 @@ fn resolve_active_view(views: &[crate::view::ViewDefinition], stored: Option<Vie
 }
 
 async fn load_table(backend: &mut dyn Backend, id: TableId) -> Result<LoadedTable> {
->>>>>>> 474a656 (feat(sheetah-model): manage named views in the session)
     let mut cells = backend.snapshot(&id).await?;
     let table = backend.get(&id).await?;
     let next_field_id = table
