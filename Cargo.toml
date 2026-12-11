@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "markdown-editor",
     "sheetah-conformance",
     "sheetah-gpui",
     "sheetah-model",

@@ -3919,6 +3919,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "markdown-editor"
+version = "0.1.0"
+dependencies = [
+ "sheetah-model",
+]
+
+[[package]]
 name = "maybe-rayon"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6878,6 +6885,7 @@ version = "0.1.1-pre-alpha"
 dependencies = [
  "env_logger",
  "log",
+ "markdown-editor",
  "parallax",
  "pollster 0.4.0",
  "sheetah-model",
