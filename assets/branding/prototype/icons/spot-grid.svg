@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Sheetah v3 cell grid icon draft">
+  <!-- V3 (strict 90-degree): nine identical square cells on an exact 3x3 grid (44px cells, 12px gaps, shared margins). One orange selected cell, one gold. No rotations, no offsets. -->
+  <rect x="8" y="8" width="240" height="240" rx="24" fill="#17120F"/>
+  <rect x="50" y="50" width="44" height="44" rx="4" fill="#8A7663"/>
+  <rect x="106" y="50" width="44" height="44" rx="4" fill="#D8BE96"/>
+  <rect x="162" y="50" width="44" height="44" rx="4" fill="#F07F24"/>
+  <rect x="50" y="106" width="44" height="44" rx="4" fill="#E8C9A0"/>
+  <rect x="106" y="106" width="44" height="44" rx="4" fill="#8A7663"/>
+  <rect x="162" y="106" width="44" height="44" rx="4" fill="#B8A08E"/>
+  <rect x="50" y="162" width="44" height="44" rx="4" fill="#B8A08E"/>
+  <rect x="106" y="162" width="44" height="44" rx="4" fill="#D9A441"/>
+  <rect x="162" y="162" width="44" height="44" rx="4" fill="#D8BE96"/>
+</svg>

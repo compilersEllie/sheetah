@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="585 390 650 335" role="img" aria-label="Sheetah cheetah mark from reference geometry in Rising Bars palette">
+  <!-- SHEETAH ORIGINAL v5: geometry guided strictly by the endorsed reference (pixel-measured):
+       hairpin hind paw, shared diagonal, horizontal front leg with hook paw, inner Z, throat line, tail curl.
+       Palette 100% from the Rising Bars icon: ink #17120F, body #ED8F2F (bar 4), front-leg sliver + selected cell #D8BE96 (bar 3).
+       Original parts: square cell-spots (one cream selected cell), bars palette throughout. Wordmark removed.
+       Coordinates in reference-pixel space. -->
+  <rect x="585" y="390" width="650" height="335" fill="#FFFFFF"/>
+
+  <!-- tail curl -->
+  <path d="M808,554 C750,595 700,612 665,604 C618,594 601,575 601,553 C601,522 630,494 678,482" fill="none" stroke="#17120F" stroke-width="21" stroke-linecap="round"/>
+
+  <!-- gold body: torso + head, thigh point shortened so it stays inside the hind leg -->
+  <path fill="#ED8F2F" d="M824,556 L841,598 L898,588 L895,648 L941,636 L979,578 L990,576 L1110,514 L1124,522 L1200,505 L1186,505 L1183,460 L1186,436 L1083,424 L1060,470 L1040,458 L1030,452 Q985,418 940,470 L870,520 Z"/>
+
+  <!-- navy/ink monoline: torso band -->
+  <path d="M896,612 L833,610 L808,550 L928,462 Q988,404 1047,438" fill="none" stroke="#17120F" stroke-width="21" stroke-linecap="round"/>
+  <!-- ink monoline: underside — hind hairpin paw, shared diagonal, front-leg bands + hook + blunt cut -->
+  <path d="M896,612 L879,646 L827,661 L854,688 Q858,706 872,698 L918,686 L965,630 L988,588 L1094,584 Q1125,585 1125,638 L1104,642 L985,661 L965,630" fill="none" stroke="#17120F" stroke-width="21" stroke-linecap="round"/>
+
+  <!-- front-leg sliver: tapered cream wedge high inside the leg, pointed at its root -->
+  <path d="M996,640 L1098,611 L1112,623 L1107,633 L1022,649 Z" fill="#D8BE96"/>
+
+  <!-- white casings between inner lines and gold -->
+  <path d="M882,543 L938,501 L953,547" fill="none" stroke="#FFFFFF" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M982,572 L1120,510" fill="none" stroke="#FFFFFF" stroke-width="15" stroke-linecap="round"/>
+  <path d="M1146,534 L1122,500" fill="none" stroke="#FFFFFF" stroke-width="27" stroke-linecap="round"/>
+
+  <!-- throat, inner Z + spur, mouth stroke -->
+  <path d="M988,584 L1128,522 L1150,538" fill="none" stroke="#17120F" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M879,529 L948,489 L978,537 L928,592" fill="none" stroke="#17120F" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M978,537 L1015,518" fill="none" stroke="#17120F" stroke-width="21" stroke-linecap="round"/>
+  <path d="M1150,538 L1120,497" fill="none" stroke="#17120F" stroke-width="21" stroke-linecap="round"/>
+
+  <!-- skull top + muzzle L + jaw -->
+  <path d="M1085,405 L1190,418 L1190,458" fill="none" stroke="#17120F" stroke-width="21" stroke-linejoin="round"/>
+  <path d="M1185,463 L1214,463 L1214,508 L1150,538" fill="none" stroke="#17120F" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- eye bracket -->
+  <path d="M1127,448 L1164,448 L1164,476" fill="none" stroke="#17120F" stroke-width="12" stroke-linecap="round"/>
+
+  <!-- white cuts: hind-paw slit, front-leg notch -->
+  <path d="M912,662 L858,678" fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round"/>
+  <path d="M1006,618 L1013,644" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round"/>
+
+  <!-- square cell-spots -->
+  <g fill="#17120F">
+    <rect x="835" y="547" width="20" height="20" rx="5"/>
+    <rect x="892" y="554" width="20" height="20" rx="5"/>
+    <rect x="965" y="472" width="20" height="20" rx="5"/>
+    <rect x="1032" y="520" width="20" height="20" rx="5"/>
+    <rect x="1128" y="471" width="20" height="20" rx="5"/>
+  </g>
+  <!-- selected cell -->
+  <rect x="1014" y="463" width="26" height="26" rx="6" fill="#D8BE96" stroke="#17120F" stroke-width="4"/>
+</svg>

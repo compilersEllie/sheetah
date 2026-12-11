@@ -1,0 +1,199 @@
+<!doctype html>
+<!-- PROTOTYPE (throwaway): "What should the Sheetah brand marks look like?"
+     Variants A-C: abstract app icons (spot grid / spot trail / spotted sheet) - spots are logo-only, not a UI direction.
+     Variants D-E: literal cheetah art for some marketing pieces (running silhouette / head & ears).
+     ?variant=A|B|C|D|E  ?theme=warm-dark|warm-light|cool-dark   (warm-dark = Sheetah Warm Pelt experiment, default)
+     Settled: orange is an owned accent, tone quietly playful, wordmark clean + tagline.
+     Run: open this file, or: python3 -m http.server --directory assets/branding/prototype 8765
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sheetah branding prototype (throwaway)</title>
+<style>
+  :root{
+    --bg:#1A1512; --fg:#F5E9DC; --panel:#231B16; --editor:#2A211B;
+    --surface:#3B2E25; --surface-hover:#544033; --border:#544033;
+    --selected:#6B4423; --muted:#B8A08E; --accent:#F07F24; --link:#F09A3E;
+    --danger:#E5534B; --code-bg:#ffffff14;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font-family:"IBM Plex Sans",system-ui,sans-serif;padding:28px 28px 110px}
+  code{font-family:"Lilex","IBM Plex Mono",ui-monospace,monospace;background:var(--code-bg);padding:1px 6px;border-radius:6px}
+  .proto-banner{background:var(--accent);color:#1A1512;font-weight:700;border-radius:10px;padding:8px 14px;display:inline-block;margin-bottom:18px}
+  h1{margin:0 0 6px;font-size:30px}
+  h2{margin:28px 0 10px;font-size:18px}
+  .muted{color:var(--muted)}
+  .grid{display:grid;grid-template-columns:1.2fr .8fr;gap:20px;align-items:start}
+  @media (max-width:900px){.grid{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:20px}
+  .stage{background:var(--editor);border:1px solid var(--border);border-radius:14px;padding:28px;text-align:center}
+  .stage img.main{max-width:100%;height:auto}
+  .stage img.main.icon{width:256px;height:256px}
+  .stage img.main.art{width:min(640px,100%)}
+  .ladder{display:flex;align-items:flex-end;gap:18px;flex-wrap:wrap;margin-top:16px}
+  .ladder figure{margin:0;text-align:center}
+  .ladder figcaption{font-size:12px;color:var(--muted);margin-top:6px;font-family:ui-monospace,monospace}
+  .tiles{display:flex;gap:12px;flex-wrap:wrap}
+  .tile{border:1px solid var(--border);border-radius:10px;padding:12px;text-align:center;font-size:12px;color:var(--muted)}
+  .tile.dark{background:#14100E;color:#B8A08E}
+  .tile.light{background:#FBF3E7;color:#7A6350}
+  .tile.mono img{filter:grayscale(1) contrast(1.15)}
+  .wordmark{display:flex;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:12px 16px}
+  .wordmark img{width:36px;height:36px;border-radius:9px}
+  .wordmark .name{font-size:22px;font-weight:600;letter-spacing:-.02em}
+  .wordmark .name .accent{color:var(--accent)}
+  .wordmark .tag{color:var(--muted);font-size:13px;margin-left:auto;text-align:right}
+  .swatches{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+  .sw{border:1px solid var(--border);border-radius:10px;overflow:hidden;font-size:12px}
+  .sw .chip{height:38px}
+  .sw .meta{padding:8px 10px;background:var(--panel)}
+  .sw .meta b{display:block;font-size:12px}
+  .sw .meta span{color:var(--muted);font-family:ui-monospace,monospace}
+  .themebar{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
+  .themebar button,.proscons button{background:var(--surface);color:var(--fg);border:1px solid var(--border);border-radius:999px;padding:7px 14px;cursor:pointer;font:inherit;font-size:13px}
+  .themebar button[aria-pressed="true"]{background:var(--selected);border-color:var(--accent)}
+  ul{margin:6px 0 0;padding-left:18px}
+  li{margin:4px 0}
+  .good li::marker{color:var(--accent)}
+  #switcher{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;background:#111;color:#F5E9DC;border:2px solid var(--accent);border-radius:999px;padding:8px 10px;display:flex;align-items:center;gap:12px;box-shadow:0 10px 30px #0009;z-index:10;font-size:14px}
+  #switcher button{background:transparent;color:inherit;border:0;font-size:20px;cursor:pointer;padding:2px 10px}
+  #switcher .label{min-width:230px;text-align:center}
+  kbd{background:#333;border-radius:4px;padding:1px 6px;font-family:ui-monospace,monospace}
+</style>
+</head>
+<body>
+<span class="proto-banner">PROTOTYPE — throwaway, do not ship</span>
+<h1>Sheetah branding: which marks survive?</h1>
+<p class="muted">Question: abstract app icon (A–C) vs literal cheetah art (D–E), on an owned warm-pelt palette.
+Settled inputs: orange = owned accent · spots are <b>logo-only</b>, not a UI direction · quietly playful · clean wordmark + tagline.
+Flip variants with the bottom bar or <kbd>←</kbd>/<kbd>→</kbd>. Palette below is an experiment only — JSON lives in <code>themes/</code> here, <b>not</b> in <code>assets/themes/</code>, so the app is unchanged.</p>
+
+<div class="themebar" id="themebar" role="group" aria-label="Palette experiment"></div>
+
+<div class="grid">
+  <section class="card">
+    <h2 id="variant-title" style="margin-top:0"></h2>
+    <div class="stage"><img id="variant-img" class="main icon" alt=""></div>
+    <h2>Size ladder</h2>
+    <div class="ladder" id="ladder"></div>
+    <h2>On backgrounds / monochrome</h2>
+    <div class="tiles" id="tiles"></div>
+  </section>
+
+  <div>
+    <section class="card">
+      <h2 style="margin-top:0">Wordmark context</h2>
+      <div class="wordmark">
+        <img id="wm-icon" alt="">
+        <span class="name">sheet<span class="accent">ah</span></span>
+        <span class="tag">A fast, local-first sheet<br>for notes and data.</span>
+      </div>
+      <ol class="muted" style="margin-top:12px">
+        <li>App icon in a titlebar/dock at 32–36px (above).</li>
+        <li>Tagline is settled (Q9); the two-tone <code>ah</code> is only a preview — final wordmark monochrome behaviour is a later round.</li>
+      </ol>
+    </section>
+
+    <section class="card proscons">
+      <h2 style="margin-top:0">Read on this variant</h2>
+      <p id="variant-blurb" class="muted"></p>
+      <b>Works</b><ul class="good" id="variant-good"></ul>
+      <b>Risks</b><ul id="variant-bad"></ul>
+    </section>
+
+    <section class="card">
+      <h2 style="margin-top:0">Palette experiment — <span id="theme-name"></span></h2>
+      <div class="swatches" id="swatches"></div>
+      <p class="muted" id="theme-note"></p>
+    </section>
+  </div>
+</div>
+
+<nav id="switcher" aria-label="Prototype variant switcher">
+  <button id="prev" aria-label="Previous variant">←</button>
+  <span class="label" id="switcher-label"></span>
+  <button id="next" aria-label="Next variant">→</button>
+</nav>
+
+<script>
+const THEMES = {
+  "warm-dark": {name:"Sheetah Warm Pelt Dark (experiment, default)", note:"Warm charcoal neutrals + tawny cheetah orange accent. Token keys match assets/themes/catppuccin-mocha.json; accent/brand.orange are extra keys the current GPUI Theme struct ignores — promoting this needs an accent token in sheetah-gpui/src/theme.rs (later round, not done here).",
+    vars:{"--bg":"#1A1512","--fg":"#F5E9DC","--panel":"#231B16","--editor":"#2A211B","--surface":"#3B2E25","--surface-hover":"#544033","--border":"#544033","--selected":"#6B4423","--muted":"#B8A08E","--accent":"#F07F24","--link":"#F09A3E","--danger":"#E5534B","--code-bg":"#FFFFFF14"},
+    swatches:[["background","#1A1512"],["panel.background","#231B16"],["editor.background","#2A211B"],["surface.background","#3B2E25"],["border / surface.hover","#544033"],["selected.background","#6B4423"],["foreground","#F5E9DC"],["muted.foreground","#B8A08E"],["accent (brand.orange)","#F07F24"],["link","#F09A3E"],["danger (base.red)","#E5534B"]]},
+  "warm-light": {name:"Sheetah Warm Pelt Light (experiment)", note:"Warm paper light counterpart. NOTE: current GPUI theme code is dark-only in practice (mode documented, app dark-only) — a light default needs real theming support work, see theme.rs. Shown here to judge the palette family, not as a shippable file yet.",
+    vars:{"--bg":"#FBF3E7","--fg":"#2B1D12","--panel":"#F3E7D3","--editor":"#FFF9EF","--surface":"#EFE0C8","--surface-hover":"#E5CFA8","--border":"#D8BE96","--selected":"#E9B872","--muted":"#7A6350","--accent":"#C2610F","--link":"#B35C0E","--danger":"#B42318","--code-bg":"#2B1D1214"},
+    swatches:[["background","#FBF3E7"],["panel.background","#F3E7D3"],["editor.background","#FFF9EF"],["surface.background","#EFE0C8"],["border / surface.hover","#D8BE96"],["selected.background","#E9B872"],["foreground","#2B1D12"],["muted.foreground","#7A6350"],["accent (darkened for light)","#C2610F"],["link","#B35C0E"],["danger (base.red)","#B42318"]]},
+  "cool-dark": {name:"Cool Slate (Catppuccin Mocha, current shipped)", note:"Status quo baseline for comparison: cool mauve-grey neutrals. The icon SVGs keep their warmPelt colours in every palette mode — app icons normally stay constant across UI themes.",
+    vars:{"--bg":"#1E1E2E","--fg":"#CDD6F4","--panel":"#11111B","--editor":"#181825","--surface":"#313244","--surface-hover":"#45475A","--border":"#45475A","--selected":"#585B70","--muted":"#9399B2","--accent":"#F38BA8","--link":"#4799EB","--danger":"#E81123","--code-bg":"#FFFFFF14"},
+    swatches:[["background","#1E1E2E"],["panel.background","#11111B"],["editor.background","#181825"],["surface.background","#313244"],["border / surface.hover","#45475A"],["selected.background","#585B70"],["foreground","#CDD6F4"],["muted.foreground","#9399B2"],["(no owned accent)","#F38BA8"],["link","#4799EB"],["danger (base.red)","#E81123"]]}
+};
+const VARIANTS = {
+  A:{name:"Cell Grid (90°)", file:"icons/spot-grid.svg", kind:"icon", blurb:"V3 strict 90°: nine identical square cells on an exact 3×3 grid — equal 44px cells, 12px gaps, shared margins. One orange selected cell, one gold. No rotations or offsets anywhere.",
+     good:["Best cell/node reading of the three icon drafts","One orange spot = selected/focused thing, matches accent role","Distinctive silhouette vs generic doc/table icons"],
+     bad:["At 16px the 3×3 cells compress toward texture; the orange cell still reads","Exact-grid cells may read as a generic spreadsheet/app-grid icon"]},
+  B:{name:"Rising Bars — SETTLED app icon", file:"icons/rising-bars.svg", kind:"icon", blurb:"SETTLED (2026-12-11): ascending bar chart — five perfect rectangles, equal widths/gaps, shared baseline and axis rule, final bar cheetah orange. Speed as growth, in recognisable chart form. Spec in docs/branding.md.",
+     good:["Most recognisable data ideal of the three: a chart anyone reads instantly","Perfect rectangles survive 16px best — orange bar still reads","Rising bars encode speed/growth without any decoration"],
+     bad:["Weakest sheet and cheetah reading: nothing pelt-like remains","Generic analytics/stock-app risk; needs the wordmark beside it"]},
+  C:{name:"Sheet of Cells (90°)", file:"icons/spotted-sheet.svg", kind:"icon", blurb:"V3 strict 90°: perfect portrait sheet rectangle with header band and an exact 2×3 grid of square cells inside; one orange cell outlined as selected. No tilt, no diagonal fold.",
+     good:["Most immediately 'sheet' of the three","Spots-as-cells literal inside the page"],
+     bad:["Generic document-icon risk (every notes app)","Header band + outlined cell details flatten below 48px; sheet mass still reads"]},
+  D:{name:"Cheetah Whole — PARKED (too messy for now)", file:"icons/../art/cheetah-silhouette.svg", kind:"art", blurb:"PARKED 2026-12-11: reference-guided cheetah (hairpin hind paw, shared diagonal, hook front leg, inner Z, tail curl) in the Rising Bars palette with square cell-spots. Judged too messy at hand-drawn fidelity and too close to the stock template to ship. Revisit only with a properly original pose/illustration. Not for UI chrome.",
+     good:["Unmistakable cheetah + speed in marketing contexts","Spots inside the silhouette carry the pelt idea"],
+     bad:["Pose and leg construction closely follow the reference — differentiation is palette + square cell-spots, not a new pose","Useless below ~128px wide"]},
+  E:{name:"Cheetah Head — PARKED", file:"icons/../art/cheetah-head-ears.svg", kind:"art", blurb:"PARKED 2026-12-11 (stale faceted attempt, not rebuilt in the guided style): angular polygon face with mitered ink outline. Superseded by the Rising Bars decision; revisit only if a literal head mark is commissioned.",
+     good:["Works as Discord/social avatar and spot illustration","Ears make it read 'animal' even when simplified"],
+     bad:["Front-facing mascot heads drift toward clip-art/cute","Staying 'quietly playful' while using a mascot face is a fine line"]}
+};
+const KEYS = Object.keys(VARIANTS);
+const params = new URLSearchParams(location.search);
+let variant = KEYS.includes(params.get("variant")) ? params.get("variant") : "A";
+let themeKey = THEMES[params.get("theme")] ? params.get("theme") : "warm-dark";
+
+const $ = id => document.getElementById(id);
+function setURL(){ const u = new URL(location); u.searchParams.set("variant",variant); u.searchParams.set("theme",themeKey); history.replaceState(null,"",u); }
+function applyTheme(){
+  const t = THEMES[themeKey];
+  for (const [k,v] of Object.entries(t.vars)) document.documentElement.style.setProperty(k,v);
+  $("theme-name").textContent = t.name;
+  $("theme-note").textContent = t.note;
+  $("swatches").innerHTML = t.swatches.map(([n,hex]) =>
+    `<div class="sw"><div class="chip" style="background:${hex}"></div><div class="meta"><b>${n}</b><span>${hex}</span></div></div>`).join("");
+  document.querySelectorAll("#themebar button").forEach(b => b.setAttribute("aria-pressed", b.dataset.theme === themeKey ? "true":"false"));
+}
+function render(){
+  const v = VARIANTS[variant];
+  setURL();
+  $("variant-title").textContent = `${variant} — ${v.name}`;
+  $("switcher-label").textContent = `${variant} (${v.name}) · ${themeKey}`;
+  const img = $("variant-img");
+  img.src = v.file; img.alt = v.name; img.className = "main " + v.kind;
+  $("wm-icon").src = VARIANTS.B.file; // Rising Bars settled as the app icon (Q10); A/C rejected as generic/childlike
+  $("variant-blurb").textContent = v.blurb;
+  $("variant-good").innerHTML = v.good.map(x=>`<li>${x}</li>`).join("");
+  $("variant-bad").innerHTML = v.bad.map(x=>`<li>${x}</li>`).join("");
+  const sizes = v.kind === "icon" ? [16,24,32,48,64,128,256] : [128,256,512];
+  $("ladder").innerHTML = sizes.map(s =>
+    `<figure><img src="${v.file}" width="${s}" height="${v.kind==="icon"?s:Math.round(s/2)}" alt=""><figcaption>${s}px</figcaption></figure>`).join("");
+  $("tiles").innerHTML = `
+    <div class="tile dark"><img src="${v.file}" width="64" height="${v.kind==="icon"?64:32}" alt=""><br>on dark</div>
+    <div class="tile light"><img src="${v.file}" width="64" height="${v.kind==="icon"?64:32}" alt=""><br>on light</div>
+    <div class="tile mono"><img src="${v.file}" width="64" height="${v.kind==="icon"?64:32}" alt=""><br>monochrome</div>`;
+  applyTheme();
+}
+function step(d){ variant = KEYS[(KEYS.indexOf(variant)+d+KEYS.length)%KEYS.length]; render(); }
+$("prev").onclick = () => step(-1);
+$("next").onclick = () => step(1);
+document.addEventListener("keydown", e => {
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName||"")) return;
+  if (e.key === "ArrowRight") step(1);
+  if (e.key === "ArrowLeft") step(-1);
+});
+$("themebar").innerHTML = Object.entries(THEMES).map(([k,t]) =>
+  `<button data-theme="${k}" aria-pressed="false">${t.name}</button>`).join("");
+document.querySelectorAll("#themebar button").forEach(b => b.onclick = () => { themeKey = b.dataset.theme; render(); });
+render();
+</script>
+</body>
+</html>

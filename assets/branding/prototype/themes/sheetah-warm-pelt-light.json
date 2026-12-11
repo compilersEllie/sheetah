@@ -1,0 +1,21 @@
+{
+  "name": "Sheetah Warm Pelt Light (prototype)",
+  "mode": "light",
+  "colors": {
+    "background": "#FBF3E7",
+    "foreground": "#2B1D12",
+    "panel.background": "#F3E7D3",
+    "editor.background": "#FFF9EF",
+    "surface.background": "#EFE0C8",
+    "surface.hover": "#E5CFA8",
+    "border": "#D8BE96",
+    "selected.background": "#E9B872",
+    "muted.foreground": "#7A6350",
+    "danger.background": "#F8D7D0",
+    "base.red": "#B42318",
+    "link": "#B35C0E",
+    "code.background": "#2B1D1214",
+    "accent": "#C2610F",
+    "brand.orange": "#F07F24"
+  }
+}
