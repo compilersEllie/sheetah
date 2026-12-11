@@ -147,6 +147,15 @@ jobs:
         cargo check -p sheetah-model --no-default-features --features backend-csv --locked
         cargo test -p sheetah-parallax --no-default-features --features backend-memory --locked
 
+    # Benchmarks are wall-clock and noisy on shared runners, so the gate
+    # checks machine-independent invariants (see the script) rather than
+    # absolute timings. The dev profile reuses the test build.
+    - name: Benchmark regression check
+      if: steps.changes.outputs.code == 'true'
+      run: |
+        cargo bench -p sheetah-model --benches --profile dev | tee bench.out
+        python3 scripts/check_bench_regression.py bench.out
+
     - name: Build
       if: steps.changes.outputs.code == 'true'
       run: cargo build --locked
