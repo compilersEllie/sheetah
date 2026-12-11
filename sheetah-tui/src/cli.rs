@@ -15,6 +15,10 @@ Usage: sheetah-tui [COMMAND]
 
 Without a command, opens the interactive spreadsheet TUI.
 
+Global options (before the command):
+  --workspace DIR       Workspace directory (default: the settings choice or
+                        the current directory; SHEETAH_WORKSPACE_DIR also works)
+
 Commands:
   commands              List the commands shared by the palette and the CLI
   backends              List workspace backends with table counts
@@ -192,8 +196,29 @@ fn no_args(rest: &[String], command: CliCommand) -> Result<CliCommand, String> {
     }
 }
 
-/// Run one CLI command against the local SQLite database.
-pub async fn run(command: CliCommand) -> Result<(), Box<dyn Error>> {
+/// Split a leading `--workspace DIR` / `--workspace=DIR` global flag from the
+/// argument list. Only a flag before the subcommand is recognized; anything
+/// else is left for [`parse`] to handle (and reject).
+pub fn split_workspace_flag(args: &[String]) -> (Option<PathBuf>, Vec<String>) {
+    if let Some(first) = args.first() {
+        if first == "--workspace" {
+            if let Some(dir) = args.get(1) {
+                return (Some(PathBuf::from(dir)), args[2..].to_vec());
+            }
+        } else if let Some(dir) = first
+            .strip_prefix("--workspace=")
+            .filter(|dir| !dir.is_empty())
+        {
+            return (Some(PathBuf::from(dir)), args[1..].to_vec());
+        }
+    }
+    (None, args.to_vec())
+}
+
+/// Run one CLI command against the workspace at `workspace` when given,
+/// otherwise the settings-chosen workspace, otherwise the plain local
+/// database flow.
+pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     if command == CliCommand::Help {
         print!("{HELP}");
         return Ok(());
@@ -206,13 +231,21 @@ pub async fn run(command: CliCommand) -> Result<(), Box<dyn Error>> {
         command,
         CliCommand::Backends | CliCommand::BackendsAdd { .. } | CliCommand::BackendsRemove { .. }
     ) {
-        return run_backends(command).await;
+        return run_backends_in(command, workspace).await;
     }
     let settings = Settings::load().unwrap_or_else(|error| {
         eprintln!("sheetah: {error}; using default settings");
         Settings::default()
     });
-    let session = frontend::open_local_at(settings.database.path.clone()).await?;
+    let chosen = workspace.or_else(|| settings.chosen_workspace());
+    let session = match chosen {
+        Some(dir) => {
+            let session = frontend::local_workspace_at(&dir).await?;
+            let _ = Settings::record_workspace_in_global(&dir);
+            session
+        }
+        None => frontend::open_local_at(settings.database.path.clone()).await?,
+    };
     match command {
         CliCommand::Help => unreachable!("handled above"),
         CliCommand::Completions { .. } => unreachable!("handled above"),
@@ -257,11 +290,20 @@ pub async fn run(command: CliCommand) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// List/add/remove workspace backends in the current directory's workspace
-/// config, mirroring the shells' backend manager flows. Removal requires
+/// List/add/remove workspace backends in the workspace directory's config,
+/// mirroring the shells' backend manager flows. Removal requires
 /// `--yes`; `--destroy` also deletes the backend's data.
-async fn run_backends(command: CliCommand) -> Result<(), Box<dyn Error>> {
-    let dir = std::env::current_dir()?;
+async fn run_backends_in(
+    command: CliCommand,
+    workspace: Option<PathBuf>,
+) -> Result<(), Box<dyn Error>> {
+    let dir = workspace
+        .or_else(|| {
+            Settings::load()
+                .ok()
+                .and_then(|settings| settings.chosen_workspace())
+        })
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let config_path = dir.join(WORKSPACE_CONFIG_FILE);
     let mut config = WorkspaceConfig::load_or_default(&config_path)?;
     if config.backends.is_empty() {
@@ -405,6 +447,27 @@ mod tests {
             Ok(CliCommand::Show {
                 table: Some("Budget".to_string())
             })
+        );
+    }
+
+    #[test]
+    fn splits_leading_workspace_flag() {
+        assert_eq!(
+            split_workspace_flag(&args(&["--workspace", "/tmp/ws", "tables"])),
+            (Some(PathBuf::from("/tmp/ws")), args(&["tables"]))
+        );
+        assert_eq!(
+            split_workspace_flag(&args(&["--workspace=/tmp/ws", "tables"])),
+            (Some(PathBuf::from("/tmp/ws")), args(&["tables"]))
+        );
+        assert_eq!(
+            split_workspace_flag(&args(&["tables"])),
+            (None, args(&["tables"]))
+        );
+        // A missing value falls through to parse, which rejects it.
+        assert_eq!(
+            split_workspace_flag(&args(&["--workspace"])),
+            (None, args(&["--workspace"]))
         );
     }
 
