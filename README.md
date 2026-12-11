@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="packaging/icons/sheetah.svg" width="96" height="96" alt="Sheetah app icon: five rising bars ending in cheetah orange">
+</p>
+
 # Sheetah
 
 **A local-first workspace for spreadsheets, notes, and data.**

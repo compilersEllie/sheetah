@@ -2425,6 +2425,8 @@ fn titlebar(window: &mut Window, cx: &mut Context<SheetahApp>) -> impl IntoEleme
         .flex()
         .items_center()
         .justify_center()
+        .gap_2()
+        .child(icon(IconName::RisingBars, theme.foreground, 20.0))
         .child("Sheetah");
 
     if uses_explicit_titlebar_actions() {

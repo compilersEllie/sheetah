@@ -1,7 +1,8 @@
 # Branding — settled direction (prototype)
 
-Status: **settled for now** (2026-12-11). This records the brainstorming/grilling outcome and the
-prototype assets in `assets/branding/prototype/`. Nothing here is wired into the apps yet.
+Status: **settled and implemented** (2026-12-11). This records the brainstorming/grilling outcome and the
+prototype assets in `assets/branding/prototype/`. The icon is now wired into the GPUI titlebar and
+packaging (see below); the Warm Pelt palette remains an unpromoted experiment.
 
 ## Decision: Rising Bars is the app icon
 
@@ -48,8 +49,16 @@ token in the GPUI `Theme` struct (`sheetah-gpui/src/theme.rs` currently ignores 
 default-theme selection (the loader currently picks the first alphabetical JSON), light-mode support
 (currently dark-only in practice), and regenerated screenshots.
 
-## Next steps when implementing
+## Implemented surfaces
 
-1. Export the icon at 16–1024px (`.ico`/`.icns`/PNG) from `rising-bars.svg` with a committed script.
-2. Wire it as the GPUI window/taskbar icon and packaging icons; regenerate affected screenshots.
-3. Decide the Warm Pelt promotion (above) as its own change — do not couple it to the icon landing.
+- `packaging/icons/sheetah.{svg,png,ico,icns}` replaced with Rising Bars (PNG 256², ICO + ICNS
+  generated from the SVG master); shipped by the `.deb`/`.rpm` assets in `sheetah-gpui/Cargo.toml`
+  and used as the Android launcher icon source via `app.icon` in `sheetah-parallax/parallax.toml`.
+- GPUI titlebar shows the icon (`IconName::RisingBars`, embedded from
+  `sheetah-gpui/assets/icons/rising-bars.svg`, mirrored at `assets/icons/rising-bars.svg`) beside the
+  "Sheetah" title. gpui-fast 0.1.19 has no window-icon API, so the OS window icon comes from packaging.
+- README header carries the icon.
+
+## Remaining
+
+- Decide the Warm Pelt promotion (above) as its own change — deliberately not coupled to the icon.
