@@ -111,6 +111,19 @@ and an empty draft clears that column's filter. The `⊂` heading marker shows a
 scripts/capture-screenshot.sh filter-draft.png --state filter-draft
 ```
 
+## Formulas
+
+![GPUI grid with formula results](screenshots/formulas.png)
+
+A cell draft starting with `=` is a formula: here `B1` holds `=SUM(A1:A4)` and displays `100`,
+and `B2` holds `=A1*2+5` and displays `25`. Editing a formula cell reopens its raw text, commits
+recalculate every dependent in dependency order, and the stored cell keeps the formula text (the
+displayed result is recomputed on load).
+
+```bash
+scripts/capture-screenshot.sh formulas.png --state formula
+```
+
 ## Command palette
 
 ![GPUI command palette filtered to the CSV commands](screenshots/gpui-command-palette.png)
@@ -223,7 +236,8 @@ That writes `docs/screenshots/multi-table.png`. With no arguments it writes
 `--keep-db` to preserve an existing database and `--state` to render a prepared UI state:
 `editor` opens the column editor, `notes` switches to the notes view with a seeded temporary
 vault, `notes-editing` opens the notes editor with a cursor and selection, and
-`notes-quick-switch` / `notes-search` open the find overlays:
+`notes-quick-switch` / `notes-search` open the find overlays, and `formula` seeds input cells
+plus `=SUM(A1:A4)` / `=A1*2+5` formula cells:
 
 ```bash
 scripts/capture-screenshot.sh custom.png /tmp/screenshots --keep-db --state editor
