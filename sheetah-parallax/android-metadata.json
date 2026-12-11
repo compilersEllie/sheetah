@@ -1,0 +1,33 @@
+{
+  "description": "Sheetah local-first notes, spreadsheets, databases, forms and PKM.",
+  "application_attributes": {
+    "roundIcon": "@mipmap/ic_launcher_round",
+    "appCategory": "productivity",
+    "description": "@string/app_description",
+    "allowBackup": true,
+    "usesCleartextTraffic": false,
+    "resizeableActivity": true
+  },
+  "activity_attributes": {},
+  "screen_orientation": "fullUser",
+  "permissions": [
+    { "name": "android.permission.INTERNET" },
+    { "name": "android.permission.POST_NOTIFICATIONS" },
+    { "name": "android.permission.READ_EXTERNAL_STORAGE", "maxSdkVersion": 32 },
+    { "name": "android.permission.READ_MEDIA_IMAGES" },
+    { "name": "android.permission.READ_MEDIA_VIDEO" },
+    { "name": "android.permission.READ_MEDIA_AUDIO" },
+    { "name": "android.permission.READ_MEDIA_VISUAL_USER_SELECTED" }
+  ],
+  "strings": {
+    "app_description": "Sheetah local-first notes, spreadsheets, databases, forms and PKM."
+  },
+  "store_listing": {
+    "name": "Sheetah",
+    "short_description": "Local-first notes, spreadsheets and databases.",
+    "long_description": "Sheetah combines Markdown notes, spreadsheets, tables, forms, charts and PKM in one local-first app.\n\n- Full-file Markdown note editing\n- Per-line rendering for headings, lists, code, tables, images and links\n- Spreadsheet grids and shared tables\n- Folder organisation\n- Command-palette workflows\n\nRendering for file-launching (.md, .csv, Excel, other data files), external file editing and saved workspace files is in progress.",
+    "category": "productivity",
+    "website": "https://github.com/compilersEllie/sheetah",
+    "privacy_policy": "https://github.com/compilersEllie/sheetah#readme"
+  }
+}
