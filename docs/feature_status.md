@@ -65,6 +65,7 @@ migration PR fills the column.
 | Column schema inference and manual override | ✅ | ✅ | ✅ | ➖ | 🚧 | Partial | Column editor in GPUI/TUI/Parallax (manual override); inference is session-side. See [`auto_schema.md`](auto_schema.md). |
 | Column editor (rename + type) | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Tap a column header in Parallax. The edit pencil (`✎` Parallax, pencil glyph GPUI) shows only on the selected column. |
 | Display sort and filters | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Persisted per view. |
+| Named views | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Multiple named views per table (create/rename/delete/switch, `v` cycles in TUI); active view persisted per table. See [`table_roadmap.md`](table_roadmap.md) slice 4. |
 | Table tag filter | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | |
 | CSV import/export | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | GPUI/TUI path prompts; CLI takes paths. Parallax only previews synthetic CSV text in the file tree. |
 | Command palette | ✅ | ✅ | ✅ | 🚧 | 🚧 | Partial | Context-gated entries and multi-step flows (`table.new-named`, `table.switch`, `table.export`) in the model; GPUI/TUI render palette + step panels, Parallax renders both for model flows (its file-manager flows stay shell-local). CLI `commands` lists the registry; it cannot run palette entries interactively. |
