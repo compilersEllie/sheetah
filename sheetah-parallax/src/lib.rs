@@ -565,15 +565,6 @@ struct ConversionError {
     error_index: usize,
 }
 
-/// One in-progress touch swipe.
-#[derive(Clone, Copy, Debug)]
-struct SwipeTrack {
-    start: parallax::gpui::Point<parallax::gpui::Pixels>,
-    current: parallax::gpui::Point<parallax::gpui::Pixels>,
-    from_left_edge: bool,
-    from_top_edge: bool,
-}
-
 /// One option in a `PaletteFlow` step.
 #[derive(Clone, Debug)]
 struct PaletteOption {
@@ -1052,8 +1043,7 @@ struct Demo {
     conversion_error_cursor: usize,
     /// Clear `palette_field` on next render (needs `window`).
     pending_palette_clear: bool,
-    /// Active swipe tracking (start/current + which edge it started on).
-    swipe_track: Option<SwipeTrack>,
+
     /// Set when a palette run opened the rename/column form; consumed in
     /// `render` (which has the window needed to seed the field).
     seed_rename_field: bool,
@@ -1200,7 +1190,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             next_conversion_id: 0,
             conversion_error_cursor: 0,
             pending_palette_clear: false,
-            swipe_track: None,
             seed_rename_field: false,
             seed_column_field: false,
             recent_commands: Vec::new(),
@@ -1795,57 +1784,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             let target = rename_target_for_label(source);
             self.palette_flow = None;
             self.apply_rename_target(target, &chosen, cx);
-        }
-    }
-
-    /// Track touches; edge swipes open panels. Left-edge swipe-right
-    /// opens the file manager; top swipe-down opens the command palette.
-    fn handle_touch_swipe(
-        &mut self,
-        event: &parallax::gpui::TouchEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use parallax::gpui::TouchPhase;
-        let pos = event.position;
-        match event.phase {
-            TouchPhase::Started => {
-                self.swipe_track = Some(SwipeTrack {
-                    start: pos,
-                    current: pos,
-                    from_left_edge: pos.x < px(24.),
-                    from_top_edge: pos.y < px(48.),
-                });
-            }
-            TouchPhase::Moved => {
-                if let Some(track) = self.swipe_track.as_mut() {
-                    track.current = pos;
-                }
-            }
-            TouchPhase::Ended | TouchPhase::Cancelled => {
-                let Some(track) = self.swipe_track.take() else {
-                    return;
-                };
-                if matches!(event.phase, TouchPhase::Cancelled) {
-                    return;
-                }
-                let current = pos;
-                let dx = f32::from(current.x - track.start.x);
-                let dy = f32::from(current.y - track.start.y);
-                if track.from_left_edge && dx > 72. && dy.abs() < 96. {
-                    if !self.show_menu {
-                        self.refresh_tree();
-                    }
-                    self.show_menu = true;
-                    cx.notify();
-                }
-                if track.from_top_edge && dy > 72. && dx.abs() < 96. {
-                    open_palette(&self.session);
-                    self.palette_field
-                        .update(cx, |field, cx| field.set_text("", window, cx));
-                    cx.notify();
-                }
-            }
         }
     }
 
@@ -3333,8 +3271,9 @@ impl Render for Demo {
         }
         let colors = cx.theme().colors;
         let insets = window.insets().effective();
-        let swipe_view = cx.weak_entity();
         let note_active = matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_)));
+        let palette_open =
+            self.session.state().command_palette.is_some() || self.palette_flow.is_some();
         let note_status = if note_active {
             let source = self.notes.state().displayed_source().to_string();
             let (chars, line_count) = note_counts(&source);
@@ -3376,10 +3315,6 @@ impl Render for Demo {
                 this.selected_entry = None;
                 cx.notify();
             }))
-            .on_touch(move |event, window, app| {
-                let view = swipe_view.clone();
-                let _ = view.update(app, |this, cx| this.handle_touch_swipe(event, window, cx));
-            })
             .on_action(cx.listener(|this, _a: &ConversionCancel, _window, cx| {
                 if let Some(id) = this.conversions.first().map(|c| c.id) {
                     this.conversion_cancel(id, cx);
@@ -3453,7 +3388,11 @@ impl Render for Demo {
                                 Button::new("menu")
                                     .size(ControlSize::Small)
                                     .variant(ButtonVariant::Ghost)
-                                    .child(glyph("☰"))
+                                    .child(if self.show_menu {
+                                        glyph("✕").into_any_element()
+                                    } else {
+                                        glyph("☰").into_any_element()
+                                    })
                                     .on_click(cx.listener(|this, _, _window, cx| {
                                         if !this.show_menu {
                                             this.refresh_tree();
@@ -3500,11 +3439,23 @@ impl Render for Demo {
                                 Button::new("palette")
                                     .size(ControlSize::Small)
                                     .variant(ButtonVariant::Ghost)
-                                    .child(glyph("⌘"))
+                                    .child(if palette_open {
+                                        glyph("✕").into_any_element()
+                                    } else {
+                                        glyph("⌘").into_any_element()
+                                    })
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        open_palette(&this.session);
-                                        this.palette_field
-                                            .update(cx, |field, cx| field.set_text("", window, cx));
+                                        if this.session.state().command_palette.is_some()
+                                            || this.palette_flow.is_some()
+                                        {
+                                            dispatch(&this.session, Command::Cancel);
+                                            this.palette_flow = None;
+                                        } else {
+                                            open_palette(&this.session);
+                                            this.palette_field.update(cx, |field, cx| {
+                                                field.set_text("", window, cx)
+                                            });
+                                        }
                                         cx.notify();
                                     })),
                             ),
