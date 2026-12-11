@@ -1865,16 +1865,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(self.palette_field.clone()))
-                    .child(
-                        Button::new("palette-close")
-                            .size(ControlSize::Small)
-                            .child(glyph("✕"))
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.palette_flow = None;
-                                cx.notify();
-                            })),
-                    ),
+                    .child(div().flex_1().child(self.palette_field.clone())),
             )
             .into_any_element()
     }
@@ -2459,16 +2450,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(self.palette_field.clone()))
-                    .child(
-                        Button::new("palette-close")
-                            .size(ControlSize::Small)
-                            .child(glyph("✕"))
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                dispatch(&this.session, Command::Cancel);
-                                cx.notify();
-                            })),
-                    ),
+                    .child(div().flex_1().child(self.palette_field.clone())),
             )
             .into_any_element()
     }
@@ -2701,15 +2683,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().text_sm().child("Files"))
-                    .child(
-                        Button::new("menu-close")
-                            .child(glyph("✕"))
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.show_menu = false;
-                                cx.notify();
-                            })),
-                    ),
+                    .child(div().flex_1().text_sm().child("Files")),
             )
             .child(
                 ScrollView::new("file-tree")
