@@ -961,6 +961,44 @@ fn glyph(icon: &'static str) -> impl IntoElement {
     div().text_sm().child(icon)
 }
 
+/// Rising Bars app-icon colours (left → right) and bar heights in the 256px master space.
+const RISING_BAR_COLORS: [u32; 5] = [0x8A7663, 0xB99B78, 0xD8BE96, 0xED8F2F, 0xF07F24];
+const RISING_BAR_HEIGHTS: [f32; 5] = [32., 52., 78., 108., 142.];
+
+/// The Rising Bars app icon drawn from divs (same no-`AssetSource` constraint as [`glyph`]):
+/// dark rounded tile, five ascending bars on a shared baseline, cream axis rule. Geometry mirrors
+/// `packaging/icons/sheetah.svg` at 256px (24px bars, 12px gaps starting at x=44, bottoms at y=184,
+/// baseline y=196) — keep in sync with `docs/branding.md`.
+fn rising_bars(tile: f32) -> impl IntoElement {
+    let s = tile / 256.;
+    let mut icon = div()
+        .relative()
+        .size(px(tile))
+        .rounded(px(24. * s))
+        .overflow_hidden()
+        .bg(parallax::gpui::rgb(0x17120F));
+    for (ix, (height, color)) in RISING_BAR_HEIGHTS.iter().zip(RISING_BAR_COLORS).enumerate() {
+        icon = icon.child(
+            div()
+                .absolute()
+                .left(px((44. + ix as f32 * 36.) * s))
+                .top(px((184. - height) * s))
+                .w(px(24. * s))
+                .h(px(height * s))
+                .bg(parallax::gpui::rgb(color)),
+        );
+    }
+    icon.child(
+        div()
+            .absolute()
+            .left(px(36. * s))
+            .top(px(196. * s))
+            .w(px(184. * s))
+            .h(px(8. * s))
+            .bg(parallax::gpui::rgb(0xD8BE96)),
+    )
+}
+
 /// An SVG icon from a vendored MIT/ISC pack (Lucide). `currentColor` is
 /// replaced with `color_hex`; no `AssetSource` hook is needed because
 /// `Svg` accepts inline data. Returns a `size` dp square element.
@@ -2683,6 +2721,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(rising_bars(28.))
                     .child(div().flex_1().text_sm().child("Files")),
             )
             .child(
@@ -2897,8 +2936,23 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .into_any_element()
             }
             None => div()
-                .text_sm()
-                .child("Select a file from the side menu (top left).")
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_3()
+                .py_8()
+                .child(rising_bars(72.))
+                .child(div().text_xl().child("Sheetah"))
+                .child(
+                    div()
+                        .text_sm()
+                        .child("A fast, local-first sheet for notes and data."),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .child("Select a file from the side menu (top left)."),
+                )
                 .into_any_element(),
         };
 
@@ -2930,6 +2984,24 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             .flex_col()
             .gap_3()
             .p_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(rising_bars(44.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_xl().child("Sheetah"))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .child("A fast, local-first sheet for notes and data."),
+                            ),
+                    ),
+            )
             .child(div().text_xl().child("Settings"))
             .child(div().text_sm().child("Appearance"))
             .child(
@@ -3727,6 +3799,21 @@ mod tests {
         assert_eq!(active, 1, "the next tab slides into the active slot");
         close_tab(&mut tabs, &mut active, 0);
         assert_eq!(active, 0);
+    }
+
+    #[test]
+    fn rising_bars_match_the_brand_icon_geometry() {
+        assert_eq!(RISING_BAR_COLORS.len(), RISING_BAR_HEIGHTS.len());
+        assert!(
+            RISING_BAR_HEIGHTS.windows(2).all(|pair| pair[0] < pair[1]),
+            "bars strictly ascend: {RISING_BAR_HEIGHTS:?}"
+        );
+        assert_eq!(
+            *RISING_BAR_COLORS.last().expect("five bars"),
+            0xF07F24,
+            "final bar is cheetah orange"
+        );
+        let _ = rising_bars(48.);
     }
 
     #[test]
