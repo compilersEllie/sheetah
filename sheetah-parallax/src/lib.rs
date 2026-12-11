@@ -574,6 +574,46 @@ struct PaletteFlow {
     free_text: bool,
 }
 
+/// Parse `input` as CSV (RFC-4180-style quoted cells; commas + newlines
+/// inside quotes; `""` escape), returning rows of cells.
+fn parse_csv(input: &str) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut cell = String::new();
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    cell.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cell.push(ch);
+            }
+        } else {
+            match ch {
+                '"' if cell.is_empty() => in_quotes = true,
+                ',' => row.push(std::mem::take(&mut cell)),
+                '\n' => {
+                    row.push(std::mem::take(&mut cell));
+                    rows.push(std::mem::take(&mut row));
+                }
+                '\r' => {}
+                _ => cell.push(ch),
+            }
+        }
+    }
+    if !cell.is_empty() || !row.is_empty() {
+        row.push(cell);
+        rows.push(row);
+    }
+    rows
+}
+
 /// A single-component file/new name: trimmed, no separators or traversal.
 fn sanitized_file_name(input: &str) -> Option<String> {
     let trimmed = input.trim();
@@ -2113,6 +2153,75 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             self.open_tab(Pane::Sheet(id), window, cx);
         }
         cx.notify();
+    }
+
+    /// Open external Markdown `content` as a note named `name` (file
+    /// launching scaffold; intent routing + write-back pending).
+    #[expect(dead_code, reason = "file-launching intent routing pending")]
+    pub fn open_external_markdown(
+        &mut self,
+        name: &str,
+        content: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let stem = name
+            .trim_end_matches(".md")
+            .trim_end_matches(".markdown")
+            .trim_end_matches(".txt");
+        let slug = sanitized_file_name(stem).unwrap_or_else(|| "imported".to_string());
+        let _ = pollster::block_on(self.notes.create_note(&slug, content));
+        self.refresh_tree();
+        self.open_tab(Pane::Note(slug), window, cx);
+    }
+
+    /// Open external CSV `content` as a table named `name`, filling cells
+    /// (file launching scaffold; intent routing + write-back pending).
+    #[expect(dead_code, reason = "file-launching intent routing pending")]
+    pub fn open_external_csv(
+        &mut self,
+        name: &str,
+        content: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = parse_csv(content);
+        if rows.is_empty() {
+            return;
+        }
+        let _ = pollster::block_on(self.session.create_table());
+        let id = self.session.state().table_id;
+        let table_name = name.trim_end_matches(".csv").trim_end_matches(".tsv");
+        let table_name = sanitized_file_name(table_name).unwrap_or_else(|| "Imported".to_string());
+        if let Some(id) = id {
+            rename_sheet_to(&self.session, id, &table_name);
+        }
+        let need_cols = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        let need_rows = rows.len().max(1);
+        let have_cols = self.session.state().column_names.len();
+        let have_rows = self.session.state().cells.len();
+        for _ in have_cols..need_cols {
+            dispatch_add_column(&self.session);
+        }
+        for _ in have_rows..need_rows {
+            dispatch_add_row(&self.session);
+        }
+        for (r, row) in rows.iter().enumerate() {
+            for (c, value) in row.iter().enumerate() {
+                self.session.select_cell(c as u32, r as u32);
+                replace_draft(&self.session, value);
+                if let Err(error) = pollster::block_on(self.session.commit_edit()) {
+                    log::error!("csv cell commit failed: {error}");
+                }
+            }
+        }
+        self.sync_cell_field(window, cx);
+        self.refresh_tree();
+        if let Some(id) = self.session.state().table_id {
+            self.open_tab(Pane::Sheet(id), window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// Create a note and show it in the editor.
@@ -3834,6 +3943,29 @@ mod tests {
             "non-zero size, got {size:?}"
         );
         assert!(non_zero > 0, "non-transparent pixels rendered");
+    }
+
+    #[test]
+    fn csv_parsing_handles_quotes_commas_and_newlines() {
+        let rows = parse_csv(
+            r#"a,b,c
+1,"x,y","say ""hi"""
+2,"multi
+line",z
+"#,
+        );
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], vec!["a", "b", "c"]);
+        assert_eq!(rows[1], vec!["1", "x,y", r#"say "hi""#]);
+        assert_eq!(
+            rows[2],
+            vec![
+                "2",
+                "multi
+line",
+                "z"
+            ]
+        );
     }
 
     #[test]
