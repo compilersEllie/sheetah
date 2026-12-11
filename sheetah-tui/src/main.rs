@@ -10,14 +10,13 @@ use crossterm::{
 use ratatui::{Terminal, backend::CrosstermBackend};
 use sheetah_model::{
     frontend::CursorMovement,
-    frontend::NoteStore,
-    frontend::{CommandOutcome, Key},
+    frontend::{CommandOutcome, FileNoteStore, Key},
     frontend::{InputMode, SpreadsheetSession},
     frontend::{KeyModifiers as ChordModifiers, Settings},
     frontend::{NodeId, TreeView, WorkspaceTree},
     frontend::{NotesInputMode, NotesSession},
 };
-use std::{error::Error, io};
+use std::{error::Error, io, path::PathBuf};
 
 /// Which top-level tab the terminal shows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,11 +32,13 @@ enum Pane {
     Grid,
 }
 
-struct App<S: NoteStore> {
+struct App {
     view: View,
     pane: Pane,
     spreadsheet: SpreadsheetSession,
-    notes: NotesSession<S>,
+    notes: NotesSession<FileNoteStore>,
+    /// Workspace directory the notes session is currently rooted in.
+    workspace_dir: Option<PathBuf>,
     notes_scroll: u16,
     tree: WorkspaceTree,
     tree_view: TreeView,
@@ -103,6 +104,7 @@ async fn run_tui(workspace: Option<std::path::PathBuf>) -> Result<(), Box<dyn Er
         spreadsheet,
         notes,
         notes_scroll: 0,
+        workspace_dir: None,
         tree,
         tree_view,
     };
@@ -120,8 +122,8 @@ async fn run_tui(workspace: Option<std::path::PathBuf>) -> Result<(), Box<dyn Er
     result
 }
 
-async fn run_loop<S: NoteStore>(
-    app: &mut App<S>,
+async fn run_loop(
+    app: &mut App,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     settings: &Settings,
 ) -> Result<(), Box<dyn Error>> {
@@ -163,8 +165,8 @@ async fn run_loop<S: NoteStore>(
 }
 
 /// Dispatch a key to the active tab, with Tab switching between the spreadsheet and notes.
-async fn handle_app_key<S: NoteStore>(
-    app: &mut App<S>,
+async fn handle_app_key(
+    app: &mut App,
     key: KeyEvent,
     settings: &Settings,
 ) -> Result<bool, Box<dyn Error>> {
@@ -198,20 +200,50 @@ async fn handle_app_key<S: NoteStore>(
         }
         return Ok(false);
     }
-    match app.view {
+    let result = match app.view {
         View::Tables => match app.pane {
             Pane::Tree => handle_tree_key(app, key).await,
             Pane::Grid => handle_key(&app.spreadsheet, key, settings).await,
         },
         View::Notes => handle_notes_key(app, key).await,
+    };
+    sync_workspace_notes(app).await;
+    result
+}
+
+/// When the spreadsheet session switched workspace (palette flow), point the
+/// notes session at the new workspace's vault, resync the tree, and record
+/// the switch in global recents.
+async fn sync_workspace_notes(app: &mut App) {
+    let state = app.spreadsheet.state();
+    if state.workspace_dir == app.workspace_dir {
+        return;
     }
+    app.workspace_dir = state.workspace_dir.clone();
+    if let Some(dir) = &state.workspace_dir {
+        let _ = Settings::record_workspace_in_global(dir);
+    }
+    if let Some(vault) = state.notes_vault_path.clone() {
+        app.notes = sheetah_model::frontend::local_notes(vault);
+        let _ = app.notes.open().await;
+    }
+    app.tree = WorkspaceTree::new();
+    let backend = state
+        .selected_backend
+        .clone()
+        .unwrap_or_else(|| "local".to_string());
+    if let Err(error) = app.tree.sync_tables(&backend, &state.tables) {
+        eprintln!("sheetah: workspace tree resync failed: {error}");
+    }
+    app.tree_view = TreeView::new(&app.tree);
+    if let Some(id) = state.table_id {
+        app.tree_view.select(&NodeId::Table(id));
+    }
+    app.notes_scroll = 0;
 }
 
 /// Navigate the workspace tree: move, expand/collapse, and open tables.
-async fn handle_tree_key<S: NoteStore>(
-    app: &mut App<S>,
-    key: KeyEvent,
-) -> Result<bool, Box<dyn Error>> {
+async fn handle_tree_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn Error>> {
     match key.code {
         KeyCode::Up => app.tree_view.move_selection(-1),
         KeyCode::Down => app.tree_view.move_selection(1),
@@ -252,10 +284,7 @@ async fn handle_tree_key<S: NoteStore>(
 }
 
 /// Map a key press onto the shared notes session while the notes tab is active.
-async fn handle_notes_key<S: NoteStore>(
-    app: &mut App<S>,
-    key: KeyEvent,
-) -> Result<bool, Box<dyn Error>> {
+async fn handle_notes_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn Error>> {
     let mode = app.notes.state().input_mode();
     let control = key.modifiers.intersects(
         KeyModifiers::CONTROL
@@ -408,7 +437,8 @@ mod tests {
     use sheetah_model::frontend::SortOrder;
     use sheetah_model::frontend::{InputMode, PathPrompt};
     use sheetah_model::{
-        frontend::InMemoryNoteStore,
+        frontend::FileNoteStore,
+        frontend::NoteStore,
         frontend::NotesSearchMode,
         frontend::{NoteId, NoteUid},
     };
@@ -446,21 +476,26 @@ mod tests {
         super::handle_key(session, key, &Settings::default()).await
     }
 
-    async fn handle_app_key<S: NoteStore>(
-        app: &mut App<S>,
-        key: KeyEvent,
-    ) -> Result<bool, Box<dyn Error>> {
+    async fn handle_app_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn Error>> {
         super::handle_app_key(app, key, &Settings::default()).await
     }
 
     static NEXT_DB: AtomicUsize = AtomicUsize::new(0);
 
-    struct TempDb(PathBuf);
+    struct TempDb(Vec<PathBuf>);
 
     impl Drop for TempDb {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            for path in &self.0 {
+                let _ = std::fs::remove_file(path);
+                let _ = std::fs::remove_dir_all(path);
+            }
         }
+    }
+
+    fn temp_notes_dir() -> PathBuf {
+        let id = NEXT_DB.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("sheetah-tui-notes-{}-{id}", std::process::id()))
     }
 
     async fn opened_session() -> Result<(SpreadsheetSession, TempDb), Box<dyn Error>> {
@@ -471,7 +506,7 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&path);
         let session = sheetah_model::frontend::open_local_at(path.clone()).await?;
-        Ok((session, TempDb(path)))
+        Ok((session, TempDb(vec![path])))
     }
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -974,9 +1009,11 @@ mod tests {
     }
 
     async fn opened_app(
-        store: InMemoryNoteStore,
-    ) -> Result<(App<InMemoryNoteStore>, TempDb), Box<dyn Error>> {
-        let (spreadsheet, db) = opened_session().await?;
+        store: FileNoteStore,
+        notes_root: PathBuf,
+    ) -> Result<(App, TempDb), Box<dyn Error>> {
+        let (spreadsheet, mut db) = opened_session().await?;
+        db.0.push(notes_root);
         let notes = NotesSession::opened(Arc::new(RwLock::new(store))).await?;
         let mut tree = WorkspaceTree::new();
         tree.sync_tables("local", &spreadsheet.state().tables)?;
@@ -991,6 +1028,7 @@ mod tests {
                 spreadsheet,
                 notes,
                 notes_scroll: 0,
+                workspace_dir: None,
                 tree,
                 tree_view,
             },
@@ -1000,7 +1038,8 @@ mod tests {
 
     #[tokio::test]
     async fn tree_pane_navigates_expands_and_opens_tables() -> Result<(), Box<dyn Error>> {
-        let (mut app, _db) = opened_app(InMemoryNoteStore::new()).await?;
+        let notes_root = temp_notes_dir();
+        let (mut app, _db) = opened_app(FileNoteStore::new(&notes_root), notes_root).await?;
         assert!(!handle_app_key(&mut app, key(KeyCode::Tab)).await?);
         assert_eq!(app.pane, Pane::Tree);
 
@@ -1020,7 +1059,7 @@ mod tests {
     }
 
     /// Tab twice from the grid: grid -> tree -> notes.
-    async fn enter_notes<S: NoteStore>(app: &mut App<S>) -> Result<(), Box<dyn Error>> {
+    async fn enter_notes(app: &mut App) -> Result<(), Box<dyn Error>> {
         handle_app_key(app, key(KeyCode::Tab)).await?;
         handle_app_key(app, key(KeyCode::Tab)).await?;
         Ok(())
@@ -1028,7 +1067,8 @@ mod tests {
 
     #[tokio::test]
     async fn notes_tab_switches_navigates_scrolls_and_quits() -> Result<(), Box<dyn Error>> {
-        let mut store = InMemoryNoteStore::new();
+        let notes_root = temp_notes_dir();
+        let mut store = FileNoteStore::new(&notes_root);
         store
             .put_note(
                 &note_id("Alpha"),
@@ -1041,7 +1081,7 @@ mod tests {
                 "---\ntitle: Beta\n---\n\n- beta\n".to_owned(),
             )
             .await?;
-        let (mut app, _db) = opened_app(store).await?;
+        let (mut app, _db) = opened_app(store, notes_root).await?;
         assert_eq!(app.notes.state().selected, Some(note_id("Alpha")));
 
         enter_notes(&mut app).await?;
@@ -1063,7 +1103,8 @@ mod tests {
 
     #[tokio::test]
     async fn entering_the_notes_tab_refreshes_from_the_store() -> Result<(), Box<dyn Error>> {
-        let mut store = InMemoryNoteStore::new();
+        let notes_root = temp_notes_dir();
+        let mut store = FileNoteStore::new(&notes_root);
         store
             .put_note(
                 &note_id("Alpha"),
@@ -1079,6 +1120,7 @@ mod tests {
             spreadsheet,
             notes,
             notes_scroll: 0,
+            workspace_dir: None,
             tree: WorkspaceTree::new(),
             tree_view: TreeView::new(&WorkspaceTree::new()),
         };
@@ -1101,13 +1143,45 @@ mod tests {
         assert_eq!(state.selected.as_ref().map(|id| id.uid), Some(alpha_uid));
         assert_eq!(state.selected.as_ref().map(|id| id.as_str()), Some("gamma"));
         assert_eq!(state.title(), "Gamma");
+        std::fs::remove_dir_all(&notes_root).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switching_workspace_reroots_notes_and_records_it() -> Result<(), Box<dyn Error>> {
+        let notes_root = temp_notes_dir();
+        let (mut app, _db) = opened_app(FileNoteStore::new(&notes_root), notes_root).await?;
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let ws_dir = std::env::temp_dir().join(format!("sheetah-tui-switch-{unique}"));
+        std::fs::create_dir_all(ws_dir.join("notes"))?;
+        std::fs::write(
+            ws_dir.join("notes/alpha.md"),
+            "---\ntitle: Alpha\n---\n\n# Alpha\n",
+        )?;
+
+        app.spreadsheet.switch_workspace(&ws_dir).await?;
+        sync_workspace_notes(&mut app).await;
+
+        assert_eq!(app.workspace_dir, Some(ws_dir.clone()));
+        assert_eq!(
+            app.notes.state().selected.as_ref().map(|id| id.as_str()),
+            Some("alpha"),
+            "notes reopened from the new workspace vault"
+        );
+
+        std::fs::remove_dir_all(&ws_dir).ok();
         Ok(())
     }
 
     #[tokio::test]
     async fn notes_tab_filters_by_tag_and_deletes_with_confirmation() -> Result<(), Box<dyn Error>>
     {
-        let mut store = InMemoryNoteStore::new();
+        let notes_root = temp_notes_dir();
+        let mut store = FileNoteStore::new(&notes_root);
         store
             .put_note(
                 &note_id("Alpha"),
@@ -1120,7 +1194,7 @@ mod tests {
                 "---\ntitle: Beta\n---\n\nBeta\n".to_owned(),
             )
             .await?;
-        let (mut app, _db) = opened_app(store).await?;
+        let (mut app, _db) = opened_app(store, notes_root).await?;
         enter_notes(&mut app).await?;
 
         handle_app_key(&mut app, key(KeyCode::Char('t'))).await?;
@@ -1144,14 +1218,15 @@ mod tests {
 
     #[tokio::test]
     async fn notes_editor_keys_type_move_save_and_cancel() -> Result<(), Box<dyn Error>> {
-        let mut store = InMemoryNoteStore::new();
+        let notes_root = temp_notes_dir();
+        let mut store = FileNoteStore::new(&notes_root);
         store
             .put_note(
                 &note_id("Alpha"),
                 "---\ntitle: Alpha\n---\n\nhello\n".to_owned(),
             )
             .await?;
-        let (mut app, _db) = opened_app(store).await?;
+        let (mut app, _db) = opened_app(store, notes_root).await?;
 
         enter_notes(&mut app).await?;
         handle_app_key(&mut app, key(KeyCode::Enter)).await?;
@@ -1181,14 +1256,15 @@ mod tests {
 
     #[tokio::test]
     async fn notes_tab_opens_quick_switch_and_full_text_search() -> Result<(), Box<dyn Error>> {
-        let mut store = InMemoryNoteStore::new();
+        let notes_root = temp_notes_dir();
+        let mut store = FileNoteStore::new(&notes_root);
         store
             .put_note(
                 &note_id("Alpha"),
                 "---\ntitle: Alpha\n---\n\ntent\n".to_owned(),
             )
             .await?;
-        let (mut app, _db) = opened_app(store).await?;
+        let (mut app, _db) = opened_app(store, notes_root).await?;
         enter_notes(&mut app).await?;
 
         handle_app_key(
