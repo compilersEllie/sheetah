@@ -163,6 +163,12 @@ unmerged branches.
 - **Workspace tree:** slice 1, sync, and TUI/GPUI rendering shipped (PR #136); attachment
   store/preview, CRUD keys, Parallax renderer, and directory/link persistence remain —
   [`workspace_tree.md`](workspace_tree.md) §9.
+- **Shell convergence:** GPUI (desktop) and Parallax (Android) both maintained for now;
+  Parallax is the convergence target once desktop parity lands (storage, notes editor,
+  icons, keyboard, packaging, screenshot script) — decision and gate in
+  [`parallax_alignment.md`](parallax_alignment.md). Parallax parity gaps (named views,
+  structural edits, tag filter, quick switch, search) are tracked in
+  [`feature_status.md`](feature_status.md)'s Parallax column.
 - **Frontend/backend trait migration:** GPUI, TUI, and Parallax still have to implement the
   `Frontend` trait (the CLI declaration exists); shared conformance key scripts and golden tests
   are pending phases — [`frontend_backend_traits.md`](frontend_backend_traits.md),
