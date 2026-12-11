@@ -1,21 +1,12 @@
-//! Dependency-free baseline benchmarks for the workspace tree and its
-//! incremental flattening cache.
+//! Benchmarks for the workspace tree and its incremental flattening cache.
 //!
 //! Run with `cargo bench -p sheetah-model --bench tree`.
 
 use sheetah_model::frontend::{NodeId, TreeCommand, TreeView, WorkspaceTree};
-use std::time::Instant;
 
 const NODES: u64 = 1_000;
 
-fn report(name: &str, elapsed: std::time::Duration, iterations: u32) {
-    println!(
-        "{name:<36} {:>10.0} ns/iter",
-        elapsed.as_nanos() as f64 / f64::from(iterations)
-    );
-}
-
-fn main() {
+fn populated_tree() -> (WorkspaceTree, NodeId, Vec<NodeId>) {
     let mut tree = WorkspaceTree::new();
     TreeCommand::AddBackend {
         name: "Finance".to_string(),
@@ -31,29 +22,38 @@ fn main() {
         .apply(&mut tree)
         .expect("directory");
     }
+    let directories = tree.children(&backend).to_vec();
+    (tree, backend, directories)
+}
 
-    let iterations = 200;
-    let start = Instant::now();
-    for _ in 0..iterations {
-        TreeView::new(&tree);
-    }
-    report("TreeView full flatten", start.elapsed(), iterations);
+fn main() {
+    divan::main();
+}
 
-    let mut view = TreeView::new(&tree);
-    let directories: Vec<NodeId> = tree.children(&backend).to_vec();
-    let start = Instant::now();
-    for directory in &directories {
+#[divan::bench]
+fn tree_view_full_flatten(bencher: divan::Bencher) {
+    let (tree, _, _) = populated_tree();
+    bencher.bench(|| TreeView::new(divan::black_box(&tree)));
+}
+
+#[divan::bench]
+fn tree_view_incremental_rename(bencher: divan::Bencher) {
+    let (tree, _, directories) = populated_tree();
+    // `Bencher::bench` takes a shareable `Fn`, so the measured state uses locks.
+    let tree = std::sync::Mutex::new(tree);
+    let view = std::sync::Mutex::new(TreeView::new(&tree.lock().expect("tree")));
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    bencher.bench(|| {
+        let mut tree = tree.lock().expect("tree");
+        let mut view = view.lock().expect("view");
+        let index = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let directory = directories[index % directories.len()].clone();
         let delta = TreeCommand::Rename {
-            node: directory.clone(),
-            name: format!("{}-renamed", tree.node(directory).expect("node").name),
+            node: directory,
+            name: format!("renamed-{index}"),
         }
         .apply(&mut tree)
         .expect("rename");
         view.apply(&tree, &delta);
-    }
-    report(
-        "TreeView incremental rename",
-        start.elapsed(),
-        directories.len() as u32,
-    );
+    });
 }
