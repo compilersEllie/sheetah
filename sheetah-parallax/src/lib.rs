@@ -1573,9 +1573,19 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
     /// Write the field's name into the column editor, then commit it.
     fn commit_column_editor(&mut self, cx: &mut Context<Self>) {
         let text = self.column_field.read(cx).text().to_string();
+        // Capture requested kind + column before commit clears the editor.
+        let requested = self.session.state().column_editor;
         commit_column_editor_text(&self.session, &text);
-        if self.session.state().column_editor.is_some() {
-            self.register_conversion_from_editor();
+        if let Some(editor) = requested {
+            let kind_label = editor.kind().label().to_string();
+            let kind_index = editor.kind_index;
+            let column = editor.column as usize;
+            let session_applied = self.session.state().column_editor.is_none();
+            let invalid =
+                invalid_cells_for_kind(&self.session.state().cells, column, editor.kind());
+            if session_applied && !invalid.is_empty() {
+                self.register_conversion_if_invalid(column, kind_index, &kind_label);
+            }
         }
         self.rescan_conversions();
         cx.notify();
@@ -2195,33 +2205,35 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             conversion.invalid =
                 invalid_cells_for_kind(&cells, conversion.column, conversion.kind());
         }
+        // Conversion done once no invalid cells remain; clear completed.
+        self.conversions.retain(|c| !c.invalid.is_empty());
     }
 
-    /// Register an in-flight conversion from a rejected column commit.
-    fn register_conversion_from_editor(&mut self) {
+    /// Register an in-flight conversion when invalid cells remain.
+    fn register_conversion_if_invalid(
+        &mut self,
+        column: usize,
+        kind_index: usize,
+        kind_label: &str,
+    ) {
         let state = self.session.state();
-        let Some(editor) = state.column_editor.clone() else {
-            return;
-        };
-        let invalid = invalid_cells_for_kind(&state.cells, editor.column as usize, editor.kind());
+        let options = sheetah_model::frontend::ColumnKind::OPTIONS;
+        let kind = options[kind_index % options.len()];
+        let invalid = invalid_cells_for_kind(&state.cells, column, kind);
         if invalid.is_empty() {
             return;
         }
         let table_name = state.active_table_name().to_string();
-        let column_name = state
-            .column_names
-            .get(editor.column as usize)
-            .cloned()
-            .unwrap_or_default();
+        let column_name = state.column_names.get(column).cloned().unwrap_or_default();
         let id = self.next_conversion_id;
         self.next_conversion_id += 1;
         self.conversions.push(ConversionInFlight {
             id,
             table_name,
             column_name,
-            column: editor.column as usize,
-            kind_index: editor.kind_index,
-            kind_label: editor.kind().label().to_string(),
+            column,
+            kind_index,
+            kind_label: kind_label.to_string(),
             invalid,
         });
     }
