@@ -4,7 +4,7 @@
 //! [`AssetSource`] and rendered with [`gpui::svg`], which tints them with the surrounding text
 //! color, so every icon follows the active theme automatically.
 
-use gpui::{prelude::*, px, svg, AssetSource, Hsla, SharedString};
+use gpui::{img, prelude::*, px, svg, AssetSource, Hsla, SharedString};
 use std::borrow::Cow;
 
 /// Every icon shipped with the app.
@@ -75,6 +75,16 @@ pub fn icon(name: IconName, color: Hsla, size: f32) -> impl IntoElement {
         .into_any_element()
 }
 
+/// The app icon (Rising Bars) at `size`, in its own settled colours. The SVG
+/// renderer here is monochrome (it tints every path with the text colour), so
+/// the full-colour logo goes through the raster asset instead.
+pub fn app_icon(size: f32) -> impl IntoElement {
+    img("icons/sheetah-app.png")
+        .w(px(size))
+        .h(px(size))
+        .into_any_element()
+}
+
 /// Application assets: the embedded icon pack. `list` reports every icon so tests and future
 /// pickers can enumerate the pack without touching the filesystem.
 pub struct Assets;
@@ -92,6 +102,7 @@ impl AssetSource for Assets {
             "icons/pencil.svg" => &include_bytes!("../assets/icons/pencil.svg")[..],
             "icons/trash.svg" => &include_bytes!("../assets/icons/trash.svg")[..],
             "icons/rising-bars.svg" => &include_bytes!("../assets/icons/rising-bars.svg")[..],
+            "icons/sheetah-app.png" => &include_bytes!("../assets/icons/sheetah-app.png")[..],
             _ => return Ok(None),
         };
         Ok(Some(Cow::Borrowed(bytes)))

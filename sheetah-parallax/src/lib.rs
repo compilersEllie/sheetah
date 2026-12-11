@@ -3143,18 +3143,22 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .items_center()
                     .gap_1()
                     .child(state.column_names[c].clone())
-                    .child(
-                        div()
-                            .text_sm()
-                            .px_1()
-                            .py_1()
-                            .child(glyph("✎"))
-                            .id(ElementId::named_usize("column-edit", c))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.begin_column_editor(c as u32, window, cx);
-                            })),
-                    )
+                    // The edit pencil shows only on the selected column; the
+                    // header itself stays tappable for every column.
+                    .when(c as u32 == selected_col, |cell| {
+                        cell.child(
+                            div()
+                                .text_sm()
+                                .px_1()
+                                .py_1()
+                                .child(glyph("✎"))
+                                .id(ElementId::named_usize("column-edit", c))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.begin_column_editor(c as u32, window, cx);
+                                })),
+                        )
+                    })
                     .id(ElementId::named_usize("column", c))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.begin_column_editor(c as u32, window, cx)
@@ -3568,7 +3572,9 @@ impl Render for Demo {
                                     .child(if palette_open {
                                         glyph("✕").into_any_element()
                                     } else {
-                                        glyph("⌘").into_any_element()
+                                        // The commands button carries the app
+                                        // logo (Rising Bars), not a ⌘ glyph.
+                                        rising_bars(18.).into_any_element()
                                     })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if this.session.state().command_palette.is_some()
