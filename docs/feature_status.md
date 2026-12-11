@@ -73,7 +73,7 @@ migration PR fills the column.
 | Save / flush persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | Mutations flush; `s` saves explicitly. Parallax commits into the in-memory backend only; nothing persists on device yet. |
 | Path prompt | ✅ | ✅ | ✅ | ➖ | ➖ | Shipped | CLI receives paths as arguments instead. No file paths on the Android shell. |
 | Undo / redo | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | Design in [`commands.md`](commands.md#undo--redo-planned). |
-| Formulas (`SUM`, `IF`, references) | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
+| Formulas (arithmetic, references, `SUM`/`AVG`/`MIN`/`MAX`/`COUNT`) | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | `=`-cells store their text and display the cached result; recalculation on commit/load/`add_row`, cycles show `error: circular reference`. No `IF`, cross-table references, or Excel function library. See [`table_roadmap.md`](table_roadmap.md) slice 5. |
 | Query console | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
 | Charts | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
 | Forms | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |

@@ -102,9 +102,10 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 553 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 585 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
-markdown rendering, view sorting/filtering and view-definition storage, workspace-tree model/
+markdown rendering, view sorting/filtering and view-definition storage, formula parsing/
+evaluation/recalculation, workspace-tree model/
 content sync/session, note parsing/store/session with `NoteUid` identity, media-embed path
 resolution, note transclusion, task-checkbox toggling, frontmatter property editing, fuzzy
 quick-switch ranking, trigram full-text/regex search, layered settings with global/workspace
@@ -116,10 +117,11 @@ runs need `libxkbcommon-x11-dev`, which CI installs). Counts verified 2026-12-12
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, icons, themes, and TUI rendering with `TestBackend`; GPUI
 window/render wiring remains covered by the opt-in screenshot harness.
-Coverage was regenerated 2026-12-12: tarpaulin prints 6229/7009 lines (88.87%) for
-`sheetah-model` with the documented LLVM engine and 6407/7023 (91.23%) with the ptrace engine
+Coverage was regenerated 2026-12-12: tarpaulin prints 6669/7466 lines (89.32%) for
+`sheetah-model` with the documented LLVM engine and 6850/7479 (91.59%) with the ptrace engine
 (both including frontend/conformance lines the command pulls in). Every critical-core module in
-`AGENTS.md` is at 100% under LLVM. Frontend ptrace coverage is `sheetah-gpui/src/main.rs`
+`AGENTS.md` is at 100% under LLVM. Frontend ptrace coverage (same day, before the formula
+change; frontend runtime code is unchanged by it) is `sheetah-gpui/src/main.rs`
 365/1447 plus `fonts.rs` 1/1, `icons.rs` 36/41, and `theme.rs` 73/80, and
 `sheetah-tui/src/main.rs` 105/215 plus `ui.rs` 477/541, `cli.rs` 86/185, and `frontend.rs` 2/2.
 Regenerate rather than quoting these figures after structural changes.
@@ -149,9 +151,9 @@ update the owner, not just this index, when work lands. Always check
 `git branch -a --no-merged main` before starting a slice — several roadmapped features exist on
 unmerged branches.
 
-- **Tables:** row/column delete, insert, reorder; named views; formula basics —
-  [`table_roadmap.md`](table_roadmap.md) slices 2, 4, 5 (per-view filters and CSV import/export,
-  slices 1 and 3, have shipped).
+- **Tables:** row/column delete, insert, reorder; named views —
+  [`table_roadmap.md`](table_roadmap.md) slices 2 and 4 (per-view filters, CSV import/export,
+  and formula basics — slices 1, 3, and 5 — have shipped).
 - **Spreadsheet undo/redo:** planned design in
   [`commands.md`](commands.md#undo--redo-planned) (notes-editor undo already ships).
 - **Notes:** configurable vault path and last-opened-note restore remain —
