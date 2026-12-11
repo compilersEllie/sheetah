@@ -1004,6 +1004,8 @@ fn icon(name: &str, cx: &Context<Demo>) -> impl IntoElement {
         "settings" => include_str!("../icons/settings.svg"),
         "folder-plus" => include_str!("../icons/folder-plus.svg"),
         "folder-arrow" => include_str!("../icons/folder-symlink.svg"),
+        "file-plus" => include_str!("../icons/file-plus.svg"),
+        "table" => include_str!("../icons/table.svg"),
         _ => include_str!("../icons/arrow-right.svg"),
     };
     lucide_icon(source, icon_color_hex(cx), 18.)
@@ -3479,7 +3481,7 @@ impl Render for Demo {
                             .child(
                                 Button::new("new-note")
                                     .size(ControlSize::Small)
-                                    .child(glyph("+"))
+                                    .child(icon("file-plus", cx))
                                     .on_click(
                                         cx.listener(|this, _, window, cx| {
                                             this.new_note(window, cx)
@@ -3489,7 +3491,7 @@ impl Render for Demo {
                             .child(
                                 Button::new("new-table")
                                     .size(ControlSize::Small)
-                                    .child(glyph("+"))
+                                    .child(icon("table", cx))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.create_table_now(window, cx)
                                     })),
