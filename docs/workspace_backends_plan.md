@@ -27,12 +27,13 @@ phases land.
   settings can express "follow the OS" (Parallax default; desktop resolves
   Auto to Dark until OS detection is wired there).
 
-Next in this phase: shells load the workspace config at startup (instead
-of only the layered settings files), resolve relative backend paths
-against the workspace directory, and persist the Parallax appearance
-choice. The legacy `sheetah.settings.json` workspace overlay remains the
-settings layer until the workspace file becomes the single home; migrating
-means the workspace file's `settings` become the top layer when present.
+Shells now load the workspace config at startup
+(`frontend::attach_local_workspace`, relative backend paths resolved
+against the workspace directory) and add/remove persist back to the file.
+Still next in this phase: persist the Parallax appearance choice. The
+legacy `sheetah.settings.json` workspace overlay remains the settings
+layer until the workspace file becomes the single home; migrating means
+the workspace file's `settings` become the top layer when present.
 Backend `kind` values are registry display names today; stable kind ids
 (`sqlite`, `memory`, `mirror`, ...) come before any file format promise.
 
@@ -77,14 +78,17 @@ Backend `kind` values are registry display names today; stable kind ids
 
 ## Phase E — Shell UI on all platforms
 
+- ✅ Backend manager inside the workspace: list configured backends, add
+  (multi-step flow: kind → name → path), switch, and remove (with a
+  confirmation step; deleting data is a separate choice) — all flowing
+  through `Workspace::create_backend` / `remove_backend` and saved back to
+  the workspace file. Wired in GPUI/TUI/Parallax palette flows and the CLI
+  (`backends` subcommands, removal requires `--yes`). Import targets a
+  chosen backend; export reads any backend's tables.
 - Workspace switcher + create-workspace flow in every shell (GPUI
   sidebar, TUI, Parallax), backed by `Command`s per the frontend contract
   (`docs/frontend_contract.md`, landing with #122), using the facade
   (`WorkspaceConfig`, `ColorMode` are exported).
-- Backend manager inside the workspace: list configured backends, add
-  (pick kind + path), remove, enable/disable — all flowing through
-  `Workspace::create_backend` / `remove_backend` and saved back to the
-  workspace file.
 - File tree sidebar fed by the Phase B loader on every shell; appearance
   settings persisted through the config from Phase A.
 

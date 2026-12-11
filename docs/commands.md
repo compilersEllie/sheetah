@@ -45,7 +45,9 @@ the same commands with the same semantics.
     and advances, and the final answer runs the flow's action (`table.new-named` creates a
     named table, `table.switch` selects a chosen table, `table.export` exports a chosen
     table to a chosen path, `table.search` searches the active table's cells and selects the
-    first hit). `InputMode::CommandStep` outranks every editor but the palette
+    first hit, `backend.switch`/`backend.add`/`backend.remove` manage the attached
+    workspace's backends — remove asks a confirmation step (keep vs delete data) — and
+    `table.import` imports into a chosen backend). `InputMode::CommandStep` outranks every editor but the palette
     and a delete confirmation.
 
 ## Frontends

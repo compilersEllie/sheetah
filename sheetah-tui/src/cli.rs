@@ -10,10 +10,11 @@ use sheetah_model::{
     command::palette_entries,
     csv,
     session::SpreadsheetSession,
-    settings::Settings,
+    settings::{Settings, WORKSPACE_CONFIG_FILE, WorkspaceConfig},
     table::TableId,
+    workspace::Workspace,
 };
-use std::{error::Error, io, sync::Arc};
+use std::{error::Error, io, path::PathBuf, sync::Arc};
 use tokio::sync::RwLock;
 
 pub const HELP: &str = "\
@@ -23,6 +24,11 @@ Without a command, opens the interactive spreadsheet TUI.
 
 Commands:
   commands              List the commands shared by the palette and the CLI
+  backends              List workspace backends with table counts
+  backends add KIND NAME [PATH]
+                      Add a backend (persisted to the workspace config)
+  backends remove NAME [--destroy] --yes
+                      Remove a backend (confirmation required)
   tables                List stored tables
   show [TABLE]          Print a table as CSV (the active table by default)
   new                   Create a table and make it active
@@ -39,12 +45,34 @@ pub enum CliCommand {
     Help,
     Commands,
     Tables,
-    Show { table: Option<String> },
+    Show {
+        table: Option<String>,
+    },
     New,
-    Delete { table: String },
-    Import { csv: String },
-    Export { table: String, csv: String },
-    Completions { shell: CompletionShell },
+    Delete {
+        table: String,
+    },
+    Import {
+        csv: String,
+    },
+    Export {
+        table: String,
+        csv: String,
+    },
+    Backends,
+    BackendsAdd {
+        kind: String,
+        name: String,
+        path: Option<String>,
+    },
+    BackendsRemove {
+        name: String,
+        destroy: bool,
+        yes: bool,
+    },
+    Completions {
+        shell: CompletionShell,
+    },
 }
 
 /// Shells supported by `sheetah-tui completions`.
@@ -112,6 +140,7 @@ pub fn parse(args: &[String]) -> Result<CliCommand, String> {
             }),
             _ => Err("export takes a table name and a CSV path".to_string()),
         },
+        "backends" => parse_backends(rest),
         "completions" => match rest {
             [shell] => CompletionShell::parse(shell)
                 .map(|shell| CliCommand::Completions { shell })
@@ -121,6 +150,44 @@ pub fn parse(args: &[String]) -> Result<CliCommand, String> {
             _ => Err("completions takes exactly one shell".to_string()),
         },
         other => Err(format!("unknown command '{other}'")),
+    }
+}
+
+fn parse_backends(rest: &[String]) -> Result<CliCommand, String> {
+    let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+    match rest.as_slice() {
+        [] => Ok(CliCommand::Backends),
+        ["add", kind, name] => Ok(CliCommand::BackendsAdd {
+            kind: kind.to_string(),
+            name: name.to_string(),
+            path: None,
+        }),
+        ["add", kind, name, path] => Ok(CliCommand::BackendsAdd {
+            kind: kind.to_string(),
+            name: name.to_string(),
+            path: Some(path.to_string()),
+        }),
+        ["add", ..] => Err("backends add takes a kind, a name, and an optional path".to_string()),
+        ["remove", name, flags @ ..] => {
+            let mut destroy = false;
+            let mut yes = false;
+            for flag in flags {
+                match *flag {
+                    "--destroy" => destroy = true,
+                    "--yes" | "-y" => yes = true,
+                    other => return Err(format!("unknown backends remove flag '{other}'")),
+                }
+            }
+            Ok(CliCommand::BackendsRemove {
+                name: name.to_string(),
+                destroy,
+                yes,
+            })
+        }
+        ["remove"] => Err("backends remove takes exactly one backend name".to_string()),
+        [other, ..] => Err(format!(
+            "unknown backends subcommand '{other}'; expected add or remove"
+        )),
     }
 }
 
@@ -142,6 +209,12 @@ pub async fn run(command: CliCommand) -> Result<(), Box<dyn Error>> {
         print!("{}", shell.script());
         return Ok(());
     }
+    if matches!(
+        command,
+        CliCommand::Backends | CliCommand::BackendsAdd { .. } | CliCommand::BackendsRemove { .. }
+    ) {
+        return run_backends(command).await;
+    }
     let settings = Settings::load().unwrap_or_else(|error| {
         eprintln!("sheetah: {error}; using default settings");
         Settings::default()
@@ -153,6 +226,11 @@ pub async fn run(command: CliCommand) -> Result<(), Box<dyn Error>> {
     match command {
         CliCommand::Help => unreachable!("handled above"),
         CliCommand::Completions { .. } => unreachable!("handled above"),
+        CliCommand::Backends
+        | CliCommand::BackendsAdd { .. }
+        | CliCommand::BackendsRemove { .. } => {
+            unreachable!("handled above")
+        }
         CliCommand::Commands => {
             for entry in palette_entries(&session.state()) {
                 println!("{:<20} {}", entry.id, entry.label);
@@ -187,6 +265,102 @@ pub async fn run(command: CliCommand) -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
+}
+
+/// List/add/remove workspace backends in the current directory's workspace
+/// config, mirroring the shells' backend manager flows. Removal requires
+/// `--yes`; `--destroy` also deletes the backend's data.
+async fn run_backends(command: CliCommand) -> Result<(), Box<dyn Error>> {
+    let dir = std::env::current_dir()?;
+    let config_path = dir.join(WORKSPACE_CONFIG_FILE);
+    let mut config = WorkspaceConfig::load_or_default(&config_path)?;
+    if config.backends.is_empty() {
+        config
+            .backends
+            .push(sheetah_model::settings::BackendConfig::local_default());
+    }
+    for backend in &mut config.backends {
+        if backend.relative_path.is_relative() {
+            backend.relative_path = dir.join(&backend.relative_path);
+        }
+    }
+    let mut workspace = Workspace::open_config(&config).await?;
+    match &command {
+        CliCommand::Backends => {
+            for backend in workspace.backend_configs() {
+                let count = match workspace.get_backend(&backend.name) {
+                    Ok(handle) => handle.read().await.list_tables().await?.len(),
+                    Err(_) => 0,
+                };
+                println!(
+                    "{}\t{}\t{}\t{count} table(s)",
+                    backend.name,
+                    backend.kind,
+                    backend.relative_path.display()
+                );
+            }
+        }
+        CliCommand::BackendsAdd { kind, name, path } => {
+            let path = path.clone().map(PathBuf::from).unwrap_or_else(|| {
+                if kind == "SQLite" {
+                    PathBuf::from(format!("{name}.sqlite"))
+                } else {
+                    PathBuf::from(name)
+                }
+            });
+            workspace
+                .create_backend(
+                    kind.clone(),
+                    BackendOptions {
+                        name: name.to_string(),
+                        version: "0".to_string(),
+                        relative_path: path,
+                    },
+                )
+                .await?;
+            persist_backend_configs(&mut config, &workspace, &dir);
+            config.write_to(&config_path)?;
+            println!("added backend '{name}'");
+        }
+        CliCommand::BackendsRemove { name, destroy, yes } => {
+            if !yes {
+                println!("refusing to remove backend '{name}' without confirmation; pass --yes");
+                return Ok(());
+            }
+            if workspace.backend_configs().len() <= 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "cannot remove the only backend",
+                )
+                .into());
+            }
+            workspace.remove_backend(name.clone(), *destroy).await?;
+            persist_backend_configs(&mut config, &workspace, &dir);
+            config.write_to(&config_path)?;
+            println!("removed backend '{name}'");
+        }
+        _ => unreachable!("run_backends only handles backend commands"),
+    }
+    Ok(())
+}
+
+/// Replace the config's backend list with the workspace's live entries,
+/// relativizing paths that live under the workspace directory.
+fn persist_backend_configs(
+    config: &mut WorkspaceConfig,
+    workspace: &Workspace,
+    dir: &std::path::Path,
+) {
+    config.backends = workspace
+        .backend_configs()
+        .into_iter()
+        .map(|mut backend| {
+            if let Ok(relative) = backend.relative_path.strip_prefix(dir) {
+                backend.relative_path = relative.to_path_buf();
+            }
+            backend
+        })
+        .collect();
 }
 
 /// Select a table by display name or numeric id. `None` keeps the active table.
@@ -271,6 +445,53 @@ mod tests {
         assert_eq!(parse(&args(&["commands"])), Ok(CliCommand::Commands));
         assert_eq!(parse(&args(&["help"])), Ok(CliCommand::Help));
         assert_eq!(parse(&args(&["--help"])), Ok(CliCommand::Help));
+    }
+
+    #[test]
+    fn parses_backend_commands() {
+        assert_eq!(parse(&args(&["backends"])), Ok(CliCommand::Backends));
+        assert_eq!(
+            parse(&args(&["backends", "add", "SQLite", "archive"])),
+            Ok(CliCommand::BackendsAdd {
+                kind: "SQLite".to_string(),
+                name: "archive".to_string(),
+                path: None,
+            })
+        );
+        assert_eq!(
+            parse(&args(&["backends", "add", "SQLite", "archive", "a.db"])),
+            Ok(CliCommand::BackendsAdd {
+                kind: "SQLite".to_string(),
+                name: "archive".to_string(),
+                path: Some("a.db".to_string()),
+            })
+        );
+        assert_eq!(
+            parse(&args(&["backends", "remove", "archive", "--yes"])),
+            Ok(CliCommand::BackendsRemove {
+                name: "archive".to_string(),
+                destroy: false,
+                yes: true,
+            })
+        );
+        assert_eq!(
+            parse(&args(&[
+                "backends",
+                "remove",
+                "archive",
+                "--destroy",
+                "--yes"
+            ])),
+            Ok(CliCommand::BackendsRemove {
+                name: "archive".to_string(),
+                destroy: true,
+                yes: true,
+            })
+        );
+        assert!(parse(&args(&["backends", "add", "SQLite"])).is_err());
+        assert!(parse(&args(&["backends", "remove"])).is_err());
+        assert!(parse(&args(&["backends", "remove", "x", "--bogus"])).is_err());
+        assert!(parse(&args(&["backends", "frobnicate"])).is_err());
     }
 
     #[test]

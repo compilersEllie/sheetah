@@ -1,6 +1,7 @@
 # Fish completion for sheetah-tui.
 
 complete -c sheetah-tui -f -n '__fish_use_subcommand' -a commands -d 'List shared palette commands'
+complete -c sheetah-tui -f -n '__fish_use_subcommand' -a backends -d 'List and manage workspace backends'
 complete -c sheetah-tui -f -n '__fish_use_subcommand' -a tables -d 'List stored tables'
 complete -c sheetah-tui -f -n '__fish_use_subcommand' -a show -d 'Print a table as CSV'
 complete -c sheetah-tui -f -n '__fish_use_subcommand' -a new -d 'Create a table'

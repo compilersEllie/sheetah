@@ -60,6 +60,21 @@ async fn run_tui() -> Result<(), Box<dyn Error>> {
         BackendOptions::local_sqlite_at(settings.database.path.clone()),
     )));
     let spreadsheet = SpreadsheetSession::new(backend);
+    // Attach the workspace when configured (backend manager); opening still
+    // proceeds on the settings backend when anything goes wrong.
+    let first_backend = sheetah_model::settings::BackendConfig {
+        name: "local".to_string(),
+        kind: "SQLite".to_string(),
+        version: "0".to_string(),
+        relative_path: settings.database.path.clone(),
+    };
+    let workspace_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    if let Err(error) =
+        sheetah_model::frontend::attach_local_workspace(&spreadsheet, &workspace_dir, first_backend)
+            .await
+    {
+        eprintln!("sheetah: workspace attach failed: {error}; using the local backend only");
+    }
     spreadsheet.open().await?;
     let notes = NotesSession::opened(Arc::new(RwLock::new(FileNoteStore::new(
         settings.notes.vault_path.clone(),

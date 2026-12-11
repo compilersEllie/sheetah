@@ -14,6 +14,7 @@ _sheetah_tui() {
     local -a commands
     commands=(
         'commands:List shared palette commands'
+        'backends:List and manage workspace backends'
         'tables:List stored tables'
         'show:Print a table as CSV'
         'new:Create a table'

@@ -34,7 +34,7 @@ pub use crate::schema::{ColumnKind, ColumnSchema};
 pub use crate::search_index::{SearchQuery, TextSearchIndex, parse_search_query};
 pub use crate::session::{
     CellHit, ColumnEditor, ColumnFilter, ColumnFilterDraft, InputMode, PathPrompt,
-    SpreadsheetState, error_status, spreadsheet_column_name,
+    SpreadsheetState, WorkspaceTable, error_status, spreadsheet_column_name,
 };
 pub use crate::shape::SortOrder;
 pub use crate::table::TableId;
@@ -163,6 +163,42 @@ pub async fn local_workspace_at(
     session.attach_workspace(Arc::clone(&workspace), Some(dir));
     session.open().await?;
     Ok(session)
+}
+
+/// Attach the workspace rooted at `dir` to an existing session, without
+/// switching its active backend: loads the workspace config when the file
+/// exists, otherwise opens a single-backend workspace from `first` (the
+/// shell's configured local backend). Backend add/remove then persist back
+/// to `dir`'s config file. Shells that construct their session from
+/// settings use this; shells with no settings use [`local_workspace_at`].
+#[cfg(any(feature = "backend-sqlite", feature = "backend-memory"))]
+pub async fn attach_local_workspace(
+    session: &crate::session::SpreadsheetSession,
+    dir: impl AsRef<std::path::Path>,
+    first: BackendConfig,
+) -> Result<()> {
+    use crate::workspace::Workspace;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    let dir = dir.as_ref().to_path_buf();
+    let config_path = dir.join(crate::settings::WORKSPACE_CONFIG_FILE);
+    let mut config = crate::settings::WorkspaceConfig::load_or_default(&config_path)?;
+    if !config_path.exists() {
+        config.backends = vec![first.clone()];
+    }
+    if config.backends.is_empty() {
+        config.backends.push(first);
+    }
+    for backend in &mut config.backends {
+        if backend.relative_path.is_relative() {
+            backend.relative_path = dir.join(&backend.relative_path);
+        }
+    }
+    let workspace = Workspace::open_config(&config).await?;
+    session.attach_workspace(Arc::new(RwLock::new(workspace)), Some(dir));
+    session.refresh_backend_state().await;
+    Ok(())
 }
 
 /// Open an in-memory workspace with a single volatile backend and build a

@@ -988,6 +988,192 @@ async fn multi_step_search_flow_selects_the_first_hit() -> Result<()> {
     Ok(())
 }
 
+async fn workspace_session() -> Result<SpreadsheetSession> {
+    let mut workspace = crate::workspace::Workspace::new();
+    for name in ["alpha", "beta"] {
+        workspace
+            .create_backend(
+                "In Memory (volatile)".to_string(),
+                BackendOptions {
+                    name: name.to_string(),
+                    version: "0".to_string(),
+                    relative_path: PathBuf::from(name),
+                },
+            )
+            .await?;
+    }
+    let workspace = Arc::new(RwLock::new(workspace));
+    let session = SpreadsheetSession::opened(workspace.read().await.get_backend("alpha")?).await?;
+    session.attach_workspace(workspace, None);
+    session.open().await?;
+    Ok(session)
+}
+
+fn step_option_index(step: &crate::command::CommandStep, value: &str) -> usize {
+    step.filtered_options()
+        .iter()
+        .position(|option| option.value == value)
+        .unwrap_or_else(|| panic!("option {value:?} among {:?}", step.filtered_options()))
+}
+
+#[tokio::test]
+async fn backend_palette_entries_follow_the_workspace() -> Result<()> {
+    let plain = opened_session().await?;
+    let ids: Vec<_> = palette_entries(&plain.state())
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert!(!ids.contains(&"backend.switch"));
+    assert!(!ids.contains(&"backend.add"));
+    assert!(!ids.contains(&"backend.remove"));
+    assert!(!ids.contains(&"table.import-backend"));
+
+    let session = workspace_session().await?;
+    let state = session.state();
+    assert!(state.workspace_attached);
+    assert!(
+        state
+            .backend_kinds
+            .contains(&"In Memory (volatile)".to_string())
+    );
+    let ids: Vec<_> = palette_entries(&state).into_iter().map(|e| e.id).collect();
+    assert!(ids.contains(&"backend.switch"));
+    assert!(ids.contains(&"backend.add"));
+    assert!(ids.contains(&"backend.remove"));
+    assert!(ids.contains(&"table.import-backend"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn backend_switch_flow_changes_the_active_backend() -> Result<()> {
+    let session = workspace_session().await?;
+    session
+        .dispatch(Command::BeginMultiStep("backend.switch"))
+        .await?;
+    let ix = step_option_index(&session.state().command_step.expect("step"), "beta");
+    session.select_command_step_option(ix);
+    session.dispatch(Command::Commit).await?;
+    assert_eq!(session.active_backend_name().as_deref(), Some("beta"));
+    assert!(session.state().command_step.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn backend_add_flow_memory_kind_skips_the_path_step() -> Result<()> {
+    let session = workspace_session().await?;
+    session
+        .dispatch(Command::BeginMultiStep("backend.add"))
+        .await?;
+    let ix = step_option_index(
+        &session.state().command_step.expect("kind step"),
+        "In Memory (volatile)",
+    );
+    session.select_command_step_option(ix);
+    session.dispatch(Command::Commit).await?;
+    assert_eq!(
+        session.state().command_step.expect("name step").prompt,
+        "Backend name"
+    );
+    session
+        .dispatch(Command::InsertText("gamma".to_string()))
+        .await?;
+    session.dispatch(Command::Commit).await?;
+    let state = session.state();
+    assert!(state.command_step.is_none());
+    assert_eq!(state.backends.len(), 3);
+    assert_eq!(session.active_backend_name().as_deref(), Some("gamma"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn backend_remove_flow_confirms_and_switches_away_from_active() -> Result<()> {
+    let session = workspace_session().await?;
+    session
+        .dispatch(Command::BeginMultiStep("backend.remove"))
+        .await?;
+    let ix = step_option_index(&session.state().command_step.expect("step"), "alpha");
+    session.select_command_step_option(ix);
+    session.dispatch(Command::Commit).await?;
+    let confirm = session.state().command_step.expect("confirm step");
+    assert_eq!(confirm.prompt, "Remove this backend?");
+    let destroy_ix = step_option_index(&confirm, "destroy");
+    session.select_command_step_option(destroy_ix);
+    session.dispatch(Command::Commit).await?;
+    let state = session.state();
+    assert_eq!(state.backends.len(), 1);
+    assert_eq!(session.active_backend_name().as_deref(), Some("beta"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn import_flow_targets_the_chosen_backend() -> Result<()> {
+    let session = workspace_session().await?;
+    let path = std::env::temp_dir().join(format!("sheetah-import-flow-{}.csv", std::process::id()));
+    std::fs::write(&path, "a,b\r\n1,2\r\n").expect("write csv fixture");
+
+    session
+        .dispatch(Command::BeginMultiStep("table.import"))
+        .await?;
+    let ix = step_option_index(&session.state().command_step.expect("step"), "beta");
+    session.select_command_step_option(ix);
+    session.dispatch(Command::Commit).await?;
+    assert_eq!(
+        session.state().command_step.expect("path step").prompt,
+        "Import path"
+    );
+    session
+        .dispatch(Command::InsertText(path.display().to_string()))
+        .await?;
+    session.dispatch(Command::Commit).await?;
+
+    let state = session.state();
+    assert_eq!(session.active_backend_name().as_deref(), Some("beta"));
+    assert_eq!(
+        state.tables.len(),
+        2,
+        "beta gained the imported table: {state:?}"
+    );
+    std::fs::remove_file(&path).expect("remove csv fixture");
+    Ok(())
+}
+
+#[tokio::test]
+async fn export_flow_reads_a_table_from_another_backend() -> Result<()> {
+    let session = workspace_session().await?;
+    session
+        .dispatch(Command::BeginMultiStep("table.new-named"))
+        .await?;
+    session
+        .dispatch(Command::InsertText("AlphaSaved".to_string()))
+        .await?;
+    session.dispatch(Command::Commit).await?;
+    session.switch_backend("beta").await?;
+
+    let out = std::env::temp_dir().join(format!("sheetah-export-flow-{}.csv", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    session
+        .dispatch(Command::BeginMultiStep("table.export"))
+        .await?;
+    let step = session.state().command_step.expect("choose step");
+    let ix = step
+        .filtered_options()
+        .iter()
+        .position(|option| option.label.contains("AlphaSaved"))
+        .expect("alpha table option");
+    session.select_command_step_option(ix);
+    session.dispatch(Command::Commit).await?;
+    session
+        .dispatch(Command::InsertText(out.display().to_string()))
+        .await?;
+    session.dispatch(Command::Commit).await?;
+
+    assert_eq!(session.state().status, "saved");
+    let text = std::fs::read_to_string(&out).expect("exported csv");
+    assert!(text.contains("0,0,0,0"), "seeded grid exported: {text:?}");
+    std::fs::remove_file(&out).expect("remove exported csv");
+    Ok(())
+}
+
 #[tokio::test]
 async fn begin_multi_step_is_grid_only_and_unknown_flows_are_noops() -> Result<()> {
     let session = opened_session().await?;

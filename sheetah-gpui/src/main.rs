@@ -305,8 +305,9 @@ impl SheetahApp {
     /// Construct the app with an explicit notes directory so the screenshot harness can seed a
     /// temporary vault instead of touching the runtime one.
     fn with_notes_root(settings: Settings, notes_root: PathBuf, cx: &mut Context<Self>) -> Self {
+        let database_path = settings.database.path.clone();
         let backend = Arc::new(RwLock::new(SqliteBackend::new(
-            BackendOptions::local_sqlite_at(settings.database.path.clone()),
+            BackendOptions::local_sqlite_at(database_path.clone()),
         )));
         let notes_store = Arc::new(RwLock::new(FileNoteStore::new(notes_root)));
         let this = Self {
@@ -320,7 +321,18 @@ impl SheetahApp {
             focus_handle: cx.focus_handle(),
         };
         let session = this.session.clone();
+        let first_backend = sheetah_model::settings::BackendConfig {
+            name: "local".to_string(),
+            kind: "SQLite".to_string(),
+            version: "0".to_string(),
+            relative_path: database_path,
+        };
         cx.spawn(async move |this, cx| {
+            // Attach the workspace (backend manager) when one is configured;
+            // the session still opens on the settings backend either way.
+            let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let _ = sheetah_model::frontend::attach_local_workspace(&session, &dir, first_backend)
+                .await;
             let _ = session.open().await;
             this.update(cx, |_, cx| cx.notify()).ok();
         })
