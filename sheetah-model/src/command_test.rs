@@ -3,7 +3,8 @@
 use crate::backend::BackendOptions;
 use crate::backends::in_memory::InMemoryBackend;
 use crate::command::{
-    Command, CommandOutcome, Key, command_for_key, matching_palette_entries, palette_entries,
+    Command, CommandOutcome, Key, command_for_key, matching_palette_entries, multi_step_flow,
+    next_command_step, palette_entries,
 };
 use crate::error::Result;
 use crate::session::{InputMode, SpreadsheetSession};
@@ -260,7 +261,10 @@ fn palette_entries_follow_the_active_table() {
         .map(|entry| entry.id)
         .collect();
     // Only the Always-context entries are usable with no tables at all.
-    assert_eq!(ids, vec!["table.new", "table.new-named"]);
+    assert_eq!(
+        ids,
+        vec!["table.new", "table.new-named", "workspace.switch"]
+    );
 
     let state = crate::session::SpreadsheetState {
         table_id: Some(crate::table::TableId::new(1)),
@@ -306,6 +310,37 @@ fn palette_entries_follow_the_active_table() {
     assert!(ids.contains(&"table.next"));
     assert!(ids.contains(&"table.previous"));
     assert!(ids.contains(&"table.switch"));
+}
+
+#[test]
+fn workspace_switch_flow_lists_recents_and_new_workspace() {
+    let state = crate::session::SpreadsheetState {
+        workspace_dir: Some(std::path::PathBuf::from("/tmp/current-ws")),
+        recent_workspaces: vec![
+            std::path::PathBuf::from("/tmp/current-ws"),
+            std::path::PathBuf::from("/tmp/other-ws"),
+        ],
+        ..crate::session::SpreadsheetState::default()
+    };
+    let first = multi_step_flow("workspace.switch", &state).expect("workspace flow exists");
+    assert!(!first.free_text);
+    let labels: Vec<&str> = first
+        .options
+        .iter()
+        .map(|option| option.label.as_str())
+        .collect();
+    assert_eq!(labels[0], "/tmp/current-ws (current)");
+    assert_eq!(labels[1], "/tmp/other-ws");
+    assert_eq!(labels[2], "New workspace…");
+
+    // Choosing a recent workspace completes the flow in one step.
+    assert!(next_command_step(&first, "/tmp/other-ws".to_string(), &state).is_none());
+
+    // Choosing "New workspace…" asks for a directory path.
+    let new_option = first.options.last().expect("new workspace option").clone();
+    let second = next_command_step(&first, new_option.value, &state).expect("path step follows");
+    assert!(second.free_text);
+    assert_eq!(second.prompt, "Workspace directory");
 }
 
 #[test]
@@ -1004,7 +1039,7 @@ async fn workspace_session() -> Result<SpreadsheetSession> {
     }
     let workspace = Arc::new(RwLock::new(workspace));
     let session = SpreadsheetSession::opened(workspace.read().await.get_backend("alpha")?).await?;
-    session.attach_workspace(workspace, None);
+    session.attach_workspace(workspace, None, None);
     session.open().await?;
     Ok(session)
 }
