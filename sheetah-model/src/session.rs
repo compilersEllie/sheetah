@@ -559,6 +559,32 @@ impl SpreadsheetSession {
         self.open().await
     }
 
+    /// Switch the session to the workspace rooted at `dir`: load (or create
+    /// the default) `sheetah.workspace.json` there, attach it, and switch to
+    /// its first configured backend, reopening state from that backend. The
+    /// previously active backend is flushed first, like a backend switch.
+    /// A missing directory or config is not an error: the default local
+    /// backend is created under `dir` on open.
+    pub async fn switch_workspace(&self, dir: &Path) -> Result<()> {
+        use crate::settings::{BackendConfig, WORKSPACE_CONFIG_FILE, WorkspaceConfig};
+        use crate::workspace::Workspace;
+
+        let dir = dir.to_path_buf();
+        let mut config = WorkspaceConfig::load_or_default(&dir.join(WORKSPACE_CONFIG_FILE))?;
+        if config.backends.is_empty() {
+            config.backends.push(BackendConfig::local_default());
+        }
+        for backend in &mut config.backends {
+            if backend.relative_path.is_relative() {
+                backend.relative_path = dir.join(&backend.relative_path);
+            }
+        }
+        let first = config.backends[0].name.clone();
+        let workspace = Workspace::open_config(&config).await?;
+        self.attach_workspace(Arc::new(RwLock::new(workspace)), Some(dir));
+        self.switch_backend(&first).await
+    }
+
     /// Persist the attached workspace's backend list to its config file,
     /// preserving any settings already in that file. No-op without a
     /// workspace directory.
@@ -7306,6 +7332,43 @@ mod tests {
         assert_eq!(session.active_backend_name().as_deref(), Some("alpha"));
         let unattached = SpreadsheetSession::opened(backend()).await?;
         assert!(unattached.switch_backend("beta").await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switch_workspace_swaps_to_each_directorys_backends() -> Result<()> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let dir_a = std::env::temp_dir().join(format!("sheetah-switch-a-{unique}"));
+        let dir_b = std::env::temp_dir().join(format!("sheetah-switch-b-{unique}"));
+        std::fs::create_dir_all(&dir_a).expect("create workspace a");
+        std::fs::create_dir_all(&dir_b).expect("create workspace b");
+
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.switch_workspace(&dir_a).await?;
+        assert_eq!(session.state().tables.len(), 1);
+        assert_eq!(session.active_backend_name().as_deref(), Some("local"));
+        session.create_table().await?;
+        assert_eq!(session.state().tables.len(), 2);
+
+        session.switch_workspace(&dir_b).await?;
+        assert_eq!(
+            session.state().tables.len(),
+            1,
+            "a fresh workspace seeds its own Sheet1"
+        );
+
+        session.switch_workspace(&dir_a).await?;
+        assert_eq!(
+            session.state().tables.len(),
+            2,
+            "the first workspace persisted its tables"
+        );
+
+        std::fs::remove_dir_all(&dir_a).ok();
+        std::fs::remove_dir_all(&dir_b).ok();
         Ok(())
     }
 

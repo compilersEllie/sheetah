@@ -230,6 +230,18 @@ pub async fn attach_local_workspace(
     Ok(())
 }
 
+/// Switch an open session to the workspace rooted at `dir` (see
+/// [`SpreadsheetSession::switch_workspace`]): the previous backend is
+/// flushed, the new workspace's first configured backend becomes active, and
+/// state is reopened from it.
+#[cfg(any(feature = "backend-sqlite", feature = "backend-memory"))]
+pub async fn switch_workspace_at(
+    session: &crate::session::SpreadsheetSession,
+    dir: impl AsRef<std::path::Path>,
+) -> Result<()> {
+    session.switch_workspace(dir.as_ref()).await
+}
+
 /// Open an in-memory workspace with a single volatile backend and build a
 /// session on it (workspace attached, no directory: backend changes are not
 /// persisted). For shells without storage yet.
