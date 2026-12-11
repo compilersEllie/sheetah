@@ -179,8 +179,9 @@ pub enum TreeEvent {
 3. ✅ Index the note vault into the tree (`sync_notes`).
 4. 🚧 Attachment content store (`FileContentStore`) and the `AttachmentPreview` capability;
    shell preview UI still pending.
-5. ⏳ TUI tree renderer and CRUD keys.
-6. ⏳ GPUI tree renderer with entity subscriptions.
+5. 🚧 TUI tree sidebar and pane navigation; CRUD keys pending.
+6. 🚧 GPUI tree sidebar synced from spreadsheet state; entity-subscription polish
+   pending.
 7. ⏳ Parallax tree renderer.
 8. ⏳ Persist directories, links and file ids.
 9. 🚧 `TreeCommand` folded into `Command::Tree` and dispatched by `WorkspaceSession`; remaining

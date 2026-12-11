@@ -13,6 +13,7 @@ use sheetah_model::{
     backends::sqlite::SqliteBackend,
     command::{CommandOutcome, Key},
     cursor::CursorMovement,
+    frontend::{NodeId, TreeView, WorkspaceTree},
     note_store::{FileNoteStore, NoteStore},
     notes_session::{NotesInputMode, NotesSession},
     session::{InputMode, SpreadsheetSession},
@@ -28,11 +29,21 @@ enum View {
     Notes,
 }
 
+/// Which pane in the tables tab receives keys.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Pane {
+    Tree,
+    Grid,
+}
+
 struct App<S: NoteStore> {
     view: View,
+    pane: Pane,
     spreadsheet: SpreadsheetSession,
     notes: NotesSession<S>,
     notes_scroll: u16,
+    tree: WorkspaceTree,
+    tree_view: TreeView,
 }
 
 #[tokio::main]
@@ -80,11 +91,20 @@ async fn run_tui() -> Result<(), Box<dyn Error>> {
         settings.notes.vault_path.clone(),
     ))))
     .await?;
+    let mut tree = WorkspaceTree::new();
+    tree.sync_tables("local", &spreadsheet.state().tables)?;
+    let mut tree_view = TreeView::new(&tree);
+    if let Some(id) = spreadsheet.state().table_id {
+        tree_view.select(&NodeId::Table(id));
+    }
     let mut app = App {
         view: View::Tables,
+        pane: Pane::Grid,
         spreadsheet,
         notes,
         notes_scroll: 0,
+        tree,
+        tree_view,
     };
 
     enable_raw_mode()?;
@@ -115,8 +135,18 @@ async fn run_loop<S: NoteStore>(
     });
 
     loop {
+        let delta = app
+            .tree
+            .sync_tables("local", &app.spreadsheet.state().tables)?;
+        app.tree_view.apply(&app.tree, &delta);
         terminal.draw(|frame| match app.view {
-            View::Tables => ui::draw(frame, &app.spreadsheet.state()),
+            View::Tables => ui::draw(
+                frame,
+                &app.spreadsheet.state(),
+                &app.tree,
+                &app.tree_view,
+                app.pane == Pane::Tree,
+            ),
             View::Notes => ui::draw_notes(frame, &app.notes.state(), app.notes_scroll),
         })?;
         match receiver.recv()? {
@@ -141,22 +171,84 @@ async fn handle_app_key<S: NoteStore>(
     if key.code == KeyCode::Tab {
         match app.view {
             View::Tables if app.spreadsheet.state().input_mode() == InputMode::Grid => {
-                app.view = View::Notes;
-                app.notes_scroll = 0;
-                // Entering the notes surface resyncs from the store (external edits/renames).
-                let _ = app.notes.refresh().await;
+                match app.pane {
+                    Pane::Grid => {
+                        app.pane = Pane::Tree;
+                        if let Some(id) = app.spreadsheet.state().table_id {
+                            app.tree_view.select(&NodeId::Table(id));
+                        }
+                    }
+                    Pane::Tree => {
+                        app.pane = Pane::Grid;
+                        app.view = View::Notes;
+                        app.notes_scroll = 0;
+                        // Entering the notes surface resyncs from the store (edits/renames).
+                        let _ = app.notes.refresh().await;
+                    }
+                }
             }
             View::Notes if app.notes.state().input_mode() == NotesInputMode::List => {
                 app.view = View::Tables;
+                app.pane = Pane::Tree;
+                if let Some(id) = app.spreadsheet.state().table_id {
+                    app.tree_view.select(&NodeId::Table(id));
+                }
             }
             _ => {}
         }
         return Ok(false);
     }
     match app.view {
-        View::Tables => handle_key(&app.spreadsheet, key, settings).await,
+        View::Tables => match app.pane {
+            Pane::Tree => handle_tree_key(app, key).await,
+            Pane::Grid => handle_key(&app.spreadsheet, key, settings).await,
+        },
         View::Notes => handle_notes_key(app, key).await,
     }
+}
+
+/// Navigate the workspace tree: move, expand/collapse, and open tables.
+async fn handle_tree_key<S: NoteStore>(
+    app: &mut App<S>,
+    key: KeyEvent,
+) -> Result<bool, Box<dyn Error>> {
+    match key.code {
+        KeyCode::Up => app.tree_view.move_selection(-1),
+        KeyCode::Down => app.tree_view.move_selection(1),
+        KeyCode::Right => {
+            if let Some(node) = app.tree_view.selected().cloned() {
+                let has_children = !app.tree.children(&node).is_empty();
+                if has_children && !app.tree_view.is_expanded(&node) {
+                    app.tree_view.toggle(&app.tree, node);
+                } else if has_children {
+                    app.tree_view.move_selection(1);
+                }
+            }
+        }
+        KeyCode::Left => {
+            if let Some(node) = app.tree_view.selected().cloned() {
+                if app.tree_view.is_expanded(&node) {
+                    app.tree_view.toggle(&app.tree, node);
+                } else if let Some(parent) = app.tree.node(&node).and_then(|n| n.parent.clone()) {
+                    app.tree_view.select(&parent);
+                }
+            }
+        }
+        KeyCode::Enter => {
+            if let Some(node) = app.tree_view.selected().cloned() {
+                match node {
+                    NodeId::Table(id) => {
+                        app.spreadsheet.select_table(id).await?;
+                        app.pane = Pane::Grid;
+                    }
+                    _ => app.tree_view.toggle(&app.tree, node),
+                }
+            }
+        }
+        KeyCode::Char('q') => return Ok(true),
+        _ => {}
+    }
+    Ok(false)
 }
 
 /// Map a key press onto the shared notes session while the notes tab is active.
@@ -375,7 +467,7 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&path);
         let backend = Arc::new(RwLock::new(SqliteBackend::new(BackendOptions {
-            name: "tui-test".to_string(),
+            name: "local".to_string(),
             version: "0".to_string(),
             relative_path: path.clone(),
         })));
@@ -761,15 +853,52 @@ mod tests {
     ) -> Result<(App<InMemoryNoteStore>, TempDb), Box<dyn Error>> {
         let (spreadsheet, db) = opened_session().await?;
         let notes = NotesSession::opened(Arc::new(RwLock::new(store))).await?;
+        let mut tree = WorkspaceTree::new();
+        tree.sync_tables("local", &spreadsheet.state().tables)?;
+        let mut tree_view = TreeView::new(&tree);
+        if let Some(id) = spreadsheet.state().table_id {
+            tree_view.select(&NodeId::Table(id));
+        }
         Ok((
             App {
                 view: View::Tables,
+                pane: Pane::Grid,
                 spreadsheet,
                 notes,
                 notes_scroll: 0,
+                tree,
+                tree_view,
             },
             db,
         ))
+    }
+
+    #[tokio::test]
+    async fn tree_pane_navigates_expands_and_opens_tables() -> Result<(), Box<dyn Error>> {
+        let (mut app, _db) = opened_app(InMemoryNoteStore::new()).await?;
+        assert!(!handle_app_key(&mut app, key(KeyCode::Tab)).await?);
+        assert_eq!(app.pane, Pane::Tree);
+
+        let backend = NodeId::Backend("local".to_string());
+        assert!(app.tree_view.select(&backend));
+        assert!(app.tree_view.rows().len() >= 2, "backend and its table");
+
+        assert!(!handle_app_key(&mut app, key(KeyCode::Left)).await?);
+        assert_eq!(app.tree_view.rows().len(), 1, "collapsed backend");
+        assert!(!handle_app_key(&mut app, key(KeyCode::Right)).await?);
+        assert!(app.tree_view.rows().len() >= 2, "expanded backend");
+
+        app.tree_view.move_selection(1);
+        assert!(!handle_app_key(&mut app, key(KeyCode::Enter)).await?);
+        assert_eq!(app.pane, Pane::Grid, "opening a table focuses the grid");
+        Ok(())
+    }
+
+    /// Tab twice from the grid: grid -> tree -> notes.
+    async fn enter_notes<S: NoteStore>(app: &mut App<S>) -> Result<(), Box<dyn Error>> {
+        handle_app_key(app, key(KeyCode::Tab)).await?;
+        handle_app_key(app, key(KeyCode::Tab)).await?;
+        Ok(())
     }
 
     #[tokio::test]
@@ -790,7 +919,7 @@ mod tests {
         let (mut app, _db) = opened_app(store).await?;
         assert_eq!(app.notes.state().selected, Some(note_id("Alpha")));
 
-        assert!(!handle_app_key(&mut app, key(KeyCode::Tab)).await?);
+        enter_notes(&mut app).await?;
         assert_eq!(app.view, View::Notes);
         assert!(!handle_app_key(&mut app, key(KeyCode::Down)).await?);
         assert_eq!(app.notes.state().selected, Some(note_id("Beta")));
@@ -821,9 +950,12 @@ mod tests {
         let (spreadsheet, _db) = opened_session().await?;
         let mut app = App {
             view: View::Tables,
+            pane: Pane::Grid,
             spreadsheet,
             notes,
             notes_scroll: 0,
+            tree: WorkspaceTree::new(),
+            tree_view: TreeView::new(&WorkspaceTree::new()),
         };
         let alpha_uid = app.notes.state().selected.expect("alpha selected").uid;
 
@@ -837,7 +969,7 @@ mod tests {
                 "---\ntitle: Gamma\n---\n\n# Gamma\n".to_owned(),
             )
             .await?;
-        handle_app_key(&mut app, key(KeyCode::Tab)).await?;
+        enter_notes(&mut app).await?;
 
         assert_eq!(app.view, View::Notes);
         let state = app.notes.state();
@@ -864,7 +996,7 @@ mod tests {
             )
             .await?;
         let (mut app, _db) = opened_app(store).await?;
-        handle_app_key(&mut app, key(KeyCode::Tab)).await?;
+        enter_notes(&mut app).await?;
 
         handle_app_key(&mut app, key(KeyCode::Char('t'))).await?;
         for character in "#travel".chars() {
@@ -896,7 +1028,7 @@ mod tests {
             .await?;
         let (mut app, _db) = opened_app(store).await?;
 
-        handle_app_key(&mut app, key(KeyCode::Tab)).await?;
+        enter_notes(&mut app).await?;
         handle_app_key(&mut app, key(KeyCode::Enter)).await?;
         assert!(app.notes.state().editing);
 
@@ -932,7 +1064,7 @@ mod tests {
             )
             .await?;
         let (mut app, _db) = opened_app(store).await?;
-        handle_app_key(&mut app, key(KeyCode::Tab)).await?;
+        enter_notes(&mut app).await?;
 
         handle_app_key(
             &mut app,
