@@ -1,3 +1,7 @@
+//! Internal optic store: wired incrementally, so not every item is used by the
+//! shipped sessions yet. Remove this allow as the pieces land.
+#![allow(dead_code)]
+
 use crate::optic::{ErasedOptic, OpticId, OpticKind};
 use std::any::TypeId;
 use std::collections::{BTreeSet, HashMap};

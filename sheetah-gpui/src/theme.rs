@@ -10,7 +10,7 @@
 
 use gpui::{hsla, rgb, rgba, App, Global, Hsla};
 use serde::Deserialize;
-use sheetah_model::settings::{AppearanceSettings, ColorMode};
+use sheetah_model::frontend::{AppearanceSettings, ColorMode};
 use std::collections::HashMap;
 use std::path::Path;
 

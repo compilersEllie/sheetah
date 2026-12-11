@@ -14,11 +14,11 @@
 //!   nothing). Probes assume a backend the caller owns (they insert and
 //!   remove one probe table).
 
-use sheetah_model::backend::{Backend, BackendFeature};
 use sheetah_model::frontend::{Frontend, FrontendFeature};
-use sheetah_model::table::{Table, TableId, TableName};
-use sheetah_model::tags::TaggedItem;
-use sheetah_model::view::ViewDefinition;
+use sheetah_model::test_support::backend::{Backend, BackendFeature};
+use sheetah_model::test_support::table::{Table, TableId, TableName};
+use sheetah_model::test_support::tags::TaggedItem;
+use sheetah_model::test_support::view::ViewDefinition;
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 

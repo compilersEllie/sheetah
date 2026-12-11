@@ -4,6 +4,7 @@
 //! contains an absolute path that could escape the attachment directory. [`FileContentStore`]
 //! is content-addressed: writing the same bytes twice returns the same reference.
 
+#![allow(dead_code)] // Attachment content is in place ahead of the shell preview slices.
 use crate::error::{Result, SheetahError};
 use crate::tree::ContentRef;
 use async_trait::async_trait;

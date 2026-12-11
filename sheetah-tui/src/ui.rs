@@ -11,16 +11,16 @@ use ratatui::{
     },
 };
 use sheetah_model::{
-    cursor::selection_range,
-    frontend::{FileKind, NodeId, NodeKind, TreeView, WorkspaceTree},
-    markdown::{
+    frontend::ColumnKind,
+    frontend::FrontmatterKey,
+    frontend::selection_range,
+    frontend::{
         ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind, MarkdownTableRow,
         render_markdown_cached,
     },
-    note::FrontmatterKey,
-    notes_session::{NotesInputMode, NotesSearchMode, NotesState},
-    schema::ColumnKind,
-    session::{PathPrompt, SpreadsheetState},
+    frontend::{FileKind, NodeId, NodeKind, TreeView, WorkspaceTree},
+    frontend::{NotesInputMode, NotesSearchMode, NotesState},
+    frontend::{PathPrompt, SpreadsheetState},
 };
 
 pub fn draw(
@@ -929,17 +929,17 @@ mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
     use sheetah_model::{
-        backend::TableSummary,
-        command::CommandPalette,
-        cursor::Cursor,
-        editor::{Index, Pos},
-        note::{Frontmatter, NoteId, NoteSummary, NoteUid},
-        note_search::SearchHit,
-        notes_session::NoteTransclusion,
-        schema::{ColumnKind, ColumnSchema},
-        session::{ColumnEditor, ColumnFilter, ColumnFilterDraft},
-        table::TableId,
-        view::Predicate,
+        frontend::CommandPalette,
+        frontend::Cursor,
+        frontend::NoteTransclusion,
+        frontend::Predicate,
+        frontend::SearchHit,
+        frontend::TableId,
+        frontend::TableSummary,
+        frontend::{ColumnEditor, ColumnFilter, ColumnFilterDraft},
+        frontend::{ColumnKind, ColumnSchema},
+        frontend::{Frontmatter, NoteId, NoteSummary, NoteUid},
+        frontend::{Index, Pos},
     };
 
     fn state() -> SpreadsheetState {
@@ -1194,13 +1194,13 @@ mod tests {
         assert_eq!(command_palette_lines(&state()), None);
 
         let mut state = state();
-        state.command_palette = Some(sheetah_model::command::CommandPalette::open(&state));
+        state.command_palette = Some(sheetah_model::frontend::CommandPalette::open(&state));
         let lines = command_palette_lines(&state).expect("palette lines");
         assert_eq!(lines[0], "> ");
         assert!(lines.iter().any(|line| line == "> New table"));
         assert!(lines.last().expect("hint").contains("Enter run"));
 
-        let mut palette = sheetah_model::command::CommandPalette::open(&state);
+        let mut palette = sheetah_model::frontend::CommandPalette::open(&state);
         palette.set_query("csv".to_string(), &state);
         palette.move_selection(1);
         state.command_palette = Some(palette);
@@ -1212,7 +1212,7 @@ mod tests {
     #[test]
     fn draw_renders_the_command_palette() {
         let mut state = state();
-        state.command_palette = Some(sheetah_model::command::CommandPalette::open(&state));
+        state.command_palette = Some(sheetah_model::frontend::CommandPalette::open(&state));
         let screen = render_text(&state, 80, 32);
         assert!(screen.contains("Commands"));
         assert!(screen.contains("New table"));
@@ -1251,7 +1251,7 @@ mod tests {
         assert_eq!(command_step_lines(&state()), None);
 
         let mut choice = state();
-        choice.command_step = sheetah_model::command::multi_step_flow("table.switch", &choice);
+        choice.command_step = sheetah_model::frontend::multi_step_flow("table.switch", &choice);
         let lines = command_step_lines(&choice).expect("step lines");
         assert_eq!(lines[0], "Choose a table");
         assert!(lines.iter().any(|line| line == "> Budget"));
@@ -1259,7 +1259,7 @@ mod tests {
         assert!(lines.last().expect("hint").contains("Enter next"));
 
         let mut named = state();
-        named.command_step = sheetah_model::command::multi_step_flow("table.new-named", &named);
+        named.command_step = sheetah_model::frontend::multi_step_flow("table.new-named", &named);
         let lines = command_step_lines(&named).expect("free-text step lines");
         assert_eq!(lines[0], "Table name");
         assert!(!lines.iter().any(|line| line.contains("Budget")));

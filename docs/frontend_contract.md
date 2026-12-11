@@ -27,7 +27,8 @@ render its loading state immediately and call `open()` from an async task.
 | --- | --- | --- |
 | `frontend::local()` | `LocalSession` | Local SQLite (`sheetah.sqlite`) |
 | `frontend::open_local()` | `LocalSession` | Local SQLite, opened |
-| `frontend::open_local_at(path)` | `LocalSession` | SQLite at `path` (tests) |
+| `frontend::local_at(path)` | `LocalSession` | SQLite at `path`, unopened |
+| `frontend::open_local_at(path)` | `LocalSession` | SQLite at `path`, opened (tests) |
 | `frontend::memory()` | `MemorySession` | In-memory; seeds `Sheet1` on open |
 | `frontend::local_notes(root)` | `LocalNotesSession` | Notes files under the vault `root` |
 | `frontend::memory_notes()` | `MemoryNotesSession` | In-memory notes |
@@ -58,6 +59,11 @@ Adding an import to the facade is a contract change: justify it here, in
 the same commit, and cover new constructor or state behaviour in
 `sheetah-model/src/frontend_test.rs`. Removing or renaming an export is a
 breaking change for every migrated shell.
+
+`sheetah-model`'s internal modules are private: only `frontend` is public, so
+reaching past the facade is a compile error, not a review convention. The
+`test-support` cargo feature re-exports internals for `sheetah-conformance`;
+frontends never enable it in a release build.
 
 ## Adding Parallax to the workspace
 

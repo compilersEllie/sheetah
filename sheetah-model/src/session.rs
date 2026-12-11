@@ -4322,7 +4322,6 @@ mod tests {
         let backend = backend();
         let session = SpreadsheetSession::opened(backend.clone()).await?;
         let id = session.state().table_id.expect("opened table");
-        let field_id = session.state().column_field_ids[0];
         {
             let mut guard = backend.write().await;
             guard

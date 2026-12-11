@@ -4,18 +4,11 @@
 //! `SpreadsheetSession`; the CLI takes its arguments from `argv` instead of a terminal or a
 //! window. Without a command, `main` opens the interactive TUI.
 
-use sheetah_model::{
-    backend::{BackendOptions, TableSummary},
-    backends::sqlite::SqliteBackend,
-    command::palette_entries,
-    csv,
-    session::SpreadsheetSession,
-    settings::{Settings, WORKSPACE_CONFIG_FILE, WorkspaceConfig},
-    table::TableId,
-    workspace::Workspace,
+use sheetah_model::frontend::{
+    self, Settings, TableId, TableSummary, WORKSPACE_CONFIG_FILE, Workspace, WorkspaceConfig, csv,
+    palette_entries,
 };
-use std::{error::Error, io, path::PathBuf, sync::Arc};
-use tokio::sync::RwLock;
+use std::{error::Error, io, path::PathBuf};
 
 pub const HELP: &str = "\
 Usage: sheetah-tui [COMMAND]
@@ -219,10 +212,7 @@ pub async fn run(command: CliCommand) -> Result<(), Box<dyn Error>> {
         eprintln!("sheetah: {error}; using default settings");
         Settings::default()
     });
-    let backend = Arc::new(RwLock::new(SqliteBackend::new(
-        BackendOptions::local_sqlite_at(settings.database.path.clone()),
-    )));
-    let session = SpreadsheetSession::opened(backend).await?;
+    let session = frontend::open_local_at(settings.database.path.clone()).await?;
     match command {
         CliCommand::Help => unreachable!("handled above"),
         CliCommand::Completions { .. } => unreachable!("handled above"),
@@ -277,7 +267,7 @@ async fn run_backends(command: CliCommand) -> Result<(), Box<dyn Error>> {
     if config.backends.is_empty() {
         config
             .backends
-            .push(sheetah_model::settings::BackendConfig::local_default());
+            .push(frontend::BackendConfig::local_default());
     }
     for backend in &mut config.backends {
         if backend.relative_path.is_relative() {
@@ -288,10 +278,7 @@ async fn run_backends(command: CliCommand) -> Result<(), Box<dyn Error>> {
     match &command {
         CliCommand::Backends => {
             for backend in workspace.backend_configs() {
-                let count = match workspace.get_backend(&backend.name) {
-                    Ok(handle) => handle.read().await.list_tables().await?.len(),
-                    Err(_) => 0,
-                };
+                let count = workspace.table_count(&backend.name).await?;
                 println!(
                     "{}\t{}\t{}\t{count} table(s)",
                     backend.name,
@@ -308,16 +295,7 @@ async fn run_backends(command: CliCommand) -> Result<(), Box<dyn Error>> {
                     PathBuf::from(name)
                 }
             });
-            workspace
-                .create_backend(
-                    kind.clone(),
-                    BackendOptions {
-                        name: name.to_string(),
-                        version: "0".to_string(),
-                        relative_path: path,
-                    },
-                )
-                .await?;
+            workspace.add_backend(kind, name, path).await?;
             persist_backend_configs(&mut config, &workspace, &dir);
             config.write_to(&config_path)?;
             println!("added backend '{name}'");
@@ -364,7 +342,10 @@ fn persist_backend_configs(
 }
 
 /// Select a table by display name or numeric id. `None` keeps the active table.
-async fn select(session: &SpreadsheetSession, needle: Option<&str>) -> Result<(), Box<dyn Error>> {
+async fn select(
+    session: &frontend::LocalSession,
+    needle: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
     let Some(needle) = needle else {
         return Ok(());
     };

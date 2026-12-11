@@ -1,3 +1,7 @@
+//! Internal functional optics toolkit: wired incrementally, so not every item is used by the
+//! shipped sessions yet. Remove this allow as the pieces land.
+#![allow(dead_code)]
+
 use crate::value::Value;
 use stable_hash::impl_stable_hash;
 use std::{

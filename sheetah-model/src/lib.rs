@@ -1,6 +1,6 @@
-pub mod backend;
-pub mod backends;
-pub mod command;
+mod backend;
+mod backends;
+mod command;
 
 #[cfg(test)]
 mod command_test;
@@ -8,19 +8,19 @@ mod command_test;
 #[cfg(test)]
 mod contract_docs_test;
 
-pub mod content;
-pub mod csv;
+mod content;
+mod csv;
 
 #[cfg(test)]
 mod content_test;
 
-pub mod cursor;
+mod cursor;
 
 #[cfg(test)]
 mod cursor_test;
 
-pub mod editor;
-pub mod error;
+mod editor;
+mod error;
 pub mod frontend;
 
 #[cfg(test)]
@@ -29,17 +29,17 @@ mod frontend_test;
 #[cfg(test)]
 mod editor_test;
 
-pub mod optic;
+mod optic;
 
 #[cfg(test)]
 mod optic_test;
 
-pub mod markdown;
+mod markdown;
 
 #[cfg(test)]
 mod markdown_test;
 
-pub mod note;
+mod note;
 
 #[cfg(test)]
 mod note_test;
@@ -47,73 +47,109 @@ mod note_test;
 #[cfg(test)]
 mod note_test_extra;
 
-pub mod note_search;
+mod note_search;
 
 #[cfg(test)]
 mod note_search_test;
 
-pub mod note_store;
+mod note_store;
 
 #[cfg(test)]
 mod note_store_test;
 
-pub mod notes_session;
+mod notes_session;
 
 #[cfg(test)]
 mod notes_session_test;
 
-pub mod search_index;
+mod search_index;
 
 #[cfg(test)]
 mod search_index_test;
 
-pub mod optic_store;
+mod optic_store;
 
 #[cfg(test)]
 mod optic_store_test;
 
 #[cfg(test)]
 mod csv_test;
-pub mod schema;
+mod schema;
 
 #[cfg(test)]
 mod schema_test;
 
-pub mod settings;
+mod settings;
 
 #[cfg(test)]
 mod settings_test;
 
-pub mod optics;
-pub mod shape;
+mod optics;
+mod shape;
 
-pub mod session;
+mod session;
 
 #[cfg(test)]
 mod shape_test;
-pub mod table;
+mod table;
 
 #[cfg(test)]
 mod table_test;
-pub mod tags;
+mod tags;
 
 #[cfg(test)]
 mod tags_test;
-pub mod tree;
+mod tree;
 
 #[cfg(test)]
 mod tree_test;
-pub mod value;
+mod value;
 
 #[cfg(test)]
 mod value_test;
-pub mod view;
+mod view;
 
 #[cfg(test)]
 mod view_test;
-pub mod workspace;
+mod workspace;
 
-pub mod workspace_session;
+mod workspace_session;
 
 #[cfg(test)]
 mod workspace_session_test;
+
+/// Internal modules re-exported for `sheetah-conformance` and other test crates when the
+/// `test-support` feature is enabled. Not part of the frontend contract.
+#[cfg(feature = "test-support")]
+pub mod test_support {
+    pub mod backend {
+        pub use crate::backend::*;
+    }
+    pub mod backends {
+        pub use crate::backends::*;
+    }
+    pub mod editor {
+        pub use crate::editor::*;
+    }
+    pub mod error {
+        pub use crate::error::*;
+    }
+    pub mod schema {
+        pub use crate::schema::*;
+    }
+    pub mod shape {
+        pub use crate::shape::*;
+    }
+    pub mod table {
+        pub use crate::table::*;
+    }
+    pub mod tags {
+        pub use crate::tags::*;
+    }
+    pub mod value {
+        pub use crate::value::*;
+    }
+    pub mod view {
+        pub use crate::view::*;
+    }
+}

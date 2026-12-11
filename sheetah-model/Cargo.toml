@@ -16,6 +16,8 @@ backend-memory = []
 # The SQLite backend wraps the in-memory store, so it implies memory.
 backend-sqlite = ["dep:rusqlite", "backend-memory"]
 backend-csv = []
+# Re-export internal modules for the conformance crate (test builds only).
+test-support = []
 
 [dependencies]
 thiserror = "1.0"

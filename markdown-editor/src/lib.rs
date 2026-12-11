@@ -2,7 +2,7 @@
 //! Kept out of `sheetah-parallax` so shells stay slim and these can be
 //! tested extensively on the host.
 
-pub use sheetah_model::markdown::MarkdownSpan;
+pub use sheetah_model::frontend::MarkdownSpan;
 
 /// A GFM table `|`-row line that is just dashes/colons/space: the divider.
 pub fn is_table_divider(line: &str) -> bool {
@@ -40,8 +40,8 @@ pub fn invalid_cells_for_kind(
         if cell.trim().is_empty() {
             continue;
         }
-        let parsed = sheetah_model::schema::parse_for(kind, cell.trim())
-            .or_else(|_| sheetah_model::schema::parse_for(kind, cell));
+        let parsed = sheetah_model::frontend::parse_for(kind, cell.trim())
+            .or_else(|_| sheetah_model::frontend::parse_for(kind, cell));
         if parsed.is_err() {
             invalid.push((row_ix, cell.clone()));
         }
@@ -72,7 +72,7 @@ mod tests {
             vec!["2.5".to_string(), "c".to_string()],
         ];
         let integer =
-            sheetah_model::frontend::ColumnKind::Number(sheetah_model::schema::NumberKind::I32);
+            sheetah_model::frontend::ColumnKind::Number(sheetah_model::frontend::NumberKind::I32);
         let invalid = invalid_cells_for_kind(&cells, 0, integer);
         let rows: Vec<usize> = invalid.iter().map(|(r, _)| *r).collect();
         assert!(rows.contains(&1));

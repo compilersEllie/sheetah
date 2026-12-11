@@ -31,10 +31,12 @@ fn lines(draft: &str) -> Vec<&str> {
     draft.split('\n').collect()
 }
 
+#[cfg(test)]
 pub fn line_count(draft: &str) -> usize {
     lines(draft).len()
 }
 
+#[cfg(test)]
 pub fn line_length(draft: &str, line: usize) -> usize {
     lines(draft)
         .get(line)
