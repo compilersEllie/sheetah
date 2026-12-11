@@ -64,6 +64,7 @@ migration PR fills the column.
 | Table tag filter | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | |
 | CSV import/export | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | GPUI/TUI path prompts; CLI takes paths. Parallax only previews synthetic CSV text in the file tree. |
 | Command palette | ✅ | ✅ | ✅ | 🚧 | 🚧 | Partial | Context-gated entries and multi-step flows (`table.new-named`, `table.switch`, `table.export`) in the model; GPUI/TUI render palette + step panels, Parallax renders both for model flows (its file-manager flows stay shell-local). CLI `commands` lists the registry; it cannot run palette entries interactively. |
+| Cell search (index-backed) | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Palette **Search cells…** multi-step flow; literal via trigram index, `/regex/` supported; selects first hit, count in status. See [`search.md`](search.md). |
 | Add row / add column | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Keys and palette entries. |
 | Save / flush persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | Mutations flush; `s` saves explicitly. Parallax commits into the in-memory backend only; nothing persists on device yet. |
 | Path prompt | ✅ | ✅ | ✅ | ➖ | ➖ | Shipped | CLI receives paths as arguments instead. No file paths on the Android shell. |
@@ -87,7 +88,7 @@ TUI notes tab is Slice E of [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md).
 | Backlinks | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
 | Notes tag filtering | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
 | Quick switcher | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | Fuzzy title/alias matching. Parallax has a plain segmented note switcher, not the quick switcher. |
-| Full-text note search | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | Snippets and click-to-open in GPUI. |
+| Full-text note search | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | Snippets and click-to-open in GPUI. Backed by the trigram `TextSearchIndex`; `/regex/` queries narrow by required literal (see [`search.md`](search.md)). |
 | Editor cursor, selection, paste, undo/redo | ✅ | ✅ | ⏳ | ➖ | 🚧 | Partial | Shared editor slice is done in the model. Parallax uses the widget text field cursor/selection. |
 | Rich rendering: media, transclusion, task checkboxes, properties panel | 🚧 | 🚧 | ⏳ | ➖ | 🚧 | Planned | Slice D. |
 | Vault path config, last-note restore, external reload, TUI notes tab | 🚧 | 🚧 | ⏳ | ➖ | ⏳ | Planned | Slice E. Parallax notes are in-memory only until Android storage is wired. |

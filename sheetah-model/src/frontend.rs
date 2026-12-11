@@ -31,9 +31,10 @@ pub use crate::command::{
 
 pub use crate::editor::{Index, Pos};
 pub use crate::schema::{ColumnKind, ColumnSchema};
+pub use crate::search_index::{SearchQuery, TextSearchIndex, parse_search_query};
 pub use crate::session::{
-    ColumnEditor, ColumnFilter, ColumnFilterDraft, InputMode, PathPrompt, SpreadsheetState,
-    error_status, spreadsheet_column_name,
+    CellHit, ColumnEditor, ColumnFilter, ColumnFilterDraft, InputMode, PathPrompt,
+    SpreadsheetState, error_status, spreadsheet_column_name,
 };
 pub use crate::shape::SortOrder;
 pub use crate::table::TableId;

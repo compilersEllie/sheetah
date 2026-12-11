@@ -1,0 +1,231 @@
+//! A trigram inverted index over in-memory texts, shared by note body search
+//! and spreadsheet cell search.
+//!
+//! Documents are stored by a caller-chosen `u64` id. Literal queries are
+//! answered by intersecting the posting lists of the query's trigrams
+//! (case-insensitive) and verifying the survivors, so repeated searches over
+//! a stable corpus touch only candidate documents instead of every text.
+//! Queries too short for a trigram fall back to scanning the stored texts.
+//!
+//! Regex queries compile with the `regex` crate. Where the pattern contains
+//! a literal substring every match must contain (extracted from the Hir —
+//! see [`required_literal`]), the trigram index narrows the candidates the
+//! same way; otherwise every stored text is tested. Verification always
+//! uses the real pattern, so narrowing can only affect speed, never results.
+
+use std::collections::HashMap;
+
+/// A parsed search query: plain text, or a regular expression written between
+/// slashes (`/pattern/`, the convention frontends surface in prompts).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SearchQuery {
+    /// Case-insensitive substring search.
+    Literal(String),
+    /// Regular expression (`regex` crate syntax), case-sensitive as written.
+    Regex(String),
+}
+
+/// Parse a typed query: `/.../` (at least the two slashes) is a regex,
+/// anything else is a literal. Surrounding whitespace is trimmed first.
+pub fn parse_search_query(raw: &str) -> SearchQuery {
+    let query = raw.trim();
+    if query.len() >= 2 && query.starts_with('/') && query.ends_with('/') {
+        SearchQuery::Regex(query[1..query.len() - 1].to_string())
+    } else {
+        SearchQuery::Literal(query.to_string())
+    }
+}
+
+/// Trigram key: three lowercased chars packed by value.
+type Trigram = [char; 3];
+
+fn trigrams(lowered: &[char]) -> Vec<Trigram> {
+    lowered.windows(3).map(|w| [w[0], w[1], w[2]]).collect()
+}
+
+fn lowered_chars(text: &str) -> Vec<char> {
+    text.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// Inverted trigram index plus the document texts it indexes.
+#[derive(Clone, Debug, Default)]
+pub struct TextSearchIndex {
+    texts: HashMap<u64, String>,
+    postings: HashMap<Trigram, Vec<u64>>,
+}
+
+impl TextSearchIndex {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of indexed documents.
+    pub fn len(&self) -> usize {
+        self.texts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.texts.is_empty()
+    }
+
+    /// Drop every document.
+    pub fn clear(&mut self) {
+        self.texts.clear();
+        self.postings.clear();
+    }
+
+    /// Index `text` under `id`, replacing any previous document with that id.
+    pub fn add(&mut self, id: u64, text: impl Into<String>) {
+        if self.texts.remove(&id).is_some() {
+            self.retain_postings(id, false);
+        }
+        let text = text.into();
+        for trigram in trigrams(&lowered_chars(&text)) {
+            self.postings.entry(trigram).or_default().push(id);
+        }
+        self.texts.insert(id, text);
+    }
+
+    /// Remove the document `id`, if present.
+    pub fn remove(&mut self, id: u64) {
+        if self.texts.remove(&id).is_some() {
+            self.retain_postings(id, true);
+        }
+    }
+
+    fn retain_postings(&mut self, id: u64, _present: bool) {
+        for posting in self.postings.values_mut() {
+            posting.retain(|candidate| *candidate != id);
+        }
+    }
+
+    /// Rebuild from scratch: `docs` are `(id, text)` pairs.
+    pub fn rebuild(&mut self, docs: impl IntoIterator<Item = (u64, String)>) {
+        self.clear();
+        for (id, text) in docs {
+            self.add(id, text);
+        }
+    }
+
+    /// Documents containing `needle` (case-insensitive), sorted by id.
+    /// `needle` shorter than three characters scans every stored text.
+    pub fn find_literal(&self, needle: &str) -> Vec<u64> {
+        let needle_chars = lowered_chars(needle);
+        if needle_chars.len() < 3 {
+            return self.scan(|text| contains_ignore_case(text, needle));
+        }
+        let mut hits: Vec<u64> = self
+            .candidates(&needle_chars)
+            .into_iter()
+            .filter(|id| {
+                self.texts
+                    .get(id)
+                    .is_some_and(|text| contains_ignore_case(text, needle))
+            })
+            .collect();
+        hits.sort_unstable();
+        hits.dedup();
+        hits
+    }
+
+    /// Documents matching the regex `pattern`, sorted by id. `Err` carries
+    /// the `regex` compile error when the pattern is invalid.
+    pub fn find_regex(&self, pattern: &str) -> Result<Vec<u64>, String> {
+        let regex = regex::Regex::new(pattern).map_err(|error| error.to_string())?;
+        let candidates = required_literal(pattern).and_then(|literal| {
+            let chars = lowered_chars(&literal);
+            (chars.len() >= 3).then(|| self.candidates(&chars))
+        });
+        let mut hits: Vec<u64> = match candidates {
+            Some(ids) => ids
+                .into_iter()
+                .filter(|id| self.texts.get(id).is_some_and(|text| regex.is_match(text)))
+                .collect(),
+            None => self.scan(|text| regex.is_match(text)),
+        };
+        hits.sort_unstable();
+        hits.dedup();
+        Ok(hits)
+    }
+
+    /// Run a parsed [`SearchQuery`]: ids of matching documents, sorted.
+    pub fn find(&self, query: &SearchQuery) -> Result<Vec<u64>, String> {
+        match query {
+            SearchQuery::Literal(needle) => Ok(self.find_literal(needle)),
+            SearchQuery::Regex(pattern) => self.find_regex(pattern),
+        }
+    }
+
+    /// The stored text for `id`, if indexed.
+    pub fn text(&self, id: u64) -> Option<&str> {
+        self.texts.get(&id).map(String::as_str)
+    }
+
+    fn scan(&self, matches: impl Fn(&str) -> bool) -> Vec<u64> {
+        let mut ids: Vec<u64> = self
+            .texts
+            .iter()
+            .filter(|(_, text)| matches(text))
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Ids whose text contains every trigram of the (already lowercased)
+    /// needle: the intersection of the per-trigram posting lists.
+    fn candidates(&self, needle_chars: &[char]) -> Vec<u64> {
+        let mut lists: Vec<&Vec<u64>> = trigrams(needle_chars)
+            .iter()
+            .filter_map(|trigram| self.postings.get(trigram))
+            .collect();
+        if lists.len() != trigrams(needle_chars).len() {
+            return Vec::new();
+        }
+        lists.sort_by_key(|list| list.len());
+        let Some((first, rest)) = lists.split_first() else {
+            return Vec::new();
+        };
+        first
+            .iter()
+            .copied()
+            .filter(|id| rest.iter().all(|list| list.contains(id)))
+            .collect()
+    }
+}
+
+fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let lowered = lowered_chars(haystack);
+    let needle_chars = lowered_chars(needle);
+    lowered
+        .windows(needle_chars.len())
+        .any(|window| window == needle_chars.as_slice())
+}
+
+/// A literal substring that every match of `pattern` must contain, if the
+/// pattern has an obvious one. Walks the Hir: concatenation children and
+/// min-≥1 repetitions are mandatory, captures are transparent, alternations
+/// are not required, so the longest mandatory literal wins. Returns `None`
+/// when no mandatory literal of at least three characters exists.
+pub fn required_literal(pattern: &str) -> Option<String> {
+    use regex_syntax::hir::{HirKind, Literal};
+    fn longest_required(kind: &HirKind) -> Option<String> {
+        match kind {
+            HirKind::Literal(Literal(bytes)) => String::from_utf8(bytes.to_vec()).ok(),
+            HirKind::Concat(parts) => parts
+                .iter()
+                .filter_map(|part| longest_required(part.kind()))
+                .max_by_key(|s| s.len()),
+            HirKind::Repetition(repetition) => (repetition.min >= 1)
+                .then(|| longest_required(repetition.sub.kind()))
+                .flatten(),
+            HirKind::Capture(capture) => longest_required(capture.sub.kind()),
+            _ => None,
+        }
+    }
+    let hir = regex_syntax::parse(pattern).ok()?;
+    longest_required(hir.kind()).filter(|literal| literal.chars().count() >= 3)
+}

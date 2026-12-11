@@ -99,6 +99,20 @@ pub struct SpreadsheetState {
     /// Display row index -> stored row index in `cells`: the list of visible rows, sorted then
     /// filtered. Identity when no sort or filter is active.
     pub row_order: Vec<u32>,
+    /// Bumped whenever `cells` change; keys the session's maintained cell
+    /// search index (see `SpreadsheetSession::search_cells`).
+    pub cells_version: u64,
+    /// Matches of the last cell search, in (row, column) order.
+    pub cell_search_hits: Vec<CellHit>,
+}
+
+/// One cell matching a `search_cells` query. `row` is a stored row index
+/// (into `cells`), not a display row.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CellHit {
+    pub column: u32,
+    pub row: u32,
+    pub text: String,
 }
 
 /// Draft state for the column-heading editor. The type index points into `ColumnKind::OPTIONS`.
@@ -316,6 +330,9 @@ pub struct SpreadsheetSession<B: Backend> {
     backend: Arc<RwLock<B>>,
     state: Arc<Mutex<SpreadsheetState>>,
     epochs: Arc<Mutex<Epochs>>,
+    /// Maintained trigram index over the active table's cells, keyed by
+    /// (cells_version, table_id); rebuilt by `search_cells` when stale.
+    cell_index: Arc<Mutex<(u64, Option<TableId>, crate::search_index::TextSearchIndex)>>,
 }
 
 impl<B: Backend> Clone for SpreadsheetSession<B> {
@@ -324,6 +341,7 @@ impl<B: Backend> Clone for SpreadsheetSession<B> {
             backend: Arc::clone(&self.backend),
             state: Arc::clone(&self.state),
             epochs: Arc::clone(&self.epochs),
+            cell_index: Arc::clone(&self.cell_index),
         }
     }
 }
@@ -367,8 +385,15 @@ impl<B: Backend> SpreadsheetSession<B> {
                 filters: Vec::new(),
                 filter_draft: None,
                 row_order: (0..4).collect(),
+                cells_version: 0,
+                cell_search_hits: Vec::new(),
             })),
             epochs: Arc::new(Mutex::new(Epochs::default())),
+            cell_index: Arc::new(Mutex::new((
+                0,
+                None,
+                crate::search_index::TextSearchIndex::new(),
+            ))),
         }
     }
 
@@ -1272,6 +1297,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                 {
                     *cell = display;
                 }
+                state.cells_version += 1;
                 state.column_schemas = schemas;
                 // The edited value may have moved the row within the active sort, or hidden it
                 // under the active filters; keep the selection on it, clamping into view.
@@ -1336,6 +1362,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                     return;
                 }
                 state.cells.push(vec![String::new(); columns]);
+                state.cells_version += 1;
                 recompute_row_order(state);
                 state.column_schemas = schemas;
                 state.status = "saved".to_string();
@@ -1379,6 +1406,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                 for cells in &mut state.cells {
                     cells.push(String::new());
                 }
+                state.cells_version += 1;
                 state.column_field_ids.push(field_id);
                 state
                     .column_names
@@ -1904,8 +1932,79 @@ impl<B: Backend> SpreadsheetSession<B> {
                     .unwrap_or_else(|_| TableId::new(0));
                 self.export_table_csv(id, &answers[1]).await
             }
+            "table.search" => {
+                self.search_cells(&answers[0]);
+                Ok(())
+            }
             _ => Ok(()),
         }
+    }
+
+    /// Search the active table's cells for `raw_query` (literal text, or a
+    /// `/regex/`), through the maintained trigram index. Stores the hits in
+    /// state, selects the first visible one, and reports the count in the
+    /// status. An invalid regex reports an error and matches nothing.
+    pub fn search_cells(&self, raw_query: &str) -> Vec<CellHit> {
+        use crate::search_index::{TextSearchIndex, parse_search_query};
+        let query = parse_search_query(raw_query);
+        let (version, table_id, cells) = {
+            let state = self.state.lock().expect("session state lock");
+            (state.cells_version, state.table_id, state.cells.clone())
+        };
+        let mut cache = self.cell_index.lock().expect("cell index lock");
+        if cache.0 != version || cache.1 != table_id {
+            let mut index = TextSearchIndex::new();
+            index.rebuild(cells.iter().enumerate().flat_map(|(row, values)| {
+                values
+                    .iter()
+                    .enumerate()
+                    .map(move |(column, text)| (((row as u64) << 32) | column as u64, text.clone()))
+            }));
+            *cache = (version, table_id, index);
+        }
+        let (hits, error) = match cache.2.find(&query) {
+            Ok(ids) => (
+                ids.iter()
+                    .map(|id| CellHit {
+                        column: (id & 0xffff_ffff) as u32,
+                        row: (id >> 32) as u32,
+                        text: cache.2.text(*id).unwrap_or_default().to_string(),
+                    })
+                    .collect::<Vec<_>>(),
+                None,
+            ),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        drop(cache);
+
+        let mut state = self.state.lock().expect("session state lock");
+        // The table may have changed while the index rebuilt; only publish
+        // hits for the version we searched.
+        if state.cells_version != version || state.table_id != table_id {
+            return hits;
+        }
+        state.cell_search_hits = hits.clone();
+        if let Some(error) = &error {
+            state.status = format!("error: invalid regex: {error}");
+            return hits;
+        }
+        if hits.is_empty() {
+            state.status = "search: no matches".to_string();
+            return hits;
+        }
+        state.status = format!("search: {} match(es)", hits.len());
+        for hit in &hits {
+            if let Some(display_row) = state.row_order.iter().position(|row| *row == hit.row) {
+                state.selected = Pos {
+                    column: Index::new(hit.column),
+                    row: Index::new(display_row as u32),
+                };
+                state.editing = false;
+                state.draft.clear();
+                break;
+            }
+        }
+        hits
     }
 
     /// Close the palette and return the highlighted command, if any.
@@ -2179,6 +2278,8 @@ fn apply_loaded(
     state.tables = tables;
     state.table_id = Some(loaded.id);
     state.cells = loaded.cells;
+    state.cells_version += 1;
+    state.cell_search_hits.clear();
     state.views = loaded.views;
     state.next_field_id = loaded.next_field_id;
     state.column_field_ids = loaded.column_field_ids;

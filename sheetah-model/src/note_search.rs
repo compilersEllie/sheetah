@@ -4,6 +4,7 @@
 //! GPUI shell and any future TUI share one implementation.
 
 use crate::note::{NoteId, NoteSummary, ParsedNote};
+use crate::search_index::{SearchQuery, TextSearchIndex, parse_search_query};
 
 /// One row in the quick switcher or full-text search overlay.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -88,18 +89,40 @@ pub fn quick_switch_hits(query: &str, notes: &[NoteSummary]) -> Vec<SearchHit> {
 /// Full-text rows for `query`, one per note whose body contains the text. An empty query returns
 /// no rows so the overlay does not dump every note body.
 pub fn body_search_hits(query: &str, notes: &[ParsedNote]) -> Vec<SearchHit> {
-    let query = query.trim();
-    if query.is_empty() {
+    indexed_body_search_hits(&parse_search_query(query), notes)
+}
+
+/// Full-text rows for a parsed `query`, answered through a [`TextSearchIndex`]
+/// built over the note bodies: literal queries narrow by trigram postings,
+/// regex queries by their required literal when they have one. An invalid
+/// regex yields no rows (the caller surfaces the empty result). An empty
+/// query returns no rows so the overlay does not dump every note body.
+pub fn indexed_body_search_hits(query: &SearchQuery, notes: &[ParsedNote]) -> Vec<SearchHit> {
+    let empty = match query {
+        SearchQuery::Literal(text) | SearchQuery::Regex(text) => text.trim().is_empty(),
+    };
+    if empty {
         return Vec::new();
     }
-    let needle: Vec<char> = query.chars().collect();
+    let mut index = TextSearchIndex::new();
+    index.rebuild(
+        notes
+            .iter()
+            .enumerate()
+            .map(|(position, note)| (position as u64, note.body.clone())),
+    );
+    let Ok(doc_ids) = index.find(query) else {
+        return Vec::new();
+    };
     let mut hits: Vec<SearchHit> = Vec::new();
-    for note in notes {
-        let body: Vec<char> = note.body.chars().collect();
-        let Some(start) = find_ignore_ascii_case(&body, &needle) else {
+    for doc_id in doc_ids {
+        let Some(note) = notes.get(doc_id as usize) else {
             continue;
         };
-        let end = start + needle.len();
+        let body: Vec<char> = note.body.chars().collect();
+        let Some((start, end)) = match_range(query, &note.body, &body) else {
+            continue;
+        };
         let line = body[..start]
             .iter()
             .filter(|character| **character == '\n')
@@ -114,6 +137,24 @@ pub fn body_search_hits(query: &str, notes: &[ParsedNote]) -> Vec<SearchHit> {
     }
     hits.sort_by_cached_key(|hit| (hit.title.to_lowercase(), hit.id.clone()));
     hits
+}
+
+/// The first match of `query` in `body`, as (start, end) char indices.
+fn match_range(query: &SearchQuery, body: &str, body_chars: &[char]) -> Option<(usize, usize)> {
+    match query {
+        SearchQuery::Literal(needle) => {
+            let needle_chars: Vec<char> = needle.chars().collect();
+            find_ignore_ascii_case(body_chars, &needle_chars)
+                .map(|start| (start, start + needle_chars.len()))
+        }
+        SearchQuery::Regex(pattern) => {
+            let regex = regex::Regex::new(pattern).ok()?;
+            let found = regex.find(body)?;
+            let start = body[..found.start()].chars().count();
+            let end = start + found.as_str().chars().count();
+            Some((start, end))
+        }
+    }
 }
 
 fn best_score(query: &str, note: &NoteSummary) -> Option<i32> {

@@ -6866,6 +6866,8 @@ dependencies = [
  "inventory",
  "proptest",
  "pulldown-cmark",
+ "regex",
+ "regex-syntax",
  "rusqlite",
  "saphyr",
  "serde",

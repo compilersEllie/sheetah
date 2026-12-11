@@ -252,6 +252,12 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             context: ActiveTableWithColumns,
         },
         PaletteEntry {
+            id: "cell.search",
+            label: "Search cells…",
+            command: Command::BeginMultiStep("table.search"),
+            context: ActiveTableWithColumns,
+        },
+        PaletteEntry {
             id: "table.next",
             label: "Next table",
             command: Command::SelectAdjacentTable(1),
@@ -437,34 +443,63 @@ fn table_step_options(state: &SpreadsheetState) -> Vec<StepOption> {
 /// Flows whose first step needs a choice return `None` when there is nothing
 /// to choose.
 pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep> {
-    let step = |prompt: &str, options: Vec<StepOption>, free_text: bool| CommandStep {
-        flow_id: match id {
-            "table.new-named" => "table.new-named",
-            "table.switch" => "table.switch",
-            _ => "table.export",
-        },
-        title: match id {
-            "table.new-named" => "New named table",
-            "table.switch" => "Switch table",
-            _ => "Export table",
-        },
-        prompt: prompt.to_string(),
-        draft: String::new(),
-        answers: Vec::new(),
-        options,
-        selected: 0,
-        free_text,
-    };
+    fn step(
+        flow_id: &'static str,
+        title: &'static str,
+        prompt: &str,
+        options: Vec<StepOption>,
+        free_text: bool,
+    ) -> CommandStep {
+        CommandStep {
+            flow_id,
+            title,
+            prompt: prompt.to_string(),
+            draft: String::new(),
+            answers: Vec::new(),
+            options,
+            selected: 0,
+            free_text,
+        }
+    }
     match id {
-        "table.new-named" => Some(step("Table name", Vec::new(), true)),
+        "table.new-named" => Some(step(
+            "table.new-named",
+            "New named table",
+            "Table name",
+            Vec::new(),
+            true,
+        )),
         "table.switch" => {
             let options = table_step_options(state);
-            (!options.is_empty()).then(|| step("Choose a table", options, false))
+            (!options.is_empty()).then(|| {
+                step(
+                    "table.switch",
+                    "Switch table",
+                    "Choose a table",
+                    options,
+                    false,
+                )
+            })
         }
         "table.export" => {
             let options = table_step_options(state);
-            (!options.is_empty()).then(|| step("Choose a table to export", options, false))
+            (!options.is_empty()).then(|| {
+                step(
+                    "table.export",
+                    "Export table",
+                    "Choose a table to export",
+                    options,
+                    false,
+                )
+            })
         }
+        "table.search" => Some(step(
+            "table.search",
+            "Search cells",
+            "Search (/regex/ supported)",
+            Vec::new(),
+            true,
+        )),
         _ => None,
     }
 }

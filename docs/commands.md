@@ -44,7 +44,8 @@ the same commands with the same semantics.
     in `…`) asks one question (`CommandStep`) at a time; each `Commit` records the answer
     and advances, and the final answer runs the flow's action (`table.new-named` creates a
     named table, `table.switch` selects a chosen table, `table.export` exports a chosen
-    table to a chosen path). `InputMode::CommandStep` outranks every editor but the palette
+    table to a chosen path, `table.search` searches the active table's cells and selects the
+    first hit). `InputMode::CommandStep` outranks every editor but the palette
     and a delete confirmation.
 
 ## Frontends
