@@ -102,7 +102,7 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 632 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 633 `sheetah-model` tests (including schema inference/parsing, the session
 layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
 markdown rendering, view sorting/filtering, named-view management, structural row/column
 edits and view-definition storage, formula parsing/
@@ -111,15 +111,15 @@ content sync/session, note parsing/store/session with `NoteUid` identity, media-
 resolution, note transclusion, task-checkbox toggling, frontmatter property editing, fuzzy
 quick-switch ranking, trigram full-text/regex search, layered settings with global/workspace
 overlays and key chords, contract-doc cross-checks, and defensive no-op/error paths), 36
-`sheetah-gpui` tests, 63 `sheetah-tui` tests, and 51 `sheetah-parallax` tests (session edit
+`sheetah-gpui` tests, 64 `sheetah-tui` tests, and 51 `sheetah-parallax` tests (session edit
 bridge, table rename/delete, column schema, note counts, note commit and the vault tree; host
 runs need `libxkbcommon-x11-dev`, which CI installs). Counts verified 2026-12-12 with
 `cargo test --locked -- --list` per crate. The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, icons, themes, and TUI rendering with `TestBackend`; GPUI
 window/render wiring remains covered by the opt-in screenshot harness.
-Coverage was regenerated 2026-12-12: tarpaulin prints 7204/8117 lines (88.75%) for
-`sheetah-model` with the documented LLVM engine and 7477/8196 (91.23%) with the ptrace engine
+Coverage was regenerated 2026-12-12: tarpaulin prints 7265/8050 lines (90.25%) for
+`sheetah-model` with the documented LLVM engine and 7528/8118 (92.73%) with the ptrace engine
 (both including frontend/conformance lines the command pulls in). Every critical-core module in
 `AGENTS.md` is at 100% under LLVM. Frontend ptrace coverage (same day, before the named-views
 change) is `sheetah-gpui/src/main.rs`
@@ -175,8 +175,9 @@ unmerged branches.
   session import/export shipped), Postgres/`sqlx`, Borg backup/restore, encryption at rest, and
   Android on-device storage for Parallax are planned — [`feature_status.md`](feature_status.md).
   Workspace-directory selection (settings/env/`--workspace`, recents, runtime
-  `switch_workspace`) has landed for GPUI/TUI/CLI; switching UI and Parallax persistence
-  remain — see the shell-convergence plan (`parallax_alignment.md`, landing separately).
+  `switch_workspace`) has landed for GPUI/TUI/CLI, including the palette switching flow
+  with notes re-rooting; Parallax persistence and its switching UI remain — see the
+  shell-convergence plan (`parallax_alignment.md`, landing separately).
 - **App surfaces:** query console, charts, forms, and graph view are planned. Branding: the
   Rising Bars icon is wired into packaging/GPUI/Parallax; Warm Pelt palette promotion remains
   an open experiment — [`branding.md`](branding.md).
