@@ -4244,10 +4244,7 @@ mod tests {
 
     /// Type four texts into column 0 through the real edit flow, so restart tests exercise the
     /// same path as a user.
-    async fn type_column_texts(
-        session: &SpreadsheetSession,
-        texts: [&str; 4],
-    ) -> Result<()> {
+    async fn type_column_texts(session: &SpreadsheetSession, texts: [&str; 4]) -> Result<()> {
         for (row, text) in texts.into_iter().enumerate() {
             session.select_cell(0, row as u32);
             session.start_edit();

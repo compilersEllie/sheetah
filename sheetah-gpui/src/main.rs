@@ -1562,7 +1562,7 @@ impl SheetahApp {
             );
         }
         if state.pending_column_delete.is_some() {
-            let name = pending_column_delete_name(&state);
+            let name = pending_column_delete_name(state);
             main = main.child(
                 div()
                     .mx_4()

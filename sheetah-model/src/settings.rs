@@ -520,11 +520,7 @@ impl KeyChord {
         let Some(key) = normalize_key(key) else {
             return false;
         };
-        let key = if shift {
-            key.to_ascii_lowercase()
-        } else {
-            key
-        };
+        let key = if shift { key.to_ascii_lowercase() } else { key };
         self.key == key && self.ctrl == ctrl && self.shift == shift && self.alt == alt
     }
 }
