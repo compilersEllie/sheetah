@@ -56,6 +56,9 @@ struct SheetahApp {
     tree_view: TreeView,
     settings: Settings,
     view: AppView,
+    /// Workspace directory the notes session is currently rooted in, so a
+    /// workspace switch in the spreadsheet session re-roots notes too.
+    workspace_dir: Option<PathBuf>,
     /// Notes storage uses `tokio::fs`, which needs a real Tokio reactor; GPUI's executor is not
     /// one. Session futures run on this runtime and only the completion wakes GPUI.
     tokio: Arc<tokio::runtime::Runtime>,
@@ -317,6 +320,7 @@ impl SheetahApp {
             tree_view: TreeView::new(&WorkspaceTree::new()),
             settings,
             view: AppView::Tables,
+            workspace_dir: None,
             tokio: Arc::new(tokio::runtime::Runtime::new().expect("start tokio runtime")),
             titlebar_drag_armed: false,
             column_dropdown_open: false,
@@ -701,9 +705,33 @@ impl SheetahApp {
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             let _ = session.dispatch(command).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
+            this.update(cx, |this, cx| {
+                this.sync_notes_workspace(cx);
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
+    }
+
+    /// When the spreadsheet session switched workspace (palette flow), point
+    /// the notes session at the new workspace's vault and record the switch.
+    fn sync_notes_workspace(&mut self, cx: &mut Context<Self>) {
+        let state = self.session.state();
+        if state.workspace_dir == self.workspace_dir {
+            return;
+        }
+        self.workspace_dir = state.workspace_dir.clone();
+        if let Some(dir) = &state.workspace_dir {
+            let _ = Settings::record_workspace_in_global(dir);
+        }
+        if let Some(vault) = state.notes_vault_path.clone() {
+            self.notes = sheetah_model::frontend::local_notes(vault);
+            let notes = self.notes.clone();
+            self.spawn_notes_work(cx, async move {
+                let _ = notes.open().await;
+            });
+        }
     }
 
     fn cycle_sort(&mut self, column: u32, cx: &mut Context<Self>) {
@@ -933,6 +961,13 @@ impl SheetahApp {
                     item.bg(theme.surface)
                 };
                 item
+            }))
+            .children(state.workspace_dir.as_ref().map(|dir| {
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .child(format!("Workspace: {}", dir.display()))
             }))
             .child(div().text_sm().child("Files"))
             .child(section_label(&theme, IconName::Table, "Tables"))
