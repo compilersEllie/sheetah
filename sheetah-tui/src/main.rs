@@ -30,7 +30,7 @@ enum View {
 
 struct App<S: NoteStore> {
     view: View,
-    spreadsheet: SpreadsheetSession<SqliteBackend>,
+    spreadsheet: SpreadsheetSession,
     notes: NotesSession<S>,
     notes_scroll: u16,
 }
@@ -248,7 +248,7 @@ async fn handle_notes_key<S: NoteStore>(
 /// `sheetah-model`; this function only translates the terminal's key event into the
 /// platform-neutral key the shared keymap understands.
 async fn handle_key(
-    session: &SpreadsheetSession<SqliteBackend>,
+    session: &SpreadsheetSession,
     key: KeyEvent,
     settings: &Settings,
 ) -> Result<bool, Box<dyn Error>> {
@@ -329,7 +329,7 @@ mod tests {
     /// The interactive tests exercise the default bindings; keymap-specific behavior is covered
     /// in `sheetah-model`'s settings tests.
     async fn handle_key(
-        session: &SpreadsheetSession<SqliteBackend>,
+        session: &SpreadsheetSession,
         key: KeyEvent,
     ) -> Result<bool, Box<dyn Error>> {
         super::handle_key(session, key, &Settings::default()).await
@@ -352,8 +352,7 @@ mod tests {
         }
     }
 
-    async fn opened_session() -> Result<(SpreadsheetSession<SqliteBackend>, TempDb), Box<dyn Error>>
-    {
+    async fn opened_session() -> Result<(SpreadsheetSession, TempDb), Box<dyn Error>> {
         let id = NEXT_DB.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
             "sheetah-tui-keys-{}-{id}.sqlite",

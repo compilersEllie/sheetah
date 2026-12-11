@@ -19,7 +19,7 @@ fn backend() -> Arc<RwLock<InMemoryBackend>> {
     })))
 }
 
-async fn opened_session() -> Result<SpreadsheetSession<InMemoryBackend>> {
+async fn opened_session() -> Result<SpreadsheetSession> {
     SpreadsheetSession::opened(backend()).await
 }
 
@@ -914,7 +914,7 @@ async fn palette_selection_can_start_a_multi_step_flow() -> Result<()> {
 }
 
 async fn set_cell_via_dispatch(
-    session: &SpreadsheetSession<InMemoryBackend>,
+    session: &SpreadsheetSession,
     column: u32,
     row: u32,
     text: &str,
