@@ -7,6 +7,7 @@
 //! `NotesSession`; the vault tree is loaded from the sessions (see
 //! `load_tree_files`) until the workspace filesystem backends land.
 
+use markdown_editor::{cell_plain, invalid_cells_for_kind, is_table_divider};
 use parallax::gpui::{
     Autocapitalize, FontWeight, InteractiveElement, Subscription, TextInputAction,
     TextInputConfiguration, transparent_black,
@@ -283,26 +284,6 @@ fn set_caret(
     selection.base = caret;
     selection.extent = caret;
     field.set_selection(selection, window, cx);
-}
-
-/// A GFM table `|`-row line that is just dashes/colons/space: the divider.
-fn is_table_divider(line: &str) -> bool {
-    let mut saw_dash = false;
-    let body = line.trim().trim_start_matches('|').trim_end_matches('|');
-    for ch in body.chars() {
-        match ch {
-            '-' => saw_dash = true,
-            '|' | ' ' | ':' => {}
-            _ => return false,
-        }
-    }
-    saw_dash
-}
-
-/// Cells' inline spans as plain text (tables render cells; inline styling
-/// inside cells is a known follow-up).
-fn cell_plain(cell: &[sheetah_model::markdown::MarkdownSpan]) -> String {
-    cell.iter().map(|span| span.text.as_str()).collect()
 }
 
 /// Render one GFM table block (header + divider + body, no surrounding
@@ -850,6 +831,35 @@ fn glyph(icon: &'static str) -> impl IntoElement {
     div().text_sm().child(icon)
 }
 
+/// An SVG icon from a vendored MIT/ISC pack (Lucide). `currentColor` is
+/// replaced with `color_hex`; no `AssetSource` hook is needed because
+/// `Svg` accepts inline data. Returns a `size` dp square element.
+fn lucide_icon(svg_source: &str, color_hex: &str, size: f32) -> impl IntoElement {
+    let svg = svg_source.replace("currentColor", color_hex);
+    let bytes = svg.into_bytes();
+    parallax::gpui::svg().data(&bytes).w(px(size)).h(px(size))
+}
+
+/// Hex colour for icons: black on light, white on dark (monochrome match).
+fn icon_color_hex(cx: &Context<Demo>) -> &'static str {
+    match cx.theme().appearance {
+        parallax::widgets::Appearance::Light => "#000000",
+        parallax::widgets::Appearance::Dark => "#FFFFFF",
+    }
+}
+
+/// A Lucide icon `name`, vendored under `sheetah-parallax/icons/`, tinted
+/// black/white for the current appearance.
+fn icon(name: &str, cx: &Context<Demo>) -> impl IntoElement {
+    let source: &str = match name {
+        "settings" => include_str!("../icons/settings.svg"),
+        "folder-plus" => include_str!("../icons/folder-plus.svg"),
+        "folder-arrow" => include_str!("../icons/folder-symlink.svg"),
+        _ => include_str!("../icons/arrow-right.svg"),
+    };
+    lucide_icon(source, icon_color_hex(cx), 18.)
+}
+
 struct Demo {
     /// Open documents (notes, tables, files) plus the Settings pane. Tabs
     /// are documents, not modes.
@@ -900,31 +910,6 @@ struct Demo {
     appearance_mode: ColorMode,
     _appearance: Option<Subscription>,
     _subs: Vec<Subscription>,
-}
-
-/// Cells in `column` that are non-blank and can't parse as `kind`,
-/// returning `(row, current_text)` per invalid cell. (Conversion
-/// in-flight error scanning; blank cells are allowed.)
-fn invalid_cells_for_kind(
-    cells: &[Vec<String>],
-    column: usize,
-    kind: sheetah_model::frontend::ColumnKind,
-) -> Vec<(usize, String)> {
-    let mut invalid = Vec::new();
-    for (row_ix, row) in cells.iter().enumerate() {
-        let Some(cell) = row.get(column) else {
-            continue;
-        };
-        if cell.trim().is_empty() {
-            continue;
-        }
-        let parsed = sheetah_model::schema::parse_for(kind, cell.trim())
-            .or_else(|_| sheetah_model::schema::parse_for(kind, cell));
-        if parsed.is_err() {
-            invalid.push((row_ix, cell.clone()));
-        }
-    }
-    invalid
 }
 
 impl Demo {
@@ -1843,7 +1828,11 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(glyph(pane_icon(pane)))
+                .child(if matches!(pane, Pane::Settings) {
+                    icon("settings", cx).into_any_element()
+                } else {
+                    glyph(pane_icon(pane)).into_any_element()
+                })
                 .child(div().text_sm().child(pane_title(pane, &tables)))
                 .id(ElementId::named_usize("tab", ix))
                 .on_click(
@@ -2029,7 +2018,11 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         .px_1()
                         .py_1()
                         .rounded_sm()
-                        .child(format!("→ {label}"))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(icon("folder-arrow", cx))
+                        .child(label.clone())
                         .id(ElementId::named_usize("move-pick", pick_ix))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
@@ -2168,7 +2161,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .child(
                         Button::new("new-folder")
                             .size(ControlSize::Small)
-                            .child(glyph("⊕"))
+                            .child(icon("folder-plus", cx))
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.show_new_folder = !this.show_new_folder;
                                 cx.notify();
@@ -2178,9 +2171,9 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         Button::new("move-file")
                             .size(ControlSize::Small)
                             .child(if self.move_from.is_some() {
-                                glyph("✕")
+                                glyph("✕").into_any_element()
                             } else {
-                                glyph("→")
+                                icon("folder-arrow", cx).into_any_element()
                             })
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 if this.move_from.is_some() {
@@ -2194,7 +2187,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .child(
                         Button::new("menu-settings")
                             .size(ControlSize::Small)
-                            .child(glyph("⚙\u{FE0E}"))
+                            .child(icon("settings", cx))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_tab(Pane::Settings, window, cx);
                                 this.show_menu = false;
@@ -3409,37 +3402,6 @@ mod tests {
         assert!(table.header);
         assert_eq!(table.cells[0][0].text, "a");
         assert_eq!(table.cells[1][0].text, "b");
-    }
-
-    #[test]
-    fn invalid_cells_for_kind_flags_non_blank_unparseable_cells() {
-        let cells = vec![
-            vec!["1".to_string(), "a".to_string()],
-            vec!["x".to_string(), "1".to_string()],
-            vec!["  ".to_string(), "b".to_string()],
-            vec!["2.5".to_string(), "c".to_string()],
-        ];
-        let integer =
-            sheetah_model::frontend::ColumnKind::Number(sheetah_model::schema::NumberKind::I32);
-        let invalid = invalid_cells_for_kind(&cells, 0, integer);
-        let rows: Vec<usize> = invalid.iter().map(|(r, _)| *r).collect();
-        assert!(rows.contains(&1), "x invalid");
-        assert!(!rows.contains(&2), "blank ok");
-        assert!(
-            rows.contains(&3),
-            "2.5 can't parse as an integer; 2.5 invalid"
-        );
-        assert!(invalid_cells_for_kind(&cells, 99, integer).is_empty());
-    }
-
-    #[test]
-    fn table_divider_lines_are_recognised() {
-        assert!(is_table_divider("|---|---|"));
-        assert!(is_table_divider("| --- | :---: | ---: |"));
-        assert!(is_table_divider("---|---"));
-        assert!(!is_table_divider("| a | b |"));
-        assert!(!is_table_divider("| --- | b |"));
-        assert!(!is_table_divider(""));
     }
 
     #[test]
