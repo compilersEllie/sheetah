@@ -561,6 +561,8 @@ struct PaletteFlow {
     selected: usize,
     /// Current query (from the palette field).
     query: String,
+    /// This step takes free text rather than picking an option.
+    free_text: bool,
 }
 
 /// A single-component file/new name: trimmed, no separators or traversal.
@@ -1534,10 +1536,29 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             answers,
             selected: 0,
             query: String::new(),
+            free_text: false,
         });
         self.palette_field
             .update(cx, |field, cx| field.set_text("", window, cx));
-        self.show_menu = false;
+        // Don't close the file manager; the Q&A panel sits on top.
+        cx.notify();
+    }
+
+    /// Create a new folder, asking for its name in the palette.
+    fn open_create_folder_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_flow = Some(PaletteFlow {
+            id: "folder-create".to_string(),
+            title: "New folder".to_string(),
+            prompt: "New folder name".to_string(),
+            options: Vec::new(),
+            answers: Vec::new(),
+            selected: 0,
+            query: String::new(),
+            free_text: true,
+        });
+        self.palette_field
+            .update(cx, |field, cx| field.set_text("", window, cx));
+        self.show_menu = true;
         cx.notify();
     }
 
@@ -1579,9 +1600,22 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             return;
         };
         let filtered = filtered_options(&flow_snapshot.options, &flow_snapshot.query);
-        let chosen = filtered
-            .get(flow_snapshot.selected.min(filtered.len().saturating_sub(1)))
-            .map(|option| option.value.clone());
+        let chosen = if let Some(option) =
+            filtered.get(flow_snapshot.selected.min(filtered.len().saturating_sub(1)))
+        {
+            Some(option.value.clone())
+        } else if filtered.is_empty()
+            && (flow_snapshot.free_text || flow_snapshot.options.is_empty())
+        {
+            let answer = flow_snapshot.query.trim();
+            if answer.is_empty() {
+                None
+            } else {
+                Some(answer.to_string())
+            }
+        } else {
+            None
+        };
         let Some(chosen) = chosen else {
             return;
         };
@@ -1603,6 +1637,14 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 self.move_from = Some(from);
                 self.move_entry_under(dest_dir, cx);
             }
+        } else if flow_snapshot.id == "folder-create" {
+            self.palette_flow = None;
+            if let Some(dir) = sanitized_dir_path(&chosen)
+                && !self.extra_dirs.contains(&dir)
+            {
+                self.extra_dirs.push(dir);
+                self.rebuild_tree();
+            }
         }
     }
 
@@ -1619,7 +1661,11 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             rows.push(
                 div()
                     .text_sm()
-                    .child("No matching choices")
+                    .child(if flow.options.is_empty() {
+                        "Type your answer"
+                    } else {
+                        "No matching choices"
+                    })
                     .into_any_element(),
             );
         }
@@ -2259,7 +2305,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                                 }
                                 TreeActivation::Folder => {}
                             }
-                            this.show_menu = false;
+                            // Keep the file manager open for managing files.
                         }
                         cx.notify();
                     }))
@@ -2367,29 +2413,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         })),
                 )
             })
-            .when(self.show_new_folder, |menu| {
-                menu.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().child(self.new_folder_field.clone()))
-                        .child(
-                            Button::new("folder-create")
-                                .variant(ButtonVariant::Primary)
-                                .child("Create")
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    this.create_folder_from_field(cx)
-                                })),
-                        )
-                        .child(Button::new("folder-cancel").child(glyph("✕")).on_click(
-                            cx.listener(|this, _, _window, cx| {
-                                this.show_new_folder = false;
-                                cx.notify();
-                            }),
-                        )),
-                )
-            })
             .when(self.show_rename_form, |menu| {
                 let heading = match &self.rename_target {
                     Some(RenameTarget::Note(_)) => "Rename note",
@@ -2431,9 +2454,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         Button::new("new-folder")
                             .size(ControlSize::Small)
                             .child(icon("folder-plus", cx))
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.show_new_folder = !this.show_new_folder;
-                                cx.notify();
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_create_folder_palette(window, cx);
                             })),
                     )
                     .child(
