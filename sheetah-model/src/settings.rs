@@ -154,6 +154,17 @@ impl Settings {
         self.recent_workspaces.truncate(8);
     }
 
+    /// Recent workspaces recorded in the global settings file (empty when
+    /// there is no global file or it cannot be read).
+    pub fn global_recents() -> Vec<PathBuf> {
+        let Some(path) = Self::global_path() else {
+            return Vec::new();
+        };
+        Self::load_from(Some(&path), None)
+            .map(|settings| settings.recent_workspaces)
+            .unwrap_or_default()
+    }
+
     /// Record `dir` in the global settings file (best-effort persistence for
     /// shells): loads only the global layer, records the workspace, writes it
     /// back. Workspace-overlay values are never baked into the global file.
