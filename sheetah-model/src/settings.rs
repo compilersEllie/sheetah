@@ -40,6 +40,12 @@ pub struct Settings {
     pub appearance: AppearanceSettings,
     pub editor: EditorSettings,
     pub keybindings: Keybindings,
+    /// Workspace directory chosen in settings, if any. The
+    /// `SHEETAH_WORKSPACE_DIR` environment variable overrides it; with
+    /// neither set, the working directory is the workspace.
+    pub active_workspace: Option<PathBuf>,
+    /// Most-recently opened workspace directories, newest first.
+    pub recent_workspaces: Vec<PathBuf>,
 }
 
 impl Settings {
@@ -87,6 +93,77 @@ impl Settings {
     /// Write the resolved settings as pretty JSON, creating parent directories.
     pub fn write_to(&self, path: &Path) -> Result<()> {
         write_pretty_json(self, path)
+    }
+
+    /// Environment variable that overrides the configured workspace directory.
+    pub const WORKSPACE_ENV: &str = "SHEETAH_WORKSPACE_DIR";
+
+    /// The explicitly chosen workspace directory, if any: the
+    /// `SHEETAH_WORKSPACE_DIR` environment variable wins over
+    /// [`Self::active_workspace`]. No working-directory fallback.
+    pub fn chosen_workspace(&self) -> Option<PathBuf> {
+        Self::chosen_workspace_from(
+            std::env::var(Self::WORKSPACE_ENV)
+                .ok()
+                .filter(|v| !v.is_empty()),
+            &self.active_workspace,
+        )
+    }
+
+    pub(crate) fn chosen_workspace_from(
+        env: Option<String>,
+        configured: &Option<PathBuf>,
+    ) -> Option<PathBuf> {
+        match env {
+            Some(value) => Some(PathBuf::from(value)),
+            None => configured.clone(),
+        }
+    }
+
+    /// The workspace directory for this run: the explicit choice when set,
+    /// otherwise the working directory.
+    pub fn workspace_dir(&self) -> PathBuf {
+        self.chosen_workspace()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+    }
+
+    /// Resolve `path` against the workspace directory unless it is absolute.
+    /// Relative database and vault paths are workspace-relative; with no
+    /// explicit workspace choice this is exactly today's cwd-relative behaviour.
+    pub fn resolve_in_workspace(&self, path: &Path) -> PathBuf {
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.workspace_dir().join(path)
+        }
+    }
+
+    /// Remember `dir` as the active workspace and the newest recent entry
+    /// (deduplicated, most-recent-first, capped at eight).
+    pub fn record_workspace(&mut self, dir: &Path) {
+        let absolute = if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(dir)
+        };
+        self.active_workspace = Some(absolute.clone());
+        self.recent_workspaces.retain(|recent| recent != &absolute);
+        self.recent_workspaces.insert(0, absolute);
+        self.recent_workspaces.truncate(8);
+    }
+
+    /// Record `dir` in the global settings file (best-effort persistence for
+    /// shells): loads only the global layer, records the workspace, writes it
+    /// back. Workspace-overlay values are never baked into the global file.
+    pub fn record_workspace_in_global(dir: &Path) -> Result<()> {
+        let Some(path) = Self::global_path() else {
+            return Ok(());
+        };
+        let mut settings = Self::load_from(Some(&path), None)?;
+        settings.record_workspace(dir);
+        settings.write_to(&path)
     }
 }
 
