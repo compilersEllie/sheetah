@@ -895,7 +895,17 @@ fn glyph(icon: &'static str) -> impl IntoElement {
 fn lucide_icon(svg_source: &str, color_hex: &str, size: f32) -> impl IntoElement {
     let svg = svg_source.replace("currentColor", color_hex);
     let bytes = svg.into_bytes();
-    parallax::gpui::svg().data(&bytes).w(px(size)).h(px(size))
+    let color = if color_hex == "#FFFFFF" {
+        parallax::gpui::Hsla::white()
+    } else {
+        parallax::gpui::Hsla::black()
+    };
+    parallax::gpui::svg()
+        .data(&bytes)
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
+        .text_color(color)
 }
 
 /// Hex colour for icons: black on light, white on dark (monochrome match).
@@ -1497,13 +1507,31 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
 
     /// Open a multi-step palette flow: pick what to move, then where.
     fn open_folder_move_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let sources = self.folder_source_options();
+        // If an item in the file system was last tapped, it's the thing to
+        // move; we only ask for a destination. With no picked source, ask
+        // which item to move first (Q&A fallback).
+        let last_selected = self
+            .selected_entry
+            .as_ref()
+            .map(|entry| path_label(&self.tree, entry).replace(" / ", "/"));
+        let (prompt, options, answers) = match last_selected {
+            Some(source) => (
+                "Move to which folder?".to_string(),
+                self.folder_destination_options(),
+                vec![source],
+            ),
+            None => (
+                "Move which file or folder?".to_string(),
+                self.folder_source_options(),
+                Vec::new(),
+            ),
+        };
         self.palette_flow = Some(PaletteFlow {
             id: "folder-move".to_string(),
             title: "Move".to_string(),
-            prompt: "Move which file or folder?".to_string(),
-            options: sources,
-            answers: Vec::new(),
+            prompt,
+            options,
+            answers,
             selected: 0,
             query: String::new(),
         });
@@ -2120,6 +2148,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         let mut rows = Vec::new();
         flatten_tree(&self.tree, 0, &mut Vec::new(), &mut rows);
         let selected_path = self.selected.as_ref().map(|file| file.path.clone());
+        let selected_entry_path = self.selected_entry.clone();
         let primary = cx.theme().colors.primary;
         let primary_foreground = cx.theme().colors.primary_foreground;
 
@@ -2133,6 +2162,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     "·"
                 };
                 let is_selected = selected_path.as_deref() == Some(&row.path[..]);
+                let is_entry_selected = selected_entry_path.as_deref() == Some(&row.path[..]);
                 let path = row.path;
                 let rename_path = path.clone();
                 let delete_path = path.clone();
@@ -2147,49 +2177,53 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     })
                     .child(div().text_sm().child(marker))
                     .child(div().flex_1().text_sm().child(row.name.clone()))
-                    .child(
-                        div()
-                            .text_sm()
-                            .px_2()
-                            .py_1()
-                            .child("✎")
-                            .id(ElementId::named_usize("tree-rename", ix))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                let label = path_label(&this.tree, &rename_path);
-                                let target = rename_target_for_label(&label);
-                                let seed = match &target {
-                                    RenameTarget::Note(name) | RenameTarget::Sheet(name) => {
-                                        name.clone()
-                                    }
-                                    RenameTarget::Directory(p) | RenameTarget::File(p) => p
-                                        .file_name()
-                                        .map(|n| n.to_string_lossy().into_owned())
-                                        .unwrap_or_default(),
-                                };
-                                this.rename_target = Some(target);
-                                this.show_rename_form = true;
-                                this.tree_rename_field
-                                    .update(cx, |field, cx| field.set_text(&seed, window, cx));
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .px_2()
-                            .py_1()
-                            .child(glyph("✕"))
-                            .id(ElementId::named_usize("tree-delete", ix))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                let label = path_label(&this.tree, &delete_path);
-                                let target = rename_target_for_label(&label);
-                                this.delete_target(target, window, cx);
-                            })),
-                    )
+                    // Rename + delete only on the last-tapped (focused) entry.
+                    .when(is_entry_selected, |line| {
+                        line.child(
+                            div()
+                                .text_sm()
+                                .px_2()
+                                .py_1()
+                                .child("✎")
+                                .id(ElementId::named_usize("tree-rename", ix))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    let label = path_label(&this.tree, &rename_path);
+                                    let target = rename_target_for_label(&label);
+                                    let seed = match &target {
+                                        RenameTarget::Note(name) | RenameTarget::Sheet(name) => {
+                                            name.clone()
+                                        }
+                                        RenameTarget::Directory(p) | RenameTarget::File(p) => p
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_default(),
+                                    };
+                                    this.rename_target = Some(target);
+                                    this.show_rename_form = true;
+                                    this.tree_rename_field
+                                        .update(cx, |field, cx| field.set_text(&seed, window, cx));
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .px_2()
+                                .py_1()
+                                .child(glyph("✕"))
+                                .id(ElementId::named_usize("tree-delete", ix))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    let label = path_label(&this.tree, &delete_path);
+                                    let target = rename_target_for_label(&label);
+                                    this.delete_target(target, window, cx);
+                                })),
+                        )
+                    })
                     .id(ElementId::named_usize("tree", ix))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
                         this.selected_entry = Some(path.clone());
                         let was_dir = node_mut(&mut this.tree, &path).content.is_none();
                         if was_dir && this.move_from.is_some() {
@@ -2814,6 +2848,7 @@ impl Render for Demo {
         };
 
         div()
+            .id("app-root")
             .size_full()
             .flex()
             .flex_col()
@@ -2826,6 +2861,13 @@ impl Render for Demo {
             .pb(insets.bottom + px(4.))
             .pl(insets.left)
             .pr(insets.right)
+            // Tapping anywhere other than a tree entry clears the last
+            // focused file-system element (move source / rename+delete
+            // affordances); tree entries stop propagation.
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.selected_entry = None;
+                cx.notify();
+            }))
             .child(tab_strip)
             .child(
                 div()
@@ -3637,6 +3679,24 @@ mod tests {
         assert!(table.header);
         assert_eq!(table.cells[0][0].text, "a");
         assert_eq!(table.cells[1][0].text, "b");
+    }
+
+    #[test]
+    fn vendored_lucide_icons_render_to_non_empty_pixmaps() {
+        use parallax::gpui::SvgRenderer;
+        let renderer = SvgRenderer::new(std::sync::Arc::new(()));
+        let source = include_str!("../icons/settings.svg").replace("currentColor", "#000000");
+        let rendered = renderer
+            .render_single_frame(source.as_bytes(), 1.0)
+            .expect("render svg");
+        let size = rendered.size(0);
+        let bytes = rendered.as_bytes(0).expect("frame bytes");
+        let non_zero = bytes.iter().filter(|b| **b != 0).count();
+        assert!(
+            size.width.0 > 0 && size.height.0 > 0,
+            "non-zero size, got {size:?}"
+        );
+        assert!(non_zero > 0, "non-transparent pixels rendered");
     }
 
     #[test]
