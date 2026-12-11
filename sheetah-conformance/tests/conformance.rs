@@ -1,16 +1,16 @@
 //! Harness self-tests plus real-backend checks (Phase 2).
 
 use sheetah_conformance::{TestFrontend, check_backend, check_frontend};
-use sheetah_model::backend::{Backend, BackendOptions};
-use sheetah_model::backends::in_memory::InMemoryBackend;
-use sheetah_model::backends::sqlite::SqliteBackend;
-use sheetah_model::editor::{Index, Pos, View};
-use sheetah_model::error::{Result, SheetahError};
 use sheetah_model::frontend::{Frontend, FrontendFeature};
-use sheetah_model::schema::ColumnSchema;
-use sheetah_model::shape::FieldId;
-use sheetah_model::table::{Table, TableId};
-use sheetah_model::value::{Values, Values2D, Values2DRef};
+use sheetah_model::test_support::backend::{Backend, BackendOptions};
+use sheetah_model::test_support::backends::in_memory::InMemoryBackend;
+use sheetah_model::test_support::backends::sqlite::SqliteBackend;
+use sheetah_model::test_support::editor::{Index, Pos, View};
+use sheetah_model::test_support::error::{Result, SheetahError};
+use sheetah_model::test_support::schema::ColumnSchema;
+use sheetah_model::test_support::shape::FieldId;
+use sheetah_model::test_support::table::{Table, TableId};
+use sheetah_model::test_support::value::{Values, Values2D, Values2DRef};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
@@ -123,9 +123,9 @@ impl Backend for EmptyBackend {
         Ok(())
     }
 
-    async fn list_tables(&self) -> Result<Vec<sheetah_model::backend::TableSummary>> {
+    async fn list_tables(&self) -> Result<Vec<sheetah_model::test_support::backend::TableSummary>> {
         Ok(match &self.table {
-            Some((id, table)) => vec![sheetah_model::backend::TableSummary {
+            Some((id, table)) => vec![sheetah_model::test_support::backend::TableSummary {
                 id: *id,
                 name: table.display_name().to_owned(),
             }],

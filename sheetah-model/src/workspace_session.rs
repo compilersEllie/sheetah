@@ -5,6 +5,7 @@
 //! [`SpreadsheetSession`]. Notes commands are not unified yet, so the notes session is exposed
 //! directly until its keymap moves into the model.
 
+#![allow(dead_code)] // WorkspaceSession is in place ahead of the shell migration slices.
 use crate::command::{Command, CommandOutcome};
 use crate::error::Result;
 use crate::note_store::NoteStore;

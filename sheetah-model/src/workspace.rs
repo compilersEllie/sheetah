@@ -5,7 +5,7 @@ use crate::shape::FieldId;
 use crate::table::{Table, TableId, TableName};
 use futures::future::join_all;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -170,6 +170,33 @@ impl Workspace {
             return Err(SheetahError::NoBackendError(backend_name.to_string()));
         };
         Ok(backend)
+    }
+
+    /// Add a backend by registry kind and path. Frontends use this instead of naming
+    /// `BackendOptions`.
+    pub async fn add_backend(
+        &mut self,
+        kind: &str,
+        name: &str,
+        relative_path: impl Into<PathBuf>,
+    ) -> Result<()> {
+        self.create_backend(
+            kind.to_string(),
+            BackendOptions {
+                name: name.to_string(),
+                version: "0".to_string(),
+                relative_path: relative_path.into(),
+            },
+        )
+        .await
+    }
+
+    /// Number of tables stored by `backend_name`, or zero when it is not registered.
+    pub async fn table_count(&self, backend_name: &str) -> Result<usize> {
+        match self.get_backend(backend_name) {
+            Ok(handle) => Ok(handle.read().await.list_tables().await?.len()),
+            Err(_) => Ok(0),
+        }
     }
 
     pub async fn create_table(&mut self, backend_name: &str, table: Table) -> Result<()> {

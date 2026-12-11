@@ -18,23 +18,26 @@ use std::path::PathBuf;
 // State and presentation helpers ------------------------------------------------------------
 
 pub use crate::backend::TableSummary;
-pub use crate::csv;
+pub mod csv {
+    //! CSV codec re-exported for frontends.
+    pub use crate::csv::*;
+}
 
 // Commands and input ------------------------------------------------------------------------
 
 pub use crate::command::{
     Command, CommandContext, CommandOutcome, CommandPalette, CommandStep, Key, PaletteEntry,
-    StepOption, command_for_key, matching_palette_entries, palette_entries,
+    StepOption, command_for_key, matching_palette_entries, multi_step_flow, palette_entries,
 };
 
 // Spreadsheet state -------------------------------------------------------------------------
 
-pub use crate::editor::{Index, Pos};
-pub use crate::schema::{ColumnKind, ColumnSchema};
+pub use crate::editor::{Index, Pos, Rect, View};
+pub use crate::schema::{ColumnKind, ColumnSchema, NumberKind, parse_for};
 pub use crate::search_index::{SearchQuery, TextSearchIndex, parse_search_query};
 pub use crate::session::{
     CellHit, ColumnEditor, ColumnFilter, ColumnFilterDraft, InputMode, PathPrompt,
-    SpreadsheetState, WorkspaceTable, error_status, spreadsheet_column_name,
+    SpreadsheetSession, SpreadsheetState, WorkspaceTable, error_status, spreadsheet_column_name,
 };
 pub use crate::shape::SortOrder;
 pub use crate::table::TableId;
@@ -43,22 +46,31 @@ pub use crate::tree::{
     TreeEvent, TreeView, VisibleNode, WorkspaceTree,
 };
 pub use crate::view::Predicate;
+pub use crate::workspace::Workspace;
 
 // Settings ----------------------------------------------------------------------------------
 
 pub use crate::settings::{
-    AppearanceSettings, BackendConfig, ColorMode, Settings, WorkspaceConfig,
+    AppearanceSettings, BackendConfig, ColorMode, KeyModifiers, Keybindings, Settings,
+    WORKSPACE_CONFIG_FILE, WorkspaceConfig,
 };
 
 // Notes -------------------------------------------------------------------------------------
 
-pub use crate::cursor::{CursorMovement, selection_range};
+pub use crate::cursor::{Cursor, CursorMovement, selection_range};
 pub use crate::markdown::{
-    InlineStyle, MarkdownLineKind, looks_like_markdown, render_markdown, render_markdown_cached,
+    ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow,
+    TaskMarker, looks_like_markdown, render_markdown, render_markdown_cached,
 };
-pub use crate::note::{LinkKind, NoteId, NoteLink, NoteSummary};
-pub use crate::note_store::FileNoteStore;
-pub use crate::notes_session::{NotesInputMode, NotesSearchMode, NotesSession, NotesState};
+pub use crate::note::{
+    Frontmatter, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary, NoteUid,
+    normalize_note_id,
+};
+pub use crate::note_search::SearchHit;
+pub use crate::note_store::{FileNoteStore, InMemoryNoteStore, NoteStore};
+pub use crate::notes_session::{
+    NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState, PropertyEdit,
+};
 
 /// The spreadsheet session every shipped frontend drives.
 #[cfg(feature = "backend-sqlite")]
@@ -90,6 +102,21 @@ pub fn local() -> LocalSession {
     ))))
 }
 
+/// Build a local spreadsheet session at `path` before its backend is opened.
+#[cfg(feature = "backend-sqlite")]
+pub fn local_at(path: impl Into<PathBuf>) -> LocalSession {
+    use crate::backend::BackendOptions;
+    use crate::backends::sqlite::SqliteBackend;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    let options = BackendOptions {
+        relative_path: path.into(),
+        ..BackendOptions::local_sqlite()
+    };
+    LocalSession::new(Arc::new(RwLock::new(SqliteBackend::new(options))))
+}
+
 /// Open the local spreadsheet database (`sheetah.sqlite` in the working directory).
 #[cfg(feature = "backend-sqlite")]
 pub async fn open_local() -> Result<LocalSession> {
@@ -102,16 +129,9 @@ pub async fn open_local() -> Result<LocalSession> {
 /// without naming a backend; production shells use [`open_local`].
 #[cfg(feature = "backend-sqlite")]
 pub async fn open_local_at(path: impl Into<PathBuf>) -> Result<LocalSession> {
-    use crate::backend::BackendOptions;
-    use crate::backends::sqlite::SqliteBackend;
-    use std::sync::Arc;
-    use tokio::sync::RwLock;
-
-    let options = BackendOptions {
-        relative_path: path.into(),
-        ..BackendOptions::local_sqlite()
-    };
-    LocalSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await
+    let session = local_at(path);
+    session.open().await?;
+    Ok(session)
 }
 
 /// Build an in-memory spreadsheet session before it is opened, for shells that have no storage

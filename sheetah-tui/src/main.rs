@@ -9,18 +9,15 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 use sheetah_model::{
-    backend::BackendOptions,
-    backends::sqlite::SqliteBackend,
-    command::{CommandOutcome, Key},
-    cursor::CursorMovement,
+    frontend::CursorMovement,
+    frontend::NoteStore,
+    frontend::{CommandOutcome, Key},
+    frontend::{InputMode, SpreadsheetSession},
+    frontend::{KeyModifiers as ChordModifiers, Settings},
     frontend::{NodeId, TreeView, WorkspaceTree},
-    note_store::{FileNoteStore, NoteStore},
-    notes_session::{NotesInputMode, NotesSession},
-    session::{InputMode, SpreadsheetSession},
-    settings::{KeyModifiers as ChordModifiers, Settings},
+    frontend::{NotesInputMode, NotesSession},
 };
-use std::{error::Error, io, sync::Arc};
-use tokio::sync::RwLock;
+use std::{error::Error, io};
 
 /// Which top-level tab the terminal shows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,13 +64,10 @@ async fn run_tui() -> Result<(), Box<dyn Error>> {
         eprintln!("sheetah: {error}; using default settings");
         Settings::default()
     });
-    let backend = Arc::new(RwLock::new(SqliteBackend::new(
-        BackendOptions::local_sqlite_at(settings.database.path.clone()),
-    )));
-    let spreadsheet = SpreadsheetSession::new(backend);
+    let spreadsheet = sheetah_model::frontend::local_at(settings.database.path.clone());
     // Attach the workspace when configured (backend manager); opening still
     // proceeds on the settings backend when anything goes wrong.
-    let first_backend = sheetah_model::settings::BackendConfig {
+    let first_backend = sheetah_model::frontend::BackendConfig {
         name: "local".to_string(),
         kind: "SQLite".to_string(),
         version: "0".to_string(),
@@ -87,10 +81,8 @@ async fn run_tui() -> Result<(), Box<dyn Error>> {
         eprintln!("sheetah: workspace attach failed: {error}; using the local backend only");
     }
     spreadsheet.open().await?;
-    let notes = NotesSession::opened(Arc::new(RwLock::new(FileNoteStore::new(
-        settings.notes.vault_path.clone(),
-    ))))
-    .await?;
+    let notes = sheetah_model::frontend::local_notes(settings.notes.vault_path.clone());
+    notes.open().await?;
     let mut tree = WorkspaceTree::new();
     tree.sync_tables("local", &spreadsheet.state().tables)?;
     let mut tree_view = TreeView::new(&tree);
@@ -405,18 +397,22 @@ fn translate_key(key: KeyEvent) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sheetah_model::session::{InputMode, PathPrompt};
-    use sheetah_model::shape::SortOrder;
+    use sheetah_model::frontend::SortOrder;
+    use sheetah_model::frontend::{InputMode, PathPrompt};
     use sheetah_model::{
-        note::{NoteId, NoteUid},
-        note_store::InMemoryNoteStore,
-        notes_session::NotesSearchMode,
+        frontend::InMemoryNoteStore,
+        frontend::NotesSearchMode,
+        frontend::{NoteId, NoteUid},
     };
     use std::{
         error::Error,
         path::PathBuf,
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
+    use tokio::sync::RwLock;
 
     /// Deterministic identity for fixtures: the same name always yields the same uid, so seeded
     /// notes and assertions about them construct equal ids.
@@ -466,12 +462,7 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&path);
-        let backend = Arc::new(RwLock::new(SqliteBackend::new(BackendOptions {
-            name: "local".to_string(),
-            version: "0".to_string(),
-            relative_path: path.clone(),
-        })));
-        let session = SpreadsheetSession::opened(backend).await?;
+        let session = sheetah_model::frontend::open_local_at(path.clone()).await?;
         Ok((session, TempDb(path)))
     }
 

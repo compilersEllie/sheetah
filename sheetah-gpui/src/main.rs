@@ -14,33 +14,30 @@ use gpui::{
     WindowDecorations, WindowOptions, MAX_BUTTONS_PER_SIDE,
 };
 use gpui_platform::application;
-use sheetah_model::backend::BackendOptions;
-use sheetah_model::backends::sqlite::SqliteBackend;
-use sheetah_model::command::{Command, CommandPalette, CommandStep, Key};
-use sheetah_model::cursor::{selection_range, CursorMovement};
-use sheetah_model::frontend::{NodeId, NodeKind, TreeView, WorkspaceTree};
-use sheetah_model::markdown::{
+use sheetah_model::frontend::ColumnKind;
+use sheetah_model::frontend::FileNoteStore;
+use sheetah_model::frontend::TableId;
+use sheetah_model::frontend::{
+    normalize_note_id, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary,
+};
+use sheetah_model::frontend::{
     render_markdown_cached, ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind,
     MarkdownTableRow, TaskMarker,
 };
-use sheetah_model::note::{
-    normalize_note_id, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary,
-};
-use sheetah_model::note_store::FileNoteStore;
-use sheetah_model::notes_session::{
-    NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState,
-};
-use sheetah_model::schema::ColumnKind;
-use sheetah_model::session::{
+use sheetah_model::frontend::{selection_range, CursorMovement};
+use sheetah_model::frontend::{
     ColumnEditor, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
 };
-use sheetah_model::settings::{KeyModifiers, Keybindings, Settings};
-use sheetah_model::table::TableId;
+use sheetah_model::frontend::{Command, CommandPalette, CommandStep, Key};
+use sheetah_model::frontend::{KeyModifiers, Keybindings, Settings};
+use sheetah_model::frontend::{NodeId, NodeKind, TreeView, WorkspaceTree};
+use sheetah_model::frontend::{
+    NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState,
+};
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::RwLock;
 
 /// Which top-level view the window shows. Both views share the window chrome and focus handling.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -253,7 +250,7 @@ fn note_id(name: &str) -> NoteId {
         hash ^= u128::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    NoteId::new(sheetah_model::note::NoteUid::from_u128(hash | 1), name)
+    NoteId::new(sheetah_model::frontend::NoteUid::from_u128(hash | 1), name)
         .expect("test note name should be valid")
 }
 
@@ -311,13 +308,9 @@ impl SheetahApp {
     /// temporary vault instead of touching the runtime one.
     fn with_notes_root(settings: Settings, notes_root: PathBuf, cx: &mut Context<Self>) -> Self {
         let database_path = settings.database.path.clone();
-        let backend = Arc::new(RwLock::new(SqliteBackend::new(
-            BackendOptions::local_sqlite_at(database_path.clone()),
-        )));
-        let notes_store = Arc::new(RwLock::new(FileNoteStore::new(notes_root)));
         let this = Self {
-            session: SpreadsheetSession::new(backend),
-            notes: NotesSession::new(notes_store),
+            session: sheetah_model::frontend::local_at(database_path.clone()),
+            notes: sheetah_model::frontend::local_notes(notes_root),
             tree: WorkspaceTree::new(),
             tree_view: TreeView::new(&WorkspaceTree::new()),
             settings,
@@ -328,7 +321,7 @@ impl SheetahApp {
             focus_handle: cx.focus_handle(),
         };
         let session = this.session.clone();
-        let first_backend = sheetah_model::settings::BackendConfig {
+        let first_backend = sheetah_model::frontend::BackendConfig {
             name: "local".to_string(),
             kind: "SQLite".to_string(),
             version: "0".to_string(),
@@ -1802,7 +1795,7 @@ fn markdown_cell_text(
     let Some(schema) = state.column_schema(column) else {
         return div().child(text.to_string()).into_any_element();
     };
-    if schema.kind != ColumnKind::Text || !sheetah_model::markdown::looks_like_markdown(text) {
+    if schema.kind != ColumnKind::Text || !sheetah_model::frontend::looks_like_markdown(text) {
         return div().child(text.to_string()).into_any_element();
     }
     rendered_markdown(text, theme).into_any_element()
@@ -2789,13 +2782,13 @@ pub fn start() {
 mod tests {
     use super::*;
     use gpui::Tiling;
-    use sheetah_model::markdown::render_markdown;
+    use sheetah_model::frontend::render_markdown;
     use sheetah_model::{
-        backend::TableSummary,
-        editor::{Index, Pos},
-        notes_session::PropertyEdit,
-        schema::{ColumnKind, ColumnSchema},
-        session::ColumnFilterDraft,
+        frontend::ColumnFilterDraft,
+        frontend::PropertyEdit,
+        frontend::TableSummary,
+        frontend::{ColumnKind, ColumnSchema},
+        frontend::{Index, Pos},
     };
 
     /// The keymap tests below exercise the default bindings; keybinding-specific behavior is
@@ -3307,7 +3300,7 @@ mod tests {
             gpui_platform::current_headless_renderer,
         );
         assert!(cx.update(|app| {
-            theme::init(app, &sheetah_model::settings::AppearanceSettings::default());
+            theme::init(app, &sheetah_model::frontend::AppearanceSettings::default());
             fonts::load_fonts(app)
         }));
 

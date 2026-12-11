@@ -144,8 +144,11 @@ fn indexed_body_search_supports_regex_and_rejects_invalid_patterns() {
 
     // Case-sensitive as written; an invalid pattern matches nothing.
     assert!(
-        indexed_body_search_hits(&SearchQuery::Regex("TENT".to_string()), &[note.clone()])
-            .is_empty()
+        indexed_body_search_hits(
+            &SearchQuery::Regex("TENT".to_string()),
+            std::slice::from_ref(&note)
+        )
+        .is_empty()
     );
     assert!(indexed_body_search_hits(&SearchQuery::Regex("(".to_string()), &[note]).is_empty());
 }

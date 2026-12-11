@@ -4,7 +4,7 @@
 //! GPUI shell and any future TUI share one implementation.
 
 use crate::note::{NoteId, NoteSummary, ParsedNote};
-use crate::search_index::{SearchQuery, TextSearchIndex, parse_search_query};
+use crate::search_index::{SearchQuery, TextSearchIndex};
 
 /// One row in the quick switcher or full-text search overlay.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -88,7 +88,9 @@ pub fn quick_switch_hits(query: &str, notes: &[NoteSummary]) -> Vec<SearchHit> {
 
 /// Full-text rows for `query`, one per note whose body contains the text. An empty query returns
 /// no rows so the overlay does not dump every note body.
+#[cfg(test)]
 pub fn body_search_hits(query: &str, notes: &[ParsedNote]) -> Vec<SearchHit> {
+    use crate::search_index::parse_search_query;
     indexed_body_search_hits(&parse_search_query(query), notes)
 }
 
