@@ -5,7 +5,6 @@
 //! [`SpreadsheetSession`]. Notes commands are not unified yet, so the notes session is exposed
 //! directly until its keymap moves into the model.
 
-use crate::backend::Backend;
 use crate::command::{Command, CommandOutcome};
 use crate::error::Result;
 use crate::note_store::NoteStore;
@@ -13,15 +12,15 @@ use crate::notes_session::NotesSession;
 use crate::session::SpreadsheetSession;
 use crate::tree::{TreeDelta, WorkspaceTree};
 
-pub struct WorkspaceSession<B: Backend, N: NoteStore> {
-    spreadsheet: SpreadsheetSession<B>,
+pub struct WorkspaceSession<N: NoteStore> {
+    spreadsheet: SpreadsheetSession,
     notes: NotesSession<N>,
     tree: WorkspaceTree,
     pending_tree_deltas: Vec<TreeDelta>,
 }
 
-impl<B: Backend, N: NoteStore> WorkspaceSession<B, N> {
-    pub fn new(spreadsheet: SpreadsheetSession<B>, notes: NotesSession<N>) -> Self {
+impl<N: NoteStore> WorkspaceSession<N> {
+    pub fn new(spreadsheet: SpreadsheetSession, notes: NotesSession<N>) -> Self {
         Self {
             spreadsheet,
             notes,
@@ -30,7 +29,7 @@ impl<B: Backend, N: NoteStore> WorkspaceSession<B, N> {
         }
     }
 
-    pub fn spreadsheet(&self) -> &SpreadsheetSession<B> {
+    pub fn spreadsheet(&self) -> &SpreadsheetSession {
         &self.spreadsheet
     }
 

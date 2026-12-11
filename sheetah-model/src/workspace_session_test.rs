@@ -11,7 +11,7 @@ use crate::workspace_session::WorkspaceSession;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-async fn workspace() -> WorkspaceSession<InMemoryBackend, InMemoryNoteStore> {
+async fn workspace() -> WorkspaceSession<InMemoryNoteStore> {
     let backend = Arc::new(RwLock::new(InMemoryBackend::new(BackendOptions {
         name: "test".to_string(),
         version: "0".to_string(),
