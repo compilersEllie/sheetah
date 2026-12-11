@@ -11,7 +11,8 @@ from its ANSI pane capture.
 
 The sidebar is one file tree: the project backend on top, then every table and note as
 selectable files with icons, with the active table's views (`default` here) listed beneath it.
-The grid shows the active table, and the title bar uses the
+The toolbar carries the structural edits (insert/delete row and column, column move) next to
+Add row/Add column. The grid shows the active table, and the title bar uses the
 client-side decoration layout. Colors come from the active theme
 (`assets/themes/catppuccin-mocha.json` by default).
 
