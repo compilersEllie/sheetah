@@ -29,6 +29,8 @@ render its loading state immediately and call `open()` from an async task.
 | `frontend::open_local()` | `LocalSession` | Local SQLite, opened |
 | `frontend::local_at(path)` | `LocalSession` | SQLite at `path`, unopened |
 | `frontend::open_local_at(path)` | `LocalSession` | SQLite at `path`, opened (tests) |
+| `frontend::local_workspace_at(dir)` | `SpreadsheetSession` | Workspace at `dir` (config + backends), opened |
+| `frontend::switch_workspace_at(session, dir)` | — | Switch an open session to the workspace at `dir` |
 | `frontend::memory()` | `MemorySession` | In-memory; seeds `Sheet1` on open |
 | `frontend::local_notes(root)` | `LocalNotesSession` | Notes files under the vault `root` |
 | `frontend::memory_notes()` | `MemoryNotesSession` | In-memory notes |
