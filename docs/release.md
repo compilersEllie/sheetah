@@ -37,9 +37,9 @@ Stable tags are `X.Y.Z`; prereleases are `X.Y.Z-<channel>[.N]`.
 - `sheetah-tui` `.deb` + `.rpm`: `sheetah-tui`, README + LICENSE,
   `sheetah-tui.1`, Bash + Zsh + Fish + PowerShell completions.
 - `sheetah-gpui` `.deb` + `.rpm`: `sheetah-gpui`, README + LICENSE,
-  `sheetah-gpui.1`, `sheetah-gpui.desktop`, placeholder `sheetah.svg` +
-  `sheetah.png`. The desktop entry uses `Icon=sheetah`; replace placeholder
-  artwork with final design. `sheetah.ico` + `sheetah.icns` are included for
+  `sheetah-gpui.1`, `sheetah-gpui.desktop`, `sheetah.svg` +
+  `sheetah.png` (Rising Bars final icon, see `docs/branding.md`). The desktop
+  entry uses `Icon=sheetah`. `sheetah.ico` + `sheetah.icns` are included for
   later Windows/macOS packaging.
 - Generate completions yourself: `sheetah-tui completions bash`, `zsh`, `fish`,
   or `powershell`. `pwsh` + `ps` are accepted aliases for `powershell`.

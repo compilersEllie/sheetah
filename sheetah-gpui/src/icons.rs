@@ -28,11 +28,13 @@ pub enum IconName {
     Pencil,
     /// Delete actions.
     Trash,
+    /// The app icon: rising bars (also the packaging/launcher icon).
+    RisingBars,
 }
 
 impl IconName {
     /// Every variant, in tree order. Tests use this to keep the pack honest.
-    pub const ALL: [IconName; 9] = [
+    pub const ALL: [IconName; 10] = [
         IconName::Table,
         IconName::Note,
         IconName::Search,
@@ -42,6 +44,7 @@ impl IconName {
         IconName::Save,
         IconName::Pencil,
         IconName::Trash,
+        IconName::RisingBars,
     ];
 
     /// Asset path resolved through the application's [`AssetSource`].
@@ -56,6 +59,7 @@ impl IconName {
             IconName::Save => "icons/save.svg",
             IconName::Pencil => "icons/pencil.svg",
             IconName::Trash => "icons/trash.svg",
+            IconName::RisingBars => "icons/rising-bars.svg",
         }
     }
 }
@@ -87,6 +91,7 @@ impl AssetSource for Assets {
             "icons/save.svg" => &include_bytes!("../assets/icons/save.svg")[..],
             "icons/pencil.svg" => &include_bytes!("../assets/icons/pencil.svg")[..],
             "icons/trash.svg" => &include_bytes!("../assets/icons/trash.svg")[..],
+            "icons/rising-bars.svg" => &include_bytes!("../assets/icons/rising-bars.svg")[..],
             _ => return Ok(None),
         };
         Ok(Some(Cow::Borrowed(bytes)))
