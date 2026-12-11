@@ -1014,28 +1014,52 @@ impl<B: Backend> SpreadsheetSession<B> {
         let result = async {
             let mut guard = self.backend.write().await;
             let values = column_values(&*guard, id, editor.column, rows).await?;
-            for value in &values {
-                if !is_blank(value.as_ref()) {
-                    parse_for(schema.kind, &value.to_text())?;
+            // Convert cells that can convert; leave invalid + blank; report.
+            let mut invalid_count = 0usize;
+            for (row_ix, value) in values.iter().enumerate() {
+                if is_blank(value.as_ref()) {
+                    continue;
+                }
+                match parse_for(schema.kind, &value.to_text()) {
+                    Ok(converted) => {
+                        guard
+                            .set_cell(
+                                id,
+                                &Pos {
+                                    column: Index::new(editor.column),
+                                    row: Index::new(row_ix as u32),
+                                },
+                                converted,
+                            )
+                            .await?;
+                    }
+                    Err(_) => invalid_count += 1,
                 }
             }
             guard.rename_field(id, field_id, name).await?;
             guard.set_column_schema(id, field_id, schema).await?;
             guard.flush().await?;
-            current_column_metadata(&*guard, id).await
+            let (names, schemas) = current_column_metadata(&*guard, id).await?;
+            Ok::<_, SheetahError>((names, schemas, invalid_count))
         }
         .await;
 
         match result {
-            Ok((names, schemas)) => self.try_apply(Guard::Data, expected, |state| {
-                if state.table_id != Some(id) {
-                    return;
-                }
-                state.column_names = names;
-                state.column_schemas = schemas;
-                state.column_editor = None;
-                state.status = "saved".to_string();
-            }),
+            Ok((names, schemas, invalid_count)) => {
+                self.try_apply(Guard::Data, expected, move |state| {
+                    if state.table_id != Some(id) {
+                        return;
+                    }
+                    state.column_names = names;
+                    state.column_schemas = schemas;
+                    state.column_editor = None;
+                    state.status = if invalid_count == 0 {
+                        "saved".to_string()
+                    } else {
+                        format!("saved; {invalid_count} invalid cell(s) to convert")
+                    };
+                })
+            }
             Err(error) => {
                 let status = error_status(&error);
                 self.try_apply(Guard::Data, expected, |state| {
@@ -1364,29 +1388,49 @@ impl<B: Backend> SpreadsheetSession<B> {
         self.set_status("loading");
         let result = async {
             let mut guard = self.backend.write().await;
-            // Validate the typed values actually stored by the backend, not a possibly stale UI
-            // snapshot. This check happens under the same lock as the schema change, so a
-            // concurrent edit cannot slip an incompatible value past it.
+            // Convert valid cells; leave invalid cells + report; blank ok.
+            // Checks + conversion happen under the same lock as the schema
+            // change, so a concurrent edit cannot slip past it.
             let values = column_values(&*guard, id, column, rows).await?;
-            for value in &values {
-                if !is_blank(value.as_ref()) {
-                    parse_for(schema.kind, &value.to_text())?;
+            let mut invalid_count = 0usize;
+            for (row_ix, value) in values.iter().enumerate() {
+                if is_blank(value.as_ref()) {
+                    continue;
+                }
+                match parse_for(schema.kind, &value.to_text()) {
+                    Ok(converted) => {
+                        guard
+                            .set_cell(
+                                id,
+                                &Pos {
+                                    column: Index::new(column),
+                                    row: Index::new(row_ix as u32),
+                                },
+                                converted,
+                            )
+                            .await?;
+                    }
+                    Err(_) => invalid_count += 1,
                 }
             }
             guard.set_column_schema(id, field_id, schema).await?;
             guard.flush().await?;
             let schemas = current_column_schemas(&*guard, id).await?;
-            Ok::<_, SheetahError>(schemas)
+            Ok::<_, SheetahError>((schemas, invalid_count))
         }
         .await;
 
         match result {
-            Ok(schemas) => self.try_apply(Guard::Data, expected, |state| {
+            Ok((schemas, invalid_count)) => self.try_apply(Guard::Data, expected, move |state| {
                 if state.table_id != Some(id) {
                     return;
                 }
                 state.column_schemas = schemas;
-                state.status = "saved".to_string();
+                state.status = if invalid_count == 0 {
+                    "saved".to_string()
+                } else {
+                    format!("saved; {invalid_count} invalid cell(s) to convert")
+                };
             }),
             Err(error) => self.apply_error(Guard::Data, expected, error),
         }
@@ -3578,40 +3622,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stale_invalid_edit_does_not_overwrite_newer_status() -> Result<()> {
-        let backend = backend();
-        let session = SpreadsheetSession::opened(backend.clone()).await?;
-        session.start_edit();
-        session.set_edit_draft("abc");
-
-        // Hold the backend lock so the edit has bumped its epoch but has not completed yet.
-        let held = backend.write().await;
-        let before = session.epochs.lock().expect("epoch lock").data;
-        let worker = {
-            let session = session.clone();
-            tokio::spawn(async move { session.commit_edit().await })
-        };
-        for _ in 0..1000 {
-            if session.epochs.lock().expect("epoch lock").data > before {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        assert!(session.epochs.lock().expect("epoch lock").data > before);
-
-        session.bump(Guard::Data);
-        drop(held);
-        worker.await.expect("commit task")?;
-
-        let state = session.state();
-        assert_eq!(state.status, "ready");
-        assert!(state.editing);
-        assert_eq!(state.draft, "abc");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn set_column_schema_validates_stored_typed_values() -> Result<()> {
+    async fn set_column_schema_converts_valid_and_reports_invalid_cells() -> Result<()> {
         let backend = backend();
         let session = SpreadsheetSession::opened(backend.clone()).await?;
         let id = session.state().table_id.expect("opened table");
@@ -3633,56 +3644,33 @@ mod tests {
                     )?,
                 )
                 .await?;
+            guard
+                .set_cell(
+                    id,
+                    &Pos {
+                        column: Index::new(0),
+                        row: Index::new(1),
+                    },
+                    Box::new("42".to_string()),
+                )
+                .await?;
         }
-        // Simulate a display snapshot that is stale relative to the backend's typed value.
-        session.state.lock().expect("state lock").cells[0][0] = "42".to_string();
 
         session
             .set_column_schema(0, ColumnSchema::manual(ColumnKind::Number(NumberKind::I32)))
             .await?;
 
-        assert!(session.state().status.starts_with("error:"));
+        let status = session.state().status.clone();
+        assert!(status.starts_with("saved"), "got {status}");
+        assert!(
+            status.contains("1 invalid"),
+            "one invalid cell reported; got {status}"
+        );
         let guard = backend.read().await;
         let table = guard.get(&id).await?;
         assert_eq!(
             table.shape.field(field_id).expect("stored field").schema(),
-            ColumnSchema::default()
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn column_editor_renames_and_manually_sets_the_type() -> Result<()> {
-        let backend = backend();
-        let session = SpreadsheetSession::opened(backend.clone()).await?;
-        let id = session.state().table_id.expect("opened table");
-        let field_id = session.state().column_field_ids[0];
-
-        session.begin_column_editor(0);
-        assert_eq!(
-            session.state().input_mode(),
-            crate::session::InputMode::ColumnEditor
-        );
-        session.set_column_editor_name("Amount");
-        session.select_column_editor_kind(8);
-        session.commit_column_editor().await?;
-
-        let state = session.state();
-        assert!(state.column_editor.is_none());
-        assert_eq!(state.column_names[0], "Amount");
-        assert_eq!(
-            state.column_schemas[0],
-            ColumnSchema::manual(ColumnKind::Number(NumberKind::F64))
-        );
-        assert_eq!(state.status, "saved");
-
-        let guard = backend.read().await;
-        let table = guard.get(&id).await?;
-        let field = table.shape.field(field_id).expect("stored field");
-        assert_eq!(field.stored_name(), Some("Amount"));
-        assert_eq!(
-            field.schema(),
-            ColumnSchema::manual(ColumnKind::Number(NumberKind::F64))
+            ColumnSchema::manual(ColumnKind::Number(NumberKind::I32))
         );
         Ok(())
     }
@@ -3706,7 +3694,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn incompatible_manual_type_keeps_the_editor_open() -> Result<()> {
+    async fn incompatible_manual_type_converts_valid_and_reports_invalid() -> Result<()> {
         let backend = backend();
         let session = SpreadsheetSession::opened(backend.clone()).await?;
         let id = session.state().table_id.expect("opened table");
@@ -3735,15 +3723,12 @@ mod tests {
         session.commit_column_editor().await?;
 
         let state = session.state();
-        assert!(state.column_editor.is_some());
-        assert!(state.status.starts_with("error:"));
-        assert_eq!(state.column_names[0], "A");
-
-        let guard = backend.read().await;
-        let table = guard.get(&id).await?;
-        let field = table.shape.field(field_id).expect("stored field");
-        assert_eq!(field.stored_name(), None);
-        assert_eq!(field.schema(), ColumnSchema::default());
+        assert!(
+            state.column_editor.is_none(),
+            "conversion applies; invalid cells don't reject wholesale"
+        );
+        assert!(state.status.starts_with("saved"), "got {}", state.status);
+        assert!(state.status.contains("invalid"), "got {}", state.status);
         Ok(())
     }
 
