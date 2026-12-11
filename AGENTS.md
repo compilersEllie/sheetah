@@ -20,6 +20,7 @@ Run from the workspace root:
 - Coverage (`sheetah-model`): `cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm`
 - Lint: `cargo clippy --all-features -- -D warnings`
 - Format check: `cargo fmt --all -- --check`
+- Link check: `python3 scripts/check_links.py` (every relative Markdown link must resolve)
 
 Linux desktop-shell dependencies (see `README.md`):
 

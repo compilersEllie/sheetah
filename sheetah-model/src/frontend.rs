@@ -4,7 +4,8 @@
 //! import shared behaviour from this module only. They translate native input into [`Key`],
 //! render the state this module exposes, and dispatch [`Command`]s; they never open a backend by
 //! name, decide what a key means in a mode, or re-derive domain rules. See
-//! `docs/frontend_backend_traits.md`.
+//! `docs/frontend_contract.md` for the shipped contract and
+//! `docs/frontend_backend_traits.md` for the proposed capability traits.
 //!
 //! The module is a deliberate re-export wall: adding a frontend import here is a contract change
 //! that must be justified in that document, while `SqliteBackend` and `BackendOptions` stay

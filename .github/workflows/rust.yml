@@ -40,6 +40,11 @@ jobs:
       with:
         fetch-depth: 0
 
+    # Cheap docs gate, run on every event (including docs-only changes):
+    # every relative Markdown link must point at a file that exists.
+    - name: Check Markdown links
+      run: python3 scripts/check_links.py
+
     # Docs-only changes still run this job, so the required "rust CI" check is
     # reported, but they stop here with success instead of installing packages
     # and compiling. Every later step is guarded by this step's output.
