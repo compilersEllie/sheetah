@@ -505,6 +505,64 @@ fn rename_target_for_label(label: &str) -> RenameTarget {
     }
 }
 
+/// Walk the whole tree (expanded or not), collecting `(path, is_dir)`
+/// per entry; `names` accumulates path components. Collapsed children
+/// included.
+fn collect_all_names(nodes: &[FileNode], names: &mut Vec<String>, out: &mut Vec<(String, bool)>) {
+    for node in nodes {
+        names.push(node.name.clone());
+        let path = names.join("/");
+        let is_dir = node.content.is_none();
+        out.push((path, is_dir));
+        collect_all_names(&node.children, names, out);
+        names.pop();
+    }
+}
+
+/// Filter `options` by `query` (case-insensitive substring on label);
+/// reset selection.
+fn filtered_options(options: &[PaletteOption], query: &str) -> Vec<PaletteOption> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return options.to_vec();
+    }
+    options
+        .iter()
+        .filter(|option| {
+            option.label.to_lowercase().contains(&q) || option.value.to_lowercase().contains(&q)
+        })
+        .cloned()
+        .collect()
+}
+
+/// One option in a `PaletteFlow` step.
+#[derive(Clone, Debug)]
+struct PaletteOption {
+    label: String,
+    value: String,
+}
+
+/// A multi-step question + answer command-palette flow. Each `submit`
+/// answers one question; when all questions are answered, `complete`
+/// runs. All fields required by a command are collected before it runs.
+#[derive(Clone, Debug)]
+struct PaletteFlow {
+    /// What is being asked (`folder-move`, ...).
+    id: String,
+    /// Short title.
+    title: String,
+    /// Current question text.
+    prompt: String,
+    /// Choices for this step.
+    options: Vec<PaletteOption>,
+    /// Answers collected so far.
+    answers: Vec<String>,
+    /// Highlight index in the filtered options.
+    selected: usize,
+    /// Current query (from the palette field).
+    query: String,
+}
+
 /// A single-component file/new name: trimmed, no separators or traversal.
 fn sanitized_file_name(input: &str) -> Option<String> {
     let trimmed = input.trim();
@@ -891,6 +949,10 @@ struct Demo {
     rename_target: Option<RenameTarget>,
     /// Last tapped tree entry (file or folder), by index path.
     selected_entry: Option<Vec<usize>>,
+    /// Multi-step question + answer command-palette flow, when active.
+    palette_flow: Option<PaletteFlow>,
+    /// Clear `palette_field` on next render (needs `window`).
+    pending_palette_clear: bool,
     /// Set when a palette run opened the rename/column form; consumed in
     /// `render` (which has the window needed to seed the field).
     seed_rename_field: bool,
@@ -1032,6 +1094,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             show_rename_form: false,
             rename_target: None,
             selected_entry: None,
+            palette_flow: None,
+            pending_palette_clear: false,
             seed_rename_field: false,
             seed_column_field: false,
             recent_commands: Vec::new(),
@@ -1081,18 +1145,27 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             |this, field, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::Change => {
                     let text = field.read(cx).text().to_string();
-                    sync_palette_query(&this.session, &text);
+                    if let Some(flow) = this.palette_flow.as_mut() {
+                        flow.query = text;
+                        flow.selected = 0;
+                    } else {
+                        sync_palette_query(&this.session, &text);
+                    }
                     cx.notify();
                 }
                 TextFieldEvent::Submit => {
-                    let selected = this
-                        .session
-                        .state()
-                        .command_palette
-                        .as_ref()
-                        .map(|palette| palette.selected)
-                        .unwrap_or(0);
-                    this.run_palette_ix(selected, cx);
+                    if this.palette_flow.is_some() {
+                        this.submit_palette_flow(cx);
+                    } else {
+                        let selected = this
+                            .session
+                            .state()
+                            .command_palette
+                            .as_ref()
+                            .map(|palette| palette.selected)
+                            .unwrap_or(0);
+                        this.run_palette_ix(selected, cx);
+                    }
                 }
                 _ => {}
             },
@@ -1251,14 +1324,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         }
         self.files = files;
         self.rebuild_tree();
-    }
-
-    /// The workspace path of the currently selected tree entry, if any.
-    fn selected_entry_path(&self) -> Option<std::path::PathBuf> {
-        let entry = self.selected_entry.as_ref()?;
-        Some(std::path::PathBuf::from(
-            path_label(&self.tree, entry).replace(" / ", "/"),
-        ))
     }
 
     /// Apply the drawer rename form to its target: notes and sheets rename
@@ -1430,19 +1495,186 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         self.after_table_command(window, cx);
     }
 
+    /// Open a multi-step palette flow: pick what to move, then where.
+    fn open_folder_move_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sources = self.folder_source_options();
+        self.palette_flow = Some(PaletteFlow {
+            id: "folder-move".to_string(),
+            title: "Move".to_string(),
+            prompt: "Move which file or folder?".to_string(),
+            options: sources,
+            answers: Vec::new(),
+            selected: 0,
+            query: String::new(),
+        });
+        self.palette_field
+            .update(cx, |field, cx| field.set_text("", window, cx));
+        self.show_menu = false;
+        cx.notify();
+    }
+
+    /// Every file + folder in the drawer (collapsed included).
+    fn folder_source_options(&self) -> Vec<PaletteOption> {
+        let mut entries = Vec::new();
+        collect_all_names(&self.tree, &mut Vec::new(), &mut entries);
+        entries
+            .into_iter()
+            .map(|(path, _is_dir)| PaletteOption {
+                label: path.clone(),
+                value: path,
+            })
+            .collect()
+    }
+
+    /// Root + every directory in the drawer (collapsed included).
+    fn folder_destination_options(&self) -> Vec<PaletteOption> {
+        let mut entries = Vec::new();
+        collect_all_names(&self.tree, &mut Vec::new(), &mut entries);
+        let mut options = vec![PaletteOption {
+            label: "(root)".to_string(),
+            value: String::new(),
+        }];
+        for (path, is_dir) in entries {
+            if is_dir {
+                options.push(PaletteOption {
+                    label: path.clone(),
+                    value: path,
+                });
+            }
+        }
+        options
+    }
+
+    /// Answer the current step of the active `PaletteFlow`.
+    fn submit_palette_flow(&mut self, cx: &mut Context<Self>) {
+        let Some(flow_snapshot) = self.palette_flow.clone() else {
+            return;
+        };
+        let filtered = filtered_options(&flow_snapshot.options, &flow_snapshot.query);
+        let chosen = filtered
+            .get(flow_snapshot.selected.min(filtered.len().saturating_sub(1)))
+            .map(|option| option.value.clone());
+        let Some(chosen) = chosen else {
+            return;
+        };
+        if flow_snapshot.id == "folder-move" {
+            if flow_snapshot.answers.is_empty() {
+                let options = self.folder_destination_options();
+                if let Some(flow) = self.palette_flow.as_mut() {
+                    flow.answers.push(chosen);
+                    flow.prompt = "Move to which folder?".to_string();
+                    flow.options = options;
+                    flow.query = String::new();
+                    flow.selected = 0;
+                }
+                self.pending_palette_clear = true;
+            } else {
+                let from = std::path::PathBuf::from(&flow_snapshot.answers[0]);
+                let dest_dir = std::path::PathBuf::from(chosen);
+                self.palette_flow = None;
+                self.move_from = Some(from);
+                self.move_entry_under(dest_dir, cx);
+            }
+        }
+    }
+
+    /// Render an active `PaletteFlow`.
+    fn render_palette_flow(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(flow) = self.palette_flow.clone() else {
+            return div().into_any_element();
+        };
+        let primary = cx.theme().colors.primary;
+        let primary_foreground = cx.theme().colors.primary_foreground;
+        let filtered = filtered_options(&flow.options, &flow.query);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if filtered.is_empty() {
+            rows.push(
+                div()
+                    .text_sm()
+                    .child("No matching choices")
+                    .into_any_element(),
+            );
+        }
+        for (ix, option) in filtered.iter().enumerate() {
+            let option_value = option.value.clone();
+            let _ = option_value;
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .py_1()
+                    .rounded_sm()
+                    .when(ix == flow.selected, |row| {
+                        row.bg(primary).text_color(primary_foreground)
+                    })
+                    .child(div().flex_1().text_sm().child(option.label.clone()))
+                    .id(ElementId::named_usize("palette-option", ix))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        if let Some(flow) = this.palette_flow.as_mut() {
+                            flow.selected = ix;
+                            flow.query = String::new();
+                        }
+                        this.submit_palette_flow(cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let progress = format!("{} - step {}", flow.title, flow.answers.len() + 1);
+        let prompt = flow.prompt.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_1()
+            .border_1()
+            .rounded_md()
+            .bg(cx.theme().colors.background)
+            .border_color(cx.theme().colors.border)
+            .text_sm()
+            .max_h(px(320.))
+            .child(div().text_sm().text_color(primary).child(progress))
+            .child(div().text_sm().child(prompt))
+            .child(
+                div()
+                    .id("palette-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(self.palette_field.clone()))
+                    .child(
+                        Button::new("palette-close")
+                            .size(ControlSize::Small)
+                            .child(glyph("✕"))
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.palette_flow = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// Move the `move_from` source under `dest_dir` (a folder path);
     /// shared by in-tree drops + the folder picker; remembers the repath
     /// across refreshes.
-    fn move_entry_under(
-        &mut self,
-        dest_dir: std::path::PathBuf,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn move_entry_under(&mut self, dest_dir: std::path::PathBuf, cx: &mut Context<Self>) {
         let Some(from) = self.move_from.take() else {
             return;
         };
-        if move_path_under_dir(&mut self.files, &mut self.extra_dirs, &from, &dest_dir) {
+        let result = move_path_under_dir(&mut self.files, &mut self.extra_dirs, &from, &dest_dir);
+        if result {
             if let Some(name) = from.file_name() {
                 self.moved_files.push((from.clone(), dest_dir.join(name)));
             }
@@ -1707,6 +1939,9 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
     /// Command palette panel: query field plus the ranked entries. Tapping
     /// an entry selects and runs it; typing filters via the session.
     fn palette_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.palette_flow.is_some() {
+            return self.render_palette_flow(cx);
+        }
         let Some(palette) = self.session.state().command_palette else {
             return div().into_any_element();
         };
@@ -1960,7 +2195,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         if was_dir && this.move_from.is_some() {
                             let label = path_label(&this.tree, &path).replace(" / ", "/");
                             let dest_dir = std::path::PathBuf::from(label);
-                            this.move_entry_under(dest_dir, window, cx);
+                            this.move_entry_under(dest_dir, cx);
                             return;
                         }
                         if let Some((_, content)) = activate_node(node_mut(&mut this.tree, &path)) {
@@ -2024,10 +2259,10 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         .child(icon("folder-arrow", cx))
                         .child(label.clone())
                         .id(ElementId::named_usize("move-pick", pick_ix))
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_click(cx.listener(move |this, _, _window, cx| {
                             cx.stop_propagation();
                             let dest = dest.clone();
-                            this.move_entry_under(dest, window, cx);
+                            this.move_entry_under(dest, cx);
                         }))
                         .into_any_element()
                 })
@@ -2175,13 +2410,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                             } else {
                                 icon("folder-arrow", cx).into_any_element()
                             })
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                if this.move_from.is_some() {
-                                    this.move_from = None;
-                                } else if let Some(path) = this.selected_entry_path() {
-                                    this.move_from = Some(path);
-                                }
-                                cx.notify();
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_folder_move_palette(window, cx);
                             })),
                     )
                     .child(
@@ -2542,6 +2772,11 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
 
 impl Render for Demo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_palette_clear {
+            self.pending_palette_clear = false;
+            self.palette_field
+                .update(cx, |field, cx| field.set_text("", window, cx));
+        }
         if self.seed_rename_field {
             self.seed_rename_field = false;
             let draft = self.session.state().rename_draft;
@@ -3402,6 +3637,45 @@ mod tests {
         assert!(table.header);
         assert_eq!(table.cells[0][0].text, "a");
         assert_eq!(table.cells[1][0].text, "b");
+    }
+
+    #[test]
+    fn palette_flow_options_filter_and_list_collapsed() {
+        let tree = tree_from_files(&[
+            loaded_file("notes/sub/a.md", "a"),
+            loaded_file("archive/x.md", "x"),
+        ]);
+        let mut entries = Vec::new();
+        collect_all_names(&tree, &mut Vec::new(), &mut entries);
+        let paths: Vec<&str> = entries.iter().map(|(p, _)| p.as_str()).collect();
+        assert!(paths.contains(&"notes"), "root dirs");
+        assert!(paths.contains(&"notes/sub"), "collapsed nested dirs");
+        assert!(paths.contains(&"archive"));
+        assert!(
+            entries
+                .iter()
+                .any(|(p, is_dir)| p == "notes/sub/a.md" && !*is_dir)
+        );
+        let dirs = entries
+            .iter()
+            .filter(|(_, is_dir)| *is_dir)
+            .map(|(p, _)| p.as_str())
+            .collect::<Vec<_>>();
+        assert!(dirs.contains(&"notes/sub"));
+
+        let options = vec![
+            PaletteOption {
+                label: "notes/sub".to_string(),
+                value: "notes/sub".to_string(),
+            },
+            PaletteOption {
+                label: "archive".to_string(),
+                value: "archive".to_string(),
+            },
+        ];
+        assert_eq!(filtered_options(&options, "SUB").len(), 1);
+        assert_eq!(filtered_options(&options, "").len(), 2);
+        assert!(filtered_options(&options, "zzz").is_empty());
     }
 
     #[test]
