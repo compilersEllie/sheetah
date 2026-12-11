@@ -10,7 +10,8 @@ from its ANSI pane capture.
 ![Multi-table spreadsheet with the file-tree sidebar](screenshots/multi-table.png)
 
 The sidebar is one file tree: the project backend on top, then every table and note as
-selectable files with icons. The grid shows the active table, and the title bar uses the
+selectable files with icons, with the active table's views (`default` here) listed beneath it.
+The grid shows the active table, and the title bar uses the
 client-side decoration layout. Colors come from the active theme
 (`assets/themes/catppuccin-mocha.json` by default).
 
