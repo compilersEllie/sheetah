@@ -150,6 +150,11 @@ mod tests {
             cached: None,
         };
         assert_eq!(unloaded.to_text(), "=1+1");
+        let mut expected = vec![b'F'];
+        expected.extend_from_slice(&4usize.to_be_bytes());
+        expected.extend_from_slice(b"=1+1");
+        expected.push(b'n');
+        assert_eq!(unloaded.bytes(), expected);
 
         // Typetag registration must round-trip a formula through trait-object serde.
         let value: Box<dyn Value> = Box::new(formula);
