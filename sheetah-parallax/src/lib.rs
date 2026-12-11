@@ -68,6 +68,10 @@ fn replace_column_editor_name(session: &MemorySession, text: &str) {
 fn commit_column_editor_text(session: &MemorySession, text: &str) {
     replace_column_editor_name(session, text);
     match pollster::block_on(session.commit_column_editor()) {
+        Ok(()) if session.state().column_editor.is_some() => {
+            let status = session.state().status.clone();
+            log::error!("column commit rejected: {status}");
+        }
         Ok(()) => log::info!("column committed"),
         Err(error) => log::error!("column commit failed: {error}"),
     }
@@ -2033,10 +2037,15 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             )
             .child(div().h(px(1.)).bg(cx.theme().colors.border))
             .when(self.move_from.is_some(), |menu| {
+                let source_name = self
+                    .move_from
+                    .as_ref()
+                    .and_then(|from| from.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_else(|| "(root)".to_string());
                 menu.child(
                     div()
                         .text_sm()
-                        .child("Tap a folder (or pick one) to move it there."),
+                        .child(format!("Moving {source_name} - pick a destination:")),
                 )
                 .child(
                     div()
@@ -2047,6 +2056,15 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         .id("move-picker")
                         .overflow_y_scroll()
                         .children(move_picker),
+                )
+                .child(
+                    Button::new("move-cancel-pick")
+                        .size(ControlSize::Small)
+                        .child("Cancel move")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.move_from = None;
+                            cx.notify();
+                        })),
                 )
             })
             .when(self.show_new_folder, |menu| {
