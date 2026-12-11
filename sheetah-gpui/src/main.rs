@@ -18,6 +18,9 @@ use sheetah_model::frontend::ColumnKind;
 use sheetah_model::frontend::FileNoteStore;
 use sheetah_model::frontend::TableId;
 use sheetah_model::frontend::{
+    next_view_name, ColumnEditor, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
+};
+use sheetah_model::frontend::{
     normalize_note_id, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary,
 };
 use sheetah_model::frontend::{
@@ -25,9 +28,6 @@ use sheetah_model::frontend::{
     MarkdownTableRow, TaskMarker,
 };
 use sheetah_model::frontend::{selection_range, CursorMovement};
-use sheetah_model::frontend::{
-    next_view_name, ColumnEditor, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
-};
 use sheetah_model::frontend::{Command, CommandPalette, CommandStep, Key};
 use sheetah_model::frontend::{KeyModifiers, Keybindings, Settings};
 use sheetah_model::frontend::{NodeId, NodeKind, TreeView, WorkspaceTree};
@@ -944,11 +944,7 @@ impl SheetahApp {
                 };
                 // The active table lists its views beneath it, in the same row style.
                 if active {
-                    let mut column = div()
-                        .id("active-table-views")
-                        .flex()
-                        .flex_col()
-                        .child(item);
+                    let mut column = div().id("active-table-views").flex().flex_col().child(item);
                     for view in &state.views {
                         let view_id = view.id;
                         let (row_id, label, is_active) = view_row(state, view);
@@ -1019,7 +1015,11 @@ impl SheetahApp {
                     "Rename view",
                     cx.listener(Self::begin_view_rename),
                 ))
-                .child(button(&theme, "Delete view", cx.listener(Self::delete_view)));
+                .child(button(
+                    &theme,
+                    "Delete view",
+                    cx.listener(Self::delete_view),
+                ));
         }
         if state.renaming {
             tree = tree.child(

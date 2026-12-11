@@ -773,7 +773,10 @@ pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
             Key::Text(text) => Some(Command::InsertText(text.clone())),
             _ => None,
         },
-        InputMode::Renaming | InputMode::RenamingView | InputMode::PathPrompt | InputMode::Editing => match key {
+        InputMode::Renaming
+        | InputMode::RenamingView
+        | InputMode::PathPrompt
+        | InputMode::Editing => match key {
             Key::Enter => Some(Command::Commit),
             Key::Escape => Some(Command::Cancel),
             Key::Backspace => Some(Command::Backspace),
