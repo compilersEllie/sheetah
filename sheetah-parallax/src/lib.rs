@@ -535,6 +535,15 @@ fn filtered_options(options: &[PaletteOption], query: &str) -> Vec<PaletteOption
         .collect()
 }
 
+/// One in-progress touch swipe.
+#[derive(Clone, Copy, Debug)]
+struct SwipeTrack {
+    start: parallax::gpui::Point<parallax::gpui::Pixels>,
+    current: parallax::gpui::Point<parallax::gpui::Pixels>,
+    from_left_edge: bool,
+    from_top_edge: bool,
+}
+
 /// One option in a `PaletteFlow` step.
 #[derive(Clone, Debug)]
 struct PaletteOption {
@@ -965,6 +974,8 @@ struct Demo {
     palette_flow: Option<PaletteFlow>,
     /// Clear `palette_field` on next render (needs `window`).
     pending_palette_clear: bool,
+    /// Active swipe tracking (start/current + which edge it started on).
+    swipe_track: Option<SwipeTrack>,
     /// Set when a palette run opened the rename/column form; consumed in
     /// `render` (which has the window needed to seed the field).
     seed_rename_field: bool,
@@ -1108,6 +1119,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             selected_entry: None,
             palette_flow: None,
             pending_palette_clear: false,
+            swipe_track: None,
             seed_rename_field: false,
             seed_column_field: false,
             recent_commands: Vec::new(),
@@ -1347,10 +1359,15 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             return;
         };
         self.show_rename_form = false;
+        self.apply_rename_target(target, &text, cx);
+    }
+
+    /// Rename `target` to `text` (shared drawer rename + palette rename).
+    fn apply_rename_target(&mut self, target: RenameTarget, text: &str, cx: &mut Context<Self>) {
         match target {
             RenameTarget::Note(old) => {
                 let _ = pollster::block_on(self.notes.select_note_by_name(&old));
-                if let Some(new_slug) = sanitized_file_name(&text)
+                if let Some(new_slug) = sanitized_file_name(text)
                     && let Some(slug) = rename_note_to(&self.notes, &new_slug)
                 {
                     for pane in self.tabs.iter_mut() {
@@ -1371,13 +1388,13 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .iter()
                     .find(|table| table.name == old)
                     .map(|table| table.id);
-                if let (Some(id), Some(new_name)) = (id, sanitized_file_name(&text)) {
+                if let (Some(id), Some(new_name)) = (id, sanitized_file_name(text)) {
                     rename_sheet_to(&self.session, id, &new_name);
                 }
                 self.refresh_tree();
             }
             RenameTarget::Directory(path) | RenameTarget::File(path) => {
-                if let Some(new_name) = sanitized_file_name(&text) {
+                if let Some(new_name) = sanitized_file_name(text) {
                     let new_path = path
                         .parent()
                         .map(|parent| parent.join(&new_name))
@@ -1544,6 +1561,37 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         cx.notify();
     }
 
+    /// Rename `source_path` in the palette: which name to type.
+    fn open_rename_palette(
+        &mut self,
+        source_path: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = path_label(&self.tree, &source_path).replace(" / ", "/");
+        let target = rename_target_for_label(&source);
+        let seed = match &target {
+            RenameTarget::Note(name) | RenameTarget::Sheet(name) => name.clone(),
+            RenameTarget::Directory(p) | RenameTarget::File(p) => p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        };
+        self.palette_flow = Some(PaletteFlow {
+            id: "rename-entry".to_string(),
+            title: "Rename".to_string(),
+            prompt: "Rename to".to_string(),
+            options: Vec::new(),
+            answers: vec![source],
+            selected: 0,
+            query: seed.clone(),
+            free_text: true,
+        });
+        self.palette_field
+            .update(cx, |field, cx| field.set_text(&seed, window, cx));
+        cx.notify();
+    }
+
     /// Create a new folder, asking for its name in the palette.
     fn open_create_folder_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_flow = Some(PaletteFlow {
@@ -1644,6 +1692,63 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             {
                 self.extra_dirs.push(dir);
                 self.rebuild_tree();
+            }
+        } else if flow_snapshot.id == "rename-entry"
+            && let Some(source) = flow_snapshot.answers.first()
+        {
+            let target = rename_target_for_label(source);
+            self.palette_flow = None;
+            self.apply_rename_target(target, &chosen, cx);
+        }
+    }
+
+    /// Track touches; edge swipes open panels. Left-edge swipe-right
+    /// opens the file manager; top swipe-down opens the command palette.
+    fn handle_touch_swipe(
+        &mut self,
+        event: &parallax::gpui::TouchEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use parallax::gpui::TouchPhase;
+        let pos = event.position;
+        match event.phase {
+            TouchPhase::Started => {
+                self.swipe_track = Some(SwipeTrack {
+                    start: pos,
+                    current: pos,
+                    from_left_edge: pos.x < px(24.),
+                    from_top_edge: pos.y < px(48.),
+                });
+            }
+            TouchPhase::Moved => {
+                if let Some(track) = self.swipe_track.as_mut() {
+                    track.current = pos;
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                let Some(track) = self.swipe_track.take() else {
+                    return;
+                };
+                if matches!(event.phase, TouchPhase::Cancelled) {
+                    return;
+                }
+                let current = pos;
+                let dx = f32::from(current.x - track.start.x);
+                let dy = f32::from(current.y - track.start.y);
+                if track.from_left_edge && dx > 72. && dy.abs() < 96. {
+                    if !self.show_menu {
+                        self.refresh_tree();
+                    }
+                    self.show_menu = true;
+                    cx.notify();
+                }
+                if track.from_top_edge && dy > 72. && dx.abs() < 96. {
+                    open_palette(&self.session);
+                    self.palette_field
+                        .update(cx, |field, cx| field.set_text("", window, cx));
+                    cx.notify();
+                }
             }
         }
     }
@@ -1999,6 +2104,17 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         cx.notify();
     }
 
+    /// Create a table and show it in a sheet tab.
+    fn create_table_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        dispatch(&self.session, Command::CreateTable);
+        self.sync_cell_field(window, cx);
+        self.refresh_tree();
+        if let Some(id) = self.session.state().table_id {
+            self.open_tab(Pane::Sheet(id), window, cx);
+        }
+        cx.notify();
+    }
+
     /// Create a note and show it in the editor.
     fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.notes.state().notes.len();
@@ -2234,22 +2350,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                                 .id(ElementId::named_usize("tree-rename", ix))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    let label = path_label(&this.tree, &rename_path);
-                                    let target = rename_target_for_label(&label);
-                                    let seed = match &target {
-                                        RenameTarget::Note(name) | RenameTarget::Sheet(name) => {
-                                            name.clone()
-                                        }
-                                        RenameTarget::Directory(p) | RenameTarget::File(p) => p
-                                            .file_name()
-                                            .map(|n| n.to_string_lossy().into_owned())
-                                            .unwrap_or_default(),
-                                    };
-                                    this.rename_target = Some(target);
-                                    this.show_rename_form = true;
-                                    this.tree_rename_field
-                                        .update(cx, |field, cx| field.set_text(&seed, window, cx));
-                                    cx.notify();
+                                    this.open_rename_palette(rename_path.clone(), window, cx);
                                 })),
                         )
                         .child(
@@ -2848,6 +2949,7 @@ impl Render for Demo {
         }
         let colors = cx.theme().colors;
         let insets = window.insets().effective();
+        let swipe_view = cx.weak_entity();
         let note_active = matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_)));
         let note_status = if note_active {
             let source = self.notes.state().displayed_source().to_string();
@@ -2890,6 +2992,10 @@ impl Render for Demo {
                 this.selected_entry = None;
                 cx.notify();
             }))
+            .on_touch(move |event, window, app| {
+                let view = swipe_view.clone();
+                let _ = view.update(app, |this, cx| this.handle_touch_swipe(event, window, cx));
+            })
             .child(tab_strip)
             .child(
                 div()
@@ -2958,16 +3064,25 @@ impl Render for Demo {
                             .items_center()
                             .gap_2()
                             .flex_none()
-                            .when(note_active, |row| {
-                                row.child(
-                                    Button::new("new-note")
-                                        .size(ControlSize::Small)
-                                        .child(glyph("+"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                            // New note + new table always available.
+                            .child(
+                                Button::new("new-note")
+                                    .size(ControlSize::Small)
+                                    .child(glyph("+"))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| {
                                             this.new_note(window, cx)
-                                        })),
-                                )
-                            })
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                Button::new("new-table")
+                                    .size(ControlSize::Small)
+                                    .child(glyph("+"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.create_table_now(window, cx)
+                                    })),
+                            )
                             .child(
                                 Button::new("palette")
                                     .size(ControlSize::Small)
