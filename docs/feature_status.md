@@ -99,7 +99,7 @@ TUI notes tab is Slice E of [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md).
 
 | Feature | sheetah-model | GPUI | TUI | CLI | Parallax | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Local SQLite persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | One `sheetah.sqlite` shared by the desktop shells. Parallax uses `frontend::memory()` until Android storage is wired. |
+| Local SQLite persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | One `sheetah.sqlite` shared by the desktop shells. Parallax uses `frontend::memory()` until Android storage is wired. The session can now switch between workspace backends (`switch_backend`, facade `local_workspace_at`); shell startup migration and the backend manager UI are the next slices. |
 | In-memory backend | ✅ | ➖ | ➖ | ➖ | ✅ | Shipped | Tests and conformance. Parallax spreadsheet and notes sessions run on the in-memory stores. |
 | CSV backend | 🚧 | ➖ | ➖ | ➖ | ⏳ | Partial | Planned stub in `backends/`. |
 | Postgres / `sqlx` | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |

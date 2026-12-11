@@ -190,10 +190,7 @@ pub async fn run(command: CliCommand) -> Result<(), Box<dyn Error>> {
 }
 
 /// Select a table by display name or numeric id. `None` keeps the active table.
-async fn select(
-    session: &SpreadsheetSession<SqliteBackend>,
-    needle: Option<&str>,
-) -> Result<(), Box<dyn Error>> {
+async fn select(session: &SpreadsheetSession, needle: Option<&str>) -> Result<(), Box<dyn Error>> {
     let Some(needle) = needle else {
         return Ok(());
     };

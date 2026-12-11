@@ -49,7 +49,7 @@ enum AppView {
 }
 
 struct SheetahApp {
-    session: SpreadsheetSession<SqliteBackend>,
+    session: SpreadsheetSession,
     notes: NotesSession<FileNoteStore>,
     settings: Settings,
     view: AppView,

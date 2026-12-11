@@ -17,8 +17,9 @@ use crate::table::{Table, TableId, TableName};
 use crate::tags::{TaggedItem, parse_tag_query};
 use crate::value::{Value, Values, Values2D};
 use crate::view::{Predicate, ViewFilter, parse_filter_text};
+use crate::workspace::Workspace;
 use std::cmp::Ordering;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
 
@@ -324,34 +325,49 @@ enum Guard {
     Rename,
 }
 
+/// A workspace attached to a session for backend switching and management:
+/// the shared multi-backend workspace plus its directory (where the
+/// workspace config file persists, when the frontend has one).
+struct WorkspaceAttachment {
+    workspace: Arc<RwLock<Workspace>>,
+    dir: Option<PathBuf>,
+}
+
 /// A cloneable handle to one spreadsheet session. The state is shared so async commands can be
 /// spawned by a frontend while the UI keeps rendering the latest snapshot.
-pub struct SpreadsheetSession<B: Backend> {
-    backend: Arc<RwLock<B>>,
+pub struct SpreadsheetSession {
+    /// The active backend handle. Indirected so `switch_backend` can swap in
+    /// another workspace backend (see `attach_workspace`) without rebuilding
+    /// the session frontends hold.
+    backend_handle: Arc<RwLock<Arc<RwLock<dyn Backend>>>>,
     state: Arc<Mutex<SpreadsheetState>>,
     epochs: Arc<Mutex<Epochs>>,
+    /// Attached workspace for backend switching/management, when the
+    /// frontend opened this session from one.
+    workspace: Arc<Mutex<Option<WorkspaceAttachment>>>,
     /// Maintained trigram index over the active table's cells, keyed by
     /// (cells_version, table_id); rebuilt by `search_cells` when stale.
     cell_index: Arc<Mutex<(u64, Option<TableId>, crate::search_index::TextSearchIndex)>>,
 }
 
-impl<B: Backend> Clone for SpreadsheetSession<B> {
+impl Clone for SpreadsheetSession {
     fn clone(&self) -> Self {
         Self {
-            backend: Arc::clone(&self.backend),
+            backend_handle: Arc::clone(&self.backend_handle),
             state: Arc::clone(&self.state),
             epochs: Arc::clone(&self.epochs),
+            workspace: Arc::clone(&self.workspace),
             cell_index: Arc::clone(&self.cell_index),
         }
     }
 }
 
-impl<B: Backend> SpreadsheetSession<B> {
+impl SpreadsheetSession {
     /// Construct a session before the backend is opened. Frontends can render the loading state
     /// immediately and call [`SpreadsheetSession::open`] from an async task.
-    pub fn new(backend: Arc<RwLock<B>>) -> Self {
+    pub fn new(backend: Arc<RwLock<dyn Backend>>) -> Self {
         Self {
-            backend,
+            backend_handle: Arc::new(RwLock::new(backend)),
             state: Arc::new(Mutex::new(SpreadsheetState {
                 tables: Vec::new(),
                 backends: Vec::new(),
@@ -389,6 +405,7 @@ impl<B: Backend> SpreadsheetSession<B> {
                 cell_search_hits: Vec::new(),
             })),
             epochs: Arc::new(Mutex::new(Epochs::default())),
+            workspace: Arc::new(Mutex::new(None)),
             cell_index: Arc::new(Mutex::new((
                 0,
                 None,
@@ -399,17 +416,105 @@ impl<B: Backend> SpreadsheetSession<B> {
 
     /// Convenience constructor that also opens the backend. Prefer [`Self::new`] plus [`Self::open`]
     /// in frontends that need to render while loading.
-    pub async fn opened(backend: Arc<RwLock<B>>) -> Result<Self> {
+    pub async fn opened(backend: Arc<RwLock<dyn Backend>>) -> Result<Self> {
         let session = Self::new(backend);
         session.open().await?;
         Ok(session)
+    }
+
+    /// The currently active backend handle.
+    async fn backend(&self) -> Arc<RwLock<dyn Backend>> {
+        self.backend_handle.read().await.clone()
+    }
+
+    /// Attach the multi-backend workspace this session switches between.
+    /// `dir` is where the workspace config persists (backend add/remove
+    /// rewrites it); `None` keeps the workspace in memory only.
+    pub fn attach_workspace(&self, workspace: Arc<RwLock<Workspace>>, dir: Option<PathBuf>) {
+        *self.workspace.lock().expect("workspace attachment lock") =
+            Some(WorkspaceAttachment { workspace, dir });
+    }
+
+    /// The attached workspace, if any.
+    fn workspace_attachment(&self) -> Option<WorkspaceAttachment> {
+        let attachment = self.workspace.lock().expect("workspace attachment lock");
+        attachment.as_ref().map(|attached| WorkspaceAttachment {
+            workspace: Arc::clone(&attached.workspace),
+            dir: attached.dir.clone(),
+        })
+    }
+
+    /// Backend summaries for the state: every live workspace backend when
+    /// attached, otherwise just `fallback` (the active backend itself).
+    async fn backend_summaries(&self, fallback: &BackendSummary) -> Vec<BackendSummary> {
+        let Some(attachment) = self.workspace_attachment() else {
+            return vec![fallback.clone()];
+        };
+        let mut summaries: Vec<BackendSummary> = attachment
+            .workspace
+            .read()
+            .await
+            .list_backends()
+            .await
+            .into_iter()
+            .map(|(name, kind)| BackendSummary { name, kind })
+            .collect();
+        summaries.sort_by(|left, right| left.name.cmp(&right.name));
+        if summaries.is_empty() {
+            summaries.push(fallback.clone());
+        }
+        summaries
+    }
+
+    /// Name of the backend the session is currently running on, if opened.
+    pub fn active_backend_name(&self) -> Option<String> {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .selected_backend
+            .clone()
+    }
+
+    /// Switch the session to another backend in the attached workspace:
+    /// flush and swap the active handle, then reload (restore its active
+    /// table, seeding `Sheet1` when it has none — the same as `open`).
+    pub async fn switch_backend(&self, name: &str) -> Result<()> {
+        let Some(attachment) = self.workspace_attachment() else {
+            return Err(SheetahError::NoBackendError(name.to_string()));
+        };
+        let handle = attachment.workspace.read().await.get_backend(name)?;
+        self.backend().await.write().await.flush().await?;
+        *self.backend_handle.write().await = handle;
+        {
+            let mut state = self.state.lock().expect("session state lock");
+            state.command_step = None;
+            state.command_palette = None;
+        }
+        self.open().await
+    }
+
+    /// Persist the attached workspace's backend list to its config file,
+    /// preserving any settings already in that file. No-op without a
+    /// workspace directory.
+    pub async fn persist_workspace_config(&self) -> Result<()> {
+        let Some(attachment) = self.workspace_attachment() else {
+            return Ok(());
+        };
+        let Some(dir) = &attachment.dir else {
+            return Ok(());
+        };
+        let path = dir.join(crate::settings::WORKSPACE_CONFIG_FILE);
+        let mut config = crate::settings::WorkspaceConfig::load_or_default(&path)?;
+        config.backends = attachment.workspace.read().await.backend_configs();
+        config.write_to(&path)
     }
 
     /// Set up the backend, restore the active table, and seed `Sheet1` when no tables exist.
     pub async fn open(&self) -> Result<()> {
         let expected = self.bump(Guard::All);
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             guard.setup().await?;
             let stored_tables = guard.list_tables().await?;
             let active = guard.active_table().await?;
@@ -438,10 +543,11 @@ impl<B: Backend> SpreadsheetSession<B> {
 
         match result {
             Ok((tables, loaded, backend, selected_table_tags, available_tags)) => {
+                let backends = self.backend_summaries(&backend).await;
                 self.try_apply(Guard::All, expected, |state| {
                     apply_loaded(state, tables, loaded, "ready");
                     state.selected_backend = Some(backend.name.clone());
-                    state.backends = vec![backend];
+                    state.backends = backends;
                     state.selected_table_tags = selected_table_tags;
                     state.available_tags = available_tags;
                 });
@@ -588,7 +694,8 @@ impl<B: Backend> SpreadsheetSession<B> {
     /// state is already applied; this only makes the change durable, exactly like a sort cycle.
     async fn persist_view(&self, view: crate::view::ViewDefinition) {
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             guard.set_view(&view).await?;
             guard.flush().await?;
             Ok::<_, SheetahError>(())
@@ -739,7 +846,8 @@ impl<B: Backend> SpreadsheetSession<B> {
         self.set_status("loading");
 
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             let loaded = load_table(&*guard, id).await?;
             guard.set_active_table(Some(id)).await?;
             let selected_table_tags = guard.tags_for(TaggedItem::Table(id)).await?;
@@ -782,7 +890,8 @@ impl<B: Backend> SpreadsheetSession<B> {
         let expected = self.bump(Guard::All);
         self.set_status("loading");
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             let tables = guard.list_tables().await?;
             let name = match requested_name {
                 Some(name) if !name.is_empty() => unique_table_name(name, &tables),
@@ -890,7 +999,8 @@ impl<B: Backend> SpreadsheetSession<B> {
         self.set_status("loading");
 
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             guard.rename_table(id, name).await?;
             guard.flush().await?;
             guard.list_tables().await
@@ -1058,7 +1168,8 @@ impl<B: Backend> SpreadsheetSession<B> {
         self.set_status("loading");
 
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             let values = column_values(&*guard, id, editor.column, rows).await?;
             // Convert cells that can convert; leave invalid + blank; report.
             let mut invalid_count = 0usize;
@@ -1148,7 +1259,8 @@ impl<B: Backend> SpreadsheetSession<B> {
         self.set_status("loading");
 
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             guard.remove_table(id).await?;
             let mut tables = guard.list_tables().await?;
             let preferred = guard
@@ -1268,7 +1380,8 @@ impl<B: Backend> SpreadsheetSession<B> {
         let expected = self.bump(Guard::Data);
 
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             let needs_column = !text.is_empty()
                 && schema.source != SchemaSource::Manual
                 && matches!(schema.kind, ColumnKind::Text | ColumnKind::Number(_));
@@ -1346,7 +1459,8 @@ impl<B: Backend> SpreadsheetSession<B> {
             .collect();
 
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             guard
                 .add_row(id, field_id, Index::new(row_index), row)
                 .await?;
@@ -1388,7 +1502,8 @@ impl<B: Backend> SpreadsheetSession<B> {
             .collect();
 
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             guard
                 .add_column(id, field_id, Index::new(column_index), column)
                 .await?;
@@ -1436,7 +1551,8 @@ impl<B: Backend> SpreadsheetSession<B> {
         let expected = self.bump(Guard::Data);
         self.set_status("loading");
         let result = async {
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             // Convert valid cells; leave invalid cells + report; blank ok.
             // Checks + conversion happen under the same lock as the schema
             // change, so a concurrent edit cannot slip past it.
@@ -1500,7 +1616,7 @@ impl<B: Backend> SpreadsheetSession<B> {
             return Ok(());
         };
         self.set_status("loading");
-        let backend = Arc::clone(&self.backend);
+        let backend = self.backend().await;
         let result = async move {
             let guard = backend.read().await;
             let items = guard.items_with_tag(&tag).await?;
@@ -1539,7 +1655,7 @@ impl<B: Backend> SpreadsheetSession<B> {
     }
 
     pub async fn set_table_tags(&self, table_id: TableId, tags: Vec<String>) -> Result<()> {
-        let backend = Arc::clone(&self.backend);
+        let backend = self.backend().await;
         let state = Arc::clone(&self.state);
         self.set_status("loading");
         let result = async move {
@@ -1573,7 +1689,7 @@ impl<B: Backend> SpreadsheetSession<B> {
         let expected = self.bump(Guard::Data);
         self.set_status("loading");
         let result = async {
-            self.backend.write().await.flush().await?;
+            self.backend().await.write().await.flush().await?;
             Ok::<_, SheetahError>(())
         }
         .await;
@@ -1686,7 +1802,8 @@ impl<B: Backend> SpreadsheetSession<B> {
             let columns = records[0].len() as u32;
             let values = typed_values(&records)?;
 
-            let mut guard = self.backend.write().await;
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
             let tables = guard.list_tables().await?;
             let name = imported_table_name(&path, &tables)?;
             let id = next_table_id(&tables);
@@ -1744,7 +1861,8 @@ impl<B: Backend> SpreadsheetSession<B> {
         self.set_status("loading");
 
         let result = async {
-            let guard = self.backend.read().await;
+            let backend = self.backend().await;
+            let guard = backend.read().await;
             let records = guard.snapshot(&id).await?;
             let text = crate::csv::write(&records);
             std::fs::write(&path, text).map_err(|error| csv_io_error("write", &path, error))?;
@@ -2184,7 +2302,7 @@ fn refresh_command_palette(state: &mut SpreadsheetState) {
 /// Wholesale draft setters used only by model tests. Frontends drive drafts through the public
 /// `push_*_char` / `pop_*` commands so they cannot bypass input-mode handling.
 #[cfg(test)]
-impl<B: Backend> SpreadsheetSession<B> {
+impl SpreadsheetSession {
     fn set_rename_draft(&self, text: impl Into<String>) {
         self.state.lock().expect("session state lock").rename_draft = text.into();
     }
@@ -2202,7 +2320,7 @@ impl<B: Backend> SpreadsheetSession<B> {
     }
 }
 
-async fn load_table<B: Backend>(backend: &B, id: TableId) -> Result<LoadedTable> {
+async fn load_table(backend: &dyn Backend, id: TableId) -> Result<LoadedTable> {
     let cells = backend.snapshot(&id).await?;
     let table = backend.get(&id).await?;
     let next_field_id = table
@@ -2256,8 +2374,8 @@ fn column_metadata(table: &Table) -> (Vec<FieldId>, Vec<String>, Vec<ColumnSchem
     (field_ids, names, schemas)
 }
 
-async fn current_column_metadata<B: Backend>(
-    backend: &B,
+async fn current_column_metadata(
+    backend: &dyn Backend,
     id: TableId,
 ) -> Result<(Vec<String>, Vec<ColumnSchema>)> {
     let table = backend.get(&id).await?;
@@ -2265,7 +2383,7 @@ async fn current_column_metadata<B: Backend>(
     Ok((names, schemas))
 }
 
-async fn current_column_schemas<B: Backend>(backend: &B, id: TableId) -> Result<Vec<ColumnSchema>> {
+async fn current_column_schemas(backend: &dyn Backend, id: TableId) -> Result<Vec<ColumnSchema>> {
     Ok(current_column_metadata(backend, id).await?.1)
 }
 
@@ -2548,8 +2666,8 @@ fn clamp_axis(current: u32, delta: i32, limit: i32) -> u32 {
 
 /// Read a column as typed values, including blank markers, so inference never depends on display
 /// strings.
-async fn column_values<B: Backend>(
-    backend: &B,
+async fn column_values(
+    backend: &dyn Backend,
     table: TableId,
     column: u32,
     rows: u32,
@@ -2853,7 +2971,7 @@ mod tests {
 
     async fn seed_first_column(
         backend: &Arc<RwLock<InMemoryBackend>>,
-        session: &SpreadsheetSession<InMemoryBackend>,
+        session: &SpreadsheetSession,
         make_value: fn() -> Box<dyn Value>,
     ) -> Result<()> {
         let id = session.state().table_id.expect("opened table");
@@ -2874,11 +2992,11 @@ mod tests {
         Ok(())
     }
 
-    fn set_active_table(session: &SpreadsheetSession<InMemoryBackend>, id: Option<TableId>) {
+    fn set_active_table(session: &SpreadsheetSession, id: Option<TableId>) {
         session.state.lock().expect("session state lock").table_id = id;
     }
 
-    fn epoch_value(session: &SpreadsheetSession<InMemoryBackend>, guard: Guard) -> u64 {
+    fn epoch_value(session: &SpreadsheetSession, guard: Guard) -> u64 {
         let epochs = session.epochs.lock().expect("epoch lock");
         match guard {
             Guard::All => epochs.table,
@@ -2887,11 +3005,7 @@ mod tests {
         }
     }
 
-    async fn wait_for_epoch(
-        session: &SpreadsheetSession<InMemoryBackend>,
-        guard: Guard,
-        initial: u64,
-    ) {
+    async fn wait_for_epoch(session: &SpreadsheetSession, guard: Guard, initial: u64) {
         for _ in 0..1000 {
             if epoch_value(session, guard) > initial {
                 return;
@@ -2905,12 +3019,12 @@ mod tests {
     /// table so the completion must discard its result.
     async fn run_with_stale_table<F, Fut>(
         store: &Arc<RwLock<InMemoryBackend>>,
-        session: &SpreadsheetSession<InMemoryBackend>,
+        session: &SpreadsheetSession,
         guard: Guard,
         command: F,
     ) -> Result<()>
     where
-        F: FnOnce(SpreadsheetSession<InMemoryBackend>) -> Fut,
+        F: FnOnce(SpreadsheetSession) -> Fut,
         Fut: std::future::Future<Output = Result<()>> + Send + 'static,
     {
         let initial = epoch_value(session, guard);
@@ -3588,6 +3702,7 @@ mod tests {
             version: "1".to_string(),
             relative_path: path.clone(),
         })));
+        let store: Arc<RwLock<dyn Backend>> = store;
         let session = SpreadsheetSession::opened(Arc::clone(&store)).await?;
         let id = session.state().table_id.expect("table id");
 
@@ -4341,7 +4456,7 @@ mod tests {
         Ok(())
     }
 
-    fn set_test_cells(session: &SpreadsheetSession<InMemoryBackend>, cells: Vec<Vec<&str>>) {
+    fn set_test_cells(session: &SpreadsheetSession, cells: Vec<Vec<&str>>) {
         let mut state = session.state.lock().expect("session state lock");
         let columns = cells.first().map_or(0, Vec::len);
         state.cells = cells
@@ -5131,7 +5246,7 @@ mod tests {
         }
     }
 
-    async fn sqlite_session(name: &str) -> Result<(SpreadsheetSession<SqliteBackend>, PathBuf)> {
+    async fn sqlite_session(name: &str) -> Result<(SpreadsheetSession, PathBuf)> {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system clock before epoch")
@@ -5367,6 +5482,83 @@ mod tests {
             std::fs::read_to_string(&export).expect("exported csv"),
             "x,y\r\n1,2\r\n"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switch_backend_preserves_each_backends_tables() -> Result<()> {
+        let mut workspace = Workspace::new();
+        for name in ["alpha", "beta"] {
+            workspace
+                .create_backend(
+                    "In Memory (volatile)".to_string(),
+                    BackendOptions {
+                        name: name.to_string(),
+                        version: "0".to_string(),
+                        relative_path: PathBuf::from(name),
+                    },
+                )
+                .await?;
+        }
+        let workspace = Arc::new(RwLock::new(workspace));
+        let session =
+            SpreadsheetSession::opened(workspace.read().await.get_backend("alpha")?).await?;
+        session.attach_workspace(Arc::clone(&workspace), None);
+
+        session.create_table().await?;
+        assert_eq!(session.state().tables.len(), 2);
+        assert_eq!(session.active_backend_name().as_deref(), Some("alpha"));
+
+        session.switch_backend("beta").await?;
+        let state = session.state();
+        assert_eq!(state.tables.len(), 1, "beta seeds its own Sheet1");
+        assert_eq!(state.backends.len(), 2);
+        assert_eq!(session.active_backend_name().as_deref(), Some("beta"));
+
+        session.switch_backend("alpha").await?;
+        assert_eq!(session.state().tables.len(), 2, "alpha tables survive");
+
+        // Unknown names and unattached sessions error without switching.
+        assert!(session.switch_backend("missing").await.is_err());
+        assert_eq!(session.active_backend_name().as_deref(), Some("alpha"));
+        let unattached = SpreadsheetSession::opened(backend()).await?;
+        assert!(unattached.switch_backend("beta").await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn persist_workspace_config_writes_backend_list() -> Result<()> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sheetah-ws-config-{unique}"));
+        std::fs::create_dir_all(&dir).expect("workspace dir");
+
+        let mut workspace = Workspace::new();
+        workspace
+            .create_backend(
+                "In Memory (volatile)".to_string(),
+                BackendOptions {
+                    name: "alpha".to_string(),
+                    version: "0".to_string(),
+                    relative_path: PathBuf::from("alpha.db"),
+                },
+            )
+            .await?;
+        let workspace = Arc::new(RwLock::new(workspace));
+        let session =
+            SpreadsheetSession::opened(workspace.read().await.get_backend("alpha")?).await?;
+        session.attach_workspace(workspace, Some(dir.clone()));
+
+        session.persist_workspace_config().await?;
+        let written = crate::settings::WorkspaceConfig::load_from(
+            &dir.join(crate::settings::WORKSPACE_CONFIG_FILE),
+        )?;
+        assert_eq!(written.backends.len(), 1);
+        assert_eq!(written.backends[0].name, "alpha");
+        assert_eq!(written.backends[0].kind, "In Memory (volatile)");
+        std::fs::remove_dir_all(&dir).expect("remove workspace dir");
         Ok(())
     }
 }

@@ -11,7 +11,7 @@
 //! that must be justified in that document, while `SqliteBackend` and `BackendOptions` stay
 //! private so shells cannot grow their own storage setup.
 
-#[cfg(feature = "backend-sqlite")]
+#[cfg(any(feature = "backend-sqlite", feature = "backend-memory"))]
 use crate::error::Result;
 use std::path::PathBuf;
 
@@ -58,13 +58,12 @@ pub use crate::notes_session::{NotesInputMode, NotesSearchMode, NotesSession, No
 
 /// The spreadsheet session every shipped frontend drives.
 #[cfg(feature = "backend-sqlite")]
-pub type LocalSession = crate::session::SpreadsheetSession<crate::backends::sqlite::SqliteBackend>;
+pub type LocalSession = crate::session::SpreadsheetSession;
 
 /// A spreadsheet session backed by memory instead of disk. The Parallax Android shell uses it
 /// until Sheetah's storage runs on Android; every other frontend uses [`LocalSession`].
 #[cfg(feature = "backend-memory")]
-pub type MemorySession =
-    crate::session::SpreadsheetSession<crate::backends::in_memory::InMemoryBackend>;
+pub type MemorySession = crate::session::SpreadsheetSession;
 
 /// The file-backed notes session the desktop shell drives.
 pub type LocalNotesSession = NotesSession<FileNoteStore>;
@@ -127,6 +126,71 @@ pub fn memory() -> MemorySession {
             relative_path: PathBuf::from("memory"),
         },
     ))))
+}
+
+/// Open the workspace rooted at `dir` (its `sheetah.workspace.json`, or the
+/// local default when the file does not exist yet) and build a session on
+/// its first configured backend, with the workspace attached so the session
+/// can switch between backends. Relative backend paths resolve against
+/// `dir`. The returned session is already opened.
+#[cfg(any(feature = "backend-sqlite", feature = "backend-memory"))]
+pub async fn local_workspace_at(
+    dir: impl AsRef<std::path::Path>,
+) -> Result<crate::session::SpreadsheetSession> {
+    use crate::settings::WorkspaceConfig;
+    use crate::workspace::Workspace;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    let dir = dir.as_ref().to_path_buf();
+    let config_path = dir.join(crate::settings::WORKSPACE_CONFIG_FILE);
+    let mut config = WorkspaceConfig::load_or_default(&config_path)?;
+    if config.backends.is_empty() {
+        config
+            .backends
+            .push(crate::settings::BackendConfig::local_default());
+    }
+    for backend in &mut config.backends {
+        if backend.relative_path.is_relative() {
+            backend.relative_path = dir.join(&backend.relative_path);
+        }
+    }
+    let workspace = Workspace::open_config(&config).await?;
+    let first = config.backends[0].name.clone();
+    let workspace = Arc::new(RwLock::new(workspace));
+    let handle = workspace.read().await.get_backend(&first)?;
+    let session = crate::session::SpreadsheetSession::new(handle);
+    session.attach_workspace(Arc::clone(&workspace), Some(dir));
+    session.open().await?;
+    Ok(session)
+}
+
+/// Open an in-memory workspace with a single volatile backend and build a
+/// session on it (workspace attached, no directory: backend changes are not
+/// persisted). For shells without storage yet.
+#[cfg(feature = "backend-memory")]
+pub async fn memory_workspace() -> Result<MemorySession> {
+    use crate::settings::{BackendConfig, WorkspaceConfig};
+    use crate::workspace::Workspace;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    let config = WorkspaceConfig {
+        backends: vec![BackendConfig {
+            name: "memory".to_string(),
+            kind: "In Memory (volatile)".to_string(),
+            version: "0".to_string(),
+            relative_path: PathBuf::from("memory"),
+        }],
+        ..WorkspaceConfig::default()
+    };
+    let workspace = Workspace::open_config(&config).await?;
+    let workspace = Arc::new(RwLock::new(workspace));
+    let handle = workspace.read().await.get_backend("memory")?;
+    let session = MemorySession::new(handle);
+    session.attach_workspace(workspace, None);
+    session.open().await?;
+    Ok(session)
 }
 
 /// Build an in-memory notes session, for shells that have no storage path yet (currently the

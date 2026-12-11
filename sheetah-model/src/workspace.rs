@@ -1,6 +1,6 @@
 use crate::backend::{Backend, BackendKind, BackendOptions};
 use crate::error::{Result, SheetahError};
-use crate::settings::WorkspaceConfig;
+use crate::settings::{BackendConfig, WorkspaceConfig};
 use crate::shape::FieldId;
 use crate::table::{Table, TableId, TableName};
 use futures::future::join_all;
@@ -19,6 +19,10 @@ pub struct Workspace {
     backends: HashMap<String, Arc<RwLock<dyn Backend>>>,
     /// A map of store types the workspace can create and use.
     backend_kinds: HashMap<String, BackendKind>,
+    /// Config entries for the live backends, in creation order: the
+    /// serializable form of `backends`/`backend_kinds` a workspace file
+    /// persists (see `WorkspaceConfig`).
+    configs: Vec<BackendConfig>,
     /// The next available field ID to be used.
     next_field_id: FieldId,
 }
@@ -104,13 +108,35 @@ impl Workspace {
         };
 
         // Create the backend data.
+        let config = BackendConfig {
+            name: options.name.clone(),
+            kind: backend_kind_name,
+            version: options.version.clone(),
+            relative_path: options.relative_path.clone(),
+        };
         let backend = (backend_kind.create)(options);
 
         // Setup the backend on disk/remote before registering it, so a failed
         // setup does not leave an unusable backend in the workspace.
         backend.write().await.setup().await?;
         self.backends.insert(backend_name, backend);
+        self.configs.push(config);
         Ok(())
+    }
+
+    /// Config entries for the live backends, in creation order.
+    pub fn backend_configs(&self) -> Vec<BackendConfig> {
+        self.configs.clone()
+    }
+
+    /// The workspace config describing the live backends. Settings are the
+    /// defaults; callers persisting to an existing workspace file should
+    /// replace only `backends` on the loaded config to preserve its settings.
+    pub fn config(&self) -> WorkspaceConfig {
+        WorkspaceConfig {
+            settings: Default::default(),
+            backends: self.backend_configs(),
+        }
     }
 
     /// Open a workspace containing exactly the backends listed in `config`,
@@ -128,9 +154,13 @@ impl Workspace {
 
     pub async fn remove_backend(&mut self, backend_name: String, destroy: bool) -> Result<()> {
         let backend = self.backends.remove(&backend_name);
+        let was_present = backend.is_some();
         if destroy && let Some(backend) = backend {
             let mut handle = backend.write().await;
             handle.destroy().await?;
+        }
+        if was_present {
+            self.configs.retain(|config| config.name != backend_name);
         }
         Ok(())
     }
@@ -482,6 +512,46 @@ mod tests {
             backends.get("beta"),
             Some(&"In Memory (volatile)".to_string())
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workspace_configs_track_live_backends() -> Result<()> {
+        use crate::settings::{BackendConfig, WorkspaceConfig};
+
+        let config = WorkspaceConfig {
+            backends: vec![
+                BackendConfig {
+                    name: "alpha".to_string(),
+                    kind: "In Memory (volatile)".to_string(),
+                    version: "0".to_string(),
+                    relative_path: PathBuf::from("alpha"),
+                },
+                BackendConfig {
+                    name: "beta".to_string(),
+                    kind: "In Memory (volatile)".to_string(),
+                    version: "0".to_string(),
+                    relative_path: PathBuf::from("beta"),
+                },
+            ],
+            ..WorkspaceConfig::default()
+        };
+
+        let mut workspace = Workspace::open_config(&config).await?;
+        assert_eq!(workspace.backend_configs(), config.backends);
+        assert_eq!(workspace.config().backends, config.backends);
+
+        workspace.remove_backend("alpha".to_string(), false).await?;
+        assert_eq!(
+            workspace.backend_configs(),
+            vec![config.backends[1].clone()]
+        );
+
+        // Removing a backend that is not live leaves configs untouched.
+        workspace
+            .remove_backend("missing".to_string(), false)
+            .await?;
+        assert_eq!(workspace.backend_configs().len(), 1);
         Ok(())
     }
 
