@@ -3,7 +3,7 @@
 //! Frontends own input mapping and rendering only. Table lifecycle, cell editing, growth,
 //! persistence, and the resulting UI state live here so the GPUI shell and TUI cannot drift.
 
-use crate::backend::{Backend, BackendSummary, TableSummary};
+use crate::backend::{Backend, BackendOptions, BackendSummary, TableSummary};
 use crate::command::{Command, CommandOutcome};
 use crate::csv::csv_error;
 use crate::editor::{Index, Pos, Rect, View};
@@ -105,6 +105,21 @@ pub struct SpreadsheetState {
     pub cells_version: u64,
     /// Matches of the last cell search, in (row, column) order.
     pub cell_search_hits: Vec<CellHit>,
+    /// Registered backend kinds offered by the attached workspace (`backend.add` flow).
+    pub backend_kinds: Vec<String>,
+    /// Whether a multi-backend workspace is attached to this session.
+    pub workspace_attached: bool,
+    /// Every table in every workspace backend, refreshed on open/switch and
+    /// when a multi-step flow begins (the export flow picks from these).
+    pub workspace_tables: Vec<WorkspaceTable>,
+}
+
+/// One table in one workspace backend.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkspaceTable {
+    pub backend: String,
+    pub table_id: TableId,
+    pub name: String,
 }
 
 /// One cell matching a `search_cells` query. `row` is a stored row index
@@ -403,6 +418,9 @@ impl SpreadsheetSession {
                 row_order: (0..4).collect(),
                 cells_version: 0,
                 cell_search_hits: Vec::new(),
+                backend_kinds: Vec::new(),
+                workspace_attached: false,
+                workspace_tables: Vec::new(),
             })),
             epochs: Arc::new(Mutex::new(Epochs::default())),
             workspace: Arc::new(Mutex::new(None)),
@@ -505,8 +523,175 @@ impl SpreadsheetSession {
         };
         let path = dir.join(crate::settings::WORKSPACE_CONFIG_FILE);
         let mut config = crate::settings::WorkspaceConfig::load_or_default(&path)?;
-        config.backends = attachment.workspace.read().await.backend_configs();
+        // Persist paths relative to the workspace dir when they live under
+        // it, so the workspace stays movable.
+        config.backends = attachment
+            .workspace
+            .read()
+            .await
+            .backend_configs()
+            .into_iter()
+            .map(|mut backend| {
+                if let Ok(relative) = backend.relative_path.strip_prefix(dir) {
+                    backend.relative_path = relative.to_path_buf();
+                }
+                backend
+            })
+            .collect();
         config.write_to(&path)
+    }
+
+    /// Refresh the workspace-derived state: attached flag, backend kinds,
+    /// backend summaries, and every table in every backend. Called by
+    /// `open` and whenever a multi-step flow begins, so palette flows
+    /// always choose from live options.
+    pub async fn refresh_backend_state(&self) {
+        let Some(attachment) = self.workspace_attachment() else {
+            let backend_name = self
+                .state
+                .lock()
+                .expect("session state lock")
+                .selected_backend
+                .clone()
+                .unwrap_or_default();
+            let backend = self.backend().await;
+            let tables = backend.read().await.list_tables().await.unwrap_or_default();
+            let mut state = self.state.lock().expect("session state lock");
+            state.workspace_attached = false;
+            state.backend_kinds.clear();
+            state.workspace_tables = tables
+                .into_iter()
+                .map(|table| WorkspaceTable {
+                    backend: backend_name.clone(),
+                    table_id: table.id,
+                    name: table.name,
+                })
+                .collect();
+            return;
+        };
+        let (mut backends, mut kinds) = {
+            let workspace = attachment.workspace.read().await;
+            let mut backends: Vec<BackendSummary> = workspace
+                .list_backends()
+                .await
+                .into_iter()
+                .map(|(name, kind)| BackendSummary { name, kind })
+                .collect();
+            backends.sort_by(|left, right| left.name.cmp(&right.name));
+            let mut kinds = workspace.list_backend_kinds().await;
+            kinds.sort();
+            (backends, kinds)
+        };
+        let mut tables = Vec::new();
+        for summary in &backends {
+            let Ok(handle) = attachment.workspace.read().await.get_backend(&summary.name) else {
+                continue;
+            };
+            if let Ok(listed) = handle.read().await.list_tables().await {
+                tables.extend(listed.into_iter().map(|table| WorkspaceTable {
+                    backend: summary.name.clone(),
+                    table_id: table.id,
+                    name: table.name,
+                }));
+            }
+        }
+        let mut state = self.state.lock().expect("session state lock");
+        state.workspace_attached = true;
+        state.backend_kinds = std::mem::take(&mut kinds);
+        if !backends.is_empty() {
+            state.backends = std::mem::take(&mut backends);
+        }
+        state.workspace_tables = tables;
+    }
+
+    /// Add a backend to the attached workspace, persist the config, and
+    /// refresh the backend state. The caller switches to it if wanted.
+    pub async fn add_backend(&self, kind: &str, name: &str, relative_path: PathBuf) -> Result<()> {
+        let Some(attachment) = self.workspace_attachment() else {
+            return Err(SheetahError::NoBackendError(name.to_string()));
+        };
+        attachment
+            .workspace
+            .write()
+            .await
+            .create_backend(
+                kind.to_string(),
+                BackendOptions {
+                    name: name.to_string(),
+                    version: "0".to_string(),
+                    relative_path,
+                },
+            )
+            .await?;
+        self.persist_workspace_config().await?;
+        self.refresh_backend_state().await;
+        Ok(())
+    }
+
+    /// Remove a backend from the attached workspace (switching to another
+    /// backend first when the removed one is active), persist the config,
+    /// and refresh the backend state. Refuses to remove the only backend.
+    pub async fn remove_backend(&self, name: &str, destroy: bool) -> Result<()> {
+        let Some(attachment) = self.workspace_attachment() else {
+            return Err(SheetahError::NoBackendError(name.to_string()));
+        };
+        if self.active_backend_name().as_deref() == Some(name) {
+            let fallback = self
+                .state
+                .lock()
+                .expect("session state lock")
+                .backends
+                .iter()
+                .find(|backend| backend.name != name)
+                .map(|backend| backend.name.clone());
+            let Some(fallback) = fallback else {
+                return Err(SheetahError::InternalError(
+                    "cannot remove the only backend".to_string(),
+                ));
+            };
+            self.switch_backend(&fallback).await?;
+        }
+        attachment
+            .workspace
+            .write()
+            .await
+            .remove_backend(name.to_string(), destroy)
+            .await?;
+        self.persist_workspace_config().await?;
+        self.refresh_backend_state().await;
+        Ok(())
+    }
+
+    /// Export one table from the named workspace backend (the active one by
+    /// default) to `path` as RFC 4180 CSV.
+    pub async fn export_table_from_backend(
+        &self,
+        backend_name: &str,
+        id: TableId,
+        path: impl AsRef<Path>,
+    ) -> Result<()> {
+        let path = path.as_ref().to_path_buf();
+        let active = self.active_backend_name();
+        let use_active = backend_name.is_empty() || active.as_deref() == Some(backend_name);
+        if use_active {
+            return self.export_table_csv(id, &path).await;
+        }
+        let Some(attachment) = self.workspace_attachment() else {
+            return self.export_table_csv(id, &path).await;
+        };
+        let handle = attachment
+            .workspace
+            .read()
+            .await
+            .get_backend(backend_name)?;
+        let text = {
+            let guard = handle.read().await;
+            let records = guard.snapshot(&id).await?;
+            crate::csv::write(&records)
+        };
+        std::fs::write(&path, text).map_err(|error| csv_io_error("write", &path, error))?;
+        self.state.lock().expect("session state lock").status = "saved".to_string();
+        Ok(())
     }
 
     /// Set up the backend, restore the active table, and seed `Sheet1` when no tables exist.
@@ -551,6 +736,7 @@ impl SpreadsheetSession {
                     state.selected_table_tags = selected_table_tags;
                     state.available_tags = available_tags;
                 });
+                self.refresh_backend_state().await;
                 Ok(())
             }
             Err(error) => {
@@ -2034,7 +2220,7 @@ impl SpreadsheetSession {
         self.state.lock().expect("session state lock").command_step = None;
         let mut answers = step.answers.clone();
         answers.push(answer);
-        match step.flow_id {
+        let result = match step.flow_id {
             "table.new-named" => self.create_table_named(&answers[0]).await,
             "table.switch" => {
                 let id = answers[0]
@@ -2044,17 +2230,70 @@ impl SpreadsheetSession {
                 self.select_table(id).await
             }
             "table.export" => {
-                let id = answers[0]
+                // Values encode `backend\u{1}table_id` (see the export flow
+                // options); a bare id exports from the active backend.
+                let (backend, raw_id) = match answers[0].split_once('\u{1}') {
+                    Some((backend, raw_id)) => (backend.to_string(), raw_id),
+                    None => (String::new(), answers[0].as_str()),
+                };
+                let id = raw_id
                     .parse::<u128>()
                     .map(TableId::new)
                     .unwrap_or_else(|_| TableId::new(0));
-                self.export_table_csv(id, &answers[1]).await
+                self.export_table_from_backend(&backend, id, &answers[1])
+                    .await
             }
             "table.search" => {
                 self.search_cells(&answers[0]);
                 Ok(())
             }
+            "backend.switch" => self.switch_backend(&answers[0]).await,
+            "backend.add" => {
+                let kind = answers[0].clone();
+                let name = answers[1].clone();
+                let path = answers
+                    .get(2)
+                    .filter(|path| !path.trim().is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        if kind == "SQLite" {
+                            PathBuf::from(format!("{name}.sqlite"))
+                        } else {
+                            PathBuf::from(&name)
+                        }
+                    });
+                match self.add_backend(&kind, &name, path).await {
+                    Ok(()) => self.switch_backend(&name).await,
+                    Err(error) => Err(error),
+                }
+            }
+            "backend.remove" => match answers[1].as_str() {
+                "destroy" => self.remove_backend(&answers[0], true).await,
+                "keep" => self.remove_backend(&answers[0], false).await,
+                _ => Ok(()),
+            },
+            "table.import" => {
+                let backend = answers[0].clone();
+                let path = answers[1].clone();
+                match self.switch_backend_if_needed(&backend).await {
+                    Ok(()) => self.import_csv(&path).await,
+                    Err(error) => Err(error),
+                }
+            }
             _ => Ok(()),
+        };
+        if let Err(error) = result {
+            self.state.lock().expect("session state lock").status = error_status(&error);
+        }
+        Ok(())
+    }
+
+    /// Switch to `backend` unless it is already active (or empty).
+    async fn switch_backend_if_needed(&self, backend: &str) -> Result<()> {
+        if backend.is_empty() || self.active_backend_name().as_deref() == Some(backend) {
+            Ok(())
+        } else {
+            self.switch_backend(backend).await
         }
     }
 
@@ -2277,7 +2516,10 @@ impl SpreadsheetSession {
             Command::Save => self.save().await?,
             Command::BeginCommandPalette => self.begin_command_palette(),
             Command::MovePaletteSelection(delta) => self.move_palette_selection(delta),
-            Command::BeginMultiStep(id) => self.begin_multi_step(id),
+            Command::BeginMultiStep(id) => {
+                self.refresh_backend_state().await;
+                self.begin_multi_step(id);
+            }
             Command::MoveCommandStepSelection(delta) => self.move_command_step_selection(delta),
             // `dispatch` handles Quit before a command reaches this point.
             Command::Quit => {}

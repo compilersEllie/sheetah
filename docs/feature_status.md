@@ -99,7 +99,8 @@ TUI notes tab is Slice E of [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md).
 
 | Feature | sheetah-model | GPUI | TUI | CLI | Parallax | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Local SQLite persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | One `sheetah.sqlite` shared by the desktop shells. Parallax uses `frontend::memory()` until Android storage is wired. The session can now switch between workspace backends (`switch_backend`, facade `local_workspace_at`); shell startup migration and the backend manager UI are the next slices. |
+| Local SQLite persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | `sheetah.sqlite` by default in the workspace; shells attach the workspace config at startup. Parallax uses an in-memory workspace until Android storage is wired. |
+| Multiple workspace backends | ✅ | ✅ | ✅ | ✅ | 🚧 | Partial | Backend manager palette flows (add/switch/remove with confirmation) in GPUI/TUI/Parallax, persisted to `sheetah.workspace.json`; CLI `backends` list/add/remove (`--yes` required). Import targets a chosen backend; export reads any backend's tables. Parallax: in-memory workspace only, nothing persists on device yet. |
 | In-memory backend | ✅ | ➖ | ➖ | ➖ | ✅ | Shipped | Tests and conformance. Parallax spreadsheet and notes sessions run on the in-memory stores. |
 | CSV backend | 🚧 | ➖ | ➖ | ➖ | ⏳ | Partial | Planned stub in `backends/`. |
 | Postgres / `sqlx` | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |

@@ -122,6 +122,10 @@ pub enum CommandContext {
     MultipleTables,
     /// At least one table exists (not necessarily the active one).
     AnyTable,
+    /// More than one backend is configured, so switching/removing can act.
+    MultipleBackends,
+    /// A workspace with multiple backends is attached to the session.
+    WorkspaceAttached,
 }
 
 impl CommandContext {
@@ -136,6 +140,8 @@ impl CommandContext {
             }
             Self::MultipleTables => state.tables.len() > 1,
             Self::AnyTable => !state.tables.is_empty(),
+            Self::MultipleBackends => state.backends.len() > 1,
+            Self::WorkspaceAttached => state.workspace_attached,
         }
     }
 }
@@ -165,7 +171,10 @@ impl PaletteEntry {
 /// Entries are filtered by their [`CommandContext`], so the palette never
 /// offers a command that cannot run now.
 pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
-    use CommandContext::{ActiveTable, ActiveTableWithColumns, Always, AnyTable, MultipleTables};
+    use CommandContext::{
+        ActiveTable, ActiveTableWithColumns, Always, AnyTable, MultipleBackends, MultipleTables,
+        WorkspaceAttached,
+    };
     let entries = vec![
         PaletteEntry {
             id: "table.new",
@@ -208,6 +217,12 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             label: "Export table to file…",
             command: Command::BeginMultiStep("table.export"),
             context: AnyTable,
+        },
+        PaletteEntry {
+            id: "table.import-backend",
+            label: "Import CSV into backend…",
+            command: Command::BeginMultiStep("table.import"),
+            context: MultipleBackends,
         },
         PaletteEntry {
             id: "table.save",
@@ -274,6 +289,24 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             label: "Switch table…",
             command: Command::BeginMultiStep("table.switch"),
             context: MultipleTables,
+        },
+        PaletteEntry {
+            id: "backend.switch",
+            label: "Switch backend…",
+            command: Command::BeginMultiStep("backend.switch"),
+            context: MultipleBackends,
+        },
+        PaletteEntry {
+            id: "backend.add",
+            label: "Add backend…",
+            command: Command::BeginMultiStep("backend.add"),
+            context: WorkspaceAttached,
+        },
+        PaletteEntry {
+            id: "backend.remove",
+            label: "Remove backend…",
+            command: Command::BeginMultiStep("backend.remove"),
+            context: MultipleBackends,
         },
         PaletteEntry {
             id: "tag.filter",
@@ -379,6 +412,9 @@ pub struct CommandStep {
     pub selected: usize,
     /// This step takes typed text instead of picking an option.
     pub free_text: bool,
+    /// A blank free-text answer is accepted (recorded as an empty answer)
+    /// instead of keeping the step open.
+    pub allow_blank: bool,
 }
 
 impl CommandStep {
@@ -409,7 +445,7 @@ impl CommandStep {
     pub fn answer(&self) -> Option<String> {
         if self.free_text {
             let answer = self.draft.trim();
-            return (!answer.is_empty()).then(|| answer.to_string());
+            return (self.allow_blank || !answer.is_empty()).then(|| answer.to_string());
         }
         let filtered = self.filtered_options();
         filtered
@@ -459,6 +495,7 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
             options,
             selected: 0,
             free_text,
+            allow_blank: false,
         }
     }
     match id {
@@ -482,7 +519,7 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
             })
         }
         "table.export" => {
-            let options = table_step_options(state);
+            let options = export_step_options(state);
             (!options.is_empty()).then(|| {
                 step(
                     "table.export",
@@ -500,8 +537,104 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
             Vec::new(),
             true,
         )),
+        "backend.switch" => {
+            let options = backend_step_options(state);
+            (!options.is_empty()).then(|| {
+                step(
+                    "backend.switch",
+                    "Switch backend",
+                    "Choose a backend",
+                    options,
+                    false,
+                )
+            })
+        }
+        "backend.add" => {
+            let options: Vec<StepOption> = state
+                .backend_kinds
+                .iter()
+                .map(|kind| StepOption {
+                    label: kind.clone(),
+                    value: kind.clone(),
+                })
+                .collect();
+            (!options.is_empty()).then(|| {
+                step(
+                    "backend.add",
+                    "Add backend",
+                    "Choose a backend kind",
+                    options,
+                    false,
+                )
+            })
+        }
+        "backend.remove" => {
+            let options = backend_step_options(state);
+            (!options.is_empty()).then(|| {
+                step(
+                    "backend.remove",
+                    "Remove backend",
+                    "Choose a backend to remove",
+                    options,
+                    false,
+                )
+            })
+        }
+        "table.import" => {
+            let options = backend_step_options(state);
+            (!options.is_empty()).then(|| {
+                step(
+                    "table.import",
+                    "Import CSV into backend",
+                    "Choose a backend",
+                    options,
+                    false,
+                )
+            })
+        }
         _ => None,
     }
+}
+
+fn backend_step_options(state: &SpreadsheetState) -> Vec<StepOption> {
+    state
+        .backends
+        .iter()
+        .map(|backend| StepOption {
+            label: format!("{} ({})", backend.name, backend.kind),
+            value: backend.name.clone(),
+        })
+        .collect()
+}
+
+/// Options for the export flow: every table in the workspace, labelled with
+/// its owning backend when there are several. Values encode
+/// `backend\u{1}table_id` so the final action can read from the owner.
+fn export_step_options(state: &SpreadsheetState) -> Vec<StepOption> {
+    if !state.workspace_tables.is_empty() {
+        let multi = state.backends.len() > 1;
+        return state
+            .workspace_tables
+            .iter()
+            .map(|table| StepOption {
+                label: if multi {
+                    format!("{} · {}", table.backend, table.name)
+                } else {
+                    table.name.clone()
+                },
+                value: format!("{}\u{1}{}", table.backend, table.table_id.raw()),
+            })
+            .collect();
+    }
+    let backend = state.selected_backend.clone().unwrap_or_default();
+    state
+        .tables
+        .iter()
+        .map(|table| StepOption {
+            label: table.name.clone(),
+            value: format!("{backend}\u{1}{}", table.id.raw()),
+        })
+        .collect()
 }
 
 /// The step after `current` once `answer` is recorded, or `None` when the
@@ -511,19 +644,85 @@ pub fn next_command_step(
     answer: String,
     _state: &SpreadsheetState,
 ) -> Option<CommandStep> {
+    fn follow(
+        flow_id: &'static str,
+        title: &'static str,
+        prompt: &str,
+        answers: Vec<String>,
+        options: Vec<StepOption>,
+        free_text: bool,
+        allow_blank: bool,
+    ) -> CommandStep {
+        CommandStep {
+            flow_id,
+            title,
+            prompt: prompt.to_string(),
+            draft: String::new(),
+            answers,
+            options,
+            selected: 0,
+            free_text,
+            allow_blank,
+        }
+    }
     let mut answers = current.answers.clone();
     answers.push(answer);
     match current.flow_id {
-        "table.export" if answers.len() == 1 => Some(CommandStep {
-            flow_id: "table.export",
-            title: "Export table",
-            prompt: "Export path".to_string(),
-            draft: String::new(),
+        "table.export" if answers.len() == 1 => Some(follow(
+            "table.export",
+            "Export table",
+            "Export path",
             answers,
-            options: Vec::new(),
-            selected: 0,
-            free_text: true,
-        }),
+            Vec::new(),
+            true,
+            false,
+        )),
+        "table.import" if answers.len() == 1 => Some(follow(
+            "table.import",
+            "Import CSV into backend",
+            "Import path",
+            answers,
+            Vec::new(),
+            true,
+            false,
+        )),
+        "backend.add" if answers.len() == 1 => Some(follow(
+            "backend.add",
+            "Add backend",
+            "Backend name",
+            answers,
+            Vec::new(),
+            true,
+            false,
+        )),
+        // Memory backends need no path; file backends ask for one (blank ok).
+        "backend.add" if answers.len() == 2 && !answers[0].contains("Memory") => Some(follow(
+            "backend.add",
+            "Add backend",
+            "Backend path (blank for default)",
+            answers,
+            Vec::new(),
+            true,
+            true,
+        )),
+        "backend.remove" if answers.len() == 1 => Some(follow(
+            "backend.remove",
+            "Remove backend",
+            "Remove this backend?",
+            answers,
+            vec![
+                StepOption {
+                    label: "Remove, keep its data".to_string(),
+                    value: "keep".to_string(),
+                },
+                StepOption {
+                    label: "Remove and delete its data".to_string(),
+                    value: "destroy".to_string(),
+                },
+            ],
+            false,
+            false,
+        )),
         _ => None,
     }
 }

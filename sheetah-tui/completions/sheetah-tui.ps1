@@ -2,6 +2,7 @@
 
 $script:SheetahTuiCommands = @(
     'commands',
+    'backends',
     'tables',
     'show',
     'new',

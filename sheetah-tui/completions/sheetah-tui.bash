@@ -4,7 +4,7 @@ _sheetah_tui() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
     command="${COMP_WORDS[1]:-}"
-    commands="commands tables show new delete import export completions help"
+    commands="commands backends tables show new delete import export completions help"
 
     COMPREPLY=()
     if (( COMP_CWORD == 1 )); then

@@ -1182,8 +1182,16 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             pollster::block_on(notes.create_note(id, source)).expect("seed a note");
         }
         pollster::block_on(notes.select_note_by_name("inbox")).expect("select the first note");
-        let session = frontend::memory();
-        pollster::block_on(session.open()).expect("open the in-memory session");
+        // Prefer the workspace-backed memory session (backend manager
+        // attached, no directory persistence on Android yet).
+        let session = match pollster::block_on(frontend::memory_workspace()) {
+            Ok(session) => session,
+            Err(_) => {
+                let session = frontend::memory();
+                pollster::block_on(session.open()).expect("open the in-memory session");
+                session
+            }
+        };
         let files = load_tree_files(&notes, &session);
         let tree = tree_from_files(&files);
 
