@@ -69,8 +69,21 @@ fn commit_column_editor_text(session: &MemorySession, text: &str) {
     replace_column_editor_name(session, text);
     match pollster::block_on(session.commit_column_editor()) {
         Ok(()) if session.state().column_editor.is_some() => {
-            let status = session.state().status.clone();
+            let state = session.state();
+            let status = state.status.clone();
             log::error!("column commit rejected: {status}");
+            if let Some(editor) = state.column_editor.clone() {
+                let invalid =
+                    invalid_cells_for_kind(&state.cells, editor.column as usize, editor.kind());
+                for (row, cell) in invalid {
+                    log::error!(
+                        "invalid cell r{}c{} cannot convert to {}: {cell:?}",
+                        row + 1,
+                        editor.column + 1,
+                        editor.kind().label(),
+                    );
+                }
+            }
         }
         Ok(()) => log::info!("column committed"),
         Err(error) => log::error!("column commit failed: {error}"),
@@ -889,6 +902,31 @@ struct Demo {
     _subs: Vec<Subscription>,
 }
 
+/// Cells in `column` that are non-blank and can't parse as `kind`,
+/// returning `(row, current_text)` per invalid cell. (Conversion
+/// in-flight error scanning; blank cells are allowed.)
+fn invalid_cells_for_kind(
+    cells: &[Vec<String>],
+    column: usize,
+    kind: sheetah_model::frontend::ColumnKind,
+) -> Vec<(usize, String)> {
+    let mut invalid = Vec::new();
+    for (row_ix, row) in cells.iter().enumerate() {
+        let Some(cell) = row.get(column) else {
+            continue;
+        };
+        if cell.trim().is_empty() {
+            continue;
+        }
+        let parsed = sheetah_model::schema::parse_for(kind, cell.trim())
+            .or_else(|_| sheetah_model::schema::parse_for(kind, cell));
+        if parsed.is_err() {
+            invalid.push((row_ix, cell.clone()));
+        }
+    }
+    invalid
+}
+
 impl Demo {
     fn new(cx: &mut Context<Self>) -> Self {
         let line_field = cx.new(|cx| {
@@ -1486,7 +1524,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         cx.notify();
     }
 
-    /// Renders the selected note with sheetah-model's Markdown document.
+    /// Renders the selected note with sheetah-model's Markdown document./// Renders the selected note with sheetah-model's Markdown document.
     /// Renders `source` with sheetah-model's Markdown document.
     fn markdown_view(&self, source: &str, cx: &mut Context<Self>) -> Div {
         let colors = cx.theme().colors;
@@ -3371,6 +3409,27 @@ mod tests {
         assert!(table.header);
         assert_eq!(table.cells[0][0].text, "a");
         assert_eq!(table.cells[1][0].text, "b");
+    }
+
+    #[test]
+    fn invalid_cells_for_kind_flags_non_blank_unparseable_cells() {
+        let cells = vec![
+            vec!["1".to_string(), "a".to_string()],
+            vec!["x".to_string(), "1".to_string()],
+            vec!["  ".to_string(), "b".to_string()],
+            vec!["2.5".to_string(), "c".to_string()],
+        ];
+        let integer =
+            sheetah_model::frontend::ColumnKind::Number(sheetah_model::schema::NumberKind::I32);
+        let invalid = invalid_cells_for_kind(&cells, 0, integer);
+        let rows: Vec<usize> = invalid.iter().map(|(r, _)| *r).collect();
+        assert!(rows.contains(&1), "x invalid");
+        assert!(!rows.contains(&2), "blank ok");
+        assert!(
+            rows.contains(&3),
+            "2.5 can't parse as an integer; 2.5 invalid"
+        );
+        assert!(invalid_cells_for_kind(&cells, 99, integer).is_empty());
     }
 
     #[test]
