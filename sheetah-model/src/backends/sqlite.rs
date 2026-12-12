@@ -672,6 +672,43 @@ impl SqliteBackend {
         }
     }
 
+    /// Run `job` on the compute pool while holding the SQLite connection, then restore it.
+    /// `&mut self` guarantees the backend write lock is held for the whole round trip, so the
+    /// connection is never needed concurrently.
+    async fn run_on_connection<T, F>(&mut self, job: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?
+            .take()
+            .ok_or_else(|| backend_error("run sqlite operation", "backend is not set up"))?;
+        let compute = self.compute.clone();
+        let (connection, result) = compute
+            .run(move || {
+                let mut connection = connection;
+                let result =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut connection)))
+                        .unwrap_or_else(|_| {
+                            Err(SheetahError::InternalError(
+                                "sqlite operation panicked".to_string(),
+                            ))
+                        });
+                (connection, result)
+            })
+            .await
+            .map_err(|error| backend_error("run sqlite operation", error))?;
+        *self
+            .connection
+            .lock()
+            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))? =
+            Some(connection);
+        result
+    }
+
     pub fn table_ids(&self) -> Vec<TableId> {
         self.memory.tables().keys().copied().collect()
     }
@@ -1004,28 +1041,24 @@ impl Backend for SqliteBackend {
         let stored = table_data.get(Index::new(pos.column.raw()), Index::new(row))?;
         let bound = sql_value(stored, new_schema.kind)?;
 
-        let mut connection = self
-            .connection
-            .lock()
-            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
-        let sqlite = connection
-            .as_mut()
-            .ok_or_else(|| backend_error("store sqlite cell", "backend is not set up"))?;
         let statement = format!(
             "UPDATE {} SET {} = ? WHERE _row = ?",
             quoted(&data_table_name(table)),
             quoted(&field_column_name(field_id)),
         );
-        let updated = sqlite
-            .execute(&statement, params![bound, row as i64])
-            .map_err(|error| backend_error("store sqlite cell", error))?;
-        if updated != 1 {
-            return Err(backend_error(
-                "store sqlite cell",
-                format!("expected one row, updated {updated}"),
-            ));
-        }
-        Ok(())
+        self.run_on_connection(move |sqlite| {
+            let updated = sqlite
+                .execute(&statement, params![bound, row as i64])
+                .map_err(|error| backend_error("store sqlite cell", error))?;
+            if updated != 1 {
+                return Err(backend_error(
+                    "store sqlite cell",
+                    format!("expected one row, updated {updated}"),
+                ));
+            }
+            Ok(())
+        })
+        .await
     }
 
     async fn add_row<'a>(
@@ -1125,36 +1158,9 @@ impl Backend for SqliteBackend {
     }
 
     async fn flush(&mut self) -> Result<()> {
-        let taken = self
-            .connection
-            .lock()
-            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?
-            .take();
-        let connection =
-            taken.ok_or_else(|| backend_error("flush sqlite database", "backend is not set up"))?;
         let memory = self.memory.clone();
-        let compute = self.compute.clone();
-        let (connection, result) = compute
-            .run(move || {
-                let mut connection = connection;
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    flush_connection(&mut connection, &memory)
-                }))
-                .unwrap_or_else(|_| {
-                    Err(SheetahError::InternalError(
-                        "sqlite flush panicked".to_string(),
-                    ))
-                });
-                (connection, result)
-            })
+        self.run_on_connection(move |sqlite| flush_connection(sqlite, &memory))
             .await
-            .map_err(|error| backend_error("flush sqlite database", error))?;
-        *self
-            .connection
-            .lock()
-            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))? =
-            Some(connection);
-        result
     }
 
     async fn destroy(&mut self) -> Result<()> {
