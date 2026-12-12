@@ -239,11 +239,16 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
     ) {
         return run_backends_in(command, workspace).await;
     }
-    let settings = Settings::load().unwrap_or_else(|error| {
+    let mut settings = Settings::load().unwrap_or_else(|error| {
         eprintln!("sheetah: {error}; using default settings");
         Settings::default()
     });
     let chosen = workspace.or_else(|| settings.chosen_workspace());
+    if let Some(dir) = &chosen
+        && let Err(error) = settings.overlay_workspace_config(dir)
+    {
+        eprintln!("sheetah: {error}; ignoring workspace settings overlay");
+    }
     let session = match chosen {
         Some(dir) => {
             let session = frontend::local_workspace_at(&dir).await?;
@@ -352,7 +357,9 @@ async fn run_backends_in(
         }
         CliCommand::BackendsAdd { kind, name, path } => {
             let path = path.clone().map(PathBuf::from).unwrap_or_else(|| {
-                if kind == "SQLite" {
+                if frontend::backend_kind_by_id_or_name(kind)
+                    .is_some_and(|registered| registered.id == "sqlite")
+                {
                     PathBuf::from(format!("{name}.sqlite"))
                 } else {
                     PathBuf::from(name)

@@ -1160,6 +1160,38 @@ struct Demo {
 /// Startup only: sessions are opened before the worker/UI bridge exists, so
 /// this stays `block_on` for now (see the PR body).
 ///
+/// Appearance mode to start with: the workspace settings' choice on
+/// persistent desktop builds, the Auto default everywhere else.
+#[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
+fn initial_appearance_mode() -> ColorMode {
+    Settings::load()
+        .map(|settings| settings.appearance.color_mode)
+        .unwrap_or(DEFAULT_APPEARANCE_MODE)
+}
+
+#[cfg(not(all(feature = "backend-sqlite", not(target_os = "android"))))]
+fn initial_appearance_mode() -> ColorMode {
+    DEFAULT_APPEARANCE_MODE
+}
+
+/// Persist an appearance choice into the attached workspace's config file
+/// (desktop persistent builds only; a best-effort write).
+#[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
+fn persist_appearance_mode(dir: &std::path::Path, mode: ColorMode) {
+    let path = dir.join(sheetah_model::frontend::WORKSPACE_CONFIG_FILE);
+    let mut config = match sheetah_model::frontend::WorkspaceConfig::load_or_default(&path) {
+        Ok(config) => config,
+        Err(error) => {
+            log::warn!("ignoring unreadable workspace config: {error}");
+            return;
+        }
+    };
+    config.settings.appearance.color_mode = mode;
+    if let Err(error) = config.write_to(&path) {
+        log::warn!("cannot persist appearance choice: {error}");
+    }
+}
+
 /// Open the persistent sessions (desktop builds with the SQLite feature):
 /// the spreadsheet session on the settings backend inside the chosen
 /// workspace directory (attached, so backend switching works), and notes
@@ -1167,12 +1199,15 @@ struct Demo {
 /// backend alone, mirroring the GPUI/TUI startup pattern.
 #[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
 fn open_sessions() -> (frontend::LocalNotesSession, SpreadsheetSession) {
-    let settings = Settings::load().unwrap_or_default();
+    let mut settings = Settings::load().unwrap_or_default();
     let dir = settings.workspace_dir();
+    if let Err(error) = settings.overlay_workspace_config(&dir) {
+        log::warn!("ignoring workspace settings overlay: {error}");
+    }
     let session = frontend::local_at(settings.resolve_in_workspace(&settings.database.path));
     let first = BackendConfig {
         name: "local".to_string(),
-        kind: "SQLite".to_string(),
+        kind: "sqlite".to_string(),
         version: "0".to_string(),
         relative_path: settings.database.path.clone(),
     };
@@ -1393,7 +1428,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             selected: None,
             session,
             behaviour: None,
-            appearance_mode: DEFAULT_APPEARANCE_MODE,
+            appearance_mode: initial_appearance_mode(),
             _appearance: None,
             _subs: Vec::new(),
         };
@@ -1609,6 +1644,10 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         cx: &mut Context<Self>,
     ) {
         self.appearance_mode = mode;
+        #[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
+        if let Some(dir) = self.session.state().workspace_dir.clone() {
+            persist_appearance_mode(&dir, mode);
+        }
         self.apply_appearance_mode(window, cx);
         cx.notify();
     }
