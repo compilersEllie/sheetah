@@ -147,6 +147,17 @@ jobs:
         cargo check -p sheetah-model --no-default-features --features backend-csv --locked
         cargo test -p sheetah-parallax --no-default-features --features backend-memory --locked
 
+    # Wall-clock benches are noisy on shared runners, so this gate checks
+    # machine-independent invariants (see the script) instead of absolute
+    # timings. Criterion's bencher output is machine-readable, and the dev
+    # profile reuses the test build.
+    - name: Benchmark regression check
+      if: steps.changes.outputs.code == 'true'
+      run: |
+        cargo bench -p sheetah-model --bench executor --profile dev -- --output-format bencher | tee bench.out
+        cargo bench -p sheetah-model --bench tree --profile dev -- --output-format bencher | tee -a bench.out
+        python3 scripts/check_bench_regression.py bench.out
+
     - name: Build
       if: steps.changes.outputs.code == 'true'
       run: cargo build --locked
