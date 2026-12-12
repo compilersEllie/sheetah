@@ -18,6 +18,7 @@ backend-csv = ["sheetah-model/backend-csv"]
 
 [dependencies]
 sheetah-model = { path = "../sheetah-model", version = "0.1.1-pre-alpha", default-features = false }
+notify = "8"
 crossterm = "0.29"
 ratatui = "0.30"
 tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread", "sync"] }
