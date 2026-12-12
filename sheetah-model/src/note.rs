@@ -330,6 +330,8 @@ pub struct ParsedNote {
     pub source: String,
     pub body: String,
     pub links: Vec<NoteLink>,
+    /// Table references parsed from embeds, `sheetah:` links and fenced blocks.
+    pub table_references: Vec<crate::reference::TableReference>,
 }
 
 /// A note as shown in navigation lists.
@@ -391,6 +393,7 @@ pub fn parse_note(raw_name: impl AsRef<str>, source: &str) -> Result<ParsedNote>
         source: source.to_owned(),
         body: body.to_owned(),
         links,
+        table_references: crate::reference::parse_table_references(source),
     })
 }
 
@@ -664,6 +667,10 @@ fn internal_link(
     raw: String,
 ) -> Option<NoteLink> {
     if target.is_empty() || target.starts_with('#') {
+        return None;
+    }
+    // Table and cross-surface scheme targets are owned by `reference.rs`.
+    if target.starts_with("table:") || target.starts_with("sheetah:") {
         return None;
     }
 
