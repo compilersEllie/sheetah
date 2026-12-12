@@ -788,6 +788,127 @@ fn typed_roundtrip_scheme() {
     }
 }
 
+/// Write one persistence checkpoint: snapshot + pending-import sidecar +
+/// version vector, exported first and then stored in a single SQLite
+/// transaction (the pattern the Loro persistence tutorial prescribes).
+fn save_checkpoint(path: &std::path::Path, generation: i64, peer_id: u64, doc: &LoroDoc) {
+    let snapshot = doc.export(ExportMode::Snapshot).expect("snapshot");
+    let pending = doc.export_pending_updates().expect("pending sidecar");
+    let vv = doc.oplog_vv().encode();
+
+    let mut conn = rusqlite::Connection::open(path).expect("open checkpoint db");
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS checkpoints (
+             generation INTEGER PRIMARY KEY,
+             peer_id INTEGER NOT NULL,
+             snapshot BLOB NOT NULL,
+             pending BLOB,
+             vv BLOB NOT NULL
+         );",
+    )
+    .expect("create checkpoint table");
+    let tx = conn.transaction().expect("checkpoint tx");
+    tx.execute(
+        "INSERT OR REPLACE INTO checkpoints (generation, peer_id, snapshot, pending, vv)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![generation, peer_id as i64, snapshot, pending, vv],
+    )
+    .expect("insert checkpoint");
+    tx.commit().expect("commit checkpoint");
+}
+
+/// Load the newest checkpoint. The stored peer id is restored *before* any
+/// bytes are imported, per the peer-id management rules: importing first
+/// and setting the id afterwards risks counter reuse for the restored peer.
+fn load_checkpoint(path: &std::path::Path) -> (LoroDoc, Vec<u8>) {
+    let conn = rusqlite::Connection::open(path).expect("open checkpoint db");
+    let (peer_id, snapshot, pending, vv): (i64, Vec<u8>, Option<Vec<u8>>, Vec<u8>) = conn
+        .query_row(
+            "SELECT peer_id, snapshot, pending, vv FROM checkpoints \
+             ORDER BY generation DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("read checkpoint");
+    let doc = peer(peer_id as u64);
+    doc.import(&snapshot).expect("import checkpoint snapshot");
+    if let Some(sidecar) = &pending {
+        doc.import(sidecar).expect("import pending sidecar");
+    }
+    (doc, vv)
+}
+
+fn persistence_checkpoint_probe() {
+    println!("\n== persistence checkpoint: pending import survives restart (ADR gate 3) ==");
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "loro-spike-checkpoint-{}-{unique}.sqlite",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+
+    // A makes change 1; B syncs it and builds change 2 on top of it.
+    let a = peer(101);
+    set_cell(&a, "r-1", "f-a", "i:1");
+    let b = peer(202);
+    sync(&a, &b);
+    let vv_after_change1 = a.oplog_vv();
+    set_cell(&b, "r-1", "f-a", "i:2");
+
+    // C receives ONLY change 2 (its parent change 1 is missing): the
+    // import must park it as pending rather than applying or losing it.
+    let change2_only = b
+        .export(ExportMode::updates(&vv_after_change1))
+        .expect("export change2 only");
+    let c = peer(303);
+    let status = c.import(&change2_only).expect("import change2 into c");
+    println!("c import of change2 alone: {status:?}");
+    println!(
+        "c state before change1 arrives: {}",
+        c.get_deep_value().to_json_value()
+    );
+
+    // Checkpoint C (snapshot + sidecar + VV), "restart" it with the peer
+    // id restored first, and confirm the pending change survived intact.
+    save_checkpoint(&path, 1, 303, &c);
+    let (c_restarted, stored_vv) = load_checkpoint(&path);
+    assert_eq!(
+        c_restarted.oplog_vv().encode(),
+        stored_vv,
+        "version vector round-trips through the checkpoint"
+    );
+    println!(
+        "c after restart (still pending): {}",
+        c_restarted.get_deep_value().to_json_value()
+    );
+
+    // Delivering change 1 resolves the parked change 2 — nothing lost,
+    // nothing applied twice.
+    let change1 = a.export(ExportMode::all_updates()).expect("export change1");
+    c_restarted.import(&change1).expect("deliver change1");
+    assert_eq!(cell_text(&c_restarted, "r-1", "f-a"), "i:2");
+
+    // The restarted peer can keep writing under its restored identity and
+    // sync onwards without op-id collisions.
+    set_cell(&c_restarted, "r-1", "f-a", "i:3");
+    let onward = c_restarted
+        .export(ExportMode::updates(&a.oplog_vv()))
+        .expect("export onward");
+    a.import(&onward).expect("a imports restarted peer's edit");
+    assert_eq!(cell_text(&a, "r-1", "f-a"), "i:3");
+
+    // A second checkpoint generation supersedes the first on load.
+    save_checkpoint(&path, 2, 303, &c_restarted);
+    let (c_final, _) = load_checkpoint(&path);
+    assert_eq!(cell_text(&c_final, "r-1", "f-a"), "i:3");
+    println!("checkpoint generations 1 (pending) and 2 (resolved) both round-trip");
+
+    let _ = std::fs::remove_file(&path);
+}
+
 fn snapshot_restart_undo_probe() {
     println!("\n== snapshot/shallow import + fresh UndoManager probe ==");
     let a = peer(11);
@@ -922,6 +1043,7 @@ async fn main() {
     incremental_projection();
     scale_projection();
     typed_roundtrip_scheme();
+    persistence_checkpoint_probe();
     deleted_child_pitfall();
     snapshot_restart_undo_probe();
     println!("\nspike finished: all scenario assertions held");
