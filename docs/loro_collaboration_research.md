@@ -955,6 +955,8 @@ Recorded here so the spike does not inherit them as facts:
 - **`MapDelta` deletion encoding.** The field type is
   `HashMap<Cow<str>, Option<ValueOrContainer>>` but the fetched doc does not
   state that deletion is `None` (<https://docs.rs/loro/1.20.0/loro/event/struct.MapDelta.html>).
+  *Resolved by the spike (§ Spike results): a deleted key arrives as
+  `key=None` in `MapDelta.updated` under a `local` trigger.*
 - **Live `UndoManager` vs shallow-snapshot import.** No fetched public page says
   whether existing stacks survive an import that truncates history (§1.5).
   The new-manager case *is* verified from source (§2.5).
@@ -964,6 +966,8 @@ Recorded here so the spike does not inherit them as facts:
   metadata does not store deleted element IDs" (§3.5).
 - **`UndoManager` byte-limit default** in the public contract (§2.3).
 - **`subscribe_local_update` firing for undo/redo ops and imports** (§4.2).
+  *Resolved by the spike (§ Spike results): undo ops stream local updates
+  exactly like edits; imports stream none.*
 - **Rust `EphemeralStore` usability**, given the crate-root contradiction (§4.4).
 - **MovableList overhead percentages and the JS `mergeInterval` default** —
   tutorial (JS) numbers that conflict with, or are absent from, the Rust docs
@@ -1134,6 +1138,14 @@ the command above):
 - **Formulas:** formula text synced verbatim alongside the concurrently
   edited input cell; caches remain a per-peer recomputation
   (question 8's evaluation/cycle half is *not* covered — no recalc ran).
+- **Projection plumbing works as documented:** a deleted map key arrives in
+  `MapDelta.updated` as `key=None` (trigger `local`), answering the §6
+  encoding question; `subscribe_local_update` fired once for a local edit
+  and once for its undo, and not at all for an import (question 14); and a
+  rebuild-on-diff projection (root subscription sets a dirty flag, then the
+  whole table subtree is re-read) converged identically on both peers
+  after offline edits and sync (question 13, encoding + rebuild halves —
+  incremental projection and 1,000-row cost remain open).
 - **Deleted map child pitfall reproduced exactly as documented (§2.4):**
   undoing deletion of a *regular* child restored `{"x":"base"}` and lost
   the remote peer's `y` edit to the original container; the *mergeable*
@@ -1160,14 +1172,16 @@ Question coverage: answered or partly answered — 1 (new-manager reset,
 all three export modes), 3 (grouping, simple cases), 4 (remote intervening
 edit in a *different* cell; same-cell remote-wins undo not exercised),
 5 (whole-value LWW only; text cells not tried), 6 (rows; columns/views
-not), 8 (formula text transport only). Not yet touched: 2 (live manager +
-shallow import), 7 (typed value round-trip beyond string prefixes), 9
-(schema) beyond the seed, 10 (views), 11 (tags), 12 (offline ID minting —
-ids were pre-agreed literals), 13 (projection/`MapDelta`), 14 (local-update
-streaming for undo ops), 15 (presence — the `loro::awareness` re-export was
-not compiled by this spike), 16 (performance/memory), 17 (tree), 18
-(Android/parallax build — see the PR evidence), 19–22 (persistence
-checkpointing, shallow policy, trust, cross-table undo).
+not), 8 (formula text transport only), 13 (`MapDelta` deletion encoding +
+rebuild-on-diff; incremental projection and scale unmeasured), 14
+(local-update streaming for edits/undo/import). Not yet touched: 2 (live
+manager + shallow import), 7 (typed value round-trip beyond string
+prefixes), 9 (schema) beyond the seed, 10 (views), 11 (tags), 12 (offline
+ID minting — ids were pre-agreed literals), 15 (presence — the
+`loro::awareness` re-export was not compiled by this spike), 16
+(performance/memory), 17 (tree), 18 (Android/parallax build — see the PR
+evidence), 19–22 (persistence checkpointing, shallow policy, trust,
+cross-table undo).
 
 ## Sources
 
