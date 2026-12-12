@@ -62,6 +62,10 @@ mod note_search;
 mod note_search_test;
 
 mod note_store;
+mod reference;
+
+#[cfg(test)]
+mod reference_test;
 
 #[cfg(test)]
 mod note_store_test;
