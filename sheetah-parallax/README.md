@@ -33,7 +33,7 @@ Column schema editing, from a tap on a column header:
 
 | Column editor |
 |---|
-| ![The column editor open on column A](docs/screenshots/column-editor-dark.png) |
+| ![The column editor open on column B](docs/screenshots/column-editor-dark.png) |
 
 Settings, from the side menu's Settings button:
 
