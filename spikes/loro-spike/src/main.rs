@@ -14,6 +14,11 @@
 use loro::{
     ContainerTrait, ExportMode, LoroDoc, LoroMap, LoroValue, ToJson, UndoManager, ValueOrContainer,
 };
+use std::collections::BTreeMap;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 
 const TABLE: &str = "t-1";
 
@@ -347,6 +352,151 @@ fn deleted_child_pitfall() {
     );
 }
 
+fn map_delta_deletion_encoding() {
+    println!("\n== MapDelta deletion encoding (research Q13) ==");
+    let doc = peer(44);
+    let map = doc.get_map("m");
+    map.insert("k", "v1").expect("insert");
+    doc.commit();
+
+    let log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&log);
+    let _sub = map.subscribe(Arc::new(move |event: loro::event::DiffEvent<'_>| {
+        for container_diff in &event.events {
+            let rendered = match &container_diff.diff {
+                loro::event::Diff::Map(delta) => delta
+                    .updated
+                    .iter()
+                    .map(|(key, value)| format!("{key}={value:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                other => format!("{other:?}"),
+            };
+            sink.lock()
+                .expect("log lock")
+                .push(format!("trigger={} {rendered}", event.triggered_by));
+        }
+    }));
+    log.lock().expect("log lock").clear();
+
+    map.delete("k").expect("delete k");
+    doc.commit();
+    let recorded = log.lock().expect("log lock").clone();
+    for line in &recorded {
+        println!("map delta on delete: {line}");
+    }
+    assert!(!recorded.is_empty(), "deletion produced a map diff event");
+    assert!(map.get("k").is_none());
+}
+
+fn local_update_streaming() {
+    println!("\n== subscribe_local_update: local edit vs undo vs import (research Q14) ==");
+    let a = peer(55);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let bytes_total = Arc::new(AtomicUsize::new(0));
+    let (calls_sink, bytes_sink) = (Arc::clone(&calls), Arc::clone(&bytes_total));
+    let _sub = a.subscribe_local_update(Box::new(move |bytes: &Vec<u8>| {
+        calls_sink.fetch_add(1, Ordering::SeqCst);
+        bytes_sink.fetch_add(bytes.len(), Ordering::SeqCst);
+        true
+    }));
+    let mut ua = UndoManager::new(&a);
+
+    set_cell(&a, "r-1", "f-a", "i:1");
+    let after_edit = calls.load(Ordering::SeqCst);
+    println!(
+        "after local edit: calls={after_edit} bytes_total={}",
+        bytes_total.load(Ordering::SeqCst)
+    );
+    assert!(after_edit > 0, "local edit streams update bytes");
+
+    assert!(ua.undo().expect("undo own edit"));
+    a.commit();
+    let after_undo = calls.load(Ordering::SeqCst);
+    println!("undo streamed {} call(s)", after_undo - after_edit);
+
+    let b = peer(66);
+    set_cell(&b, "r-1", "f-a", "i:2");
+    let updates = b
+        .export(ExportMode::updates(&a.oplog_vv()))
+        .expect("export b");
+    a.import(&updates).expect("import b into a");
+    let after_import = calls.load(Ordering::SeqCst);
+    println!("import streamed {} call(s)", after_import - after_undo);
+}
+
+/// A rebuild-on-diff projection of the spike table, the simplest shape a
+/// `Backend` projection could take: read the whole table subtree whenever
+/// a root diff says it changed.
+#[derive(Debug, PartialEq)]
+struct ProjectedGrid {
+    name: String,
+    columns: Vec<String>,
+    rows: Vec<String>,
+    cells: BTreeMap<(String, String), String>,
+}
+
+fn project(doc: &LoroDoc) -> ProjectedGrid {
+    let columns = order_text(doc, "columns")
+        .split(',')
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let rows = order_text(doc, "rows")
+        .split(',')
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let mut cells = BTreeMap::new();
+    for row in &rows {
+        for column in &columns {
+            cells.insert((row.clone(), column.clone()), cell_text(doc, row, column));
+        }
+    }
+    ProjectedGrid {
+        name: name_text(doc),
+        columns,
+        rows,
+        cells,
+    }
+}
+
+fn projection_rebuild_on_diff() {
+    println!("\n== rebuild-on-diff projection convergence ==");
+    let (a, b, _ua, _ub) = seeded_pair();
+    let dirty = Arc::new(AtomicBool::new(false));
+    let events = Arc::new(AtomicUsize::new(0));
+    let (dirty_sink, events_sink) = (Arc::clone(&dirty), Arc::clone(&events));
+    let _sub = a.subscribe_root(Arc::new(move |event: loro::event::DiffEvent<'_>| {
+        let _ = event;
+        events_sink.fetch_add(1, Ordering::SeqCst);
+        dirty_sink.store(true, Ordering::SeqCst);
+    }));
+
+    set_cell(&a, "r-1", "f-a", "i:100");
+    set_cell(&b, "r-2", "f-b", "i:200");
+    sync(&a, &b);
+    println!(
+        "root events on a: {}, dirty={}",
+        events.load(Ordering::SeqCst),
+        dirty.load(Ordering::SeqCst)
+    );
+    assert!(dirty.load(Ordering::SeqCst), "root diff fired");
+
+    let projected_a = project(&a);
+    let projected_b = project(&b);
+    println!("projected a: {projected_a:?}");
+    assert_eq!(projected_a, projected_b, "projections converge after sync");
+    assert_eq!(
+        projected_a.cells[&("r-1".to_string(), "f-a".to_string())],
+        "i:100"
+    );
+    assert_eq!(
+        projected_a.cells[&("r-2".to_string(), "f-b".to_string())],
+        "i:200"
+    );
+}
+
 fn snapshot_restart_undo_probe() {
     println!("\n== snapshot/shallow import + fresh UndoManager probe ==");
     let a = peer(11);
@@ -475,6 +625,9 @@ async fn main() {
     row_delete_vs_edit();
     concurrent_moves_and_rename();
     formula_text_travels();
+    map_delta_deletion_encoding();
+    local_update_streaming();
+    projection_rebuild_on_diff();
     deleted_child_pitfall();
     snapshot_restart_undo_probe();
     println!("\nspike finished: all scenario assertions held");
