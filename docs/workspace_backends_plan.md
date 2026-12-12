@@ -12,7 +12,7 @@ This is an epic, broken into phases. Each phase is independently shippable
 and keeps the workspace building (`cargo test` green). Status is marked as
 phases land.
 
-## Phase A — Single-file workspace config (foundation) ✅ started
+## Phase A — Single-file workspace config (foundation) ✅ complete
 
 - `sheetah.workspace.json` per workspace directory:
   `WorkspaceConfig { settings, backends: Vec<BackendConfig> }` in
@@ -30,12 +30,15 @@ phases land.
 Shells now load the workspace config at startup
 (`frontend::attach_local_workspace`, relative backend paths resolved
 against the workspace directory) and add/remove persist back to the file.
-Still next in this phase: persist the Parallax appearance choice. The
-legacy `sheetah.settings.json` workspace overlay remains the settings
-layer until the workspace file becomes the single home; migrating means
-the workspace file's `settings` become the top layer when present.
-Backend `kind` values are registry display names today; stable kind ids
-(`sqlite`, `memory`, `mirror`, ...) come before any file format promise.
+The Parallax appearance choice persists into the workspace config's
+settings (desktop builds; Android follows with on-device storage).
+When a workspace file exists, its embedded `settings` are the top
+settings layer over the global + legacy overlay
+(`Settings::overlay_workspace_config`, raw-file keys only, so defaults
+written into a config never clobber global preferences).
+Backend `kind` values are stable ids (`sqlite`, `memory`, ...);
+display names are accepted on load for backwards compatibility and
+canonicalized to ids on write.
 
 ## Phase B — Filesystem seam over the database
 

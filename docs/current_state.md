@@ -104,7 +104,7 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 653 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 655 `sheetah-model` tests (including schema inference/parsing, the session
 layer, spreadsheet undo/redo on both backends, native-column SQLite persistence, legacy-format
 rejection, typed SQLite conversion, tags, markdown rendering, view sorting/filtering,
 named-view management, structural row/column
@@ -122,8 +122,8 @@ installs). Counts verified 2026-12-12 with
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, icons, themes, and TUI rendering with `TestBackend`; GPUI
 window/render wiring remains covered by the opt-in screenshot harness.
-Coverage was regenerated 2026-12-12: tarpaulin prints 7265/8050 lines (90.25%) for
-`sheetah-model` with the documented LLVM engine and 7528/8118 (92.73%) with the ptrace engine
+Coverage was regenerated 2026-12-12: tarpaulin prints 7793/8767 lines (88.89%) for
+`sheetah-model` with the documented LLVM engine and 7969/8733 (91.25%) with the ptrace engine
 (both including frontend/conformance lines the command pulls in). Every critical-core module in
 `AGENTS.md` is at 100% under LLVM. Frontend ptrace coverage (same day, before the named-views
 change) is `sheetah-gpui/src/main.rs`
