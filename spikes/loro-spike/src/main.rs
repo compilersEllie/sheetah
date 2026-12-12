@@ -497,6 +497,297 @@ fn projection_rebuild_on_diff() {
     );
 }
 
+/// Incremental projection state: the grid plus a flag set when a diff shape
+/// cannot be applied incrementally and a full rebuild is required instead.
+struct IncrementalProjector {
+    grid: ProjectedGrid,
+    needs_rebuild: bool,
+}
+
+fn index_key(index: &loro::Index) -> Option<String> {
+    match index {
+        loro::Index::Key(key) => Some(key.to_string()),
+        _ => None,
+    }
+}
+
+/// Apply a list retain/delete/insert script to an order list. Returns false
+/// when the script does not consume the old list exactly.
+fn apply_list_script(old: &[String], items: &[loro::event::ListDiffItem]) -> Option<Vec<String>> {
+    let mut next = Vec::with_capacity(old.len());
+    let mut cursor = old.iter();
+    for item in items {
+        match item {
+            loro::event::ListDiffItem::Retain { retain } => {
+                for _ in 0..*retain {
+                    next.push(cursor.next()?.clone());
+                }
+            }
+            loro::event::ListDiffItem::Delete { delete } => {
+                for _ in 0..*delete {
+                    cursor.next()?;
+                }
+            }
+            loro::event::ListDiffItem::Insert { insert, .. } => {
+                for value in insert {
+                    match value {
+                        ValueOrContainer::Value(value) => next.push(display(value)),
+                        ValueOrContainer::Container(_) => return None,
+                    }
+                }
+            }
+        }
+    }
+    (cursor.next().is_none()).then_some(next)
+}
+
+/// Apply one root diff event to the projector, incrementally. Path keys are
+/// matched by their logical segment names (`cells`, the row id, `rows`,
+/// `columns`, the table id), so the router is the container path, not
+/// container identity — mirroring how a real projector would route by
+/// walking `ContainerDiff.path`.
+fn apply_diff_event(projector: &mut IncrementalProjector, event: &loro::event::DiffEvent<'_>) {
+    for container_diff in &event.events {
+        let keys: Vec<String> = container_diff
+            .path
+            .iter()
+            .filter_map(|(_, index)| index_key(index))
+            .collect();
+        match &container_diff.diff {
+            loro::event::Diff::Map(delta) => {
+                if keys.iter().any(|key| key == "cells") && keys.len() >= 2 {
+                    // Row cell map: last path key is the row id.
+                    let row = keys.last().expect("cells path has a row");
+                    if row == "cells" {
+                        continue; // the cells map itself; row diffs arrive separately
+                    }
+                    for (field, value) in &delta.updated {
+                        match value {
+                            Some(ValueOrContainer::Value(value)) => {
+                                projector
+                                    .grid
+                                    .cells
+                                    .insert((row.clone(), field.to_string()), display(value));
+                            }
+                            Some(ValueOrContainer::Container(_)) => {}
+                            None => {
+                                projector
+                                    .grid
+                                    .cells
+                                    .remove(&(row.clone(), field.to_string()));
+                            }
+                        }
+                    }
+                } else if keys.last().map(String::as_str) == Some(TABLE) {
+                    if let Some(Some(ValueOrContainer::Value(value))) = delta.updated.get("name") {
+                        projector.grid.name = display(value);
+                    }
+                }
+            }
+            loro::event::Diff::List(items) => {
+                let apply = |old: &Vec<String>| apply_list_script(old, items);
+                match keys.last().map(String::as_str) {
+                    Some("rows") => match apply(&projector.grid.rows) {
+                        Some(rows) => projector.grid.rows = rows,
+                        None => projector.needs_rebuild = true,
+                    },
+                    Some("columns") => match apply(&projector.grid.columns) {
+                        Some(columns) => projector.grid.columns = columns,
+                        None => projector.needs_rebuild = true,
+                    },
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The cells a renderer would show: only rows/columns currently in the
+/// order lists. The incremental projector deliberately retains hidden
+/// rows' cells (like the doc does), so comparisons go through this filter.
+fn visible_cells(grid: &ProjectedGrid) -> ProjectedGrid {
+    let rows: std::collections::HashSet<&String> = grid.rows.iter().collect();
+    let columns: std::collections::HashSet<&String> = grid.columns.iter().collect();
+    ProjectedGrid {
+        name: grid.name.clone(),
+        columns: grid.columns.clone(),
+        rows: grid.rows.clone(),
+        cells: grid
+            .cells
+            .iter()
+            .filter(|((row, column), _)| rows.contains(row) && columns.contains(column))
+            .map(|((row, column), value)| ((row.clone(), column.clone()), value.clone()))
+            .collect(),
+    }
+}
+
+fn incremental_projection() {
+    println!("\n== incremental projection from root diffs (research Q13) ==");
+    let (a, b, _ua, _ub) = seeded_pair();
+    let projector = Arc::new(Mutex::new(IncrementalProjector {
+        grid: project(&a),
+        needs_rebuild: false,
+    }));
+    let sink = Arc::clone(&projector);
+    let _sub = a.subscribe_root(Arc::new(move |event: loro::event::DiffEvent<'_>| {
+        apply_diff_event(&mut sink.lock().expect("projector lock"), &event);
+    }));
+
+    set_cell(&a, "r-1", "f-a", "i:100");
+    set_cell(&b, "r-2", "f-b", "i:200");
+    table_map(&b).insert("name", "Ledger").expect("b rename");
+    b.commit();
+    sync(&a, &b);
+
+    // A moves a column; B deletes r-2 from the order list (its cells stay
+    // in the doc, hidden). Both must land in the incremental grid.
+    table_map(&a)
+        .ensure_mergeable_movable_list("columns")
+        .expect("columns")
+        .mov(0, 2)
+        .expect("a moves f-a");
+    a.commit();
+    table_map(&b)
+        .ensure_mergeable_movable_list("rows")
+        .expect("rows")
+        .delete(1, 1)
+        .expect("b deletes r-2");
+    b.commit();
+    sync(&a, &b);
+
+    let projector = projector.lock().expect("projector lock");
+    println!(
+        "incremental: needs_rebuild={} rows={:?} cols={:?} name={}",
+        projector.needs_rebuild, projector.grid.rows, projector.grid.columns, projector.grid.name
+    );
+    assert!(!projector.needs_rebuild, "every diff applied incrementally");
+    assert_eq!(
+        visible_cells(&projector.grid),
+        project(&a),
+        "incremental projection matches a full rebuild on a"
+    );
+    assert_eq!(
+        visible_cells(&projector.grid),
+        project(&b),
+        "incremental projection matches a full rebuild on b"
+    );
+}
+
+fn scale_projection() {
+    println!("\n== scale probe: 1,000-row rebuild vs incremental edit (debug build) ==");
+    let doc = peer(77);
+    {
+        let table = table_map(&doc);
+        table.insert("name", "Big").expect("name");
+        let columns = table
+            .ensure_mergeable_movable_list("columns")
+            .expect("columns");
+        columns.push("f-a").expect("push f-a");
+        columns.push("f-b").expect("push f-b");
+        let rows = table.ensure_mergeable_movable_list("rows").expect("rows");
+        for index in 0..1000 {
+            rows.push(format!("r-{index}")).expect("push row");
+        }
+    }
+    for index in 0..1000 {
+        let row = format!("r-{index}");
+        let cells = cell_map(&doc, &row);
+        cells.insert("f-a", format!("i:{index}")).expect("cell a");
+        cells.insert("f-b", "s:x").expect("cell b");
+    }
+    doc.commit();
+
+    let rebuild_start = std::time::Instant::now();
+    for _ in 0..20 {
+        let _ = project(&doc);
+    }
+    let rebuild_avg = rebuild_start.elapsed() / 20;
+
+    let projector = Arc::new(Mutex::new(IncrementalProjector {
+        grid: project(&doc),
+        needs_rebuild: false,
+    }));
+    let sink = Arc::clone(&projector);
+    let _sub = doc.subscribe_root(Arc::new(move |event: loro::event::DiffEvent<'_>| {
+        apply_diff_event(&mut sink.lock().expect("projector lock"), &event);
+    }));
+    let edit_start = std::time::Instant::now();
+    set_cell(&doc, "r-500", "f-a", "i:424242");
+    let edit_elapsed = edit_start.elapsed();
+
+    let projector = projector.lock().expect("projector lock");
+    assert!(!projector.needs_rebuild);
+    assert_eq!(visible_cells(&projector.grid), project(&doc));
+    let snapshot_len = doc.export(ExportMode::Snapshot).expect("snapshot").len();
+    println!(
+        "1,000x2 table: full rebuild avg {:?}, single-cell edit+incremental apply {:?}, snapshot {} bytes",
+        rebuild_avg, edit_elapsed, snapshot_len
+    );
+}
+
+/// Scheme-level typed round-trip for the ADR's kind+payload cell encoding.
+/// This mirrors Sheetah's `Value` families with local sample enums; pinning
+/// it against the real `Value` trait (byte-identical name()/bytes()) is
+/// question 7's remaining half.
+fn typed_roundtrip_scheme() {
+    println!("\n== typed value kind+payload round-trip (scheme level, Q7) ==");
+    #[derive(Debug, PartialEq)]
+    enum Sample {
+        I8(i8),
+        I128(i128),
+        F32(f32),
+        F64(f64),
+        Bool(bool),
+        Text(String),
+        Date(String),
+        Blank,
+        Formula(String),
+    }
+    fn encode(sample: &Sample) -> (&'static str, LoroValue) {
+        match sample {
+            Sample::I8(v) => ("i8", LoroValue::I64(i64::from(*v))),
+            Sample::I128(v) => ("i128", LoroValue::String(v.to_string().into())),
+            Sample::F32(v) => ("f32", LoroValue::Double(f64::from(*v))),
+            Sample::F64(v) => ("f64", LoroValue::Double(*v)),
+            Sample::Bool(v) => ("bool", LoroValue::Bool(*v)),
+            Sample::Text(v) => ("text", LoroValue::String(v.clone().into())),
+            Sample::Date(v) => ("date", LoroValue::String(v.clone().into())),
+            Sample::Blank => ("blank", LoroValue::Null),
+            Sample::Formula(v) => ("formula", LoroValue::String(v.clone().into())),
+        }
+    }
+    fn decode(kind: &str, value: &LoroValue) -> Sample {
+        match (kind, value) {
+            ("i8", LoroValue::I64(v)) => Sample::I8(*v as i8),
+            ("i128", LoroValue::String(v)) => Sample::I128(v.parse().expect("i128")),
+            ("f32", LoroValue::Double(v)) => Sample::F32(*v as f32),
+            ("f64", LoroValue::Double(v)) => Sample::F64(*v),
+            ("bool", LoroValue::Bool(v)) => Sample::Bool(*v),
+            ("text", LoroValue::String(v)) => Sample::Text(v.to_string()),
+            ("date", LoroValue::String(v)) => Sample::Date(v.to_string()),
+            ("blank", LoroValue::Null) => Sample::Blank,
+            ("formula", LoroValue::String(v)) => Sample::Formula(v.to_string()),
+            _ => panic!("undecodable kind={kind} value={value:?}"),
+        }
+    }
+    for sample in [
+        Sample::I8(-7),
+        Sample::I128(i128::MAX),
+        Sample::F32(1.25),
+        Sample::F64(-0.5),
+        Sample::Bool(true),
+        Sample::Text("héllo".to_string()),
+        Sample::Date("2026-12-12".to_string()),
+        Sample::Blank,
+        Sample::Formula("=SUM(A1:A2)".to_string()),
+    ] {
+        let (kind, payload) = encode(&sample);
+        assert_eq!(decode(kind, &payload), sample, "round-trip {sample:?}");
+        println!("{sample:?} -> ({kind}, {}) -> ok", display(&payload));
+    }
+}
+
 fn snapshot_restart_undo_probe() {
     println!("\n== snapshot/shallow import + fresh UndoManager probe ==");
     let a = peer(11);
@@ -628,6 +919,9 @@ async fn main() {
     map_delta_deletion_encoding();
     local_update_streaming();
     projection_rebuild_on_diff();
+    incremental_projection();
+    scale_projection();
+    typed_roundtrip_scheme();
     deleted_child_pitfall();
     snapshot_restart_undo_probe();
     println!("\nspike finished: all scenario assertions held");
