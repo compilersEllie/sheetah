@@ -14,6 +14,7 @@ use gpui::{
     WindowDecorations, WindowOptions, MAX_BUTTONS_PER_SIDE,
 };
 use gpui_platform::application;
+use notify::Watcher as _;
 use sheetah_model::frontend::ColumnKind;
 use sheetah_model::frontend::FileNoteStore;
 use sheetah_model::frontend::TableId;
@@ -59,6 +60,8 @@ struct SheetahApp {
     /// Workspace directory the notes session is currently rooted in, so a
     /// workspace switch in the spreadsheet session re-roots notes too.
     workspace_dir: Option<PathBuf>,
+    /// Watches the notes vault for external edits; replaced on workspace switch.
+    vault_watcher: Option<notify::RecommendedWatcher>,
     /// Notes storage uses `tokio::fs`, which needs a real Tokio reactor; GPUI's executor is not
     /// one. Session futures run on this runtime and only the completion wakes GPUI.
     tokio: Arc<tokio::runtime::Runtime>,
@@ -325,7 +328,8 @@ impl SheetahApp {
         }
         let database_path = settings.resolve_in_workspace(&settings.database.path);
         let workspace_dir = settings.workspace_dir();
-        let this = Self {
+        let vault_root = notes_root.clone();
+        let mut this = Self {
             session: sheetah_model::frontend::local_at(database_path.clone()),
             notes: sheetah_model::frontend::local_notes(notes_root),
             tree: WorkspaceTree::new(),
@@ -333,6 +337,7 @@ impl SheetahApp {
             settings,
             view: AppView::Tables,
             workspace_dir: None,
+            vault_watcher: None,
             tokio: Arc::new(tokio::runtime::Runtime::new().expect("start tokio runtime")),
             titlebar_drag_armed: false,
             column_dropdown_open: false,
@@ -360,6 +365,7 @@ impl SheetahApp {
         this.spawn_notes_work(cx, async move {
             let _ = notes.open().await;
         });
+        this.watch_vault(vault_root, cx);
         this
     }
 
@@ -379,6 +385,52 @@ impl SheetahApp {
             this.update(cx, |_, cx| cx.notify()).ok();
         })
         .detach();
+    }
+
+    /// Watch `vault` for external edits (a local editor saving, renaming, or
+    /// deleting a note) and refresh the notes session when they settle. The
+    /// watcher runs on its own thread and events are debounced in a Tokio
+    /// task, so neither the UI thread nor session queries ever block on the
+    /// filesystem scan; refresh itself applies epoch-guarded state only.
+    fn watch_vault(&mut self, vault: PathBuf, cx: &mut Context<Self>) {
+        let _ = std::fs::create_dir_all(&vault);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let mut watcher = match notify::RecommendedWatcher::new(
+            move |event: notify::Result<notify::Event>| {
+                let Ok(event) = event else { return };
+                let markdown = event.paths.iter().any(|path| {
+                    path.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+                });
+                if markdown {
+                    let _ = tx.send(());
+                }
+            },
+            notify::Config::default(),
+        ) {
+            Ok(watcher) => watcher,
+            Err(error) => {
+                eprintln!("sheetah: vault watcher unavailable: {error}");
+                return;
+            }
+        };
+        if let Err(error) = watcher.watch(&vault, notify::RecursiveMode::Recursive) {
+            eprintln!("sheetah: cannot watch vault {}: {error}", vault.display());
+            return;
+        }
+        self.vault_watcher = Some(watcher);
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            while rx.recv().await.is_some() {
+                // Coalesce a burst (editor rename-over, multi-file saves)
+                // into one refresh after a short quiet period.
+                while tokio::time::timeout(std::time::Duration::from_millis(250), rx.recv())
+                    .await
+                    .is_ok()
+                {}
+                let _ = notes.refresh().await;
+            }
+        });
     }
 
     fn select_note(&mut self, id: NoteId, cx: &mut Context<Self>) {
@@ -723,11 +775,12 @@ impl SheetahApp {
             let _ = Settings::record_workspace_in_global(dir);
         }
         if let Some(vault) = state.notes_vault_path.clone() {
-            self.notes = sheetah_model::frontend::local_notes(vault);
+            self.notes = sheetah_model::frontend::local_notes(vault.clone());
             let notes = self.notes.clone();
             self.spawn_notes_work(cx, async move {
                 let _ = notes.open().await;
             });
+            self.watch_vault(vault, cx);
         }
     }
 
