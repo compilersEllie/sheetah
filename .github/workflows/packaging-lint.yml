@@ -21,6 +21,15 @@ permissions:
 jobs:
   shell-docs-packages:
     name: Linux packaging + docs
+    # Expensive packaging validation runs for release PRs only (head branch
+    # `release/v*`), or on a manual dispatch. This matches publish.yml's
+    # release gate, so packaging is checked where it can actually ship.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        startsWith(github.event.pull_request.head.ref, 'release/v') &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      )
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
