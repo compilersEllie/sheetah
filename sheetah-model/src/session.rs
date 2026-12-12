@@ -3211,7 +3211,9 @@ impl SpreadsheetSession {
                     .filter(|path| !path.trim().is_empty())
                     .map(PathBuf::from)
                     .unwrap_or_else(|| {
-                        if kind == "SQLite" {
+                        if crate::backend::backend_kind_by_id_or_name(&kind)
+                            .is_some_and(|registered| registered.id == "sqlite")
+                        {
                             PathBuf::from(format!("{name}.sqlite"))
                         } else {
                             PathBuf::from(&name)
@@ -8454,7 +8456,7 @@ mod tests {
         )?;
         assert_eq!(written.backends.len(), 1);
         assert_eq!(written.backends[0].name, "alpha");
-        assert_eq!(written.backends[0].kind, "In Memory (volatile)");
+        assert_eq!(written.backends[0].kind, "memory");
         std::fs::remove_dir_all(&dir).expect("remove workspace dir");
         Ok(())
     }

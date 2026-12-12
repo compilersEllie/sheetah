@@ -165,6 +165,32 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// Overlay the settings embedded in `dir`'s workspace config (when the
+    /// file exists) on top of these settings: keys present in the file win,
+    /// absent keys keep their current values — so a config written with
+    /// defaults does not clobber global preferences. This is the migration
+    /// path from the legacy `sheetah.settings.json` overlay: once a
+    /// workspace file exists, it is the top settings layer.
+    pub fn overlay_workspace_config(&mut self, dir: &Path) -> Result<()> {
+        let path = dir.join(WORKSPACE_CONFIG_FILE);
+        if !path.exists() {
+            return Ok(());
+        }
+        let source = std::fs::read_to_string(&path)
+            .map_err(|error| settings_error(format!("cannot read workspace config: {error}")))?;
+        let value: serde_json::Value = serde_json::from_str(&source)
+            .map_err(|error| settings_error(format!("{}: {error}", path.display())))?;
+        let Some(ws_settings) = value.get("settings") else {
+            return Ok(());
+        };
+        let mut merged = serde_json::to_value(&*self)
+            .map_err(|error| settings_error(format!("cannot encode settings: {error}")))?;
+        merge_json(&mut merged, ws_settings.clone());
+        *self = serde_json::from_value(merged)
+            .map_err(|error| settings_error(format!("{}: {error}", path.display())))?;
+        Ok(())
+    }
+
     /// Record `dir` in the global settings file (best-effort persistence for
     /// shells): loads only the global layer, records the workspace, writes it
     /// back. Workspace-overlay values are never baked into the global file.
@@ -219,9 +245,9 @@ impl BackendConfig {
     /// (the Android shell's feature set).
     pub fn local_default() -> Self {
         #[cfg(feature = "backend-sqlite")]
-        let (kind, relative_path) = ("SQLite", PathBuf::from(DEFAULT_DATABASE_PATH));
+        let (kind, relative_path) = ("sqlite", PathBuf::from(DEFAULT_DATABASE_PATH));
         #[cfg(not(feature = "backend-sqlite"))]
-        let (kind, relative_path) = ("In Memory (volatile)", PathBuf::from("memory"));
+        let (kind, relative_path) = ("memory", PathBuf::from("memory"));
         Self {
             name: "local".to_string(),
             kind: kind.to_string(),

@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 // State and presentation helpers ------------------------------------------------------------
 
-pub use crate::backend::TableSummary;
+pub use crate::backend::{TableSummary, backend_kind_by_id_or_name};
 pub mod csv {
     //! CSV codec re-exported for frontends.
     pub use crate::csv::*;
