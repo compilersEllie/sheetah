@@ -30,6 +30,10 @@ pub use crate::command::{
     StepOption, command_for_key, matching_palette_entries, multi_step_flow, palette_entries,
 };
 
+// Executors ---------------------------------------------------------------------------------
+
+pub use crate::executor::{ComputeHandle, ComputePool, SessionWorker};
+
 // Spreadsheet state -------------------------------------------------------------------------
 
 pub use crate::editor::{Index, Pos, Rect, View};

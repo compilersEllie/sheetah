@@ -21,6 +21,10 @@ mod cursor_test;
 
 mod editor;
 mod error;
+mod executor;
+
+#[cfg(test)]
+mod executor_test;
 pub mod frontend;
 
 #[cfg(test)]
