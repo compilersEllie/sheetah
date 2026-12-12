@@ -42,7 +42,7 @@ saphyr = "0.4"
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
-divan = "0.1.21"
+criterion = { version = "0.8", features = ["async_futures"] }
 proptest = "1.4.0"
 
 [[bench]]

@@ -2,7 +2,9 @@
 //!
 //! Run with `cargo bench -p sheetah-model --bench tree`.
 
+use criterion::{Criterion, criterion_group, criterion_main};
 use sheetah_model::frontend::{NodeId, TreeCommand, TreeView, WorkspaceTree};
+use std::hint::black_box;
 
 const NODES: u64 = 1_000;
 
@@ -26,34 +28,29 @@ fn populated_tree() -> (WorkspaceTree, NodeId, Vec<NodeId>) {
     (tree, backend, directories)
 }
 
-fn main() {
-    divan::main();
-}
+fn tree_view(c: &mut Criterion) {
+    let (mut tree, _backend, directories) = populated_tree();
 
-#[divan::bench]
-fn tree_view_full_flatten(bencher: divan::Bencher) {
-    let (tree, _, _) = populated_tree();
-    bencher.bench(|| TreeView::new(divan::black_box(&tree)));
-}
+    c.bench_function("TreeView full flatten (1k nodes)", |b| {
+        b.iter(|| TreeView::new(black_box(&tree)));
+    });
 
-#[divan::bench]
-fn tree_view_incremental_rename(bencher: divan::Bencher) {
-    let (tree, _, directories) = populated_tree();
-    // `Bencher::bench` takes a shareable `Fn`, so the measured state uses locks.
-    let tree = std::sync::Mutex::new(tree);
-    let view = std::sync::Mutex::new(TreeView::new(&tree.lock().expect("tree")));
-    let cursor = std::sync::atomic::AtomicUsize::new(0);
-    bencher.bench(|| {
-        let mut tree = tree.lock().expect("tree");
-        let mut view = view.lock().expect("view");
-        let index = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let directory = directories[index % directories.len()].clone();
-        let delta = TreeCommand::Rename {
-            node: directory,
-            name: format!("renamed-{index}"),
-        }
-        .apply(&mut tree)
-        .expect("rename");
-        view.apply(&tree, &delta);
+    let mut view = TreeView::new(&tree);
+    let mut cursor = 0usize;
+    c.bench_function("TreeView incremental rename", |b| {
+        b.iter(|| {
+            let directory = directories[cursor % directories.len()].clone();
+            cursor += 1;
+            let delta = TreeCommand::Rename {
+                node: directory,
+                name: format!("renamed-{cursor}"),
+            }
+            .apply(&mut tree)
+            .expect("rename");
+            view.apply(&tree, &delta);
+        });
     });
 }
+
+criterion_group!(benches, tree_view);
+criterion_main!(benches);
