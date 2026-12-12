@@ -18,6 +18,9 @@ backend-sqlite = ["dep:rusqlite", "backend-memory"]
 backend-csv = []
 # Re-export internal modules for the conformance crate (test builds only).
 test-support = []
+# Throwaway Loro collaboration spike (examples/loro_spike.rs); not a
+# production dependency of the shipped backends/sessions.
+loro-spike = ["dep:loro"]
 
 [dependencies]
 thiserror = "1.0"
@@ -37,6 +40,7 @@ time = { version = "0.3.55", default-features = false, features = ["std", "serde
 regex = "1"
 regex-syntax = "0.8"
 rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }
+loro = { version = "1", optional = true }
 pulldown-cmark = "0.13.6"
 saphyr = "0.4"
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -44,6 +48,11 @@ uuid = { version = "1", features = ["v4", "serde"] }
 [dev-dependencies]
 criterion = { version = "0.8", features = ["async_futures"] }
 proptest = "1.4.0"
+
+[[example]]
+name = "loro_spike"
+path = "examples/loro_spike.rs"
+required-features = ["loro-spike"]
 
 [[bench]]
 name = "executor"
