@@ -472,12 +472,7 @@ impl SheetahApp {
         if self.state().table_id.is_none() {
             return;
         }
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.create_table().await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::CreateTable, cx);
     }
 
     /// Create the next free `ViewN` on the active table and switch to it.
@@ -525,37 +520,27 @@ impl SheetahApp {
     }
 
     fn begin_rename(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.session.begin_rename();
-        cx.notify();
+        self.run_command(Command::BeginRename, cx);
     }
 
     fn begin_import_csv(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.session.begin_import_csv();
-        cx.notify();
+        self.run_command(Command::BeginImportCsv, cx);
     }
 
     fn begin_export_csv(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.session.begin_export_csv();
-        cx.notify();
+        self.run_command(Command::BeginExportCsv, cx);
     }
 
     fn request_delete(&mut self, cx: &mut Context<Self>) {
-        self.session.request_delete();
-        cx.notify();
+        self.run_command(Command::RequestDelete, cx);
     }
 
     fn cancel_delete(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.session.cancel_delete();
-        cx.notify();
+        self.run_command(Command::Cancel, cx);
     }
 
     fn confirm_delete(&mut self, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.confirm_delete().await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::ConfirmDelete, cx);
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -751,21 +736,12 @@ impl SheetahApp {
 
     fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
         self.column_dropdown_open = false;
-        self.session.cancel_column_editor();
-        cx.notify();
+        self.run_command(Command::Cancel, cx);
     }
 
     fn commit_column_editor(&mut self, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.commit_column_editor().await;
-            this.update(cx, |this, cx| {
-                this.column_dropdown_open = false;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        // `run_command` closes the type dropdown for a commit in column-editor mode.
+        self.run_command(Command::Commit, cx);
     }
 
     /// Open the column editor from the screenshot harness; the interactive path dispatches
@@ -778,95 +754,46 @@ impl SheetahApp {
     }
 
     fn add_row(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.add_row().await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::AddRow, cx);
     }
 
     fn add_column(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.add_column().await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::AddColumn, cx);
     }
 
     /// Delete the selected row. Rows are not destructive enough to need a confirmation.
     fn delete_row(&mut self, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.delete_row().await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::DeleteRow, cx);
     }
 
     fn insert_row_at(&mut self, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.insert_row_at().await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::InsertRowAt, cx);
     }
 
     fn insert_column_at(&mut self, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.insert_column_at().await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::InsertColumnAt, cx);
     }
 
     fn request_delete_column(&mut self, cx: &mut Context<Self>) {
-        self.session.request_delete_column();
-        cx.notify();
+        self.run_command(Command::RequestDeleteColumn, cx);
     }
 
     fn cancel_delete_column(&mut self, cx: &mut Context<Self>) {
-        self.session.cancel_delete_column();
-        cx.notify();
+        self.run_command(Command::Cancel, cx);
     }
 
     fn confirm_delete_column(&mut self, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.confirm_delete_column().await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::Commit, cx);
     }
 
     /// Move the selected column one slot in `delta` direction; a move past the grid edge is
-    /// ignored. The bounds come from the rendered state, the move itself is session domain logic.
+    /// ignored by the shared command handler.
     fn move_column_by(&mut self, delta: i32, cx: &mut Context<Self>) {
-        let state = self.state();
-        let columns = state.cells.first().map_or(0, Vec::len) as i32;
-        let selected = state.selected_column() as i32;
-        let target = selected + delta;
-        if !(0..columns).contains(&target) {
-            return;
-        }
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.move_column(selected as u32, target as u32).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::MoveColumn(delta), cx);
     }
 
     fn save(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.save().await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::Save, cx);
     }
 }
 
@@ -977,8 +904,8 @@ impl SheetahApp {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .on_click(cx.listener(move |this: &mut Self, _, _, _cx| {
-                        this.session.begin_tag_filter()
+                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                        this.run_command(Command::BeginTagFilter, cx)
                     }))
                     .px_2()
                     .py_1()
@@ -1432,8 +1359,7 @@ impl SheetahApp {
                     .child(commands_button(
                         &theme,
                         cx.listener(|this: &mut Self, _, _, cx| {
-                            this.session.begin_command_palette();
-                            cx.notify();
+                            this.run_command(Command::BeginCommandPalette, cx);
                         }),
                     )),
             )

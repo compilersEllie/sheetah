@@ -24,7 +24,7 @@ use crate::view::{Predicate, ViewFilter, ViewId, parse_filter_text};
 use crate::workspace::Workspace;
 use std::any::Any;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
@@ -136,6 +136,14 @@ pub struct SpreadsheetState {
     /// Every table in every workspace backend, refreshed on open/switch and
     /// when a multi-step flow begins (the export flow picks from these).
     pub workspace_tables: Vec<WorkspaceTable>,
+    /// Whether the session's spreadsheet undo history is non-empty. Mirrors
+    /// the undo stack so the palette can gate `Undo` on it (see
+    /// `CommandContext::UndoAvailable`); the history itself lives on
+    /// `SpreadsheetSession`, not in this render snapshot.
+    pub can_undo: bool,
+    /// Whether an undone spreadsheet mutation can be redone. Mirrors the redo
+    /// stack, like `can_undo`.
+    pub can_redo: bool,
 }
 
 /// One table in one workspace backend.
@@ -389,6 +397,224 @@ enum Guard {
     Rename,
 }
 
+/// Maximum spreadsheet undo/redo history entries kept per session, mirroring
+/// the notes editor's cap in `notes_session.rs`: long sessions cannot grow
+/// history without bound, and the oldest entries are discarded first. The
+/// history is per-session only and is never persisted across restarts.
+const HISTORY_LIMIT: usize = 100;
+
+/// The full state of one table, captured before a mutating command runs so
+/// undo can restore it wholesale: table metadata (`Backend::get`), typed cell
+/// values (`Backend::get_data` over the full rect), stored views
+/// (`Backend::list_views` plus the active view), the table's tags, and the
+/// backend's active table id at capture time.
+#[derive(Debug)]
+struct RestorePoint {
+    table_id: TableId,
+    table: Table,
+    columns: Index,
+    rows: Index,
+    /// Typed cell values in row-major order over the full `columns` x `rows`
+    /// rect, cloned from the backend so later edits cannot mutate them.
+    values: Vec<Box<dyn Value>>,
+    views: Vec<crate::view::ViewDefinition>,
+    active_view: Option<ViewId>,
+    tags: Vec<String>,
+    active_table: Option<TableId>,
+}
+
+impl Clone for RestorePoint {
+    fn clone(&self) -> Self {
+        Self {
+            table_id: self.table_id,
+            table: self.table.clone(),
+            columns: self.columns,
+            rows: self.rows,
+            values: self.values.iter().map(|value| value.cloned()).collect(),
+            views: self.views.clone(),
+            active_view: self.active_view,
+            tags: self.tags.clone(),
+            active_table: self.active_table,
+        }
+    }
+}
+
+impl RestorePoint {
+    /// Whether two captures describe the same table content. Typed values
+    /// compare by type name and bytes, so `42` as text differs from `42` as
+    /// an integer; the captured active table id is excluded because undo
+    /// restores each capture's own id and navigation alone is not a mutation
+    /// recorded here.
+    fn same_table_content(&self, other: &Self) -> bool {
+        self.table_id == other.table_id
+            && self.table == other.table
+            && self.columns == other.columns
+            && self.rows == other.rows
+            && self.values.len() == other.values.len()
+            && self
+                .values
+                .iter()
+                .zip(&other.values)
+                .all(|(left, right)| left.name() == right.name() && left.bytes() == right.bytes())
+            && self.views == other.views
+            && self.active_view == other.active_view
+            && self.tags == other.tags
+    }
+}
+
+/// What undo restores for one history entry.
+#[derive(Clone, Debug)]
+enum RestoreData {
+    /// A table that existed before the command: undo re-inserts this capture.
+    Existing(Box<RestorePoint>),
+    /// A command that created a table (new/imported): undo removes the
+    /// created table and reactivates `active_before`. `created_id` is only
+    /// known once the command has succeeded, hence the option.
+    Created {
+        created_id: Option<TableId>,
+        active_before: Option<TableId>,
+    },
+}
+
+/// The table a history entry is about, independent of the restore data a
+/// redo entry still has to capture fresh.
+#[derive(Clone, Copy, Debug)]
+enum HistoryTarget {
+    Existing(TableId),
+    /// The command created its table; the previous active id travels in
+    /// `RestoreData::Created` and is recaptured fresh on redo.
+    Created,
+}
+
+/// The effective mutation a history entry re-runs on redo, with the
+/// parameters captured from the session state before the original command
+/// ran (selection, drafts, and paths the bare `Command` no longer carries
+/// once it has completed).
+#[derive(Clone, Debug)]
+enum ReplayAction {
+    AddRow,
+    InsertRowAt {
+        stored_row: u32,
+    },
+    GrowColumn {
+        column: u32,
+    },
+    DeleteRow {
+        stored_row: u32,
+    },
+    MoveColumn {
+        from: u32,
+        to: u32,
+    },
+    CreateTable,
+    CreateTableNamed {
+        name: String,
+    },
+    ImportCsv {
+        path: String,
+    },
+    ConfirmDeleteTable {
+        table_id: TableId,
+    },
+    DeleteColumn {
+        field_id: FieldId,
+    },
+    CycleSort {
+        column: u32,
+    },
+    CommitEdit {
+        column: u32,
+        stored_row: u32,
+        text: String,
+    },
+    RenameTable {
+        table_id: TableId,
+        name: String,
+    },
+    RenameView {
+        name: String,
+    },
+    CommitColumnEditor {
+        column: u32,
+        name: String,
+        kind_index: usize,
+    },
+    ApplyFilter {
+        column: u32,
+        text: String,
+    },
+}
+
+/// One undo/redo history entry: the dispatched command, the replay that
+/// re-runs its mutation on redo, the table it targeted, and the restore
+/// point captured before it ran. Redo entries carry `restore: None`: redo
+/// captures a fresh restore point before re-running and stores that as the
+/// new undo entry. Entries are keyed by the backend/workspace they were
+/// recorded in and by the epoch counters (see `SpreadsheetSession::dispatch`)
+/// so a stale completion can never be recorded and undo cannot cross a
+/// backend switch.
+#[derive(Clone, Debug)]
+struct HistoryEntry {
+    command: Command,
+    replay: ReplayAction,
+    target: HistoryTarget,
+    restore: Option<RestoreData>,
+    backend_name: Option<String>,
+    workspace_dir: Option<PathBuf>,
+}
+
+/// Reloaded table state handed from a restore back into the session state.
+struct ReloadedTable {
+    tables: Vec<TableSummary>,
+    loaded: LoadedTable,
+    selected_table_tags: Vec<String>,
+    available_tags: Vec<String>,
+}
+
+/// How a dispatchable command will be recorded, decided from the command and
+/// the state before it runs.
+struct HistoryPlan {
+    replay: ReplayAction,
+    kind: HistoryKind,
+    /// The epoch guard the command's method bumps; history is recorded only
+    /// when that counter advances by exactly `epoch_delta`.
+    guard: Guard,
+    epoch_delta: u64,
+}
+
+enum HistoryKind {
+    /// The command mutates the active table captured as the restore point.
+    Existing(TableId),
+    /// The command creates a new active table; undo removes it instead.
+    Created { active_before: Option<TableId> },
+}
+
+impl HistoryKind {
+    fn target(&self) -> HistoryTarget {
+        match self {
+            Self::Existing(id) => HistoryTarget::Existing(*id),
+            Self::Created { .. } => HistoryTarget::Created,
+        }
+    }
+}
+
+/// Whether the epoch counters advanced by exactly `delta` for `guard`
+/// between the snapshots taken before and after a command. A delta past the
+/// expected bump means a newer command superseded this one while it ran, so
+/// its completion is stale and must never record history; no advance means
+/// the command declined to run (validation, no active table).
+fn epoch_delta_matches(guard: Guard, delta: u64, before: &Epochs, after: &Epochs) -> bool {
+    match guard {
+        Guard::All => {
+            after.table == before.table + delta
+                && after.data == before.data + delta
+                && after.rename == before.rename + delta
+        }
+        Guard::Data => after.data == before.data + delta,
+        Guard::Rename => after.rename == before.rename + delta,
+    }
+}
+
 /// A workspace attached to a session for backend switching and management:
 /// the shared multi-backend workspace plus its directory (where the
 /// workspace config file persists, when the frontend has one).
@@ -412,6 +638,12 @@ pub struct SpreadsheetSession {
     /// Maintained trigram index over the active table's cells, keyed by
     /// (cells_version, table_id); rebuilt by `search_cells` when stale.
     cell_index: Arc<Mutex<(u64, Option<TableId>, crate::search_index::TextSearchIndex)>>,
+    /// Spreadsheet undo/redo history for this session only. Entries are
+    /// recorded by `dispatch` around mutating commands and are never
+    /// persisted: a restarted session starts with empty history. Bounded by
+    /// `HISTORY_LIMIT`, mirroring the notes editor.
+    undo_stack: Arc<Mutex<VecDeque<HistoryEntry>>>,
+    redo_stack: Arc<Mutex<VecDeque<HistoryEntry>>>,
 }
 
 impl Clone for SpreadsheetSession {
@@ -422,6 +654,8 @@ impl Clone for SpreadsheetSession {
             epochs: Arc::clone(&self.epochs),
             workspace: Arc::clone(&self.workspace),
             cell_index: Arc::clone(&self.cell_index),
+            undo_stack: Arc::clone(&self.undo_stack),
+            redo_stack: Arc::clone(&self.redo_stack),
         }
     }
 }
@@ -478,6 +712,8 @@ impl SpreadsheetSession {
                 recent_workspaces: Vec::new(),
                 notes_vault_path: None,
                 workspace_tables: Vec::new(),
+                can_undo: false,
+                can_redo: false,
             })),
             epochs: Arc::new(Mutex::new(Epochs::default())),
             workspace: Arc::new(Mutex::new(None)),
@@ -486,6 +722,8 @@ impl SpreadsheetSession {
                 None,
                 crate::search_index::TextSearchIndex::new(),
             ))),
+            undo_stack: Arc::new(Mutex::new(VecDeque::new())),
+            redo_stack: Arc::new(Mutex::new(VecDeque::new())),
         }
     }
 
@@ -3081,6 +3319,529 @@ impl SpreadsheetSession {
         hits
     }
 
+    /// Capture the full restore point of `table_id` from the active backend:
+    /// table metadata, typed cells over the full rect, stored views and the
+    /// active view, tags, and the backend's active table id. `None` when the
+    /// table cannot be read (missing, or a backend read failed), in which
+    /// case the command runs without recording history.
+    async fn capture_restore_point(&self, table_id: TableId) -> Option<RestorePoint> {
+        let backend = self.backend().await;
+        let guard = backend.read().await;
+        capture_restore_point_from(&*guard, table_id).await.ok()
+    }
+
+    /// Mirror stack emptiness into the render snapshot's `can_undo` /
+    /// `can_redo` flags so palette contexts can gate on them.
+    fn refresh_history_flags(&self) {
+        let can_undo = !self.undo_stack.lock().expect("undo lock").is_empty();
+        let can_redo = !self.redo_stack.lock().expect("redo lock").is_empty();
+        let mut state = self.state.lock().expect("session state lock");
+        state.can_undo = can_undo;
+        state.can_redo = can_redo;
+    }
+
+    /// Record a freshly executed mutation: bounded push onto the undo stack,
+    /// and any redo future is discarded, mirroring the notes editor's
+    /// `push_undo`.
+    fn record_history(&self, entry: HistoryEntry) {
+        self.push_undo_entry(entry);
+        self.redo_stack.lock().expect("redo lock").clear();
+        self.refresh_history_flags();
+    }
+
+    /// Bounded push onto the undo stack without touching the redo stack
+    /// (redo re-pushes its own fresh restore point this way).
+    fn push_undo_entry(&self, entry: HistoryEntry) {
+        let mut undo = self.undo_stack.lock().expect("undo lock");
+        if undo.len() == HISTORY_LIMIT {
+            undo.pop_front();
+        }
+        undo.push_back(entry);
+        drop(undo);
+        self.refresh_history_flags();
+    }
+
+    /// Bounded push onto the redo stack without touching the undo stack.
+    fn push_redo_entry(&self, entry: HistoryEntry) {
+        let mut redo = self.redo_stack.lock().expect("redo lock");
+        if redo.len() == HISTORY_LIMIT {
+            redo.pop_front();
+        }
+        redo.push_back(entry);
+        drop(redo);
+        self.refresh_history_flags();
+    }
+
+    fn clear_history(&self) {
+        self.undo_stack.lock().expect("undo lock").clear();
+        self.redo_stack.lock().expect("redo lock").clear();
+        self.refresh_history_flags();
+    }
+
+    /// Whether `entry` was recorded on a different backend or workspace than
+    /// the session is attached to now. Restore points are only meaningful in
+    /// the backend (and workspace) they were captured from, so undo/redo
+    /// refuse across a switch instead of writing one backend's table into
+    /// another that happens to reuse its id.
+    fn history_mismatch(&self, entry: &HistoryEntry) -> bool {
+        let state = self.state.lock().expect("session state lock");
+        (entry.backend_name.is_some()
+            && state.selected_backend.is_some()
+            && entry.backend_name != state.selected_backend)
+            || entry.workspace_dir != state.workspace_dir
+    }
+
+    /// Restore one entry's saved table state in the backend and reload the
+    /// session state from it. Mirrors the planned design: remove and
+    /// re-insert the table, write the typed values back over the full rect,
+    /// restore views, active view, tags, and active table id, flush, and
+    /// reload. Table-creating commands instead remove the created table and
+    /// reactivate the table that was active before them.
+    async fn restore_history(&self, restore: &RestoreData) -> Result<ReloadedTable> {
+        let backend = self.backend().await;
+        let mut guard = backend.write().await;
+        let active_target = match restore {
+            RestoreData::Existing(point) => {
+                if guard.get(&point.table_id).await.is_ok() {
+                    guard.remove_table(point.table_id).await?;
+                }
+                guard.insert(point.table_id, point.table.clone()).await?;
+                if point.columns.raw() > 0 && point.rows.raw() > 0 {
+                    let values: Vec<Box<dyn Value>> =
+                        point.values.iter().map(|value| value.cloned()).collect();
+                    guard
+                        .set_data(
+                            point.table_id,
+                            &Pos::default(),
+                            Values2D::new(point.columns, point.rows, values)?,
+                        )
+                        .await?;
+                }
+                // Re-inserting the table already dropped its stored views;
+                // clear anything left behind explicitly, then restore the
+                // captured definitions and active view.
+                let stored_views = guard.list_views(point.table_id).await?;
+                for view in &stored_views {
+                    guard.remove_view(point.table_id, view.id).await?;
+                }
+                for view in &point.views {
+                    guard.set_view(view).await?;
+                }
+                guard
+                    .set_active_view(point.table_id, point.active_view)
+                    .await?;
+                guard
+                    .set_tags(TaggedItem::Table(point.table_id), point.tags.clone())
+                    .await?;
+                guard.flush().await?;
+                let tables = guard.list_tables().await?;
+                let target = point
+                    .active_table
+                    .filter(|id| tables.iter().any(|table| table.id == *id))
+                    .unwrap_or(point.table_id);
+                guard.set_active_table(Some(target)).await?;
+                target
+            }
+            RestoreData::Created {
+                created_id,
+                active_before,
+            } => {
+                if let Some(created) = created_id
+                    && guard.get(created).await.is_ok()
+                {
+                    guard.remove_table(*created).await?;
+                }
+                guard.flush().await?;
+                let tables = guard.list_tables().await?;
+                let target = match active_before
+                    .filter(|id| tables.iter().any(|table| table.id == *id))
+                    .or_else(|| tables.first().map(|table| table.id))
+                {
+                    Some(id) => id,
+                    None => {
+                        let id = next_table_id(&tables);
+                        guard.insert(id, seed_table()?).await?;
+                        guard.flush().await?;
+                        id
+                    }
+                };
+                guard.set_active_table(Some(target)).await?;
+                target
+            }
+        };
+        let loaded = load_table(&mut *guard, active_target).await?;
+        let tables = guard.list_tables().await?;
+        let selected_table_tags = guard.tags_for(TaggedItem::Table(active_target)).await?;
+        let available_tags = available_tags_from_summaries(&guard.list_tags().await?);
+        Ok(ReloadedTable {
+            tables,
+            loaded,
+            selected_table_tags,
+            available_tags,
+        })
+    }
+
+    /// Undo the last recorded mutation. Called only through
+    /// `Command::Undo` dispatch. An empty history is a no-op status; history
+    /// recorded on another backend or workspace is refused and cleared.
+    async fn undo(&self) -> Result<()> {
+        let entry = self.undo_stack.lock().expect("undo lock").pop_back();
+        let Some(entry) = entry else {
+            self.set_status("nothing to undo");
+            self.refresh_history_flags();
+            return Ok(());
+        };
+        if self.history_mismatch(&entry) {
+            self.clear_history();
+            self.set_status("error: cannot undo after switching backend");
+            return Ok(());
+        }
+        let Some(restore) = entry.restore.clone() else {
+            self.set_status("nothing to undo");
+            self.refresh_history_flags();
+            return Ok(());
+        };
+        let expected = self.bump(Guard::All);
+        match self.restore_history(&restore).await {
+            Ok(reloaded) => {
+                self.push_redo_entry(HistoryEntry {
+                    command: entry.command.clone(),
+                    replay: entry.replay.clone(),
+                    target: entry.target,
+                    restore: None,
+                    backend_name: entry.backend_name.clone(),
+                    workspace_dir: entry.workspace_dir.clone(),
+                });
+                self.try_apply(Guard::All, expected, |state| {
+                    apply_loaded(state, reloaded.tables, reloaded.loaded, "undone");
+                    state.selected_table_tags = reloaded.selected_table_tags;
+                    state.available_tags = reloaded.available_tags;
+                });
+                self.refresh_history_flags();
+                Ok(())
+            }
+            Err(error) => {
+                // The restore did not complete; keep the entry so undo can
+                // be retried once the backend is healthy again.
+                self.push_undo_entry(entry);
+                self.apply_error(Guard::All, expected, error);
+                Ok(())
+            }
+        }
+    }
+
+    /// Redo the last undone mutation by re-running it. Called only through
+    /// `Command::Redo` dispatch. A fresh restore point is captured before
+    /// the re-run and becomes the new undo entry on success, so the redo
+    /// itself is undoable.
+    async fn redo(&self) -> Result<()> {
+        let entry = self.redo_stack.lock().expect("redo lock").pop_back();
+        let Some(entry) = entry else {
+            self.set_status("nothing to redo");
+            self.refresh_history_flags();
+            return Ok(());
+        };
+        if self.history_mismatch(&entry) {
+            self.clear_history();
+            self.set_status("error: cannot redo after switching backend");
+            return Ok(());
+        }
+        let (fresh_restore, select_first) = match entry.target {
+            HistoryTarget::Existing(id) => match self.capture_restore_point(id).await {
+                Some(point) => (RestoreData::Existing(Box::new(point)), Some(id)),
+                None => {
+                    self.push_redo_entry(entry);
+                    self.set_status("error: cannot redo: table no longer exists");
+                    return Ok(());
+                }
+            },
+            HistoryTarget::Created => {
+                let active_before = self.state.lock().expect("session state lock").table_id;
+                (
+                    RestoreData::Created {
+                        created_id: None,
+                        active_before,
+                    },
+                    None,
+                )
+            }
+        };
+        if let Some(id) = select_first
+            && self.state.lock().expect("session state lock").table_id != Some(id)
+        {
+            self.select_table(id).await?;
+        }
+        let replay_result = self.apply_replay(&entry.replay).await;
+        let success_restore = match (&fresh_restore, &replay_result) {
+            (_, Err(_)) => None,
+            (RestoreData::Existing(before), Ok(())) => {
+                match self.capture_restore_point(before.table_id).await {
+                    Some(after) if !before.same_table_content(&after) => {
+                        Some(RestoreData::Existing(before.clone()))
+                    }
+                    None if matches!(entry.replay, ReplayAction::ConfirmDeleteTable { .. }) => {
+                        Some(RestoreData::Existing(before.clone()))
+                    }
+                    _ => None,
+                }
+            }
+            (RestoreData::Created { active_before, .. }, Ok(())) => {
+                let state = self.state.lock().expect("session state lock");
+                state
+                    .table_id
+                    .filter(|id| {
+                        Some(*id) != *active_before
+                            && state.tables.iter().any(|table| table.id == *id)
+                    })
+                    .map(|created_id| RestoreData::Created {
+                        created_id: Some(created_id),
+                        active_before: *active_before,
+                    })
+            }
+        };
+        match (replay_result, success_restore) {
+            (Ok(()), Some(restore)) => {
+                let target = match &restore {
+                    RestoreData::Existing(point) => HistoryTarget::Existing(point.table_id),
+                    RestoreData::Created { .. } => HistoryTarget::Created,
+                };
+                let (backend_name, workspace_dir) = {
+                    let state = self.state.lock().expect("session state lock");
+                    (state.selected_backend.clone(), state.workspace_dir.clone())
+                };
+                self.push_undo_entry(HistoryEntry {
+                    command: entry.command.clone(),
+                    replay: entry.replay.clone(),
+                    target,
+                    restore: Some(restore),
+                    backend_name,
+                    workspace_dir,
+                });
+                self.set_status("redone");
+                Ok(())
+            }
+            (Err(error), _) => {
+                self.push_redo_entry(entry);
+                let status = error_status(&error);
+                self.set_status(status);
+                Ok(())
+            }
+            (Ok(()), None) => {
+                self.push_redo_entry(entry);
+                let status = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .status
+                    .clone();
+                if !status.starts_with("error:") {
+                    self.set_status("error: cannot redo");
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Re-run one recorded mutation through the same session methods the
+    /// original dispatch used, with its captured parameters. Recording only
+    /// happens in `dispatch`, so a replay never records itself; `redo`
+    /// pushes the fresh undo entry.
+    async fn apply_replay(&self, replay: &ReplayAction) -> Result<()> {
+        match replay {
+            ReplayAction::AddRow => self.add_row().await,
+            ReplayAction::InsertRowAt { stored_row } => self.grow_row(*stored_row).await,
+            ReplayAction::GrowColumn { column } => self.grow_column(*column).await,
+            ReplayAction::DeleteRow { stored_row } => {
+                let (column, display_row) = {
+                    let state = self.state.lock().expect("session state lock");
+                    let Some(position) = state.row_order.iter().position(|row| row == stored_row)
+                    else {
+                        // The row the undo restored is hidden by the active
+                        // filter; selecting its stored index would delete a
+                        // different row, so refuse rather than guess.
+                        return Err(SheetahError::InternalError(
+                            "cannot redo row deletion for a hidden row".to_string(),
+                        ));
+                    };
+                    (state.selected.column.raw(), position as u32)
+                };
+                self.select_cell(column, display_row);
+                self.delete_row().await
+            }
+            ReplayAction::MoveColumn { from, to } => self.move_column(*from, *to).await,
+            ReplayAction::CreateTable => self.create_table().await,
+            ReplayAction::CreateTableNamed { name } => self.create_table_named(name).await,
+            ReplayAction::ImportCsv { path } => self.import_csv(path.as_str()).await,
+            ReplayAction::ConfirmDeleteTable { table_id } => {
+                if self.state.lock().expect("session state lock").table_id != Some(*table_id) {
+                    self.select_table(*table_id).await?;
+                }
+                self.request_delete();
+                self.confirm_delete().await
+            }
+            ReplayAction::DeleteColumn { field_id } => {
+                self.state
+                    .lock()
+                    .expect("session state lock")
+                    .pending_column_delete = Some(*field_id);
+                self.confirm_delete_column().await
+            }
+            ReplayAction::CycleSort { column } => {
+                self.cycle_sort(*column).await;
+                Ok(())
+            }
+            ReplayAction::CommitEdit {
+                column,
+                stored_row,
+                text,
+            } => {
+                let display_row = {
+                    let state = self.state.lock().expect("session state lock");
+                    let Some(position) = state.row_order.iter().position(|row| row == stored_row)
+                    else {
+                        // As with row deletion, a hidden row cannot be
+                        // addressed by display position; refuse the redo
+                        // instead of editing whichever row the fallback
+                        // index would land on.
+                        return Err(SheetahError::InternalError(
+                            "cannot redo cell edit for a hidden row".to_string(),
+                        ));
+                    };
+                    position as u32
+                };
+                self.select_cell(*column, display_row);
+                self.start_edit();
+                self.state.lock().expect("session state lock").draft = text.clone();
+                self.commit_edit().await
+            }
+            ReplayAction::RenameTable { table_id, name } => {
+                if self.state.lock().expect("session state lock").table_id != Some(*table_id) {
+                    self.select_table(*table_id).await?;
+                }
+                self.begin_rename();
+                self.state.lock().expect("session state lock").rename_draft = name.clone();
+                self.commit_rename().await
+            }
+            ReplayAction::RenameView { name } => {
+                self.begin_view_rename();
+                self.state
+                    .lock()
+                    .expect("session state lock")
+                    .view_rename_draft = name.clone();
+                self.commit_view_rename().await
+            }
+            ReplayAction::CommitColumnEditor {
+                column,
+                name,
+                kind_index,
+            } => {
+                self.begin_column_editor(*column);
+                if let Some(editor) = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .column_editor
+                    .as_mut()
+                {
+                    editor.name = name.clone();
+                    editor.kind_index = *kind_index;
+                }
+                self.commit_column_editor().await
+            }
+            ReplayAction::ApplyFilter { column, text } => {
+                self.begin_filter(*column);
+                if let Some(draft) = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .filter_draft
+                    .as_mut()
+                {
+                    draft.text = text.clone();
+                }
+                self.apply_filter().await
+            }
+        }
+    }
+
+    /// Run one command through `dispatch_one`, recording one history entry
+    /// when the command is a mutating one, it succeeded, and its completion
+    /// was not stale. The entry is keyed by the epoch counters snapshotted
+    /// before the command ran: the relevant counter must advance by exactly
+    /// the bump the command's method performs, so a completion superseded by
+    /// a newer command (or one that never ran past validation) records
+    /// nothing. The restore point captured before the run is compared with
+    /// the table afterwards so failed commands leave no entry either.
+    async fn dispatch_recorded(&self, command: Command) -> Result<Option<Command>> {
+        let plan = {
+            let state = self.state.lock().expect("session state lock");
+            history_plan(&command, &state)
+        };
+        let Some(plan) = plan else {
+            return self.dispatch_one(command).await;
+        };
+        let epochs_before = *self.epochs.lock().expect("session epoch lock");
+        let (backend_name, workspace_dir) = {
+            let state = self.state.lock().expect("session state lock");
+            (state.selected_backend.clone(), state.workspace_dir.clone())
+        };
+        let restore_before = match &plan.kind {
+            HistoryKind::Existing(id) => match self.capture_restore_point(*id).await {
+                Some(point) => Some(RestoreData::Existing(Box::new(point))),
+                // Unreadable table: run the command unrecorded, as before
+                // history existed, rather than failing it here.
+                None => return self.dispatch_one(command).await,
+            },
+            HistoryKind::Created { active_before } => Some(RestoreData::Created {
+                created_id: None,
+                active_before: *active_before,
+            }),
+        };
+        let follow_up = self.dispatch_one(command.clone()).await?;
+        let epochs_after = *self.epochs.lock().expect("session epoch lock");
+        if !epoch_delta_matches(plan.guard, plan.epoch_delta, &epochs_before, &epochs_after) {
+            return Ok(follow_up);
+        }
+        let record_restore = match (&plan.kind, &restore_before) {
+            (HistoryKind::Existing(id), Some(RestoreData::Existing(before))) => {
+                match self.capture_restore_point(*id).await {
+                    Some(after) if !before.same_table_content(&after) => {
+                        Some(RestoreData::Existing(before.clone()))
+                    }
+                    None if matches!(plan.replay, ReplayAction::ConfirmDeleteTable { .. }) => {
+                        Some(RestoreData::Existing(before.clone()))
+                    }
+                    _ => None,
+                }
+            }
+            (HistoryKind::Created { active_before }, _) => {
+                let state = self.state.lock().expect("session state lock");
+                state
+                    .table_id
+                    .filter(|id| {
+                        Some(*id) != *active_before
+                            && state.tables.iter().any(|table| table.id == *id)
+                    })
+                    .map(|created_id| RestoreData::Created {
+                        created_id: Some(created_id),
+                        active_before: *active_before,
+                    })
+            }
+            _ => None,
+        };
+        if let Some(restore) = record_restore {
+            self.record_history(HistoryEntry {
+                command,
+                replay: plan.replay.clone(),
+                target: plan.kind.target(),
+                restore: Some(restore),
+                backend_name,
+                workspace_dir,
+            });
+        }
+        Ok(follow_up)
+    }
+
     /// Close the palette and return the highlighted command, if any.
     fn take_palette_command(&self) -> Option<Command> {
         let mut state = self.state.lock().expect("session state lock");
@@ -3096,7 +3857,7 @@ impl SpreadsheetSession {
             if command == Command::Quit {
                 return Ok(CommandOutcome::Quit);
             }
-            pending = self.dispatch_one(command).await?;
+            pending = self.dispatch_recorded(command).await?;
         }
         Ok(CommandOutcome::Continue)
     }
@@ -3260,6 +4021,8 @@ impl SpreadsheetSession {
             Command::ConfirmDelete => self.confirm_delete().await?,
             Command::AddRow => self.add_row().await?,
             Command::AddColumn => self.add_column().await?,
+            Command::Undo => self.undo().await?,
+            Command::Redo => self.redo().await?,
             Command::Save => self.save().await?,
             Command::BeginCommandPalette => self.begin_command_palette(),
             Command::MovePaletteSelection(delta) => self.move_palette_selection(delta),
@@ -3318,6 +4081,225 @@ impl SpreadsheetSession {
             column,
             text: text.into(),
         });
+    }
+}
+
+/// Capture one table's full restore point from a backend: metadata via
+/// `get`, typed cells via `get_data` over the full rect, stored views via
+/// `list_views`, the active view, tags, and the backend's active table id.
+async fn capture_restore_point_from(
+    backend: &dyn Backend,
+    table_id: TableId,
+) -> Result<RestorePoint> {
+    let table = backend.get(&table_id).await?.clone();
+    let dims = table.dims();
+    let view = View {
+        table: table_id,
+        cursor: Pos::default(),
+        window: Rect {
+            start: Pos::default(),
+            columns: dims.column,
+            rows: dims.row,
+        },
+        text_start: 0,
+        text_length: 0,
+        selected: Vec::new(),
+        shape: Default::default(),
+    };
+    let data = backend.get_data(&view).await?;
+    let mut values = Vec::with_capacity((dims.column.raw() * dims.row.raw()) as usize);
+    for row in 0..dims.row.raw() {
+        for column in 0..dims.column.raw() {
+            values.push(data.get(Index::new(column), Index::new(row)).cloned());
+        }
+    }
+    Ok(RestorePoint {
+        table_id,
+        table,
+        columns: dims.column,
+        rows: dims.row,
+        values,
+        views: backend.list_views(table_id).await?,
+        active_view: backend.active_view(table_id).await?,
+        tags: backend.tags_for(TaggedItem::Table(table_id)).await?,
+        active_table: backend.active_table().await?,
+    })
+}
+
+/// Decide whether `command` is recorded in spreadsheet history, and how its
+/// mutation replays on redo. Only commands whose completion persists a
+/// table change qualify: direct structural/lifecycle commands and `Commit`
+/// in the modes that persist (cell edit, renames, column editor, column
+/// delete confirmation, table delete confirmation, filter application,
+/// CSV import through a path prompt, and the `table.new-named` multi-step
+/// flow). Navigation, draft openers, palette/step movement, save (a flush),
+/// export (a read), tag filtering (a query), and backend/workspace flows
+/// record nothing; backend and workspace switches additionally make
+/// previously recorded entries unusable (see `history_mismatch`).
+fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPlan> {
+    let table_id = state.table_id?;
+    let existing = |replay: ReplayAction, guard: Guard, epoch_delta: u64| {
+        Some(HistoryPlan {
+            replay,
+            kind: HistoryKind::Existing(table_id),
+            guard,
+            epoch_delta,
+        })
+    };
+    match command {
+        Command::CreateTable => Some(HistoryPlan {
+            replay: ReplayAction::CreateTable,
+            kind: HistoryKind::Created {
+                active_before: Some(table_id),
+            },
+            guard: Guard::All,
+            epoch_delta: 1,
+        }),
+        Command::AddRow => existing(ReplayAction::AddRow, Guard::Data, 1),
+        Command::InsertRowAt => existing(
+            ReplayAction::InsertRowAt {
+                stored_row: state.stored_row(state.selected.row.raw()),
+            },
+            Guard::Data,
+            1,
+        ),
+        Command::AddColumn => existing(
+            ReplayAction::GrowColumn {
+                column: state.cells.first().map_or(0, Vec::len) as u32,
+            },
+            Guard::Data,
+            1,
+        ),
+        Command::InsertColumnAt => existing(
+            ReplayAction::GrowColumn {
+                column: state.selected.column.raw(),
+            },
+            Guard::Data,
+            1,
+        ),
+        Command::DeleteRow => existing(
+            ReplayAction::DeleteRow {
+                stored_row: state.stored_row(state.selected.row.raw()),
+            },
+            Guard::Data,
+            1,
+        ),
+        Command::MoveColumn(delta) => {
+            let from = state.selected.column.raw();
+            let to = from as i32 + delta;
+            let columns = state.cells.first().map_or(0, Vec::len) as i32;
+            (0..columns)
+                .contains(&to)
+                .then_some(ReplayAction::MoveColumn {
+                    from,
+                    to: to as u32,
+                })
+                .and_then(|replay| existing(replay, Guard::Data, 1))
+        }
+        Command::ConfirmDelete => {
+            existing(ReplayAction::ConfirmDeleteTable { table_id }, Guard::All, 1)
+        }
+        Command::CycleSort => existing(
+            ReplayAction::CycleSort {
+                column: state.selected.column.raw(),
+            },
+            // `cycle_sort` persists its view without bumping any epoch; the
+            // post-run comparison is what decides whether it changed
+            // anything (a failed persist leaves the stored views untouched).
+            Guard::Data,
+            0,
+        ),
+        Command::Commit => match state.input_mode() {
+            InputMode::Editing => existing(
+                ReplayAction::CommitEdit {
+                    column: state.selected.column.raw(),
+                    stored_row: state.stored_row(state.selected.row.raw()),
+                    text: state.draft.clone(),
+                },
+                Guard::Data,
+                1,
+            ),
+            InputMode::Renaming => existing(
+                ReplayAction::RenameTable {
+                    table_id,
+                    name: state.rename_draft.trim().to_string(),
+                },
+                Guard::Rename,
+                1,
+            ),
+            InputMode::RenamingView => existing(
+                ReplayAction::RenameView {
+                    name: state.view_rename_draft.trim().to_string(),
+                },
+                Guard::Rename,
+                1,
+            ),
+            InputMode::ColumnEditor => {
+                let editor = state.column_editor.as_ref()?;
+                existing(
+                    ReplayAction::CommitColumnEditor {
+                        column: editor.column,
+                        name: editor.name.clone(),
+                        kind_index: editor.kind_index,
+                    },
+                    Guard::Data,
+                    1,
+                )
+            }
+            InputMode::ConfirmDelete => {
+                existing(ReplayAction::ConfirmDeleteTable { table_id }, Guard::All, 1)
+            }
+            InputMode::ConfirmColumnDelete => {
+                let field_id = state.pending_column_delete?;
+                existing(ReplayAction::DeleteColumn { field_id }, Guard::Data, 1)
+            }
+            InputMode::PathPrompt => match state.path_prompt {
+                Some(PathPrompt::ImportCsv) => Some(HistoryPlan {
+                    replay: ReplayAction::ImportCsv {
+                        path: state.path_draft.trim().to_string(),
+                    },
+                    kind: HistoryKind::Created {
+                        active_before: Some(table_id),
+                    },
+                    guard: Guard::All,
+                    epoch_delta: 1,
+                }),
+                // Exporting writes a file, not the table.
+                _ => None,
+            },
+            InputMode::CommandStep => {
+                let step = state.command_step.as_ref()?;
+                // Only the named-table flow mutates the active backend's
+                // tables in place; the other flows switch tables, search,
+                // export, or manage backends/workspaces, none of which a
+                // table restore point can undo.
+                (step.flow_id == "table.new-named").then_some(())?;
+                let name = step.answer()?;
+                Some(HistoryPlan {
+                    replay: ReplayAction::CreateTableNamed { name },
+                    kind: HistoryKind::Created {
+                        active_before: Some(table_id),
+                    },
+                    guard: Guard::All,
+                    epoch_delta: 1,
+                })
+            }
+            InputMode::Grid if state.filter_draft.is_some() => {
+                let draft = state.filter_draft.as_ref()?;
+                existing(
+                    ReplayAction::ApplyFilter {
+                        column: draft.column,
+                        text: draft.text.clone(),
+                    },
+                    // Like `cycle_sort`, applying a filter persists the
+                    // view without bumping an epoch.
+                    Guard::Data,
+                    0,
+                )
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -4264,6 +5246,7 @@ mod tests {
     use crate::backends::sqlite::SqliteBackend;
     use crate::schema::{ColumnKind, ColumnSchema, NumberKind, SchemaSource};
     use crate::view::{Predicate, ViewDefinition, ViewFilter, ViewId, ViewSpec};
+    use async_trait::async_trait;
     use std::path::PathBuf;
 
     fn backend() -> Arc<RwLock<InMemoryBackend>> {
@@ -8315,6 +9298,387 @@ mod tests {
             Some(second),
             "reading another table must not switch the active one"
         );
+        Ok(())
+    }
+
+    async fn dispatch_edit_cell(session: &SpreadsheetSession, row: u32, text: &str) -> Result<()> {
+        session.select_cell(0, row);
+        session.dispatch(Command::StartEdit).await?;
+        for _ in 0..16 {
+            session.dispatch(Command::Backspace).await?;
+        }
+        session
+            .dispatch(Command::InsertText(text.to_string()))
+            .await?;
+        session.dispatch(Command::Commit).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_undo_and_redo_persist_on_disk() -> Result<()> {
+        let path = sqlite_path("undo-edit");
+        let options = BackendOptions {
+            name: "undo-sqlite".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let session =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
+                .await?;
+        dispatch_edit_cell(&session, 0, "42").await?;
+        assert_eq!(session.state().cells[0][0], "42");
+
+        session.dispatch(Command::Undo).await?;
+        assert_eq!(session.state().cells[0][0], "0");
+        assert_eq!(session.state().status, "undone");
+
+        session.dispatch(Command::Redo).await?;
+        assert_eq!(session.state().cells[0][0], "42");
+
+        session.dispatch(Command::Undo).await?;
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        let state = reopened.state();
+        assert_eq!(
+            state.cells[0][0], "0",
+            "undo flushed the restored value to disk"
+        );
+        assert!(
+            !state.can_undo,
+            "history is per-session and is not persisted across restarts"
+        );
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_undo_delete_table_restores_views_and_tags_on_disk() -> Result<()> {
+        let path = sqlite_path("undo-delete");
+        let options = BackendOptions {
+            name: "undo-delete-sqlite".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let session =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
+                .await?;
+        let deleted = session.state().table_id.expect("seeded table");
+        // A second table keeps the delete from reseeding a fresh `Sheet1`
+        // in the deleted table's place (which would reuse its id).
+        session.create_table().await?;
+        session.select_table(deleted).await?;
+        dispatch_edit_cell(&session, 0, "42").await?;
+        session
+            .set_table_tags(deleted, vec!["sales".to_string()])
+            .await?;
+        session.create_view("Q3").await?;
+
+        session.dispatch(Command::RequestDelete).await?;
+        session.dispatch(Command::ConfirmDelete).await?;
+        assert!(
+            session
+                .state()
+                .tables
+                .iter()
+                .all(|table| table.id != deleted)
+        );
+
+        session.dispatch(Command::Undo).await?;
+        let state = session.state();
+        assert_eq!(state.table_id, Some(deleted));
+        assert_eq!(state.cells[0][0], "42");
+        assert_eq!(state.selected_table_tags, vec!["sales".to_string()]);
+        assert_eq!(state.active_view_name(), "Q3");
+
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        let state = reopened.state();
+        assert_eq!(state.table_id, Some(deleted));
+        assert_eq!(state.cells[0][0], "42", "restored cells survive a restart");
+        assert_eq!(
+            state.selected_table_tags,
+            vec!["sales".to_string()],
+            "restored tags survive a restart"
+        );
+        let view_names: Vec<&str> = state.views.iter().map(|view| view.name.as_str()).collect();
+        assert!(
+            view_names.contains(&"default") && view_names.contains(&"Q3"),
+            "restored views survive a restart: {view_names:?}"
+        );
+        assert_eq!(state.active_view_name(), "Q3");
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_undo_add_row_persists_the_restored_shape() -> Result<()> {
+        let path = sqlite_path("undo-add-row");
+        let options = BackendOptions {
+            name: "undo-add-row-sqlite".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+        };
+        let session =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
+                .await?;
+        let rows = session.state().cells.len();
+
+        session.dispatch(Command::AddRow).await?;
+        assert_eq!(session.state().cells.len(), rows + 1);
+        session.dispatch(Command::Undo).await?;
+        assert_eq!(session.state().cells.len(), rows);
+
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        assert_eq!(reopened.state().cells.len(), rows);
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn spreadsheet_history_is_bounded() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let rows = session.state().cells.len();
+        for _ in 0..(HISTORY_LIMIT + 5) {
+            session.dispatch(Command::AddRow).await?;
+        }
+        assert_eq!(session.state().cells.len(), rows + HISTORY_LIMIT + 5);
+
+        for _ in 0..HISTORY_LIMIT {
+            session.dispatch(Command::Undo).await?;
+        }
+        assert_eq!(
+            session.state().cells.len(),
+            rows + 5,
+            "only the newest HISTORY_LIMIT entries survive"
+        );
+        session.dispatch(Command::Undo).await?;
+        assert_eq!(session.state().status, "nothing to undo");
+        assert_eq!(session.state().cells.len(), rows + 5);
+        Ok(())
+    }
+
+    /// An in-memory backend whose `add_row` pauses at a gate, so a test can
+    /// supersede a dispatched command while it is in flight.
+    struct GatedBackend {
+        inner: InMemoryBackend,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    impl std::fmt::Debug for GatedBackend {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("GatedBackend")
+        }
+    }
+
+    #[async_trait]
+    impl Backend for GatedBackend {
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+
+        fn kind(&self) -> &str {
+            self.inner.kind()
+        }
+
+        fn supported_features(&self) -> &'static [crate::backend::BackendFeature] {
+            self.inner.supported_features()
+        }
+
+        async fn get<'a>(&'a self, table_id: &TableId) -> Result<&'a Table> {
+            self.inner.get(table_id).await
+        }
+
+        async fn get_mut<'a>(&'a mut self, table_id: &TableId) -> Result<&'a mut Table> {
+            self.inner.get_mut(table_id).await
+        }
+
+        async fn insert(&mut self, table_id: TableId, table: Table) -> Result<()> {
+            self.inner.insert(table_id, table).await
+        }
+
+        async fn list_tables(&self) -> Result<Vec<TableSummary>> {
+            self.inner.list_tables().await
+        }
+
+        async fn rename_table(&mut self, table_id: TableId, name: String) -> Result<()> {
+            self.inner.rename_table(table_id, name).await
+        }
+
+        async fn remove_table(&mut self, table_id: TableId) -> Result<()> {
+            self.inner.remove_table(table_id).await
+        }
+
+        async fn list_tags(&self) -> Result<Vec<crate::tags::TagSummary>> {
+            self.inner.list_tags().await
+        }
+
+        async fn tags_for(&self, item: TaggedItem) -> Result<Vec<String>> {
+            self.inner.tags_for(item).await
+        }
+
+        async fn set_tags(&mut self, item: TaggedItem, tags: Vec<String>) -> Result<()> {
+            self.inner.set_tags(item, tags).await
+        }
+
+        async fn items_with_tag(&self, tag: &str) -> Result<Vec<TaggedItem>> {
+            self.inner.items_with_tag(tag).await
+        }
+
+        async fn list_views(&self, table_id: TableId) -> Result<Vec<ViewDefinition>> {
+            self.inner.list_views(table_id).await
+        }
+
+        async fn set_view(&mut self, view: &ViewDefinition) -> Result<()> {
+            self.inner.set_view(view).await
+        }
+
+        async fn remove_view(&mut self, table_id: TableId, view_id: ViewId) -> Result<()> {
+            self.inner.remove_view(table_id, view_id).await
+        }
+
+        async fn active_view(&self, table_id: TableId) -> Result<Option<ViewId>> {
+            self.inner.active_view(table_id).await
+        }
+
+        async fn set_active_view(
+            &mut self,
+            table_id: TableId,
+            view_id: Option<ViewId>,
+        ) -> Result<()> {
+            self.inner.set_active_view(table_id, view_id).await
+        }
+
+        async fn set_column_schema(
+            &mut self,
+            table: TableId,
+            field_id: FieldId,
+            schema: ColumnSchema,
+        ) -> Result<()> {
+            self.inner.set_column_schema(table, field_id, schema).await
+        }
+
+        async fn rename_field(
+            &mut self,
+            table: TableId,
+            field_id: FieldId,
+            name: String,
+        ) -> Result<()> {
+            self.inner.rename_field(table, field_id, name).await
+        }
+
+        async fn active_table(&self) -> Result<Option<TableId>> {
+            self.inner.active_table().await
+        }
+
+        async fn set_active_table(&mut self, table_id: Option<TableId>) -> Result<()> {
+            self.inner.set_active_table(table_id).await
+        }
+
+        async fn snapshot(&self, table_id: &TableId) -> Result<Vec<Vec<String>>> {
+            self.inner.snapshot(table_id).await
+        }
+
+        async fn get_data<'a>(&'a self, view: &View) -> Result<crate::value::Values2DRef<'a>> {
+            self.inner.get_data(view).await
+        }
+
+        async fn set_data<'a, 'b>(
+            &'a mut self,
+            table: TableId,
+            pos: &Pos,
+            data: Values2D,
+        ) -> Result<()> {
+            self.inner.set_data(table, pos, data).await
+        }
+
+        async fn add_row<'a>(
+            &'a mut self,
+            table: TableId,
+            field_id: FieldId,
+            row_index: Index,
+            row: Values,
+        ) -> Result<()> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            self.inner.add_row(table, field_id, row_index, row).await
+        }
+
+        async fn add_column<'a>(
+            &'a mut self,
+            table: TableId,
+            field_id: FieldId,
+            column_index: Index,
+            column: Values,
+        ) -> Result<()> {
+            self.inner
+                .add_column(table, field_id, column_index, column)
+                .await
+        }
+
+        async fn remove_row<'a>(&'a mut self, table: TableId, row_index: Index) -> Result<()> {
+            self.inner.remove_row(table, row_index).await
+        }
+
+        async fn remove_column<'a>(&'a mut self, table: TableId, field_id: FieldId) -> Result<()> {
+            self.inner.remove_column(table, field_id).await
+        }
+
+        async fn move_column<'a>(
+            &'a mut self,
+            table: TableId,
+            from: Index,
+            to: Index,
+        ) -> Result<()> {
+            self.inner.move_column(table, from, to).await
+        }
+
+        async fn setup(&mut self) -> Result<()> {
+            self.inner.setup().await
+        }
+
+        async fn flush(&mut self) -> Result<()> {
+            self.inner.flush().await
+        }
+
+        async fn destroy(&mut self) -> Result<()> {
+            self.inner.destroy().await
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_dispatched_command_does_not_record_history() -> Result<()> {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gated = GatedBackend {
+            inner: InMemoryBackend::new(BackendOptions {
+                name: "gated-test".to_string(),
+                version: "1".to_string(),
+                relative_path: PathBuf::from("memory"),
+            }),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        };
+        let store: Arc<RwLock<dyn Backend>> = Arc::new(RwLock::new(gated));
+        let session = SpreadsheetSession::opened(store).await?;
+        let rows = session.state().cells.len();
+
+        let worker_session = session.clone();
+        let worker = tokio::spawn(async move { worker_session.dispatch(Command::AddRow).await });
+        // The command has captured its restore point and bumped the data
+        // epoch by the time the backend gate is entered.
+        entered.notified().await;
+        session.epochs.lock().expect("session epoch lock").data += 1;
+        release.notify_one();
+        worker.await.expect("add-row task")?;
+
+        let state = session.state();
+        assert_eq!(state.cells.len(), rows, "the stale completion is discarded");
+        assert!(!state.can_undo, "a stale command records no history");
+
+        session.dispatch(Command::Undo).await?;
+        assert_eq!(session.state().status, "nothing to undo");
         Ok(())
     }
 }

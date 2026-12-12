@@ -1226,6 +1226,272 @@ async fn begin_multi_step_is_grid_only_and_unknown_flows_are_noops() -> Result<(
     Ok(())
 }
 
+async fn rename_table_via_dispatch(session: &SpreadsheetSession, name: &str) -> Result<()> {
+    session.dispatch(Command::BeginRename).await?;
+    for _ in 0..16 {
+        session.dispatch(Command::Backspace).await?;
+    }
+    session
+        .dispatch(Command::InsertText(name.to_string()))
+        .await?;
+    session.dispatch(Command::Commit).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_undo_and_redo_restore_and_reapply_a_cell_edit() -> Result<()> {
+    let session = opened_session().await?;
+    set_cell_via_dispatch(&session, 0, 0, "42").await?;
+    assert_eq!(session.state().cells[0][0], "42");
+    assert!(session.state().can_undo);
+    assert!(!session.state().can_redo);
+
+    session.dispatch(Command::Undo).await?;
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "0", "undo restores the pre-edit value");
+    assert_eq!(state.status, "undone");
+    assert!(!state.can_undo);
+    assert!(state.can_redo);
+
+    session.dispatch(Command::Redo).await?;
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "42", "redo reapplies the edit");
+    assert_eq!(state.status, "redone");
+    assert!(state.can_undo);
+    assert!(!state.can_redo);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_undo_and_redo_add_row_and_column() -> Result<()> {
+    let session = opened_session().await?;
+    let rows = session.state().cells.len();
+    let columns = session.state().cells[0].len();
+
+    session.dispatch(Command::AddRow).await?;
+    assert_eq!(session.state().cells.len(), rows + 1);
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(
+        session.state().cells.len(),
+        rows,
+        "undo removes the added row"
+    );
+    session.dispatch(Command::Redo).await?;
+    assert_eq!(
+        session.state().cells.len(),
+        rows + 1,
+        "redo re-adds the row"
+    );
+
+    session.dispatch(Command::AddColumn).await?;
+    assert_eq!(session.state().cells[0].len(), columns + 1);
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(
+        session.state().cells[0].len(),
+        columns,
+        "undo removes the added column"
+    );
+    session.dispatch(Command::Redo).await?;
+    assert_eq!(
+        session.state().cells[0].len(),
+        columns + 1,
+        "redo re-adds the column"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_undo_and_redo_rename_a_table() -> Result<()> {
+    let session = opened_session().await?;
+    rename_table_via_dispatch(&session, "Budget").await?;
+    assert_eq!(session.state().active_table_name(), "Budget");
+
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(session.state().active_table_name(), "Sheet1");
+    session.dispatch(Command::Redo).await?;
+    assert_eq!(session.state().active_table_name(), "Budget");
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_undo_delete_table_restores_views_tags_and_cells() -> Result<()> {
+    let session = opened_session().await?;
+    let deleted = session.state().table_id.expect("seeded table");
+    // A second table keeps the delete from reseeding a fresh `Sheet1` in
+    // the deleted table's place (which would reuse its id).
+    session.create_table().await?;
+    session.select_table(deleted).await?;
+    set_cell_via_dispatch(&session, 0, 0, "42").await?;
+    session
+        .set_table_tags(deleted, vec!["sales".to_string()])
+        .await?;
+    session.create_view("Q3").await?;
+
+    session.dispatch(Command::RequestDelete).await?;
+    session.dispatch(Command::ConfirmDelete).await?;
+    assert!(
+        session
+            .state()
+            .tables
+            .iter()
+            .all(|table| table.id != deleted),
+        "table is deleted before undo: {:?}",
+        session.state().tables
+    );
+
+    session.dispatch(Command::Undo).await?;
+    let state = session.state();
+    assert_eq!(state.status, "undone");
+    assert_eq!(state.table_id, Some(deleted), "undo reactivates the table");
+    assert_eq!(state.cells[0][0], "42", "undo restores the edited cell");
+    assert_eq!(state.selected_table_tags, vec!["sales".to_string()]);
+    let view_names: Vec<&str> = state.views.iter().map(|view| view.name.as_str()).collect();
+    assert!(
+        view_names.contains(&"default") && view_names.contains(&"Q3"),
+        "undo restores stored views: {view_names:?}"
+    );
+    assert_eq!(state.active_view_name(), "Q3");
+
+    session.dispatch(Command::Redo).await?;
+    let state = session.state();
+    assert_eq!(state.status, "redone");
+    assert!(
+        state.tables.iter().all(|table| table.id != deleted),
+        "redo deletes the table again: {:?}",
+        state.tables
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_undo_create_table_removes_it_and_redo_recreates_it() -> Result<()> {
+    let session = opened_session().await?;
+    let first = session.state().table_id.expect("seeded table");
+
+    session.dispatch(Command::CreateTable).await?;
+    assert_eq!(session.state().tables.len(), 2);
+    let created = session.state().table_id.expect("created table");
+    assert_ne!(created, first);
+
+    session.dispatch(Command::Undo).await?;
+    let state = session.state();
+    assert_eq!(state.tables.len(), 1, "undo removes the created table");
+    assert_eq!(state.table_id, Some(first));
+
+    session.dispatch(Command::Redo).await?;
+    let state = session.state();
+    assert_eq!(state.tables.len(), 2, "redo creates a table again");
+    assert_ne!(state.table_id, Some(first));
+    assert_eq!(state.active_table_name(), "Sheet2");
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_undo_and_redo_with_empty_history_are_noop_statuses() -> Result<()> {
+    let session = opened_session().await?;
+    let cells_before = session.state().cells.clone();
+
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(session.state().status, "nothing to undo");
+    assert_eq!(session.state().cells, cells_before);
+
+    session.dispatch(Command::Redo).await?;
+    assert_eq!(session.state().status, "nothing to redo");
+    assert_eq!(session.state().cells, cells_before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_edit_is_not_recorded_in_history() -> Result<()> {
+    let session = opened_session().await?;
+    // The seeded columns are inferred numbers, so text is rejected and the
+    // draft stays open; the failed command must leave no history entry.
+    set_cell_via_dispatch(&session, 0, 0, "abc").await?;
+    let state = session.state();
+    assert!(state.status.starts_with("error:"), "got {}", state.status);
+    assert!(state.editing, "the invalid draft stays open");
+    assert_eq!(state.cells[0][0], "0");
+    session.dispatch(Command::Cancel).await?;
+
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(session.state().status, "nothing to undo");
+    assert_eq!(session.state().cells[0][0], "0");
+    Ok(())
+}
+
+#[tokio::test]
+async fn palette_offers_undo_and_redo_only_when_history_allows() -> Result<()> {
+    let session = opened_session().await?;
+    let ids: Vec<_> = palette_entries(&session.state())
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert!(!ids.contains(&"edit.undo"));
+    assert!(!ids.contains(&"edit.redo"));
+
+    session.dispatch(Command::AddRow).await?;
+    let ids: Vec<_> = palette_entries(&session.state())
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert!(ids.contains(&"edit.undo"), "undo offered after a mutation");
+    assert!(!ids.contains(&"edit.redo"));
+
+    session.dispatch(Command::Undo).await?;
+    let ids: Vec<_> = palette_entries(&session.state())
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert!(!ids.contains(&"edit.undo"));
+    assert!(ids.contains(&"edit.redo"), "redo offered after an undo");
+
+    // The palette entries dispatch to the same commands.
+    let session = opened_session().await?;
+    session.dispatch(Command::AddRow).await?;
+    let rows = session.state().cells.len();
+    session.dispatch(Command::BeginCommandPalette).await?;
+    session
+        .dispatch(Command::InsertText("undo".to_string()))
+        .await?;
+    let entry = session
+        .state()
+        .command_palette
+        .expect("palette open")
+        .selected_entry()
+        .expect("undo entry")
+        .clone();
+    assert_eq!(entry.id, "edit.undo");
+    session.dispatch(Command::Commit).await?;
+    assert_eq!(session.state().cells.len(), rows - 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn undo_after_switching_backends_is_refused_and_clears_history() -> Result<()> {
+    let session = workspace_session().await?;
+    set_cell_via_dispatch(&session, 0, 0, "42").await?;
+    assert_eq!(session.state().cells[0][0], "42");
+
+    // History belongs to the backend (and workspace) it was recorded in:
+    // switching away refuses undo instead of writing alpha's restore point
+    // into beta.
+    session.switch_backend("beta").await?;
+    assert_eq!(session.state().cells[0][0], "0");
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(
+        session.state().status,
+        "error: cannot undo after switching backend"
+    );
+    assert_eq!(session.state().cells[0][0], "0", "beta is untouched");
+
+    // The refusal cleared the history, and alpha kept its edit.
+    session.switch_backend("alpha").await?;
+    assert_eq!(session.state().cells[0][0], "42");
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(session.state().status, "nothing to undo");
+    Ok(())
+}
+
 #[tokio::test]
 async fn select_palette_entry_ignores_out_of_range_indices() -> Result<()> {
     let session = opened_session().await?;

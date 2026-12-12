@@ -9,6 +9,8 @@ $script:SheetahTuiCommands = @(
     'delete',
     'import',
     'export',
+    'undo',
+    'redo',
     'completions',
     'help'
 )
