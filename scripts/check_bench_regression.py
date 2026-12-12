@@ -21,8 +21,12 @@ import json
 import re
 import sys
 
-# test ComputePool round trip ... bench:       6,123 ns/iter (+/- 200)
-ROW = re.compile(r"^test\s+(.+?)\s+\.\.\.\s+bench:\s+([\d,]+)\s+ns/iter")
+# Criterion can interleave an error line between the test name and its result,
+# so the two are matched separately and associated in order:
+#   test ComputePool round trip ... Criterion.rs ERROR: ...
+#   bench:       6,123 ns/iter (+/- 200)
+TEST_ROW = re.compile(r"^test\s+(.+?)\s+\.\.\.")
+BENCH_ROW = re.compile(r"bench:\s+([\d,]+)\s+ns/iter")
 
 EXPECTED = [
     "ComputePool round trip",
@@ -47,10 +51,16 @@ RATIO_CHECKS = [
 
 def parse(text):
     medians = {}
+    pending = None
     for line in text.splitlines():
-        row = ROW.search(line.strip())
-        if row:
-            medians[row.group(1)] = float(row.group(2).replace(",", ""))
+        line = line.strip()
+        test = TEST_ROW.search(line)
+        if test:
+            pending = test.group(1)
+        bench = BENCH_ROW.search(line)
+        if bench and pending:
+            medians[pending] = float(bench.group(1).replace(",", ""))
+            pending = None
     return medians
 
 
