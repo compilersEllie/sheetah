@@ -974,6 +974,17 @@ Recorded here so the spike does not inherit them as facts:
 - **Platform support** (Android/parallax NDK build, WASM) was not investigated;
   no primary source fetched covers it. Sheetah ships Android via
   `sheetah-parallax`, so this is a spike build check, not a paper claim (question 18).
+- **Heapless < 0.9.4 in Loro's tree (verified locally; upstream fix pending).**
+  Loro 1.20.0 pulls heapless 0.7.17 via postcard (loro-internal/serde_columnar)
+  and heapless 0.8.0 via loro-delta; nine advisories (RUSTSEC-2026-0574…0582)
+  patch only in heapless >= 0.9.4, so `cargo audit --deny warnings` fails any
+  workspace lockfile containing Loro (observed in CI on this PR before the
+  spike was isolated into `spikes/loro-spike/`). Tracked upstream in
+  [loro-dev/loro#818](https://github.com/loro-dev/loro/issues/818) (the
+  atomic-polyfill/postcard thread): the postcard side likely needs
+  loro-internal to enable postcard's existing `heapless-v0_9` feature instead
+  of the default `heapless-cas`, and loro-delta needs a heapless 0.9 bump.
+  Until then Loro cannot enter the shipped lockfile (question 18).
 
 ## Open questions for the spike
 
