@@ -1,0 +1,146 @@
+# Tasks — the unfinished-work tree
+
+One tree for everything not yet done, compiled from the owning docs
+([`current_state.md`](current_state.md),
+[`feature_status.md`](feature_status.md) and the roadmaps linked per item).
+Detail lives in the owner doc; this file is the index. When a task lands,
+delete its lines here and update the owner in the same commit (see
+[`feature_status.md`](feature_status.md) "How to update this file").
+
+Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
+(kept one cycle for context, then pruned).
+
+## 1. Frontend parity
+
+### 1.1 Parallax (Android) gaps vs GPUI/TUI
+
+- [ ] Named views: create/rename/delete/switch UI
+      (model + GPUI/TUI done; see [`feature_status.md`](feature_status.md)).
+- [ ] Structural edits: delete/insert/move rows and columns, column delete
+      confirmation.
+- [ ] Sort/filter chrome: header sort affordance, filter draft UI
+      (palette entries exist; drafts have nowhere to be typed).
+- [ ] Tag filter UI: chips/draft (palette entry exists, no draft surface).
+- [ ] Notes: quick switcher, full-text search, backlinks panel, link
+      navigation in preview.
+- [ ] CSV import/export via Android intents/share sheet
+      (`open_external_*` scaffolds in `sheetah-parallax/src/lib.rs` are
+      dead code pending intent routing).
+- [ ] Workspace switching: dedicated switcher UI (model multi-step flows
+      already render in the palette panel).
+- [ ] Screenshot capture script (emulator build/install/tap sequence);
+      captures today are manual — see [`screenshots.md`](screenshots.md).
+
+### 1.2 GPUI
+
+- [~] Session work runs on its own Tokio runtime (`handle.spawn`); converge
+      onto `SessionWorker` like Parallax (serial, ordered completions).
+      Also retires the second async pattern across shells.
+- [ ] Column-heading sort/filter clicks and view buttons still call the
+      session directly (no absolute-column command); see
+      [`commands.md`](commands.md) migration status.
+- [~] Column-editor pencil preselect stays synchronous by design
+      (see PR #166); fold into `BeginColumnEditor` if it ever takes a column.
+
+### 1.3 TUI / CLI
+
+- [ ] TUI: new-note key in the notes list (`n`) — the only missing notes verb.
+- [ ] CLI: notes subcommands (`list`/`search`/`show`) if headless notes
+      parity is wanted; today `notes`/`search` do not exist in
+      `sheetah-tui/src/cli.rs`.
+
+### 1.4 Glyph/icon unification (all shells)
+
+- [ ] Replace text glyphs (`✕ ☰ ✎ ▤ ▦`) with the Lucide pack where the
+      shell can render SVG (Parallax already can).
+- [ ] `ComputePool` has no production callers (benches/tests only): adopt it
+      for search/index rebuilds or remove it from the facade.
+
+## 2. Contract migration (`Frontend` trait, conformance)
+
+Detail: [`contract_plan.md`](contract_plan.md),
+[`frontend_backend_traits.md`](frontend_backend_traits.md).
+
+- [ ] `TuiFrontend` declaration type; remove `"tui"` from
+      `MIGRATION_ALLOWLIST` (`sheetah-conformance`).
+- [ ] `GpuiFrontend` declaration + static-list check; remove `"gpui"`.
+- [ ] `ParallaxFrontend` declaration + static-list check; remove `"parallax"`.
+- [ ] Phase 3: shared key-script conformance (same `Key` scripts drive
+      GPUI/TUI/CLI; Parallax adapter when wired).
+- [ ] Phase 4: golden output snapshots (TUI `TestBackend` goldens first).
+- [ ] Notes keymap into the model (`notes_key_action` / `NotesKeyAction`
+      still shell-side; GPUI/TUI/Parallax each map notes keys).
+
+## 3. Notes & PKM
+
+Detail: [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md) slice E remainder.
+
+- [ ] Configurable vault path (settings/env/CLI instead of the default
+      `notes/` root).
+- [ ] Restore the last-opened note on launch.
+- [~] Rich rendering (slice D): media embeds, transclusion and task
+      checkboxes render in GPUI/TUI/Parallax to different degrees;
+      properties panel is GPUI-only today.
+- [ ] Graph view (post-MVP, all shells).
+
+## 4. Workspace tree
+
+Detail: [`workspace_tree.md`](workspace_tree.md) §9.
+
+- [~] Slice 4: attachment content store exists; shell preview UI pending
+      (`AttachmentPreview` capability unclaimed everywhere).
+- [ ] Slice 5 remainder: TUI tree CRUD keys.
+- [ ] Slice 6 remainder: GPUI tree entity-subscription polish.
+- [ ] Slice 7: shared-model tree renderer for Parallax (today's tree is a
+      shell-local synthetic model over session snapshots).
+- [ ] Slice 8: persist directories, links and file ids across launches.
+
+## 5. Cross-surface notes ↔ tables
+
+Detail: [`cross_surface_notes_tables.md`](cross_surface_notes_tables.md).
+UUID note identity (step 1) has landed; the rest has not.
+
+- [ ] Reference types between notes and tables.
+- [ ] Note column kind.
+- [ ] `WorkspaceSession` surface stack (unified dispatch + navigation).
+- [ ] Embed rendering (note-in-table / table-in-note) in the shells.
+- [ ] `BackendNoteStore` (notes over a `Backend`).
+
+## 6. Storage & backup
+
+- [ ] Registered CSV backend (`backends/csv.rs` stub; codec + session
+      import/export already ship).
+- [ ] Postgres / `sqlx` backend.
+- [ ] Borg backup/restore.
+- [ ] Encryption at rest.
+
+## 7. Planned app surfaces (no shell yet)
+
+- [ ] Query console.
+- [ ] Charts.
+- [ ] Forms.
+
+## 8. Shell & repo polish
+
+- [ ] Render-path cost: `.state()` deep-clones per frame in every shell;
+      needs a cheaper snapshot seam in the model before large sheets.
+- [ ] Autosave coalescing: one worker job + task per keystroke on
+      Parallax; collapse to latest-value if the backend lags.
+- [ ] Branch hygiene: dozens of squash-merged remote branches await
+      deletion (`git branch -a --no-merged main`); several belong to other
+      worktrees — delete only with the owner.
+- [ ] Warm Pelt palette promotion decision (experiment in
+      `assets/branding/prototype/themes/`; see [`branding.md`](branding.md)).
+- [ ] Loro adoption decision (ADR + spike present; see
+      [`loro_adoption_plan.md`](loro_adoption_plan.md)); the CRDT
+      alternatives comparison is PR-open separately.
+
+## Recently landed (prune next cycle)
+
+- [x] Parallax async startup; zero production `block_on` (#161).
+- [x] Parallax command-layer cleanup: navigation/cancel/kind cycling (#158).
+- [x] `Command::SelectCell` (model + Parallax + GPUI clicks) (#166).
+- [x] Android persistence via app files dir (#163).
+- [x] Vault file watcher in GPUI + TUI (#148).
+- [x] Rising Bars icon tints — **reverted** (#155 → #162): monochrome
+      remains the shipped treatment.
