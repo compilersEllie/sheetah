@@ -114,7 +114,7 @@ content sync/session, note parsing/store/session with `NoteUid` identity, media-
 resolution, note transclusion, task-checkbox toggling, frontmatter property editing, fuzzy
 quick-switch ranking, trigram full-text/regex search, layered settings with global/workspace
 overlays and key chords, contract-doc cross-checks, and defensive no-op/error paths), 36
-`sheetah-gpui` tests, 64 `sheetah-tui` tests, and 53 `sheetah-parallax` tests (session edit
+`sheetah-gpui` tests, 65 `sheetah-tui` tests, and 53 `sheetah-parallax` tests (session edit
 bridge, table rename/delete, column schema, navigation through the command layer, async
 startup seeding, note counts, note commit and the vault tree; host runs need
 `libxkbcommon-x11-dev`, which CI installs). Counts verified 2026-12-12 with
@@ -160,8 +160,9 @@ unmerged branches.
   (filters, structural edits, CSV, named views, formulas). Remaining table-adjacent work is
   in the parking lot there (formatting, find & replace, range operations, charts).
 - **Notes:** configurable vault path and last-opened-note restore remain —
-  [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md) slice E (rich rendering, external-edit refresh,
-  and the TUI notes tab have shipped). Graph view is post-MVP.
+  [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md) slice E (rich rendering, external-edit refresh
+  plus a debounced vault file watcher in GPUI/TUI that refreshes off the UI thread, and the
+  TUI notes tab have shipped). Graph view is post-MVP.
 - **Workspace tree:** slice 1, sync, and TUI/GPUI rendering shipped (PR #136); attachment
   store/preview, CRUD keys, Parallax renderer, and directory/link persistence remain —
   [`workspace_tree.md`](workspace_tree.md) §9.
