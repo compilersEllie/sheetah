@@ -450,6 +450,54 @@ fn modifier_bindings_resolve_in_grid_mode_only() {
 }
 
 #[test]
+fn undo_redo_defaults_are_ctrl_z_and_ctrl_shift_z() {
+    let keys = Keybindings::default();
+    assert_eq!(keys.grid.undo, KeyChord::ctrl("z"));
+    assert_eq!(keys.grid.redo, KeyChord::ctrl_shift("z"));
+    assert_eq!(
+        keys.grid.redo,
+        "ctrl+shift+z"
+            .parse::<KeyChord>()
+            .expect("redo chord parses")
+    );
+
+    let state = SpreadsheetState::default();
+    let ctrl = KeyModifiers {
+        ctrl: true,
+        ..KeyModifiers::default()
+    };
+    let ctrl_shift = KeyModifiers {
+        ctrl: true,
+        shift: true,
+        ..KeyModifiers::default()
+    };
+    assert_eq!(
+        keys.command_for(&state, &Key::char('z'), ctrl),
+        Some(Command::Undo)
+    );
+    assert_eq!(
+        keys.command_for(&state, &Key::char('z'), ctrl_shift),
+        Some(Command::Redo)
+    );
+    // Terminals that report the shifted letter as text still resolve by chord.
+    assert_eq!(
+        keys.command_for(&state, &Key::char('Z'), ctrl_shift),
+        Some(Command::Redo)
+    );
+    assert_eq!(
+        keys.command_for(&state, &Key::char('Z'), ctrl),
+        Some(Command::Undo)
+    );
+
+    // Ctrl chords stay out of draft-entry modes, where text entry owns the keys.
+    let editing = SpreadsheetState {
+        editing: true,
+        ..SpreadsheetState::default()
+    };
+    assert_eq!(keys.command_for(&editing, &Key::char('z'), ctrl), None);
+}
+
+#[test]
 fn text_entry_modes_ignore_command_bindings() {
     let state = SpreadsheetState {
         filter_draft: Some(ColumnFilterDraft {

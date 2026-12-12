@@ -105,6 +105,13 @@ pub enum Command {
     BeginMultiStep(&'static str),
     /// Move the multi-step option highlight by a delta, wrapping.
     MoveCommandStepSelection(i32),
+    /// Undo the last recorded spreadsheet mutation, restoring the table state
+    /// captured before it ran. A no-op with a `nothing to undo` status when the
+    /// session history is empty.
+    Undo,
+    /// Redo the last undone spreadsheet mutation by re-running it. A no-op
+    /// with a `nothing to redo` status when there is nothing to redo.
+    Redo,
     /// Ask the frontend to exit. GUI frontends may ignore this.
     Quit,
     /// Run a workspace-tree action. `WorkspaceSession` dispatches these; the spreadsheet
@@ -142,6 +149,10 @@ pub enum CommandContext {
     MultipleBackends,
     /// A workspace with multiple backends is attached to the session.
     WorkspaceAttached,
+    /// The session's undo history is non-empty.
+    UndoAvailable,
+    /// The session's redo history is non-empty.
+    RedoAvailable,
 }
 
 impl CommandContext {
@@ -158,6 +169,8 @@ impl CommandContext {
             Self::AnyTable => !state.tables.is_empty(),
             Self::MultipleBackends => state.backends.len() > 1,
             Self::WorkspaceAttached => state.workspace_attached,
+            Self::UndoAvailable => state.can_undo,
+            Self::RedoAvailable => state.can_redo,
         }
     }
 }
@@ -189,7 +202,7 @@ impl PaletteEntry {
 pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
     use CommandContext::{
         ActiveTable, ActiveTableWithColumns, Always, AnyTable, MultipleBackends, MultipleTables,
-        WorkspaceAttached,
+        RedoAvailable, UndoAvailable, WorkspaceAttached,
     };
     let entries = vec![
         PaletteEntry {
@@ -335,6 +348,18 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             label: "Filter by tag",
             command: Command::BeginTagFilter,
             context: AnyTable,
+        },
+        PaletteEntry {
+            id: "edit.undo",
+            label: "Undo",
+            command: Command::Undo,
+            context: UndoAvailable,
+        },
+        PaletteEntry {
+            id: "edit.redo",
+            label: "Redo",
+            command: Command::Redo,
+            context: RedoAvailable,
         },
     ];
     entries
