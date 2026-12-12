@@ -77,20 +77,22 @@ and should be converted as their frontends grow:
 
 - GPUI click handlers without a command equivalent: table selection by id, the view
   create/select/delete buttons, the column-heading sort and filter clicks (the shared
-  `CycleSort`/`BeginFilter` commands act on the selected column), `begin_view_rename`, and
-  index-addressed selection helpers (`select_cell`, `select_palette_entry`,
-  `select_command_step_option`, `select_column_editor_kind`). The remaining GPUI buttons
+  `CycleSort`/`BeginFilter` commands act on the selected column), `begin_view_rename`, the
+  column-editor pencil's synchronous preselect (`select_cell`, kept sync so
+  `BeginColumnEditor` opens on that column), and index-addressed palette/step/column-kind
+  helpers (`select_palette_entry`, `select_command_step_option`,
+  `select_column_editor_kind`). Grid cell clicks dispatch `SelectCell`. The remaining GPUI buttons
   (create/delete table, add/insert/delete row, add/insert/delete/move column, save, rename and
   CSV draft openers, column-editor commit/cancel, tag filter, palette button) dispatch shared
   commands through `run_command`, so their mutations are recorded in the undo history below;
   changes made through the direct paths above are not.
-- `sheetah-parallax`: navigation (`MoveSelection`), column-type cycling (`CycleColumnKind`),
+- `sheetah-parallax`: navigation (`MoveSelection`), absolute selection from cell taps,
+  conversion jumps and CSV import (`SelectCell`), column-type cycling (`CycleColumnKind`),
   rename/column-editor cancel (`Cancel`) and the drawer's rename opener (`BeginRename`) dispatch
-  shared commands on the session worker. Still direct: index-addressed cell taps and
-  conversion jumps (`select_cell`), palette and command-step selection by index, per-keystroke
-  palette/step draft sync and the char-level draft adapters (the session has no set-draft
-  command), opening the column editor on a tapped but unselected column, and notes-session
-  mutations (notes commands are not unified yet).
+  shared commands on the session worker. Still direct: palette and command-step selection by
+  index, per-keystroke palette/step draft sync and the char-level draft adapters (the session
+  has no set-draft command), opening the column editor on a tapped but unselected column, and
+  notes-session mutations (notes commands are not unified yet).
 - The notes view's `NotesKeyAction` map. Notes commands are not unified yet.
 - The TUI CLI reads (`tables`, `show`) and table selection by name/id call session methods
   directly; `new`, `delete`, `import`, `export`, `undo`, and `redo` dispatch shared commands,

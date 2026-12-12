@@ -65,6 +65,12 @@ pub enum Command {
         columns: i32,
         rows: i32,
     },
+    /// Select an absolute grid cell: a tapped cell, a conversion jump, or an
+    /// imported CSV cell. Clears any edit draft, like the session helper.
+    SelectCell {
+        column: u32,
+        row: u32,
+    },
     /// Move the column-type dropdown by a delta, wrapping.
     CycleColumnKind(i32),
     /// Switch to the next or previous table, wrapping.

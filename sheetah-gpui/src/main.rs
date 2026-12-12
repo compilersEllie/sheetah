@@ -1324,6 +1324,9 @@ impl SheetahApp {
                         .id(format!("column-edit-{column}"))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            // Keep the preselect synchronous: dispatching
+                            // SelectCell then BeginColumnEditor separately could
+                            // let the editor open on the previous column.
                             let row = this.session.state().selected_row();
                             this.session.select_cell(column, row);
                             this.run_command(Command::BeginColumnEditor, cx);
@@ -1346,8 +1349,7 @@ impl SheetahApp {
                 let selected = state.is_selected(column, row);
                 let text = state.displayed_cell(column, row);
                 let listener = cx.listener(move |this: &mut Self, _, _, cx| {
-                    this.session.select_cell(column, row);
-                    cx.notify();
+                    this.run_command(Command::SelectCell { column, row }, cx);
                 });
 
                 let mut cell = div()
