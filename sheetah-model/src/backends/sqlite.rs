@@ -2,6 +2,7 @@ use crate::backend::{Backend, BackendFeature, BackendKind, BackendOptions, Table
 use crate::backends::in_memory::InMemoryBackend;
 use crate::editor::{Index, Pos, View};
 use crate::error::{Result, SheetahError};
+use crate::executor::{ComputeHandle, shared_compute_handle};
 use crate::schema::{ColumnKind, ColumnSchema, SchemaSource, is_blank, parse_for};
 use crate::shape::{Dimension, FieldId, FieldInfo, SortOrder};
 use crate::table::{Table, TableId, TableName};
@@ -657,6 +658,8 @@ pub struct SqliteBackend {
     options: BackendOptions,
     memory: InMemoryBackend,
     connection: Mutex<Option<Connection>>,
+    /// Offloads the synchronous rusqlite work so async callers never block an executor thread.
+    compute: ComputeHandle,
 }
 
 impl SqliteBackend {
@@ -665,6 +668,7 @@ impl SqliteBackend {
             memory: InMemoryBackend::new(options.clone()),
             options,
             connection: Mutex::new(None),
+            compute: shared_compute_handle(),
         }
     }
 
@@ -1120,241 +1124,36 @@ impl Backend for SqliteBackend {
     }
 
     async fn flush(&mut self) -> Result<()> {
-        let mut connection = self
+        let taken = self
             .connection
             .lock()
-            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
-        let sqlite = connection
-            .as_mut()
-            .ok_or_else(|| backend_error("flush sqlite database", "backend is not set up"))?;
-        let transaction = sqlite
-            .transaction()
-            .map_err(|error| backend_error("begin sqlite transaction", error))?;
-
-        let existing: Vec<String> = {
-            let mut statement = transaction
-                .prepare(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'table\\_%' ESCAPE '\\'",
-                )
-                .map_err(|error| backend_error("prepare sqlite table names", error))?;
-            statement
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|error| backend_error("read sqlite table names", error))?
-                .collect::<rusqlite::Result<_>>()
-                .map_err(|error| backend_error("collect sqlite table names", error))?
-        };
-        for name in existing {
-            transaction
-                .execute(&format!("DROP TABLE {}", quoted(&name)), [])
-                .map_err(|error| backend_error("drop sqlite cell table", error))?;
-        }
-        transaction
-            .execute_batch(
-                "DELETE FROM sheetah_dependencies;
-                 DELETE FROM sheetah_derivations;
-                 DELETE FROM sheetah_sorts;
-                 DELETE FROM sheetah_dimensions;
-                 DELETE FROM sheetah_fields;
-                 DELETE FROM sheetah_tags;
-                 DELETE FROM sheetah_views;
-                 DELETE FROM sheetah_tables;",
-            )
-            .map_err(|error| backend_error("clear sqlite metadata", error))?;
-
-        for (id, table) in self.memory.tables() {
-            let id_bytes = table_id_bytes(*id);
-            let name = table.name.as_ref().map(|name| name.display_name());
-            let clash = table.name.as_ref().map_or(0, |name| name.clash as i64);
-            transaction
-                .execute(
-                    "INSERT INTO sheetah_tables (id, name, clash) VALUES (?, ?, ?)",
-                    params![id_bytes, name, clash],
-                )
-                .map_err(|error| backend_error("store sqlite table", error))?;
-
-            for (dependency, dependency_id) in &table.dependencies {
-                transaction
-                    .execute(
-                        "INSERT INTO sheetah_dependencies
-                         (table_id, dependency_name, dependency_clash, dependency_id)
-                         VALUES (?, ?, ?, ?)",
-                        params![
-                            id_bytes,
-                            dependency.display_name(),
-                            dependency.clash as i64,
-                            table_id_bytes(*dependency_id)
-                        ],
-                    )
-                    .map_err(|error| backend_error("store sqlite dependency", error))?;
-            }
-            for (ordinal, optic) in table.derivation.iter().enumerate() {
-                transaction
-                    .execute(
-                        "INSERT INTO sheetah_derivations (table_id, ordinal, optic_id)
-                         VALUES (?, ?, ?)",
-                        params![id_bytes, ordinal as i64, optic.id.to_string()],
-                    )
-                    .map_err(|error| backend_error("store sqlite derivation", error))?;
-            }
-            for field in table.shape.fields() {
-                let schema = field.schema();
-                let column_kind = schema.kind.name();
-                let number_kind = schema.kind.number_kind().map(|kind| kind.as_str());
-                let kind_format = field.kind().format().map(|optic| optic.id.to_string());
-                transaction
-                    .execute(
-                        "INSERT INTO sheetah_fields
-                         (table_id, field_id, name, kind_name, kind_type_id, kind_format,
-                          source, column_kind, number_kind)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        params![
-                            id_bytes,
-                            *field.id() as i64,
-                            // Unnamed fields persist as NULL so a reload restores them as
-                            // unnamed (and their positional spreadsheet labels), not as a
-                            // stored name the user never chose.
-                            field.stored_name().map(str::to_string),
-                            field.kind().name(),
-                            field.kind().type_id_hash().to_string(),
-                            kind_format,
-                            schema.source.as_str(),
-                            column_kind,
-                            number_kind
-                        ],
-                    )
-                    .map_err(|error| backend_error("store sqlite field", error))?;
-            }
-            for (axis, dimension) in [
-                ("columns", &table.shape.columns),
-                ("rows", &table.shape.rows),
-            ] {
-                for (ordinal, field_id) in dimension.order().iter().enumerate() {
-                    transaction
-                        .execute(
-                            "INSERT INTO sheetah_dimensions (table_id, axis, ordinal, field_id)
-                             VALUES (?, ?, ?, ?)",
-                            params![id_bytes, axis, ordinal as i64, *field_id as i64],
-                        )
-                        .map_err(|error| backend_error("store sqlite dimension", error))?;
-                }
-                for (ordinal, (field_id, order)) in dimension.sort().iter().enumerate() {
-                    let direction = match order {
-                        SortOrder::Ascending => "ascending",
-                        SortOrder::Descending => "descending",
-                    };
-                    transaction
-                        .execute(
-                            "INSERT INTO sheetah_sorts (table_id, axis, field_id, ordinal, direction)
-                             VALUES (?, ?, ?, ?, ?)",
-                            params![id_bytes, axis, *field_id as i64, ordinal as i64, direction],
-                        )
-                        .map_err(|error| backend_error("store sqlite sort", error))?;
-                }
-            }
-
-            let fields: Vec<(FieldId, ColumnKind)> = table
-                .shape
-                .columns
-                .order()
-                .iter()
-                .map(|field_id| {
-                    let kind = table
-                        .shape
-                        .field(*field_id)
-                        .map_or(ColumnSchema::default(), |field| field.schema())
-                        .kind;
-                    (*field_id, kind)
-                })
-                .collect();
-            let mut definitions = vec!["_row INTEGER PRIMARY KEY".to_string()];
-            definitions.extend(fields.iter().map(|(field_id, kind)| {
-                format!(
-                    "{} {}",
-                    quoted(&field_column_name(*field_id)),
-                    kind.sqlite_affinity()
-                )
-            }));
-            let data_table = data_table_name(*id);
-            transaction
-                .execute(
-                    &format!(
-                        "CREATE TABLE {} ({})",
-                        quoted(&data_table),
-                        definitions.join(", ")
-                    ),
-                    [],
-                )
-                .map_err(|error| backend_error("create sqlite cell table", error))?;
-
-            let data = self
-                .memory
-                .table_data()
-                .get(id)
-                .ok_or(SheetahError::TableNotFound(*id))?;
-            let insert_sql = if fields.is_empty() {
-                format!("INSERT INTO {} (_row) VALUES (?)", quoted(&data_table))
-            } else {
-                let columns = fields
-                    .iter()
-                    .map(|(field_id, _)| quoted(&field_column_name(*field_id)))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let placeholders = vec!["?"; fields.len() + 1].join(", ");
-                format!(
-                    "INSERT INTO {} (_row, {columns}) VALUES ({placeholders})",
-                    quoted(&data_table)
-                )
-            };
-            for row in 0..data.rows().raw() {
-                let mut bound: Vec<rusqlite::types::Value> =
-                    vec![rusqlite::types::Value::Integer(row as i64)];
-                for (column, (_, kind)) in fields.iter().enumerate() {
-                    bound.push(sql_value(
-                        data.get(Index::new(column as u32), Index::new(row))?,
-                        *kind,
-                    )?);
-                }
-                transaction
-                    .execute(&insert_sql, rusqlite::params_from_iter(bound.iter()))
-                    .map_err(|error| backend_error("store sqlite cell", error))?;
-            }
-        }
-
-        for (item, tags) in self.memory.tags() {
-            let (owner_kind, owner_id) = match item {
-                crate::tags::TaggedItem::Table(id) => ("table", format!("{:032x}", id.raw())),
-            };
-            for tag in tags {
-                transaction
-                    .execute(
-                        "INSERT INTO sheetah_tags (owner_kind, owner_id, tag) VALUES (?, ?, ?)",
-                        params![owner_kind, owner_id, tag],
-                    )
-                    .map_err(|error| backend_error("store sqlite tag", error))?;
-            }
-        }
-
-        for view in self.memory.views() {
-            let definition = serde_json::to_string(&view.spec)
-                .map_err(|error| backend_error("serialize sqlite view definition", error))?;
-            transaction
-                .execute(
-                    "INSERT INTO sheetah_views (view_id, table_id, name, ordinal, definition)
-                     VALUES (?, ?, ?, ?, ?)",
-                    params![
-                        view.id.raw() as i64,
-                        table_id_bytes(view.table_id),
-                        view.name,
-                        view.ordinal as i64,
-                        definition
-                    ],
-                )
-                .map_err(|error| backend_error("store sqlite view", error))?;
-        }
-
-        transaction
-            .commit()
-            .map_err(|error| backend_error("commit sqlite transaction", error))
+            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?
+            .take();
+        let connection =
+            taken.ok_or_else(|| backend_error("flush sqlite database", "backend is not set up"))?;
+        let memory = self.memory.clone();
+        let compute = self.compute.clone();
+        let (connection, result) = compute
+            .run(move || {
+                let mut connection = connection;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    flush_connection(&mut connection, &memory)
+                }))
+                .unwrap_or_else(|_| {
+                    Err(SheetahError::InternalError(
+                        "sqlite flush panicked".to_string(),
+                    ))
+                });
+                (connection, result)
+            })
+            .await
+            .map_err(|error| backend_error("flush sqlite database", error))?;
+        *self
+            .connection
+            .lock()
+            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))? =
+            Some(connection);
+        result
     }
 
     async fn destroy(&mut self) -> Result<()> {
@@ -1386,6 +1185,236 @@ fn database_path(relative_path: &Path) -> PathBuf {
 
 fn backend_error(context: &str, error: impl Display) -> SheetahError {
     SheetahError::BackendError(format!("{context}: {error}"))
+}
+
+fn flush_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> Result<()> {
+    let transaction = sqlite
+        .transaction()
+        .map_err(|error| backend_error("begin sqlite transaction", error))?;
+
+    let existing: Vec<String> = {
+        let mut statement = transaction
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'table\\_%' ESCAPE '\\'",
+                )
+                .map_err(|error| backend_error("prepare sqlite table names", error))?;
+        statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| backend_error("read sqlite table names", error))?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|error| backend_error("collect sqlite table names", error))?
+    };
+    for name in existing {
+        transaction
+            .execute(&format!("DROP TABLE {}", quoted(&name)), [])
+            .map_err(|error| backend_error("drop sqlite cell table", error))?;
+    }
+    transaction
+        .execute_batch(
+            "DELETE FROM sheetah_dependencies;
+                 DELETE FROM sheetah_derivations;
+                 DELETE FROM sheetah_sorts;
+                 DELETE FROM sheetah_dimensions;
+                 DELETE FROM sheetah_fields;
+                 DELETE FROM sheetah_tags;
+                 DELETE FROM sheetah_views;
+                 DELETE FROM sheetah_tables;",
+        )
+        .map_err(|error| backend_error("clear sqlite metadata", error))?;
+
+    for (id, table) in memory.tables() {
+        let id_bytes = table_id_bytes(*id);
+        let name = table.name.as_ref().map(|name| name.display_name());
+        let clash = table.name.as_ref().map_or(0, |name| name.clash as i64);
+        transaction
+            .execute(
+                "INSERT INTO sheetah_tables (id, name, clash) VALUES (?, ?, ?)",
+                params![id_bytes, name, clash],
+            )
+            .map_err(|error| backend_error("store sqlite table", error))?;
+
+        for (dependency, dependency_id) in &table.dependencies {
+            transaction
+                .execute(
+                    "INSERT INTO sheetah_dependencies
+                         (table_id, dependency_name, dependency_clash, dependency_id)
+                         VALUES (?, ?, ?, ?)",
+                    params![
+                        id_bytes,
+                        dependency.display_name(),
+                        dependency.clash as i64,
+                        table_id_bytes(*dependency_id)
+                    ],
+                )
+                .map_err(|error| backend_error("store sqlite dependency", error))?;
+        }
+        for (ordinal, optic) in table.derivation.iter().enumerate() {
+            transaction
+                .execute(
+                    "INSERT INTO sheetah_derivations (table_id, ordinal, optic_id)
+                         VALUES (?, ?, ?)",
+                    params![id_bytes, ordinal as i64, optic.id.to_string()],
+                )
+                .map_err(|error| backend_error("store sqlite derivation", error))?;
+        }
+        for field in table.shape.fields() {
+            let schema = field.schema();
+            let column_kind = schema.kind.name();
+            let number_kind = schema.kind.number_kind().map(|kind| kind.as_str());
+            let kind_format = field.kind().format().map(|optic| optic.id.to_string());
+            transaction
+                .execute(
+                    "INSERT INTO sheetah_fields
+                         (table_id, field_id, name, kind_name, kind_type_id, kind_format,
+                          source, column_kind, number_kind)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![
+                        id_bytes,
+                        *field.id() as i64,
+                        // Unnamed fields persist as NULL so a reload restores them as
+                        // unnamed (and their positional spreadsheet labels), not as a
+                        // stored name the user never chose.
+                        field.stored_name().map(str::to_string),
+                        field.kind().name(),
+                        field.kind().type_id_hash().to_string(),
+                        kind_format,
+                        schema.source.as_str(),
+                        column_kind,
+                        number_kind
+                    ],
+                )
+                .map_err(|error| backend_error("store sqlite field", error))?;
+        }
+        for (axis, dimension) in [
+            ("columns", &table.shape.columns),
+            ("rows", &table.shape.rows),
+        ] {
+            for (ordinal, field_id) in dimension.order().iter().enumerate() {
+                transaction
+                    .execute(
+                        "INSERT INTO sheetah_dimensions (table_id, axis, ordinal, field_id)
+                             VALUES (?, ?, ?, ?)",
+                        params![id_bytes, axis, ordinal as i64, *field_id as i64],
+                    )
+                    .map_err(|error| backend_error("store sqlite dimension", error))?;
+            }
+            for (ordinal, (field_id, order)) in dimension.sort().iter().enumerate() {
+                let direction = match order {
+                    SortOrder::Ascending => "ascending",
+                    SortOrder::Descending => "descending",
+                };
+                transaction
+                    .execute(
+                        "INSERT INTO sheetah_sorts (table_id, axis, field_id, ordinal, direction)
+                             VALUES (?, ?, ?, ?, ?)",
+                        params![id_bytes, axis, *field_id as i64, ordinal as i64, direction],
+                    )
+                    .map_err(|error| backend_error("store sqlite sort", error))?;
+            }
+        }
+
+        let fields: Vec<(FieldId, ColumnKind)> = table
+            .shape
+            .columns
+            .order()
+            .iter()
+            .map(|field_id| {
+                let kind = table
+                    .shape
+                    .field(*field_id)
+                    .map_or(ColumnSchema::default(), |field| field.schema())
+                    .kind;
+                (*field_id, kind)
+            })
+            .collect();
+        let mut definitions = vec!["_row INTEGER PRIMARY KEY".to_string()];
+        definitions.extend(fields.iter().map(|(field_id, kind)| {
+            format!(
+                "{} {}",
+                quoted(&field_column_name(*field_id)),
+                kind.sqlite_affinity()
+            )
+        }));
+        let data_table = data_table_name(*id);
+        transaction
+            .execute(
+                &format!(
+                    "CREATE TABLE {} ({})",
+                    quoted(&data_table),
+                    definitions.join(", ")
+                ),
+                [],
+            )
+            .map_err(|error| backend_error("create sqlite cell table", error))?;
+
+        let data = memory
+            .table_data()
+            .get(id)
+            .ok_or(SheetahError::TableNotFound(*id))?;
+        let insert_sql = if fields.is_empty() {
+            format!("INSERT INTO {} (_row) VALUES (?)", quoted(&data_table))
+        } else {
+            let columns = fields
+                .iter()
+                .map(|(field_id, _)| quoted(&field_column_name(*field_id)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let placeholders = vec!["?"; fields.len() + 1].join(", ");
+            format!(
+                "INSERT INTO {} (_row, {columns}) VALUES ({placeholders})",
+                quoted(&data_table)
+            )
+        };
+        for row in 0..data.rows().raw() {
+            let mut bound: Vec<rusqlite::types::Value> =
+                vec![rusqlite::types::Value::Integer(row as i64)];
+            for (column, (_, kind)) in fields.iter().enumerate() {
+                bound.push(sql_value(
+                    data.get(Index::new(column as u32), Index::new(row))?,
+                    *kind,
+                )?);
+            }
+            transaction
+                .execute(&insert_sql, rusqlite::params_from_iter(bound.iter()))
+                .map_err(|error| backend_error("store sqlite cell", error))?;
+        }
+    }
+
+    for (item, tags) in memory.tags() {
+        let (owner_kind, owner_id) = match item {
+            crate::tags::TaggedItem::Table(id) => ("table", format!("{:032x}", id.raw())),
+        };
+        for tag in tags {
+            transaction
+                .execute(
+                    "INSERT INTO sheetah_tags (owner_kind, owner_id, tag) VALUES (?, ?, ?)",
+                    params![owner_kind, owner_id, tag],
+                )
+                .map_err(|error| backend_error("store sqlite tag", error))?;
+        }
+    }
+
+    for view in memory.views() {
+        let definition = serde_json::to_string(&view.spec)
+            .map_err(|error| backend_error("serialize sqlite view definition", error))?;
+        transaction
+            .execute(
+                "INSERT INTO sheetah_views (view_id, table_id, name, ordinal, definition)
+                     VALUES (?, ?, ?, ?, ?)",
+                params![
+                    view.id.raw() as i64,
+                    table_id_bytes(view.table_id),
+                    view.name,
+                    view.ordinal as i64,
+                    definition
+                ],
+            )
+            .map_err(|error| backend_error("store sqlite view", error))?;
+    }
+
+    transaction
+        .commit()
+        .map_err(|error| backend_error("commit sqlite transaction", error))
 }
 
 #[cfg(test)]
