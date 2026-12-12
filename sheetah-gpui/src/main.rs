@@ -56,6 +56,9 @@ struct SheetahApp {
     tree_view: TreeView,
     settings: Settings,
     view: AppView,
+    /// Workspace directory the notes session is currently rooted in, so a
+    /// workspace switch in the spreadsheet session re-roots notes too.
+    workspace_dir: Option<PathBuf>,
     /// Notes storage uses `tokio::fs`, which needs a real Tokio reactor; GPUI's executor is not
     /// one. Session futures run on this runtime and only the completion wakes GPUI.
     tokio: Arc<tokio::runtime::Runtime>,
@@ -301,14 +304,15 @@ fn note_link_label(link: &NoteLink) -> String {
 
 impl SheetahApp {
     fn new(settings: Settings, cx: &mut Context<Self>) -> Self {
-        let notes_root = settings.notes.vault_path.clone();
+        let notes_root = settings.resolve_in_workspace(&settings.notes.vault_path);
         Self::with_notes_root(settings, notes_root, cx)
     }
 
     /// Construct the app with an explicit notes directory so the screenshot harness can seed a
     /// temporary vault instead of touching the runtime one.
     fn with_notes_root(settings: Settings, notes_root: PathBuf, cx: &mut Context<Self>) -> Self {
-        let database_path = settings.database.path.clone();
+        let database_path = settings.resolve_in_workspace(&settings.database.path);
+        let workspace_dir = settings.workspace_dir();
         let this = Self {
             session: sheetah_model::frontend::local_at(database_path.clone()),
             notes: sheetah_model::frontend::local_notes(notes_root),
@@ -316,6 +320,7 @@ impl SheetahApp {
             tree_view: TreeView::new(&WorkspaceTree::new()),
             settings,
             view: AppView::Tables,
+            workspace_dir: None,
             tokio: Arc::new(tokio::runtime::Runtime::new().expect("start tokio runtime")),
             titlebar_drag_armed: false,
             column_dropdown_open: false,
@@ -331,9 +336,10 @@ impl SheetahApp {
         cx.spawn(async move |this, cx| {
             // Attach the workspace (backend manager) when one is configured;
             // the session still opens on the settings backend either way.
-            let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let dir = workspace_dir;
             let _ = sheetah_model::frontend::attach_local_workspace(&session, &dir, first_backend)
                 .await;
+            let _ = Settings::record_workspace_in_global(&dir);
             let _ = session.open().await;
             this.update(cx, |_, cx| cx.notify()).ok();
         })
@@ -699,9 +705,33 @@ impl SheetahApp {
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             let _ = session.dispatch(command).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
+            this.update(cx, |this, cx| {
+                this.sync_notes_workspace(cx);
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
+    }
+
+    /// When the spreadsheet session switched workspace (palette flow), point
+    /// the notes session at the new workspace's vault and record the switch.
+    fn sync_notes_workspace(&mut self, cx: &mut Context<Self>) {
+        let state = self.session.state();
+        if state.workspace_dir == self.workspace_dir {
+            return;
+        }
+        self.workspace_dir = state.workspace_dir.clone();
+        if let Some(dir) = &state.workspace_dir {
+            let _ = Settings::record_workspace_in_global(dir);
+        }
+        if let Some(vault) = state.notes_vault_path.clone() {
+            self.notes = sheetah_model::frontend::local_notes(vault);
+            let notes = self.notes.clone();
+            self.spawn_notes_work(cx, async move {
+                let _ = notes.open().await;
+            });
+        }
     }
 
     fn cycle_sort(&mut self, column: u32, cx: &mut Context<Self>) {
@@ -931,6 +961,13 @@ impl SheetahApp {
                     item.bg(theme.surface)
                 };
                 item
+            }))
+            .children(state.workspace_dir.as_ref().map(|dir| {
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .child(format!("Workspace: {}", dir.display()))
             }))
             .child(div().text_sm().child("Files"))
             .child(section_label(&theme, IconName::Table, "Tables"))

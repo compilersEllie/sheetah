@@ -44,13 +44,22 @@ read, parsed, or validated is reported on stderr and the run continues with defa
 ### `database.path`
 
 SQLite file used by the GPUI shell, the interactive TUI, and the headless CLI (`sheetah-tui
-tables`, `show`, `new`, ...). Relative to the working directory unless absolute. Default:
+tables`, `show`, `new`, ...). Relative to the workspace directory unless absolute. Default:
 `sheetah.sqlite`.
 
 ### `notes.vault_path`
 
-Markdown vault opened by the GPUI notes view. Relative to the working directory unless absolute.
+Markdown vault opened by the notes views. Relative to the workspace directory unless absolute.
 Default: `notes`.
+
+### `active_workspace` and `recent_workspaces`
+
+The workspace directory for this run and the most-recently-opened workspaces (newest first,
+capped at eight), maintained by the shells: opening a workspace records it in the global
+settings file. Resolution order: the `SHEETAH_WORKSPACE_DIR` environment variable, then
+`active_workspace`, then the working directory. The headless CLI also accepts a leading
+`--workspace DIR` flag. Relative `database.path`/`notes.vault_path` values resolve inside the
+chosen workspace directory.
 
 ### `appearance`
 
@@ -121,6 +130,7 @@ A workspace directory can also carry one `sheetah.workspace.json` holding the wo
 resolved settings plus its configured backend list (`WorkspaceConfig` in `sheetah-model`):
 backends are named instances of a registered kind (`SQLite`, `In Memory (volatile)`, ...) with a
 storage path relative to the workspace. `Workspace::open_config` opens exactly those backends.
-Switching workspaces means loading a different workspace file; creating one means writing the
-default config. The phased plan — filesystem backends, mirroring a workspace to a directory, and
+Switching workspaces means loading a different workspace file (`SpreadsheetSession::switch_workspace`
+flushes the current backend, attaches the new workspace, and reopens on its first configured
+backend); creating one means writing the default config. The phased plan — filesystem backends, mirroring a workspace to a directory, and
 syncing files between backends — is in [`workspace_backends_plan.md`](workspace_backends_plan.md).

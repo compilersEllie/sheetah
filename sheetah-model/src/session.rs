@@ -127,6 +127,12 @@ pub struct SpreadsheetState {
     pub backend_kinds: Vec<String>,
     /// Whether a multi-backend workspace is attached to this session.
     pub workspace_attached: bool,
+    /// Directory of the attached workspace, when it is rooted at one.
+    pub workspace_dir: Option<PathBuf>,
+    /// Recently opened workspace directories, newest first.
+    pub recent_workspaces: Vec<PathBuf>,
+    /// Resolved notes vault for the attached workspace, when known.
+    pub notes_vault_path: Option<PathBuf>,
     /// Every table in every workspace backend, refreshed on open/switch and
     /// when a multi-step flow begins (the export flow picks from these).
     pub workspace_tables: Vec<WorkspaceTable>,
@@ -468,6 +474,9 @@ impl SpreadsheetSession {
                 cell_search_hits: Vec::new(),
                 backend_kinds: Vec::new(),
                 workspace_attached: false,
+                workspace_dir: None,
+                recent_workspaces: Vec::new(),
+                notes_vault_path: None,
                 workspace_tables: Vec::new(),
             })),
             epochs: Arc::new(Mutex::new(Epochs::default())),
@@ -496,7 +505,18 @@ impl SpreadsheetSession {
     /// Attach the multi-backend workspace this session switches between.
     /// `dir` is where the workspace config persists (backend add/remove
     /// rewrites it); `None` keeps the workspace in memory only.
-    pub fn attach_workspace(&self, workspace: Arc<RwLock<Workspace>>, dir: Option<PathBuf>) {
+    pub fn attach_workspace(
+        &self,
+        workspace: Arc<RwLock<Workspace>>,
+        dir: Option<PathBuf>,
+        notes_vault: Option<PathBuf>,
+    ) {
+        {
+            let mut state = self.state.lock().expect("session state lock");
+            state.workspace_dir = dir.clone();
+            state.notes_vault_path = notes_vault;
+            state.recent_workspaces = crate::settings::Settings::global_recents();
+        }
         *self.workspace.lock().expect("workspace attachment lock") =
             Some(WorkspaceAttachment { workspace, dir });
     }
@@ -557,6 +577,61 @@ impl SpreadsheetSession {
             state.command_palette = None;
         }
         self.open().await
+    }
+
+    /// Switch the session to the workspace rooted at `dir`: load (or create
+    /// the default) `sheetah.workspace.json` there, attach it, and switch to
+    /// its first configured backend, reopening state from that backend. The
+    /// previously active backend is flushed first, like a backend switch.
+    /// A missing directory or config is not an error: the default local
+    /// backend is created under `dir` on open.
+    pub async fn switch_workspace(&self, dir: &Path) -> Result<()> {
+        use crate::settings::{BackendConfig, WORKSPACE_CONFIG_FILE, WorkspaceConfig};
+        use crate::workspace::Workspace;
+
+        let dir = dir.to_path_buf();
+        std::fs::create_dir_all(&dir).map_err(|error| {
+            SheetahError::SettingsError(format!(
+                "cannot create workspace directory {}: {error}",
+                dir.display()
+            ))
+        })?;
+        let mut config = WorkspaceConfig::load_or_default(&dir.join(WORKSPACE_CONFIG_FILE))?;
+        if config.backends.is_empty() {
+            config.backends.push(BackendConfig::local_default());
+        }
+        for backend in &mut config.backends {
+            if backend.relative_path.is_relative() {
+                backend.relative_path = dir.join(&backend.relative_path);
+            }
+        }
+        let vault = if config.settings.notes.vault_path.is_absolute() {
+            config.settings.notes.vault_path.clone()
+        } else {
+            dir.join(&config.settings.notes.vault_path)
+        };
+        let first = config.backends[0].name.clone();
+        let workspace = Workspace::open_config(&config).await?;
+        self.attach_workspace(
+            Arc::new(RwLock::new(workspace)),
+            Some(dir.clone()),
+            Some(vault),
+        );
+        self.switch_backend(&first).await?;
+        // Keep the in-memory recents current; shells persist them to the
+        // global settings file when they observe the switch.
+        let absolute = if dir.is_absolute() {
+            dir
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(dir)
+        };
+        let mut state = self.state.lock().expect("session state lock");
+        state.recent_workspaces.retain(|recent| recent != &absolute);
+        state.recent_workspaces.insert(0, absolute);
+        state.recent_workspaces.truncate(8);
+        Ok(())
     }
 
     /// Persist the attached workspace's backend list to its config file,
@@ -2882,6 +2957,14 @@ impl SpreadsheetSession {
                 Ok(())
             }
             "backend.switch" => self.switch_backend(&answers[0]).await,
+            "workspace.switch" => {
+                let dir = if answers.len() > 1 {
+                    answers[1].clone()
+                } else {
+                    answers[0].clone()
+                };
+                self.switch_workspace(std::path::Path::new(&dir)).await
+            }
             "backend.add" => {
                 let kind = answers[0].clone();
                 let name = answers[1].clone();
@@ -7286,7 +7369,7 @@ mod tests {
         let workspace = Arc::new(RwLock::new(workspace));
         let session =
             SpreadsheetSession::opened(workspace.read().await.get_backend("alpha")?).await?;
-        session.attach_workspace(Arc::clone(&workspace), None);
+        session.attach_workspace(Arc::clone(&workspace), None, None);
 
         session.create_table().await?;
         assert_eq!(session.state().tables.len(), 2);
@@ -7306,6 +7389,54 @@ mod tests {
         assert_eq!(session.active_backend_name().as_deref(), Some("alpha"));
         let unattached = SpreadsheetSession::opened(backend()).await?;
         assert!(unattached.switch_backend("beta").await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switch_workspace_swaps_to_each_directorys_backends() -> Result<()> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let dir_a = std::env::temp_dir().join(format!("sheetah-switch-a-{unique}"));
+        let dir_b = std::env::temp_dir().join(format!("sheetah-switch-b-{unique}"));
+        std::fs::create_dir_all(&dir_a).expect("create workspace a");
+        std::fs::create_dir_all(&dir_b).expect("create workspace b");
+
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.switch_workspace(&dir_a).await?;
+        assert_eq!(session.state().tables.len(), 1);
+        assert_eq!(session.active_backend_name().as_deref(), Some("local"));
+        assert_eq!(session.state().workspace_dir, Some(dir_a.clone()));
+        assert_eq!(
+            session.state().notes_vault_path,
+            Some(dir_a.join("notes")),
+            "the vault resolves inside the workspace"
+        );
+        assert_eq!(
+            session.state().recent_workspaces.first(),
+            Some(&dir_a),
+            "the switched-to workspace becomes the newest recent"
+        );
+        session.create_table().await?;
+        assert_eq!(session.state().tables.len(), 2);
+
+        session.switch_workspace(&dir_b).await?;
+        assert_eq!(
+            session.state().tables.len(),
+            1,
+            "a fresh workspace seeds its own Sheet1"
+        );
+
+        session.switch_workspace(&dir_a).await?;
+        assert_eq!(
+            session.state().tables.len(),
+            2,
+            "the first workspace persisted its tables"
+        );
+
+        std::fs::remove_dir_all(&dir_a).ok();
+        std::fs::remove_dir_all(&dir_b).ok();
         Ok(())
     }
 
@@ -7332,7 +7463,7 @@ mod tests {
         let workspace = Arc::new(RwLock::new(workspace));
         let session =
             SpreadsheetSession::opened(workspace.read().await.get_backend("alpha")?).await?;
-        session.attach_workspace(workspace, Some(dir.clone()));
+        session.attach_workspace(workspace, Some(dir.clone()), None);
 
         session.persist_workspace_config().await?;
         let written = crate::settings::WorkspaceConfig::load_from(

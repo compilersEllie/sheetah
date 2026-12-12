@@ -184,12 +184,17 @@ pub async fn local_workspace_at(
             backend.relative_path = dir.join(&backend.relative_path);
         }
     }
+    let vault = if config.settings.notes.vault_path.is_absolute() {
+        config.settings.notes.vault_path.clone()
+    } else {
+        dir.join(&config.settings.notes.vault_path)
+    };
     let workspace = Workspace::open_config(&config).await?;
     let first = config.backends[0].name.clone();
     let workspace = Arc::new(RwLock::new(workspace));
     let handle = workspace.read().await.get_backend(&first)?;
     let session = crate::session::SpreadsheetSession::new(handle);
-    session.attach_workspace(Arc::clone(&workspace), Some(dir));
+    session.attach_workspace(Arc::clone(&workspace), Some(dir), Some(vault));
     session.open().await?;
     Ok(session)
 }
@@ -224,10 +229,27 @@ pub async fn attach_local_workspace(
             backend.relative_path = dir.join(&backend.relative_path);
         }
     }
+    let vault = if config.settings.notes.vault_path.is_absolute() {
+        config.settings.notes.vault_path.clone()
+    } else {
+        dir.join(&config.settings.notes.vault_path)
+    };
     let workspace = Workspace::open_config(&config).await?;
-    session.attach_workspace(Arc::new(RwLock::new(workspace)), Some(dir));
+    session.attach_workspace(Arc::new(RwLock::new(workspace)), Some(dir), Some(vault));
     session.refresh_backend_state().await;
     Ok(())
+}
+
+/// Switch an open session to the workspace rooted at `dir` (see
+/// [`SpreadsheetSession::switch_workspace`]): the previous backend is
+/// flushed, the new workspace's first configured backend becomes active, and
+/// state is reopened from it.
+#[cfg(any(feature = "backend-sqlite", feature = "backend-memory"))]
+pub async fn switch_workspace_at(
+    session: &crate::session::SpreadsheetSession,
+    dir: impl AsRef<std::path::Path>,
+) -> Result<()> {
+    session.switch_workspace(dir.as_ref()).await
 }
 
 /// Open an in-memory workspace with a single volatile backend and build a
@@ -253,7 +275,7 @@ pub async fn memory_workspace() -> Result<MemorySession> {
     let workspace = Arc::new(RwLock::new(workspace));
     let handle = workspace.read().await.get_backend("memory")?;
     let session = MemorySession::new(handle);
-    session.attach_workspace(workspace, None);
+    session.attach_workspace(workspace, None, None);
     session.open().await?;
     Ok(session)
 }

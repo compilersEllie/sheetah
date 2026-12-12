@@ -325,6 +325,12 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             context: MultipleBackends,
         },
         PaletteEntry {
+            id: "workspace.switch",
+            label: "Switch workspace…",
+            command: Command::BeginMultiStep("workspace.switch"),
+            context: Always,
+        },
+        PaletteEntry {
             id: "tag.filter",
             label: "Filter by tag",
             command: Command::BeginTagFilter,
@@ -608,6 +614,40 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
                 )
             })
         }
+        "workspace.switch" => {
+            let mut options: Vec<StepOption> = Vec::new();
+            let mut paths: Vec<std::path::PathBuf> = Vec::new();
+            if let Some(dir) = &state.workspace_dir {
+                paths.push(dir.clone());
+            }
+            for dir in &state.recent_workspaces {
+                if !paths.contains(dir) {
+                    paths.push(dir.clone());
+                }
+            }
+            for dir in paths {
+                let current = state.workspace_dir.as_ref() == Some(&dir);
+                options.push(StepOption {
+                    label: if current {
+                        format!("{} (current)", dir.display())
+                    } else {
+                        dir.display().to_string()
+                    },
+                    value: dir.to_string_lossy().into_owned(),
+                });
+            }
+            options.push(StepOption {
+                label: "New workspace…".to_string(),
+                value: "\u{1}new".to_string(),
+            });
+            Some(step(
+                "workspace.switch",
+                "Switch workspace",
+                "Choose a workspace",
+                options,
+                false,
+            ))
+        }
         _ => None,
     }
 }
@@ -720,6 +760,15 @@ pub fn next_command_step(
             Vec::new(),
             true,
             true,
+        )),
+        "workspace.switch" if answers.len() == 1 && answers[0] == "\u{1}new" => Some(follow(
+            "workspace.switch",
+            "Switch workspace",
+            "Workspace directory",
+            answers,
+            Vec::new(),
+            true,
+            false,
         )),
         "backend.remove" if answers.len() == 1 => Some(follow(
             "backend.remove",

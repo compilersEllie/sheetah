@@ -66,6 +66,47 @@ fn defaults_are_the_shipped_values() {
 }
 
 #[test]
+fn workspace_choice_precedence_and_recents() {
+    let configured = Some(PathBuf::from("/configured/ws"));
+    assert_eq!(
+        Settings::chosen_workspace_from(Some("/env/ws".to_string()), &configured),
+        Some(PathBuf::from("/env/ws"))
+    );
+    assert_eq!(
+        Settings::chosen_workspace_from(None, &configured),
+        configured
+    );
+    assert_eq!(Settings::chosen_workspace_from(None, &None), None);
+
+    let mut settings = Settings::default();
+    settings.record_workspace(Path::new("/tmp/ws-a"));
+    settings.record_workspace(Path::new("/tmp/ws-b"));
+    settings.record_workspace(Path::new("/tmp/ws-a"));
+    assert_eq!(settings.active_workspace, Some(PathBuf::from("/tmp/ws-a")));
+    assert_eq!(
+        settings.recent_workspaces,
+        vec![PathBuf::from("/tmp/ws-a"), PathBuf::from("/tmp/ws-b")]
+    );
+
+    // Absolute paths pass through untouched regardless of the choice.
+    assert_eq!(
+        settings.resolve_in_workspace(Path::new("/abs/db.sqlite")),
+        PathBuf::from("/abs/db.sqlite")
+    );
+    if std::env::var(Settings::WORKSPACE_ENV).is_err() {
+        assert_eq!(
+            settings.resolve_in_workspace(Path::new("sheetah.sqlite")),
+            PathBuf::from("/tmp/ws-a/sheetah.sqlite")
+        );
+    }
+
+    // Settings documents written before workspace fields existed still load.
+    let parsed: Settings = serde_json::from_str("{}").expect("empty document loads");
+    assert_eq!(parsed.active_workspace, None);
+    assert!(parsed.recent_workspaces.is_empty());
+}
+
+#[test]
 fn defaults_serialize_as_a_complete_document() {
     let value = serde_json::to_value(Settings::default()).expect("defaults serialize");
     assert_eq!(value["database"]["path"], "sheetah.sqlite");
