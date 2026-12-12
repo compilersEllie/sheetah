@@ -99,10 +99,13 @@ Parity with `sheetah-gpui` is in progress. Done: grid rendering, selection,
 movement, cell editing, table rename, column editor, table delete,
 OS appearance with Auto/Light/Dark settings, the Notes
 session and the loader-backed file-tree sidebar. Shared APIs are imported
-through `sheetah_model::frontend`; storage is in-memory
-(`frontend::memory()` / `frontend::memory_notes()`) until the workspace
-filesystem backends land (see
-[`docs/workspace_backends_plan.md`](../docs/workspace_backends_plan.md)).
+through `sheetah_model::frontend`. Desktop builds (with the default SQLite
+feature) persist to the chosen workspace directory — SQLite database plus
+file-backed notes vault, workspace-attached for backend switching — while
+Android still runs on in-memory sessions (`frontend::memory()` /
+`frontend::memory_notes()`) until on-device storage lands (see
+[`docs/workspace_backends_plan.md`](../docs/workspace_backends_plan.md) and
+[`docs/parallax_alignment.md`](../docs/parallax_alignment.md)).
 Next: tag filter, quick switch, full-text search and on-device storage.
 
 
