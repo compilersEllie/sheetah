@@ -1,6 +1,8 @@
-# Loro adoption plan (proposed ADR)
+# Loro adoption plan (ADR)
 
-- Status: **Proposed** (2026-12-12) — records a recommendation, not yet a decision.
+- Status: **Accepted** (2026-12-13) — direction accepted; the production
+  gates below (notably the heapless lockfile gate 5) still block shipping
+  a Loro dependency in the workspace until they clear.
 - Evidence base: [`loro_collaboration_research.md`](loro_collaboration_research.md)
   (primary-source findings + spike results) and the runnable spike in
   [`spikes/loro-spike/`](../spikes/loro-spike/src/main.rs).
@@ -22,7 +24,7 @@ update streaming) and the blockers (undo stacks do not survive restart;
 Loro 1.20's tree pulls advisory-flagged heapless 0.7/0.8 — see
 [loro-dev/loro#818](https://github.com/loro-dev/loro/issues/818)).
 
-## Decision (proposed)
+## Decision
 
 Adopt Loro as the authoritative document model, **one doc per workspace**,
 with SQLite demoted to durable store + projection (research §5.6 placement 3):
@@ -121,6 +123,12 @@ research questions:
 3. **Persistence checkpoint** prototype: snapshot + sidecar + VV in SQLite,
    kill-and-restart with a pending import in flight, peer-id-before-import
    ordering in the real load path (Q19). Gate: no lost/double-applied ops.
+   *Follow-up spike (done, in-process): a change imported without its
+   parent parks as pending (`ImportStatus.pending`), survives a
+   snapshot+sidecar+VV checkpoint and restart with the peer id restored
+   before import, resolves when the parent finally arrives, and the
+   restarted peer keeps writing/syncing without op-id collisions.
+   A true process-kill mid-write test remains production hardening.*
 4. **Platform build:** `loro = "=1.20.0"` under the Parallax Android/NDK
    toolchain and binary-size delta per frontend (Q18). Gate: builds, or
    Android falls back to a non-Loro backend by design.
