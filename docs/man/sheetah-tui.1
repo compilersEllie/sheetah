@@ -52,6 +52,14 @@ Export a table to a CSV file.
 .I TABLE
 may be a numeric id or display name.
 .TP
+.B undo
+Undo the last spreadsheet change; print the resulting status.
+Spreadsheet history is kept per session, so a fresh CLI invocation
+reports that there is nothing to undo.
+.TP
+.B redo
+Redo the last undone spreadsheet change; print the resulting status.
+.TP
 .B completions
 .I SHELL
 Print shell completion for

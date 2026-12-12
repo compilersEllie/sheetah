@@ -95,7 +95,7 @@ See [`docs/settings.md`](docs/settings.md).
 - One workspace for spreadsheet grids, Markdown notes/PKM, forms, charts, and backups.
 - Fast on large notes and large sheets, with Rust's compile-time safety and clear error messages.
 
-Planned work includes formulas, undo/redo, a query console, charts, forms, a graph view, and
+Planned work includes a query console, charts, forms, a graph view, and
 backup/restore. See [`docs/feature_status.md`](docs/feature_status.md) and the
 [implementation plan](docs/implementation_plan_v1.0.md) for the roadmap.
 

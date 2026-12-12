@@ -74,7 +74,7 @@ migration PR fills the column.
 | Structural edits (delete/insert/move rows and columns) | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | GPUI toolbar buttons; TUI `x`/`X`/`A`/`C`/`<`/`>`. Column deletion is confirmation-gated; field ids never rekey. See [`table_roadmap.md`](table_roadmap.md) slice 2. |
 | Save / flush persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | Mutations flush; `s` saves explicitly. Parallax commits into the in-memory backend only; nothing persists on device yet. |
 | Path prompt | ✅ | ✅ | ✅ | ➖ | ➖ | Shipped | CLI receives paths as arguments instead. No file paths on the Android shell. |
-| Undo / redo | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | Design in [`commands.md`](commands.md#undo--redo-planned). |
+| Undo / redo | ✅ | ✅ | ✅ | ✅ | ✅ | Shipped | Per-session bounded history (100 entries) recorded by dispatch around mutating commands; `ctrl+z`/`ctrl+shift+z` defaults plus palette `Undo`/`Redo`; refused after a backend/workspace switch. Parallax: through the shared palette/dispatch (no keyboard chord on the touch shell). See [`commands.md`](commands.md#undo--redo). |
 | Formulas (arithmetic, references, `SUM`/`AVG`/`MIN`/`MAX`/`COUNT`) | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | `=`-cells store their text and display the cached result; recalculation on commit/load/`add_row`, cycles show `error: circular reference`. No `IF`, cross-table references, or Excel function library. See [`table_roadmap.md`](table_roadmap.md) slice 5. |
 | Query console | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
 | Charts | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |

@@ -99,7 +99,8 @@ Grid defaults:
 | `filter`          | `/`     | `next_table`       | `]`     |
 | `tag_filter`      | `t`     | `previous_table`   | `[`     |
 | `import_csv`      | `i`     | `command_palette`  | `:`     |
-| `export_csv`      | `w`     |                    |         |
+| `export_csv`      | `w`     | `undo`             | `ctrl+z` |
+|                    |         | `redo`             | `ctrl+shift+z` |
 
 Notes defaults: `save` `ctrl+s`, `quick_switch` `ctrl+p`, `full_text_search` `ctrl+f`, `new_note`
 `n`.

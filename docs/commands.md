@@ -27,8 +27,8 @@ the same commands with the same semantics.
     `CommandPalette`: the command registry and its fuzzy search, reused by the palette UI and
     by `sheetah-tui commands`. Every entry carries a `CommandContext` (the state precondition
     that makes it usable: always, an active table, a selected column, more than one table, any
-    table); `palette_entries` only returns entries whose context allows the current state, so
-    the palette never offers a command that cannot run now.
+    table, undo/redo history available); `palette_entries` only returns entries whose context
+    allows the current state, so the palette never offers a command that cannot run now.
 - `sheetah-model/src/session.rs`
   - `SpreadsheetSession::dispatch(command)`: runs a command, routing draft commands
     (`InsertText`, `Backspace`, `Commit`, `Cancel`) by `InputMode`. Palette selection is run as
@@ -67,18 +67,27 @@ the same commands with the same semantics.
   - `sheetah-tui new` creates a table.
   - `sheetah-tui delete TABLE` deletes one.
   - `sheetah-tui import CSV` / `sheetah-tui export TABLE CSV` round-trip CSV.
+  - `sheetah-tui undo` / `redo` dispatch `Undo`/`Redo`; spreadsheet history is per-session, so
+    a fresh CLI process has nothing to undo or redo and prints that status.
 
 ## Migration status
 
 The whole grid keyboard path goes through commands. These paths still call the session directly
 and should be converted as their frontends grow:
 
-- GPUI click handlers and buttons: cell/table selection, add row/column, save, rename, delete,
-  CSV prompts, the column editor, and the tag filter.
+- GPUI click handlers without a command equivalent: table selection by id, the view
+  create/select/delete buttons, the column-heading sort and filter clicks (the shared
+  `CycleSort`/`BeginFilter` commands act on the selected column), `begin_view_rename`, and
+  index-addressed selection helpers (`select_cell`, `select_palette_entry`,
+  `select_command_step_option`, `select_column_editor_kind`). The remaining GPUI buttons
+  (create/delete table, add/insert/delete row, add/insert/delete/move column, save, rename and
+  CSV draft openers, column-editor commit/cancel, tag filter, palette button) dispatch shared
+  commands through `run_command`, so their mutations are recorded in the undo history below;
+  changes made through the direct paths above are not.
 - The notes view's `NotesKeyAction` map. Notes commands are not unified yet.
-- The TUI CLI (`tables`, `show`, `new`, `delete`, `import`, `export`) calls session methods
-  directly; `commands` already comes from the shared registry.
-- Undo/redo does not exist yet.
+- The TUI CLI reads (`tables`, `show`) and table selection by name/id call session methods
+  directly; `new`, `delete`, `import`, `export`, `undo`, and `redo` dispatch shared commands,
+  and `commands` comes from the shared registry.
 
 ## Adding a command
 
@@ -96,21 +105,50 @@ prompt mode: add the flow id to `multi_step_flow`/`next_command_step` (choice st
 `commit_command_step`, and add a palette entry with `Command::BeginMultiStep(id)` and a
 `…`-suffixed label.
 
-## Undo / redo (planned)
+## Undo / redo
 
-The notes editor already keeps a bounded undo/redo stack of draft snapshots in
-`notes_session.rs`. Spreadsheet undo needs backend compensation, not just UI state, so it is the
-next slice:
+Spreadsheet undo/redo ships alongside the notes editor's own bounded draft history
+(`notes_session.rs`); the two histories are independent. Spreadsheet entries need backend
+compensation, not just UI state:
 
-- Record one history entry per dispatched mutating command: the command, the active table, and
-  a restore point captured before it runs.
-- A restore point is the full table state: `Table` metadata (`Backend::get`), typed cell values
-  (`Backend::get_data` over the full rect), stored views (`list_views`), tags, and the active
-  table id.
-- Undo re-inserts the saved table (`remove_table` + `insert`), writes the saved values back with
-  `set_data`, restores views/tags/active id, and reloads the session state.
-- Redo re-runs the command and captures a new restore point.
-- The epoch guards already make stale async completions safe; history entries must be keyed by
-  the same table epoch so a stale command can never record.
-- Palette/CLI surface: `Undo` and `Redo` commands in the registry, `ctrl+z` / `ctrl+shift+z`
-  in the default keymap.
+- `SpreadsheetSession::dispatch` records one history entry per dispatched mutating command:
+  the command, the parameters needed to replay it (selection, drafts, paths), the active
+  table, and a restore point captured before it runs. Recorded commands are the direct
+  structural/lifecycle commands (add/insert/delete row, add/insert column, move column, cycle
+  sort, create table, confirm delete) and `Commit` in the modes that persist (cell edit,
+  table/view rename, column editor, delete-column confirmation, filter application, CSV
+  import through a path prompt, and the `table.new-named` multi-step flow). Navigation,
+  draft openers, save, export, tag filtering, search, palette/step movement, and
+  backend/workspace flows record nothing.
+- A restore point is the full table state: `Table` metadata (`Backend::get`), typed cell
+  values (`Backend::get_data` over the full rect), stored views (`list_views` plus the active
+  view), tags, and the active table id. Table-creating commands (create/import) instead
+  record the created table's absence plus the previously active table id: undo removes the
+  created table, redo creates it again.
+- Entries are keyed by the epoch guards: `dispatch` snapshots the table/data/rename epochs
+  before running, and records only when the relevant counter advances by exactly the bump
+  the command's method performs (zero for sort/filter, which persist a view without bumping)
+  and the table content actually changed. A completion superseded by a newer command, and a
+  failed or validation-rejected command (an invalid edit, a blank rename), therefore record
+  nothing.
+- Undo (`Command::Undo`) restores the saved table: `remove_table` + `insert`, the typed
+  values written back with `set_data` over the full rect, views/active view/tags/active table
+  id restored, a flush, and a session reload; the status becomes `undone`. With an empty
+  history it is a no-op status (`nothing to undo`).
+- Redo (`Command::Redo`) captures a fresh restore point, re-runs the mutation with its
+  captured parameters, and pushes that fresh point as the new undo entry; the status becomes
+  `redone`. With nothing to redo it is a no-op status (`nothing to redo`). Recording a new
+  mutation clears the redo stack.
+- History is bounded (`HISTORY_LIMIT` = 100 entries per stack, mirroring the notes editor;
+  the oldest entries are dropped) and **per-session only**: it is never persisted, and a
+  restarted session (or a fresh CLI process) starts with empty history.
+- History does not cross a backend or workspace switch: entries remember the backend name
+  and workspace directory they were recorded in, and undo/redo after switching refuse with
+  an `error: cannot undo/redo after switching backend` status and clear the history, rather
+  than writing one backend's restore point into another.
+- Surface: `Undo`/`Redo` registry entries (`edit.undo`/`edit.redo`, offered only when the
+  matching history is available), the default grid chords `ctrl+z` / `ctrl+shift+z` in
+  `settings.rs` (`keybindings.grid.undo`/`redo`, remappable like every grid chord; both
+  frontends reach them through `Keybindings::command_for` and dispatch), and the CLI
+  `undo`/`redo` subcommands. The notes editor keeps its own `ctrl+z`/`ctrl+y` handling in the
+  notes view, untouched by the grid chords.
