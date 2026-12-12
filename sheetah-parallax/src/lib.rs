@@ -9,15 +9,15 @@
 
 use markdown_editor::{cell_plain, invalid_cells_for_kind, is_table_divider};
 use parallax::gpui::{
-    Autocapitalize, FontWeight, InteractiveElement, Subscription, TextInputAction,
-    TextInputConfiguration, transparent_black,
+    Autocapitalize, FontWeight, InteractiveElement, PathPromptOptions, Subscription,
+    TextInputAction, TextInputConfiguration, transparent_black,
 };
 use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent, TextFieldPart};
 use parallax::widgets::{ControlSize, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
     self, ColorMode, Command, InlineStyle, InputMode, MarkdownLineKind, NotesSession, PaletteEntry,
-    SessionWorker, SpreadsheetSession, TableId, TableSummary, looks_like_markdown,
+    PathPrompt, SessionWorker, SpreadsheetSession, TableId, TableSummary, looks_like_markdown,
     render_markdown_cached, spreadsheet_column_name,
 };
 #[cfg(feature = "backend-sqlite")]
@@ -50,6 +50,18 @@ fn replace_draft(session: &SpreadsheetSession, text: &str) {
     }
     for ch in text.chars() {
         session.push_edit_char(ch);
+    }
+}
+
+/// Replace the session's path-prompt draft with `text` (native dialogs on
+/// other shells sync back through the model's setter).
+fn replace_path_draft(session: &SpreadsheetSession, text: &str) {
+    let draft = session.state().path_draft;
+    for _ in draft.chars() {
+        session.pop_path_char();
+    }
+    for ch in text.chars() {
+        session.push_path_char(ch);
     }
 }
 
@@ -381,6 +393,36 @@ fn note_counts(text: &str) -> (usize, usize) {
 struct TreeFile {
     path: std::path::PathBuf,
     content: Option<String>,
+}
+
+/// One entry of the in-app filesystem browser (see `Demo::fs_browser_dir`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FsEntry {
+    name: String,
+    path: std::path::PathBuf,
+    is_dir: bool,
+}
+
+/// List `dir`'s entries, directories first then files, each name-sorted.
+/// Errors carry the path so the browser can show *why* a folder is empty.
+fn list_fs_entries(dir: &std::path::Path) -> Result<Vec<FsEntry>, String> {
+    let mut entries = Vec::new();
+    let read = std::fs::read_dir(dir)
+        .map_err(|error| format!("Cannot read {}: {error}", dir.display()))?;
+    for entry in read {
+        let entry = entry.map_err(|error| error.to_string())?;
+        entries.push(FsEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            path: entry.path(),
+            is_dir: entry.file_type().is_ok_and(|kind| kind.is_dir()),
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(entries)
 }
 
 /// Sanitise a user-typed directory path: relative, non-empty components, no
@@ -1127,6 +1169,17 @@ struct Demo {
     /// Sessions are still opening on the worker; `render` shows the loading
     /// pane instead of an empty workspace.
     starting: bool,
+    /// Outcome of the last native file dialog (picked path or the error it
+    /// surfaced), shown beside the sheet status until the next dialog runs.
+    dialog_notice: Option<String>,
+    /// Directory the working-area filesystem browser is showing, while a
+    /// `workspace.switch` step is open (`None` until the step first appears).
+    fs_browser_dir: Option<std::path::PathBuf>,
+    fs_browser_entries: Vec<FsEntry>,
+    fs_browser_error: Option<String>,
+    /// The window handle, kept for committing Android save-dialog cache
+    /// files back to their chosen documents (`commit_saved_file`).
+    window_handle: Option<parallax::gpui::AnyWindowHandle>,
     /// Serial worker for session jobs: submitted futures run on its own
     /// thread/runtime in submission order; `cx.spawn` only awaits results.
     worker: SessionWorker,
@@ -1424,6 +1477,15 @@ impl Demo {
         T: Send + 'static,
         Done: FnOnce(&mut Self, &mut Context<Self>, T) + Send + 'static,
     {
+        let state_before = self.session.state();
+        let prompt_before = state_before.path_prompt;
+        let step_before = state_before.command_step.as_ref().map(|step| {
+            (
+                step.flow_id.to_string(),
+                step.answers.len(),
+                step.prompt.clone(),
+            )
+        });
         let (sender, receiver) = tokio::sync::oneshot::channel::<T>();
         let job = async move {
             let value = work.await;
@@ -1436,8 +1498,14 @@ impl Demo {
         }
         cx.spawn(async move |this, cx| {
             if let Ok(value) = receiver.await {
-                this.update(cx, move |this, cx| on_done(this, cx, value))
-                    .ok();
+                this.update(cx, move |this, cx| {
+                    on_done(this, cx, value);
+                    // A dispatch may have opened a CSV path prompt or a
+                    // workspace-directory step inside the session.
+                    this.open_path_prompt_dialog(prompt_before, cx);
+                    this.sync_fs_browser(step_before);
+                })
+                .ok();
             }
         })
         .detach();
@@ -1454,6 +1522,210 @@ impl Demo {
             cx,
             async move { dispatch(&session, command).await },
             move |this, cx, ()| on_done(this, cx),
+        );
+    }
+
+    /// When a dispatch opens a CSV path prompt (palette entries, or any
+    /// future direct command), open the platform dialog and answer the
+    /// prompt with the pick. On Android the runtime's SAF picker copies
+    /// picks to the cache directory, so the returned path is a real file
+    /// the session can import; for export, the save dialog answers a cache
+    /// file that `commit_saved_file` copies to the chosen document after
+    /// the commit writes it. Cancelling leaves the typed prompt (the
+    /// sheet view has no path field, so this is the usable path on touch).
+    fn open_path_prompt_dialog(
+        &mut self,
+        prompt_before: Option<PathPrompt>,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.session.state();
+        let Some(kind) = state.path_prompt else {
+            return;
+        };
+        if prompt_before == Some(kind) {
+            return;
+        }
+        self.dialog_notice = None;
+        let session = self.session.clone();
+        match kind {
+            PathPrompt::ImportCsv => {
+                let receiver = cx.prompt_for_paths(PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("Import CSV".into()),
+                });
+                cx.spawn(async move |this, cx| {
+                    let picked = match receiver.await {
+                        Ok(Ok(Some(mut paths))) if !paths.is_empty() => Some(paths.remove(0)),
+                        Ok(Err(error)) => {
+                            log::warn!("import dialog failed: {error}");
+                            None
+                        }
+                        _ => None,
+                    };
+                    let Some(path) = picked else {
+                        return;
+                    };
+                    let picked_name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string());
+                    this.update(cx, |this, cx| {
+                        this.run_on_worker(
+                            cx,
+                            async move {
+                                replace_path_draft(&session, &path.to_string_lossy());
+                                session.dispatch(Command::Commit).await
+                            },
+                            move |this, cx, result| {
+                                this.dialog_notice = Some(match result {
+                                    Ok(_) => format!("Imported {picked_name}"),
+                                    Err(error) => format!("Import failed: {error}"),
+                                });
+                                cx.notify();
+                            },
+                        );
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            PathPrompt::ExportCsv => {
+                let directory = state
+                    .workspace_dir
+                    .clone()
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+                let suggested = format!("{}.csv", state.active_table_name().replace('/', "-"));
+                let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
+                cx.spawn(async move |this, cx| {
+                    let picked = match receiver.await {
+                        Ok(Ok(Some(path))) => Some(path),
+                        Ok(Err(error)) => {
+                            log::warn!("export dialog failed: {error}");
+                            None
+                        }
+                        _ => None,
+                    };
+                    let Some(path) = picked else {
+                        return;
+                    };
+                    this.update(cx, |this, cx| {
+                        this.run_on_worker(
+                            cx,
+                            async move {
+                                replace_path_draft(&session, &path.to_string_lossy());
+                                let result = session.dispatch(Command::Commit).await;
+                                (path, result)
+                            },
+                            move |this, cx, (path, result)| {
+                                let _succeeded = result.is_ok();
+                                let notice = match result {
+                                    Ok(_) => format!("Exported to {}", path.display()),
+                                    Err(error) => format!("Export failed: {error}"),
+                                };
+                                #[cfg(target_os = "android")]
+                                let notice = if _succeeded {
+                                    // The save dialog answered a cache file; copy
+                                    // it to the document the user chose.
+                                    let copy_error = this.window_handle.and_then(|handle| {
+                                        cx.update_window(handle, |_view, window, _cx| {
+                                            parallax::android::commit_saved_file(window, &path)
+                                                .map_err(|error| error.to_string())
+                                        })
+                                        .ok()
+                                        .and_then(|copied| copied.err())
+                                    });
+                                    match copy_error {
+                                        None => "Exported".to_string(),
+                                        Some(error) => format!("Export failed: {error}"),
+                                    }
+                                } else {
+                                    notice
+                                };
+                                this.dialog_notice = Some(notice);
+                                cx.notify();
+                            },
+                        );
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Keep the workspace-step filesystem browser in sync: when a dispatch
+    /// advances into the `workspace.switch` directory step, start browsing
+    /// at the current workspace (or temp dir) and list it. Closing the step
+    /// resets the browser for the next open.
+    fn sync_fs_browser(&mut self, step_before: Option<(String, usize, String)>) {
+        let state = self.session.state();
+        let Some(step) = &state.command_step else {
+            self.fs_browser_dir = None;
+            self.fs_browser_entries.clear();
+            self.fs_browser_error = None;
+            return;
+        };
+        if step.flow_id != "workspace.switch" || !step.free_text {
+            return;
+        }
+        let signature = (
+            step.flow_id.to_string(),
+            step.answers.len(),
+            step.prompt.clone(),
+        );
+        if Some(signature) == step_before {
+            return;
+        }
+        if self.fs_browser_dir.is_none() {
+            self.fs_browser_dir = Some(
+                state
+                    .workspace_dir
+                    .clone()
+                    .unwrap_or_else(std::env::temp_dir),
+            );
+        }
+        self.load_fs_browser();
+    }
+
+    /// (Re)list the directory the filesystem browser is showing.
+    fn load_fs_browser(&mut self) {
+        let Some(dir) = self.fs_browser_dir.clone() else {
+            return;
+        };
+        match list_fs_entries(&dir) {
+            Ok(entries) => {
+                self.fs_browser_entries = entries;
+                self.fs_browser_error = None;
+            }
+            Err(error) => {
+                self.fs_browser_entries.clear();
+                self.fs_browser_error = Some(error);
+            }
+        }
+    }
+
+    /// Answer the open workspace step with the directory being browsed.
+    fn use_fs_browser_dir(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.fs_browser_dir.clone() else {
+            return;
+        };
+        self.session
+            .set_command_step_draft(dir.to_string_lossy().into_owned());
+        let session = self.session.clone();
+        let picked = dir.clone();
+        self.run_on_worker(
+            cx,
+            async move { session.dispatch(Command::Commit).await },
+            move |this, cx, result| {
+                this.dialog_notice = Some(match result {
+                    Ok(_) => format!("Workspace {}", picked.display()),
+                    Err(error) => format!("Workspace switch failed: {error}"),
+                });
+                this.pending_palette_clear = true;
+                this.finish_palette_run(cx);
+            },
         );
     }
 
@@ -1521,6 +1793,11 @@ impl Demo {
             seed_column_field: false,
             pending_cell_sync: false,
             starting: true,
+            dialog_notice: None,
+            fs_browser_dir: None,
+            fs_browser_entries: Vec::new(),
+            fs_browser_error: None,
+            window_handle: None,
             worker: SessionWorker::new(),
             recent_commands: Vec::new(),
             pinned_commands: Vec::new(),
@@ -1580,6 +1857,7 @@ impl Demo {
             |this, field, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::Change => {
                     let text = field.read(cx).text().to_string();
+                    this.dialog_notice = None;
                     if let Some(flow) = this.palette_flow.as_mut() {
                         flow.query = text;
                         flow.selected = 0;
@@ -1692,6 +1970,7 @@ impl Demo {
 
     /// Seed the text fields; needs a window, so it runs after the view exists.
     fn init(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_handle = Some(window.window_handle());
         self.sync_cell_field(window, cx);
         match parallax::platform::behaviour::current_behaviour() {
             Ok(row) => {
@@ -2972,6 +3251,93 @@ impl Demo {
                 );
             }
         }
+        // The workspace-directory step browses the real filesystem (the
+        // folders this build can actually read/write) instead of relying on
+        // a typed path, with read errors shown inline.
+        let mut browser_rows: Vec<AnyElement> = Vec::new();
+        if step.flow_id == "workspace.switch"
+            && step.free_text
+            && let Some(dir) = self.fs_browser_dir.clone()
+        {
+            let muted = cx.theme().colors.muted_foreground;
+            let danger = cx.theme().colors.danger;
+            browser_rows.push(
+                div()
+                    .text_sm()
+                    .px_2()
+                    .py_1()
+                    .text_color(muted)
+                    .child(format!("Folder: {}", dir.display()))
+                    .into_any_element(),
+            );
+            if let Some(error) = &self.fs_browser_error {
+                browser_rows.push(
+                    div()
+                        .text_sm()
+                        .px_2()
+                        .py_1()
+                        .text_color(danger)
+                        .child(error.clone())
+                        .into_any_element(),
+                );
+            }
+            let nav_row = |ix: usize, label: String, target: std::path::PathBuf| {
+                div()
+                    .text_sm()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .child(label)
+                    .id(ElementId::named_usize("fs-browser-entry", ix))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.fs_browser_dir = Some(target.clone());
+                        this.load_fs_browser();
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            };
+            if let Some(parent) = dir.parent().map(|parent| parent.to_path_buf()) {
+                browser_rows.push(nav_row(0, "↑ ..".to_string(), parent));
+            }
+            for (ix, entry) in self.fs_browser_entries.iter().enumerate() {
+                if entry.is_dir {
+                    browser_rows.push(nav_row(
+                        ix + 1,
+                        format!("{} /", entry.name),
+                        entry.path.clone(),
+                    ));
+                } else {
+                    browser_rows.push(
+                        div()
+                            .text_sm()
+                            .px_2()
+                            .py_1()
+                            .text_color(muted)
+                            .child(entry.name.clone())
+                            .into_any_element(),
+                    );
+                }
+            }
+            browser_rows.push(
+                div()
+                    .text_sm()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(primary)
+                    .text_color(primary_foreground)
+                    .cursor_pointer()
+                    .child("Use this folder")
+                    .id("fs-browser-use")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.use_fs_browser_dir(cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
         div()
             .flex()
             .flex_col()
@@ -2990,6 +3356,7 @@ impl Demo {
                     .child(format!("{}: {}", step.title, step.prompt)),
             )
             .child(div().flex().flex_col().gap_1().children(rows))
+            .children(browser_rows)
             .child(
                 div()
                     .flex()
@@ -3807,7 +4174,10 @@ impl Demo {
             spreadsheet_column_name(selected_col as usize),
             selected_row + 1
         );
-        let status = state.status.clone();
+        let status = match &self.dialog_notice {
+            Some(notice) => format!("{} — {notice}", state.status),
+            None => state.status.clone(),
+        };
         let renaming = state.renaming;
         // Rename + delete live in the shared drawer; render the rename
         // form here only when session rename mode is open (e.g. palette).
@@ -4600,6 +4970,32 @@ mod tests {
             !state.can_undo,
             "selecting a cell is not recorded in undo history"
         );
+    }
+
+    #[test]
+    fn fs_browser_lists_directories_first_and_reports_errors() {
+        let root =
+            std::env::temp_dir().join(format!("sheetah-fs-browser-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("zeta")).expect("make dir");
+        std::fs::create_dir_all(root.join("alpha")).expect("make dir");
+        std::fs::write(root.join("file.txt"), "x").expect("make file");
+
+        let entries = list_fs_entries(&root).expect("list the temp dir");
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["alpha", "zeta", "file.txt"],
+            "directories first, then files, each name-sorted"
+        );
+        assert!(entries[0].is_dir && !entries[2].is_dir);
+        assert!(
+            list_fs_entries(&root.join("missing")).is_err(),
+            "an unreadable directory reports an error instead of an empty list"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

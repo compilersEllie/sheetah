@@ -89,7 +89,9 @@ and should be converted as their frontends grow:
 - `sheetah-parallax`: navigation (`MoveSelection`), absolute selection from cell taps,
   conversion jumps and CSV import (`SelectCell`), column-type cycling (`CycleColumnKind`),
   rename/column-editor cancel (`Cancel`) and the drawer's rename opener (`BeginRename`) dispatch
-  shared commands on the session worker. Still direct: palette and command-step selection by
+  shared commands on the session worker. CSV import/export open the Android document picker
+  (SAF) when their path prompt appears; the workspace-directory step browses the readable
+  filesystem in-app instead of relying on a typed path. Still direct: palette and command-step selection by
   index, per-keystroke palette/step draft sync and the char-level draft adapters (the session
   has no set-draft command), opening the column editor on a tapped but unselected column, and
   notes-session mutations (notes commands are not unified yet).

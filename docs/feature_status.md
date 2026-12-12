@@ -67,7 +67,7 @@ migration PR fills the column.
 | Display sort and filters | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Persisted per view. |
 | Named views | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Multiple named views per table (create/rename/delete/switch, `v` cycles in TUI); active view persisted per table. See [`table_roadmap.md`](table_roadmap.md) slice 4. |
 | Table tag filter | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | |
-| CSV import/export | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | GPUI native file dialogs (import/export, workspace directory); TUI path prompts; CLI takes paths. Parallax only previews synthetic CSV text in the file tree. |
+| CSV import/export | ✅ | ✅ | ✅ | ✅ | 🚧 | Partial | GPUI native file dialogs (import/export, workspace directory); TUI path prompts; CLI takes paths. Parallax uses the Android document picker for CSV import/export with status feedback; workspace directories are browsed in-app over readable roots (the platform layer has no folder picker yet). |
 | Command palette | ✅ | ✅ | ✅ | 🚧 | 🚧 | Partial | Context-gated entries and multi-step flows (`table.new-named`, `table.switch`, `table.export`) in the model; GPUI/TUI render palette + step panels, Parallax renders both for model flows (its file-manager flows stay shell-local). CLI `commands` lists the registry; it cannot run palette entries interactively. |
 | Cell search (index-backed) | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Palette **Search cells…** multi-step flow; literal via trigram index, `/regex/` supported; selects first hit, count in status. See [`search.md`](search.md). |
 | Add row / add column | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Keys and palette entries; Parallax `+ Row`/`+ Column` buttons. |
