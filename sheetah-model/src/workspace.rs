@@ -103,14 +103,21 @@ impl Workspace {
                 backend_name
             )));
         }
-        let Some(backend_kind) = self.backend_kinds.get(&backend_kind_name) else {
+        // Kinds resolve by stable id or legacy display name; configs always
+        // store the canonical id.
+        let Some(backend_kind) = self
+            .backend_kinds
+            .values()
+            .find(|kind| kind.id == backend_kind_name || kind.name == backend_kind_name)
+        else {
             return Err(SheetahError::NoBackendKindError(backend_kind_name));
         };
+        let backend_kind = backend_kind.clone();
 
         // Create the backend data.
         let config = BackendConfig {
             name: options.name.clone(),
-            kind: backend_kind_name,
+            kind: backend_kind.id.to_string(),
             version: options.version.clone(),
             relative_path: options.relative_path.clone(),
         };
@@ -577,14 +584,16 @@ mod tests {
         };
 
         let mut workspace = Workspace::open_config(&config).await?;
-        assert_eq!(workspace.backend_configs(), config.backends);
-        assert_eq!(workspace.config().backends, config.backends);
+        // Stored configs canonicalize legacy display-name kinds to stable ids.
+        let mut expected = config.backends.clone();
+        for entry in &mut expected {
+            entry.kind = "memory".to_string();
+        }
+        assert_eq!(workspace.backend_configs(), expected);
+        assert_eq!(workspace.config().backends, expected);
 
         workspace.remove_backend("alpha".to_string(), false).await?;
-        assert_eq!(
-            workspace.backend_configs(),
-            vec![config.backends[1].clone()]
-        );
+        assert_eq!(workspace.backend_configs(), vec![expected[1].clone()]);
 
         // Removing a backend that is not live leaves configs untouched.
         workspace
@@ -760,6 +769,7 @@ mod tests {
         workspace.backend_kinds.insert(
             "Mock".to_string(),
             BackendKind {
+                id: "mock",
                 name: "Mock",
                 create: &create_mock_backend,
             },
@@ -780,6 +790,7 @@ mod tests {
         workspace.backend_kinds.insert(
             "Failing mock".to_string(),
             BackendKind {
+                id: "failing-mock",
                 name: "Failing mock",
                 create: &create_failing_setup_backend,
             },

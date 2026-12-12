@@ -56,6 +56,10 @@ pub struct BackendSummary {
 
 #[derive(Clone)]
 pub struct BackendKind {
+    /// Stable machine id stored in workspace configs (`sqlite`, `memory`, ...).
+    /// Config files are a format promise: ids never change once shipped.
+    pub id: &'static str,
+    /// Human-readable display name (backend lists, the add-backend flow).
     pub name: &'static str,
     /// Lazily create an on disk store for this backend.
     pub create:
@@ -63,6 +67,15 @@ pub struct BackendKind {
 }
 
 inventory::collect!(BackendKind);
+
+/// Resolve a registered backend kind by stable id or by display name.
+/// Workspace configs written before kind ids existed store display names
+/// (`SQLite`, `In Memory (volatile)`); accepting both keeps those files
+/// loading while new writes canonicalize to ids.
+pub fn backend_kind_by_id_or_name(kind: &str) -> Option<&'static BackendKind> {
+    inventory::iter::<BackendKind>()
+        .find(|registered| registered.id == kind || registered.name == kind)
+}
 
 /// A capability group a [`Backend`] may implement (see
 /// `docs/frontend_backend_traits.md` section 6.3). A group is supported only
