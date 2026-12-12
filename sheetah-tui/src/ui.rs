@@ -292,6 +292,7 @@ fn markdown_prefix_style(kind: MarkdownLineKind, base: Style) -> Style {
         MarkdownLineKind::BlockQuote => style.fg(Color::Green),
         MarkdownLineKind::CodeBlock => style.fg(Color::Magenta),
         MarkdownLineKind::TableRow => style.fg(Color::Blue),
+        MarkdownLineKind::TableEmbed => style.fg(Color::Cyan),
         MarkdownLineKind::Paragraph => style,
     }
 }
@@ -307,6 +308,7 @@ fn markdown_line_style(kind: MarkdownLineKind, base: Style) -> Style {
         MarkdownLineKind::BlockQuote => base.fg(Color::Green),
         MarkdownLineKind::CodeBlock => base.fg(Color::Magenta),
         MarkdownLineKind::TableRow => base.fg(Color::Blue),
+        MarkdownLineKind::TableEmbed => base.fg(Color::Cyan).add_modifier(Modifier::BOLD),
         MarkdownLineKind::ListItem | MarkdownLineKind::Paragraph => base,
     }
 }
@@ -324,6 +326,9 @@ fn markdown_span_style(style: InlineStyle, base: Style) -> Style {
     }
     if style.contains(InlineStyle::LINK) {
         out = out.fg(Color::Blue).add_modifier(Modifier::UNDERLINED);
+    }
+    if style.contains(InlineStyle::TABLE_REF) {
+        out = out.fg(Color::Cyan).add_modifier(Modifier::BOLD);
     }
     if style.contains(InlineStyle::IMAGE) {
         out = out
