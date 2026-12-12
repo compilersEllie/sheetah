@@ -184,9 +184,10 @@ unmerged branches.
   Android on-device storage for Parallax are planned — [`feature_status.md`](feature_status.md).
   Workspace-directory selection (settings/env/`--workspace`, recents, runtime
   `switch_workspace`) has landed for GPUI/TUI/CLI, including the palette switching flow
-  with notes re-rooting; Parallax desktop builds now persist to the chosen workspace too,
-  while Android on-device storage and its switching UI remain — see the
-  shell-convergence plan (`parallax_alignment.md`, landing separately).
+  with notes re-rooting; Parallax desktop and Android builds now persist to a workspace
+  (desktop: chosen directory; Android: app-private files dir via JNI), while the
+  Parallax switching UI remains — see the shell-convergence plan
+  (`parallax_alignment.md`, landing separately).
 - **App surfaces:** query console, charts, forms, and graph view are planned. Branding: the
   Rising Bars icon is wired into packaging/GPUI/Parallax; Warm Pelt palette promotion remains
   an open experiment — [`branding.md`](branding.md).
