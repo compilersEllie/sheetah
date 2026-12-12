@@ -456,6 +456,21 @@ pub struct Values2D {
     columns: Index,
 }
 
+impl Clone for Values2D {
+    fn clone(&self) -> Self {
+        Self {
+            // Deref the Box first: `Box<dyn Value>` also implements Value, and calling
+            // `cloned` on the Box itself would double-box and break every later downcast.
+            values: self
+                .values
+                .iter()
+                .map(|value| value.as_ref().cloned())
+                .collect(),
+            columns: self.columns,
+        }
+    }
+}
+
 impl Values2D {
     pub fn new(columns: Index, rows: Index, values: Vec<Box<dyn Value>>) -> Result<Self> {
         if ((columns * rows) as usize) != values.len() {

@@ -16,7 +16,7 @@ use tokio::sync::RwLock;
 
 pub type InMemoryTable = Values2D;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct InMemoryBackend {
     options: BackendOptions,
     tables: HashMap<TableId, Table>,
