@@ -21,6 +21,8 @@ _sheetah_tui() {
         'delete:Delete a table'
         'import:Import a CSV file'
         'export:Export a table to CSV'
+        'undo:Undo the last spreadsheet change'
+        'redo:Redo the last undone spreadsheet change'
         'completions:Print shell completion'
         'help:Show help'
     )
