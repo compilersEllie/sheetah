@@ -22,9 +22,12 @@ backend-csv = ["sheetah-model/backend-csv"]
 log = "0.4"
 markdown-editor = { path = "../markdown-editor", version = "0.1.0" }
 parallax = "0.6"
-pollster = "0.4"
 sheetah-model = { path = "../sheetah-model", version = "0.1.1-pre-alpha", default-features = false }
 tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+# Host tests still drive async helpers synchronously.
+pollster = "0.4"
 
 [target.'cfg(not(any(target_os = "android", target_family = "wasm")))'.dependencies]
 env_logger = "0.11"

@@ -1137,6 +1137,9 @@ struct Demo {
     /// Set by worker completions that changed the selection/table; consumed
     /// in `render` to resync the cell field (which needs a window).
     pending_cell_sync: bool,
+    /// Sessions are still opening on the worker; `render` shows the loading
+    /// pane instead of an empty workspace.
+    starting: bool,
     /// Serial worker for session jobs: submitted futures run on its own
     /// thread/runtime in submission order; `cx.spawn` only awaits results.
     worker: SessionWorker,
@@ -1157,9 +1160,6 @@ struct Demo {
     _subs: Vec<Subscription>,
 }
 
-/// Startup only: sessions are opened before the worker/UI bridge exists, so
-/// this stays `block_on` for now (see the PR body).
-///
 /// Appearance mode to start with: the workspace settings' choice on
 /// persistent desktop builds, the Auto default everywhere else.
 #[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
@@ -1192,60 +1192,183 @@ fn persist_appearance_mode(dir: &std::path::Path, mode: ColorMode) {
     }
 }
 
-/// Open the persistent sessions (desktop builds with the SQLite feature):
-/// the spreadsheet session on the settings backend inside the chosen
-/// workspace directory (attached, so backend switching works), and notes
-/// from the workspace vault. Attach failures fall back to the settings
-/// backend alone, mirroring the GPUI/TUI startup pattern.
+/// Startup handles, built synchronously so `Demo::new` never blocks; [`startup`]
+/// opens them on the session worker. The workspace settings overlay is applied
+/// here so the handles resolve the same paths the old synchronous open used.
 #[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
-fn open_sessions() -> (frontend::LocalNotesSession, SpreadsheetSession) {
+fn session_handles() -> (NotesHandle, SpreadsheetSession) {
     let mut settings = Settings::load().unwrap_or_default();
     let dir = settings.workspace_dir();
     if let Err(error) = settings.overlay_workspace_config(&dir) {
         log::warn!("ignoring workspace settings overlay: {error}");
     }
     let session = frontend::local_at(settings.resolve_in_workspace(&settings.database.path));
+    let notes = frontend::local_notes(settings.resolve_in_workspace(&settings.notes.vault_path));
+    (notes, session)
+}
+
+/// In-memory handles for Android, and builds without the SQLite feature.
+#[cfg(not(all(feature = "backend-sqlite", not(target_os = "android"))))]
+fn session_handles() -> (NotesHandle, SpreadsheetSession) {
+    (frontend::memory_notes(), frontend::memory())
+}
+
+/// Open the persistent sessions (desktop builds with the SQLite feature): the
+/// spreadsheet session on the settings backend inside the chosen workspace
+/// directory (attached, so backend switching works), and notes from the
+/// workspace vault. Attach failures fall back to the settings backend alone,
+/// mirroring the GPUI/TUI startup pattern.
+#[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
+async fn open_sessions<S: sheetah_model::frontend::NoteStore + Send + Sync>(
+    notes: &NotesSession<S>,
+    session: SpreadsheetSession,
+) -> SpreadsheetSession {
+    let mut settings = Settings::load().unwrap_or_default();
+    let dir = settings.workspace_dir();
+    if let Err(error) = settings.overlay_workspace_config(&dir) {
+        log::warn!("ignoring workspace settings overlay: {error}");
+    }
     let first = BackendConfig {
         name: "local".to_string(),
         kind: "sqlite".to_string(),
         version: "0".to_string(),
         relative_path: settings.database.path.clone(),
     };
-    pollster::block_on(async {
-        // Attach failures fall back to the settings backend alone (the
-        // session still opens), so log and continue.
-        if let Err(error) = frontend::attach_local_workspace(&session, &dir, first).await {
-            log::warn!("attach workspace {dir:?} failed: {error}");
-        }
-        session.open().await
-    })
-    .expect("open the persistent session");
+    if let Err(error) = frontend::attach_local_workspace(&session, &dir, first).await {
+        log::warn!("attach workspace {dir:?} failed: {error}");
+    }
+    if let Err(error) = session.open().await {
+        log::error!("open the persistent session failed: {error}");
+    }
     if let Err(error) = Settings::record_workspace_in_global(&dir) {
         log::warn!("record workspace failed: {error}");
     }
-    let notes = frontend::local_notes(settings.resolve_in_workspace(&settings.notes.vault_path));
-    pollster::block_on(notes.open()).expect("open the notes session");
-    (notes, session)
+    if let Err(error) = notes.open().await {
+        log::error!("open the notes session failed: {error}");
+    }
+    session
 }
 
-/// Startup only: see the persistent variant above.
-///
 /// Open the in-memory sessions (Android, and builds without the SQLite
 /// feature): a workspace-backed memory session when available, plain
 /// in-memory otherwise. Nothing persists across launches yet.
 #[cfg(not(all(feature = "backend-sqlite", not(target_os = "android"))))]
-fn open_sessions() -> (frontend::MemoryNotesSession, SpreadsheetSession) {
-    let notes = frontend::memory_notes();
-    pollster::block_on(notes.open()).expect("open the notes session");
-    let session = match pollster::block_on(frontend::memory_workspace()) {
+async fn open_sessions<S: sheetah_model::frontend::NoteStore + Send + Sync>(
+    notes: &NotesSession<S>,
+    session: SpreadsheetSession,
+) -> SpreadsheetSession {
+    if let Err(error) = notes.open().await {
+        log::error!("open the notes session failed: {error}");
+    }
+    match frontend::memory_workspace().await {
         Ok(session) => session,
-        Err(_) => {
-            let session = frontend::memory();
-            pollster::block_on(session.open()).expect("open the in-memory session");
+        Err(error) => {
+            log::error!("open the memory workspace failed: {error}");
+            if let Err(error) = session.open().await {
+                log::error!("open the in-memory session failed: {error}");
+            }
             session
         }
-    };
-    (notes, session)
+    }
+}
+
+/// Notes seeded on a fresh vault (first run or an empty store).
+const SAMPLE_NOTES: [(&str, &str); 3] = [
+    (
+        "inbox",
+        "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie",
+    ),
+    ("ideas", "# Ideas\n\nA grid that edits cells inline"),
+    (
+        "guide",
+        "# Sheetah guide
+
+A local-first **notes and spreadsheet** app.
+
+## Moving around
+
+- type in the cell field to autosave the selected cell
+- the arrow pad moves the selection
+- tap a column header to edit its schema
+
+## Storage
+
+| Layer | Crate |
+|---|---|
+| model | sheetah-model |
+| shell | sheetah-parallax |
+
+> Everything is stored locally.
+
+```rust
+let session = frontend::local_workspace_at(workspace_dir)?;
+```
+
+## Notes
+
+Notes are Markdown, so headings, **bold**, *italic*, `code`,
+[links](https://example.com) and lists all render.
+
+1. open a note from the side menu
+2. tap a line to edit it as raw Markdown
+3. drag to scroll
+",
+    ),
+];
+
+/// Everything the shell needs once the startup worker finishes.
+struct Startup {
+    session: SpreadsheetSession,
+    files: Vec<TreeFile>,
+    first_note: String,
+    first_sheet: Option<TableId>,
+}
+
+/// Seed a fresh vault, select the first note, then load the tree. Runs after
+/// [`open_sessions`] on the worker, in submission order.
+async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
+    notes: NotesSession<S>,
+    session: SpreadsheetSession,
+) -> Startup {
+    if notes.state().notes.is_empty() {
+        for (id, source) in SAMPLE_NOTES {
+            if let Err(error) = notes.create_note(id, source).await {
+                log::error!("seed note {id} failed: {error}");
+            }
+        }
+        if let Err(error) = notes.select_note_by_name("inbox").await {
+            log::error!("select the first note failed: {error}");
+        }
+    }
+    let files = load_tree_files(&notes, &session).await;
+    let notes_state = notes.state();
+    let first_note = notes_state
+        .selected
+        .as_ref()
+        .map(|id| id.as_str().to_string())
+        .or_else(|| {
+            notes_state
+                .notes
+                .first()
+                .map(|summary| summary.id.as_str().to_string())
+        })
+        .unwrap_or_else(|| "inbox".to_string());
+    let first_sheet = session.state().table_id;
+    Startup {
+        session,
+        files,
+        first_note,
+        first_sheet,
+    }
+}
+
+/// Open the sessions, then finish startup — all on the session worker.
+async fn startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
+    notes: NotesSession<S>,
+    session: SpreadsheetSession,
+) -> Startup {
+    let session = open_sessions(&notes, session).await;
+    finish_startup(notes, session).await
 }
 
 impl Demo {
@@ -1323,77 +1446,12 @@ impl Demo {
             TextField::new("tree-rename", cx)
                 .configuration(ime_configuration(FieldKind::TreeRename))
         });
-        let (notes, session) = open_sessions();
-        if notes.state().notes.is_empty() {
-            for (id, source) in [
-                (
-                    "inbox",
-                    "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie",
-                ),
-                ("ideas", "# Ideas\n\nA grid that edits cells inline"),
-                (
-                    "guide",
-                    "# Sheetah guide
-
-A local-first **notes and spreadsheet** app.
-
-## Moving around
-
-- type in the cell field to autosave the selected cell
-- the arrow pad moves the selection
-- tap a column header to edit its schema
-
-## Storage
-
-| Layer | Crate |
-|---|---|
-| model | sheetah-model |
-| shell | sheetah-parallax |
-
-> Everything is stored locally.
-
-```rust
-let session = frontend::local_workspace_at(workspace_dir)?;
-```
-
-## Notes
-
-Notes are Markdown, so headings, **bold**, *italic*, `code`,
-[links](https://example.com) and lists all render.
-
-1. open a note from the side menu
-2. tap a line to edit it as raw Markdown
-3. drag to scroll
-",
-                ),
-            ] {
-                // Startup seeding (before the Demo/worker exist): stays block_on.
-                pollster::block_on(notes.create_note(id, source)).expect("seed a note");
-            }
-            pollster::block_on(notes.select_note_by_name("inbox")).expect("select the first note");
-        }
-        // Startup load (same reason); later refreshes run on the worker.
-        let files = pollster::block_on(load_tree_files(&notes, &session));
-        let tree = tree_from_files(&files);
-
-        let notes_state = notes.state();
-        let first_note = notes_state
-            .selected
-            .as_ref()
-            .map(|id| id.as_str().to_string())
-            .or_else(|| {
-                notes_state
-                    .notes
-                    .first()
-                    .map(|summary| summary.id.as_str().to_string())
-            })
-            .unwrap_or_else(|| "inbox".to_string());
-        let first_sheet = session
-            .state()
-            .table_id
-            .expect("the memory session seeds a first table");
+        // Build the handles now; `start_startup` opens them on the worker and
+        // fills tabs/tree on completion (the first frames show the loading
+        // pane rather than blocking the UI thread).
+        let (notes, session) = session_handles();
         let mut demo = Self {
-            tabs: vec![Pane::Note(first_note), Pane::Sheet(first_sheet)],
+            tabs: Vec::new(),
             active_tab: 0,
             show_menu: false,
             editing_line: None,
@@ -1403,7 +1461,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             column_field,
             palette_field,
             new_folder_field,
-            files,
+            files: Vec::new(),
             extra_dirs: Vec::new(),
             moved_files: Vec::new(),
             show_new_folder: false,
@@ -1420,11 +1478,12 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             seed_rename_field: false,
             seed_column_field: false,
             pending_cell_sync: false,
+            starting: true,
             worker: SessionWorker::new(),
             recent_commands: Vec::new(),
             pinned_commands: Vec::new(),
             notes,
-            tree,
+            tree: Vec::new(),
             selected: None,
             session,
             behaviour: None,
@@ -1538,7 +1597,55 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             folder_sub,
             tree_rename_sub,
         ];
+        demo.start_startup(cx);
         demo
+    }
+
+    /// Open the sessions and build the initial workspace on the worker: seed a
+    /// fresh vault, select the first note, load the tree, then fill the tabs.
+    /// `render` shows [`Demo::loading_view`] until the completion runs.
+    fn start_startup(&mut self, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { startup(notes, session).await },
+            |this, cx, startup| {
+                this.session = startup.session;
+                this.files = startup.files;
+                this.rebuild_tree();
+                this.tabs = vec![Pane::Note(startup.first_note)];
+                if let Some(sheet) = startup.first_sheet {
+                    this.tabs.push(Pane::Sheet(sheet));
+                }
+                this.active_tab = 0;
+                this.starting = false;
+                this.pending_cell_sync = true;
+                cx.notify();
+            },
+        );
+    }
+
+    /// First frame(s) while the startup worker opens the sessions.
+    fn loading_view(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let colors = cx.theme().colors;
+        div()
+            .id("app-root")
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .bg(colors.background)
+            .text_color(colors.foreground)
+            .child(rising_bars(72.))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(colors.muted_foreground)
+                    .child("Opening workspace…"),
+            )
     }
 
     /// Seed the text fields; needs a window, so it runs after the view exists.
@@ -3743,6 +3850,9 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
 
 impl Render for Demo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.starting {
+            return self.loading_view(cx);
+        }
         if self.pending_palette_clear {
             self.pending_palette_clear = false;
             self.palette_field
@@ -4180,6 +4290,34 @@ mod tests {
                 .any(|f| f.path == std::path::Path::new("sheets/Sheet1.csv")),
             "active sheet exposed as csv under its table name, got: {:?}",
             files.iter().map(|f| &f.path).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn startup_seeds_a_fresh_vault_and_lists_the_tree() {
+        let notes = frontend::memory_notes();
+        pollster::block_on(notes.open()).expect("open the notes session");
+        let sheet = frontend::memory();
+        pollster::block_on(sheet.open()).expect("open the in-memory session");
+        let startup = pollster::block_on(finish_startup(notes, sheet));
+        assert_eq!(startup.first_note, "inbox", "the seeded note is selected");
+        assert!(
+            startup.first_sheet.is_some(),
+            "the session seeds a table for the first tab"
+        );
+        assert!(
+            startup
+                .files
+                .iter()
+                .any(|f| f.path == std::path::Path::new("notes/inbox.md")),
+            "the tree lists the seeded note"
+        );
+        assert!(
+            startup
+                .files
+                .iter()
+                .any(|f| f.path == std::path::Path::new("sheets/Sheet1.csv")),
+            "the tree lists the seeded table"
         );
     }
 
