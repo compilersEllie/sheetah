@@ -154,8 +154,11 @@ jobs:
     - name: Benchmark regression check
       if: steps.changes.outputs.code == 'true'
       run: |
-        cargo bench -p sheetah-model --bench executor --profile dev -- --output-format bencher | tee bench.out
-        cargo bench -p sheetah-model --bench tree --profile dev -- --output-format bencher | tee -a bench.out
+        # rust-cache can restore a partial criterion baseline; start clean so
+        # criterion never tries to compare against missing sample files.
+        rm -rf target/criterion
+        cargo bench -p sheetah-model --bench executor --profile dev -- --output-format bencher --noplot | tee bench.out
+        cargo bench -p sheetah-model --bench tree --profile dev -- --output-format bencher --noplot | tee -a bench.out
         python3 scripts/check_bench_regression.py bench.out
 
     - name: Build
