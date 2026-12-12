@@ -607,4 +607,27 @@ mod tests {
             prop_assert_eq!(grid.get(column, row).unwrap().bytes(), expected);
         }
     }
+
+    #[test]
+    fn cloning_values_preserves_concrete_types() {
+        let values = Values2D::new(
+            Index::new(2),
+            Index::new(1),
+            vec![Box::new(Blank), Box::new(7i32)],
+        )
+        .expect("values");
+        let cloned = values.clone();
+        // A double-boxed cell still reports the same name but fails the downcast, which is
+        // exactly the bug `Values2D::clone` must not reintroduce.
+        assert!(crate::schema::is_blank(
+            cloned.get(Index::new(0), Index::new(0)).expect("blank")
+        ));
+        assert_eq!(
+            cloned
+                .get(Index::new(1), Index::new(0))
+                .expect("integer")
+                .to_text(),
+            "7"
+        );
+    }
 }
