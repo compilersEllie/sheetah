@@ -464,3 +464,69 @@ fn wrapped_quote_lines_keep_the_prefix() {
     assert_eq!(quoted.len(), 2);
     assert!(quoted.iter().all(|line| !line.prefix.is_empty()));
 }
+
+#[test]
+fn table_references_render_as_labelled_table_spans() {
+    let doc = render_markdown("![[table:Budget]] and [[table:Plan|Q3]]");
+    let spans: Vec<_> = doc.lines.iter().flat_map(|line| &line.spans).collect();
+    assert!(
+        spans
+            .iter()
+            .any(|span| span.style.contains(InlineStyle::TABLE_REF) && span.text.contains("Budget")),
+        "{spans:?}"
+    );
+    assert!(
+        spans.iter().any(|span| span.text.contains("Q3")),
+        "{spans:?}"
+    );
+    assert!(
+        !doc.lines
+            .iter()
+            .any(|line| line.plain_text().contains("table:")),
+        "the raw table: target must not leak: {:?}",
+        doc.lines
+    );
+}
+
+#[test]
+fn sheetah_table_links_are_styled_as_table_references() {
+    let doc = render_markdown("[Budget](sheetah:table/1)");
+    let span = &doc.lines[0].spans[0];
+    assert_eq!(span.text, "Budget");
+    assert!(span.style.contains(InlineStyle::TABLE_REF));
+}
+
+#[test]
+fn sheetah_table_fences_render_a_compact_summary() {
+    let doc = render_markdown(
+        "```sheetah-table\ntable: Budget\nview: active\nsort: Amount desc\nlimit: 5\n```",
+    );
+    let line = doc
+        .lines
+        .iter()
+        .find(|line| line.kind == MarkdownLineKind::TableEmbed)
+        .expect("table embed line");
+    let text = line.plain_text();
+    assert!(text.contains("Budget"), "{text}");
+    assert!(text.contains("view active"), "{text}");
+    assert!(text.contains("sort Amount desc"), "{text}");
+    assert!(text.contains("limit 5"), "{text}");
+    assert!(
+        line.spans
+            .iter()
+            .any(|span| span.style.contains(InlineStyle::TABLE_REF))
+    );
+}
+
+#[test]
+fn bad_sheetah_table_fences_keep_the_error_visible() {
+    let doc = render_markdown("```sheetah-table\nview: active\n```");
+    let line = doc
+        .lines
+        .iter()
+        .find(|line| line.kind == MarkdownLineKind::TableEmbed)
+        .expect("table embed line");
+    let text = line.plain_text();
+    assert!(text.contains("table embed error"), "{text}");
+    assert!(text.contains("table: is required"), "{text}");
+}
