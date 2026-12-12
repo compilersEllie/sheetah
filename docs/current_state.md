@@ -54,7 +54,9 @@ are historical/future targets; the shipped thin slice is described in
   filter/set commands, cell editing, row/column growth, display-only view sorting (ascending,
   descending, then unsorted; numeric and natural-order comparison) stored as per-table view
   definitions in `sheetah_views`, save, startup seeding/active-table restore, status messages,
-  and async stale-update guards. Guards are per command kind (table/data/rename), so
+  async stale-update guards, and bounded per-session undo/redo history (recorded by `dispatch`
+  around mutating commands; refused across a backend/workspace switch; never persisted).
+  Guards are per command kind (table/data/rename), so
   an edit and a rename can both complete while stale results are still discarded atomically. Backends
   live in `backends/` (`in_memory`, `sqlite`, and a planned `csv` stub). SQLite now stores cells in
   wide native typed columns and metadata in relational tables; legacy JSON-format databases are
@@ -102,9 +104,10 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 633 `sheetah-model` tests (including schema inference/parsing, the session
-layer, native-column SQLite persistence, legacy-format rejection, typed SQLite conversion, tags,
-markdown rendering, view sorting/filtering, named-view management, structural row/column
+The suite currently has 653 `sheetah-model` tests (including schema inference/parsing, the session
+layer, spreadsheet undo/redo on both backends, native-column SQLite persistence, legacy-format
+rejection, typed SQLite conversion, tags, markdown rendering, view sorting/filtering,
+named-view management, structural row/column
 edits and view-definition storage, formula parsing/
 evaluation/recalculation, workspace-tree model/
 content sync/session, note parsing/store/session with `NoteUid` identity, media-embed path
@@ -155,8 +158,6 @@ unmerged branches.
 - **Tables:** all five slices of [`table_roadmap.md`](table_roadmap.md) have shipped
   (filters, structural edits, CSV, named views, formulas). Remaining table-adjacent work is
   in the parking lot there (formatting, find & replace, range operations, charts).
-- **Spreadsheet undo/redo:** planned design in
-  [`commands.md`](commands.md#undo--redo-planned) (notes-editor undo already ships).
 - **Notes:** configurable vault path and last-opened-note restore remain —
   [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md) slice E (rich rendering, external-edit refresh,
   and the TUI notes tab have shipped). Graph view is post-MVP.
