@@ -13,7 +13,7 @@ categories = ["gui", "database"]
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["backend-memory"]
+default = ["backend-memory", "backend-sqlite"]
 backend-memory = ["sheetah-model/backend-memory"]
 backend-sqlite = ["sheetah-model/backend-sqlite"]
 backend-csv = ["sheetah-model/backend-csv"]

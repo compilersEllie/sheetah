@@ -16,14 +16,24 @@ use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent, TextFieldPart};
 use parallax::widgets::{ControlSize, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
-    self, ColorMode, Command, InlineStyle, InputMode, MarkdownLineKind, MemoryNotesSession,
-    MemorySession, PaletteEntry, TableId, TableSummary, looks_like_markdown,
-    render_markdown_cached, spreadsheet_column_name,
+    self, ColorMode, Command, InlineStyle, InputMode, MarkdownLineKind, NotesSession, PaletteEntry,
+    SpreadsheetSession, TableId, TableSummary, looks_like_markdown, render_markdown_cached,
+    spreadsheet_column_name,
 };
+#[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
+use sheetah_model::frontend::{BackendConfig, Settings};
+
+/// Notes session backing the shell: file-backed when a persistent workspace
+/// is available (desktop builds with the SQLite feature), in-memory
+/// otherwise (Android until platform storage lands).
+#[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
+type NotesHandle = frontend::LocalNotesSession;
+#[cfg(not(all(feature = "backend-sqlite", not(target_os = "android"))))]
+type NotesHandle = frontend::MemoryNotesSession;
 
 /// Replace the session's edit draft with `text`, using the session's char-level
 /// edit API (there is no whole-text setter).
-fn replace_draft(session: &MemorySession, text: &str) {
+fn replace_draft(session: &SpreadsheetSession, text: &str) {
     session.start_edit();
     let draft = session.state().draft;
     for _ in draft.chars() {
@@ -36,7 +46,7 @@ fn replace_draft(session: &MemorySession, text: &str) {
 
 /// Replace the session's rename draft with `text`, using the session's
 /// char-level rename API (call `begin_rename` first).
-fn replace_rename_draft(session: &MemorySession, text: &str) {
+fn replace_rename_draft(session: &SpreadsheetSession, text: &str) {
     let draft = session.state().rename_draft;
     for _ in draft.chars() {
         session.pop_rename_char();
@@ -47,13 +57,13 @@ fn replace_rename_draft(session: &MemorySession, text: &str) {
 }
 
 /// Open the column editor for `column` and return the name to seed the field with.
-fn open_column_editor(session: &MemorySession, column: u32) -> Option<String> {
+fn open_column_editor(session: &SpreadsheetSession, column: u32) -> Option<String> {
     session.begin_column_editor(column);
     session.state().column_editor.map(|editor| editor.name)
 }
 
 /// Replace the column editor's name draft with `text` via its char-level API.
-fn replace_column_editor_name(session: &MemorySession, text: &str) {
+fn replace_column_editor_name(session: &SpreadsheetSession, text: &str) {
     let Some(editor) = session.state().column_editor else {
         return;
     };
@@ -66,7 +76,7 @@ fn replace_column_editor_name(session: &MemorySession, text: &str) {
 }
 
 /// Write `text` into the column editor and commit it through the session.
-fn commit_column_editor_text(session: &MemorySession, text: &str) {
+fn commit_column_editor_text(session: &SpreadsheetSession, text: &str) {
     replace_column_editor_name(session, text);
     match pollster::block_on(session.commit_column_editor()) {
         Ok(()) if session.state().column_editor.is_some() => {
@@ -165,30 +175,30 @@ fn ordered_entry_indexes(entries: &[PaletteEntry], pinned: &[&str], recent: &[&s
     out
 }
 
-fn cycle_column_kind(session: &MemorySession, delta: i32) {
+fn cycle_column_kind(session: &SpreadsheetSession, delta: i32) {
     session.cycle_column_editor_kind(delta);
 }
 
 /// Run one spreadsheet command through the session dispatcher (the shell's
 /// table toolbar goes through `Command`, not session mutators directly).
-fn dispatch(session: &MemorySession, command: Command) {
+fn dispatch(session: &SpreadsheetSession, command: Command) {
     if let Err(error) = pollster::block_on(session.dispatch(command)) {
         log::error!("dispatch failed: {error}");
     }
 }
 
-fn dispatch_add_row(session: &MemorySession) {
+fn dispatch_add_row(session: &SpreadsheetSession) {
     dispatch(session, Command::AddRow);
 }
 
-fn dispatch_add_column(session: &MemorySession) {
+fn dispatch_add_column(session: &SpreadsheetSession) {
     dispatch(session, Command::AddColumn);
 }
 
 /// Autosave one cell-field change: replace the draft and commit it through
 /// the session in one step (no Save button). A programmatic echo of the
 /// already-displayed value is skipped.
-fn autosave_cell(session: &MemorySession, text: &str) {
+fn autosave_cell(session: &SpreadsheetSession, text: &str) {
     let state = session.state();
     let displayed = state.displayed_cell(state.selected_column(), state.selected_row());
     if displayed == text && state.input_mode() != InputMode::Editing {
@@ -202,7 +212,7 @@ fn autosave_cell(session: &MemorySession, text: &str) {
 
 /// Autosave one note-field change: start editing if needed, replace the
 /// draft, and commit it. Echoes of the displayed source are skipped.
-fn autosave_note(notes: &MemoryNotesSession, text: &str) {
+fn autosave_note<S: sheetah_model::frontend::NoteStore>(notes: &NotesSession<S>, text: &str) {
     let state = notes.state();
     if text == state.displayed_source() {
         return;
@@ -218,12 +228,12 @@ fn autosave_note(notes: &MemoryNotesSession, text: &str) {
 
 /// Open the session command palette (the Android entry point: the app-bar
 /// Commands button, since there is no keyboard shortcut harness here).
-fn open_palette(session: &MemorySession) {
+fn open_palette(session: &SpreadsheetSession) {
     dispatch(session, Command::BeginCommandPalette);
 }
 
 /// Replace the palette query with the field's text via its char-level API.
-fn sync_palette_query(session: &MemorySession, text: &str) {
+fn sync_palette_query(session: &SpreadsheetSession, text: &str) {
     let Some(palette) = session.state().command_palette else {
         return;
     };
@@ -236,7 +246,7 @@ fn sync_palette_query(session: &MemorySession, text: &str) {
 }
 
 /// Choose palette entry `ix` and run it (`Commit` executes the selection).
-fn run_palette_entry(session: &MemorySession, ix: usize) {
+fn run_palette_entry(session: &SpreadsheetSession, ix: usize) {
     session.select_palette_entry(ix);
     dispatch(session, Command::Commit);
 }
@@ -651,7 +661,10 @@ fn sanitized_file_name(input: &str) -> Option<String> {
 
 /// Rename the selected note (uid preserved by the session) and return its
 /// new slug label.
-fn rename_note_to(notes: &MemoryNotesSession, new_name: &str) -> Option<String> {
+fn rename_note_to<S: sheetah_model::frontend::NoteStore>(
+    notes: &NotesSession<S>,
+    new_name: &str,
+) -> Option<String> {
     if pollster::block_on(notes.rename_note(new_name)).is_err() {
         return None;
     }
@@ -659,7 +672,7 @@ fn rename_note_to(notes: &MemoryNotesSession, new_name: &str) -> Option<String> 
 }
 
 /// Rename a table (identity preserved) through the session rename form API.
-fn rename_sheet_to(session: &MemorySession, id: TableId, new_name: &str) {
+fn rename_sheet_to(session: &SpreadsheetSession, id: TableId, new_name: &str) {
     if pollster::block_on(session.select_table(id)).is_err() {
         return;
     }
@@ -752,7 +765,7 @@ fn tree_from_files(files: &[TreeFile]) -> Vec<FileNode> {
 }
 
 /// The active spreadsheet as CSV text for the file tree's sheet preview.
-fn sheet_csv(session: &MemorySession) -> String {
+fn sheet_csv(session: &SpreadsheetSession) -> String {
     let state = session.state();
     let mut out = state.column_names.join(",");
     for row in 0..state.cells.len() {
@@ -769,7 +782,10 @@ fn sheet_csv(session: &MemorySession) -> String {
 /// name, with its stored source) under `notes/`, and every table as CSV
 /// under `sheets/<table name>.csv`. Until Android storage exists these
 /// come from the in-memory sessions seeded at startup.
-fn load_tree_files(notes: &MemoryNotesSession, session: &MemorySession) -> Vec<TreeFile> {
+fn load_tree_files<S: sheetah_model::frontend::NoteStore>(
+    notes: &NotesSession<S>,
+    session: &SpreadsheetSession,
+) -> Vec<TreeFile> {
     let mut files = Vec::new();
     for summary in notes.state().notes.iter() {
         match pollster::block_on(notes.note_source(&summary.id)) {
@@ -1090,17 +1106,62 @@ struct Demo {
     recent_commands: Vec<&'static str>,
     /// Palette pins, in pin order; always listed before recent entries.
     pinned_commands: Vec<&'static str>,
-    notes: MemoryNotesSession,
+    notes: NotesHandle,
     /// The vault tree loaded from the sessions, and the file opened from it.
     tree: Vec<FileNode>,
     selected: Option<SelectedFile>,
-    session: MemorySession,
+    session: SpreadsheetSession,
     behaviour: Option<parallax::platform::behaviour::Behaviour>,
     /// Auto (the default) follows the OS light/dark setting; Light/Dark force a mode.
     /// Chosen from the sidebar settings, not from app-bar chrome.
     appearance_mode: ColorMode,
     _appearance: Option<Subscription>,
     _subs: Vec<Subscription>,
+}
+
+/// Open the persistent sessions (desktop builds with the SQLite feature):
+/// the spreadsheet session on the settings backend inside the chosen
+/// workspace directory (attached, so backend switching works), and notes
+/// from the workspace vault. Attach failures fall back to the settings
+/// backend alone, mirroring the GPUI/TUI startup pattern.
+#[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
+fn open_sessions() -> (frontend::LocalNotesSession, SpreadsheetSession) {
+    let settings = Settings::load().unwrap_or_default();
+    let dir = settings.workspace_dir();
+    let session = frontend::local_at(settings.resolve_in_workspace(&settings.database.path));
+    let first = BackendConfig {
+        name: "local".to_string(),
+        kind: "SQLite".to_string(),
+        version: "0".to_string(),
+        relative_path: settings.database.path.clone(),
+    };
+    pollster::block_on(async {
+        let _ = frontend::attach_local_workspace(&session, &dir, first).await;
+        session.open().await
+    })
+    .expect("open the persistent session");
+    let _ = Settings::record_workspace_in_global(&dir);
+    let notes = frontend::local_notes(settings.resolve_in_workspace(&settings.notes.vault_path));
+    pollster::block_on(notes.open()).expect("open the notes session");
+    (notes, session)
+}
+
+/// Open the in-memory sessions (Android, and builds without the SQLite
+/// feature): a workspace-backed memory session when available, plain
+/// in-memory otherwise. Nothing persists across launches yet.
+#[cfg(not(all(feature = "backend-sqlite", not(target_os = "android"))))]
+fn open_sessions() -> (frontend::MemoryNotesSession, SpreadsheetSession) {
+    let notes = frontend::memory_notes();
+    pollster::block_on(notes.open()).expect("open the notes session");
+    let session = match pollster::block_on(frontend::memory_workspace()) {
+        Ok(session) => session,
+        Err(_) => {
+            let session = frontend::memory();
+            pollster::block_on(session.open()).expect("open the in-memory session");
+            session
+        }
+    };
+    (notes, session)
 }
 
 impl Demo {
@@ -1135,17 +1196,17 @@ impl Demo {
             TextField::new("tree-rename", cx)
                 .configuration(ime_configuration(FieldKind::TreeRename))
         });
-        let notes = frontend::memory_notes();
-        pollster::block_on(notes.open()).expect("open the notes session");
-        for (id, source) in [
-            (
-                "inbox",
-                "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie",
-            ),
-            ("ideas", "# Ideas\n\nA grid that edits cells inline"),
-            (
-                "guide",
-                "# Sheetah guide
+        let (notes, session) = open_sessions();
+        if notes.state().notes.is_empty() {
+            for (id, source) in [
+                (
+                    "inbox",
+                    "# Inbox\n\nBuy milk\nFix the build\nReply to Ellie",
+                ),
+                ("ideas", "# Ideas\n\nA grid that edits cells inline"),
+                (
+                    "guide",
+                    "# Sheetah guide
 
 A local-first **notes and spreadsheet** app.
 
@@ -1165,7 +1226,7 @@ A local-first **notes and spreadsheet** app.
 > Everything is stored locally.
 
 ```rust
-let session = frontend::memory();
+let session = frontend::local_workspace_at(workspace_dir)?;
 ```
 
 ## Notes
@@ -1177,21 +1238,12 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
 2. tap a line to edit it as raw Markdown
 3. drag to scroll
 ",
-            ),
-        ] {
-            pollster::block_on(notes.create_note(id, source)).expect("seed a note");
-        }
-        pollster::block_on(notes.select_note_by_name("inbox")).expect("select the first note");
-        // Prefer the workspace-backed memory session (backend manager
-        // attached, no directory persistence on Android yet).
-        let session = match pollster::block_on(frontend::memory_workspace()) {
-            Ok(session) => session,
-            Err(_) => {
-                let session = frontend::memory();
-                pollster::block_on(session.open()).expect("open the in-memory session");
-                session
+                ),
+            ] {
+                pollster::block_on(notes.create_note(id, source)).expect("seed a note");
             }
-        };
+            pollster::block_on(notes.select_note_by_name("inbox")).expect("select the first note");
+        }
         let files = load_tree_files(&notes, &session);
         let tree = tree_from_files(&files);
 
@@ -3639,7 +3691,7 @@ parallax::android_main!(launch, open_window);
 mod tests {
     use super::*;
 
-    fn session() -> MemorySession {
+    fn session() -> SpreadsheetSession {
         let session = frontend::memory();
         pollster::block_on(session.open()).expect("open the in-memory session");
         session
