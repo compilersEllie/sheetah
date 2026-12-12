@@ -26,7 +26,8 @@ are historical/future targets; the shipped thin slice is described in
   selection, editing, links/backlinks, tag filtering, the find overlays, media-embed path
   resolution against the vault root, one-level note transclusion, task-checkbox toggling, and
   frontmatter property editing; every frontend calls `refresh()` when entering the notes surface
-  so external edits/renames resync by uid (no file watcher). `note_search` ranks fuzzy quick-switch matches and full-text body
+  so external edits/renames resync by uid, and GPUI/TUI also watch the vault (debounced
+  `refresh()` off the UI thread, PR #148). `note_search` ranks fuzzy quick-switch matches and full-text body
   hits.
   `SpreadsheetState` also exposes `InputMode`, backend/tree metadata, tag filter/results,
   `displayed_cell`, `column_schema`, `desired_column_width`, and `column_schemas`, so both frontends
@@ -74,10 +75,11 @@ are historical/future targets; the shipped thin slice is described in
   headless frontend (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`,
   `completions`, `help`). `frontend.rs` holds the CLI's `Frontend`-trait capability declaration.
 - `sheetah-parallax`: the Parallax (GPUI) Android shell (`src/lib.rs`), built with
-  `cargo parallax`. It renders `SpreadsheetSession` and
-  `NotesSession<InMemoryNoteStore>`, with a synthetic vault tree and on-device screenshots under
-  `docs/screenshots/`. It does not dispatch the shared command layer yet, and it uses no SQLite or
-  file storage on Android yet; `src/main.rs` is the desktop entry for quick checks.
+  `cargo parallax`. It renders `SpreadsheetSession` and `NotesSession`, dispatching
+  `Command`s on a session worker (see [`commands.md`](commands.md)), with a shell-local vault
+  tree and on-device screenshots under `docs/screenshots/`. Persistent builds use SQLite +
+  file notes (desktop workspace dir; Android app-private files dir via JNI), in-memory
+  otherwise; `src/main.rs` is the desktop entry for quick checks.
 
 ## Database paths
 
@@ -88,8 +90,9 @@ are historical/future targets; the shipped thin slice is described in
   directory, so GPUI tests use `sheetah-gpui/sheetah.sqlite`. TUI tests exercise pure UI
   helpers, key translation, and the notes/tree panes against test backends and do not create a
   database. See [`screenshots.md`](screenshots.md) for the capture script and its `--keep-db` flag.
-- `sheetah-parallax` currently opens in-memory backends (`InMemoryBackend`, `InMemoryNoteStore`),
-  so it creates no database file; Android storage paths are still to wire.
+- `sheetah-parallax` persists on persistent builds: desktop to the chosen workspace directory,
+  Android to the app-private files directory (database plus notes vault beside it). Builds
+  without the SQLite feature stay in-memory.
 
 ## Validation
 
@@ -151,8 +154,9 @@ frontends follow the same rule.
 
 ## Unfinished work (index)
 
-Snapshot verified against this checkout on 2026-12-12. Each item links to its owning listing;
-update the owner, not just this index, when work lands. Always check
+Snapshot verified against this checkout on 2026-12-12. The full task tree lives in
+[`tasks.md`](tasks.md); each item below links to its owning listing — update the owner, not
+just this index, when work lands. Always check
 `git branch -a --no-merged main` before starting a slice — several roadmapped features exist on
 unmerged branches.
 
