@@ -13,8 +13,8 @@ use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
 use std::any::Any;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use tokio::sync::RwLock;
+use std::sync::Arc;
+use tokio::sync::{Mutex, RwLock};
 
 const FORMAT_VERSION: &str = "typed-wide-v1";
 
@@ -673,21 +673,19 @@ impl SqliteBackend {
     }
 
     /// Run `job` on the compute pool while holding the SQLite connection, then restore it.
-    /// `&mut self` guarantees the backend write lock is held for the whole round trip, so the
-    /// connection is never needed concurrently.
-    async fn run_on_connection<T, F>(&mut self, job: F) -> Result<T>
+    /// The connection mutex is held across the round trip, so concurrent `&self` callers queue
+    /// instead of racing for the connection.
+    async fn run_on_connection<T, F>(&self, job: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?
+        let mut guard = self.connection.lock().await;
+        let connection = guard
             .take()
             .ok_or_else(|| backend_error("run sqlite operation", "backend is not set up"))?;
         let compute = self.compute.clone();
-        let (connection, result) = compute
+        let outcome = compute
             .run(move || {
                 let mut connection = connection;
                 let result =
@@ -699,14 +697,14 @@ impl SqliteBackend {
                         });
                 (connection, result)
             })
-            .await
-            .map_err(|error| backend_error("run sqlite operation", error))?;
-        *self
-            .connection
-            .lock()
-            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))? =
-            Some(connection);
-        result
+            .await;
+        match outcome {
+            Ok((connection, result)) => {
+                *guard = Some(connection);
+                result
+            }
+            Err(error) => Err(backend_error("run sqlite operation", error)),
+        }
     }
 
     pub fn table_ids(&self) -> Vec<TableId> {
@@ -736,40 +734,29 @@ impl SqliteBackend {
     }
 
     pub async fn active_table(&self) -> Result<Option<TableId>> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
-        let sqlite = connection
-            .as_ref()
-            .ok_or_else(|| backend_error("read active table", "backend is not set up"))?;
-        let value: Option<String> = sqlite
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?",
-                params![ACTIVE_TABLE_KEY],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| backend_error("read active table", error))?;
-        match value {
-            Some(value) => {
-                Ok(Some(TableId::new(value.parse().map_err(|error| {
-                    backend_error("parse active table id", error)
-                })?)))
+        self.run_on_connection(|sqlite| {
+            let value: Option<String> = sqlite
+                .query_row(
+                    "SELECT value FROM meta WHERE key = ?",
+                    params![ACTIVE_TABLE_KEY],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| backend_error("read active table", error))?;
+            match value {
+                Some(value) => {
+                    Ok(Some(TableId::new(value.parse().map_err(|error| {
+                        backend_error("parse active table id", error)
+                    })?)))
+                }
+                None => Ok(None),
             }
-            None => Ok(None),
-        }
+        })
+        .await
     }
 
     pub async fn set_active_table(&mut self, table_id: Option<TableId>) -> Result<()> {
-        {
-            let mut connection = self
-                .connection
-                .lock()
-                .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
-            let sqlite = connection
-                .as_mut()
-                .ok_or_else(|| backend_error("store active table", "backend is not set up"))?;
+        self.run_on_connection(move |sqlite| {
             match table_id {
                 Some(id) => {
                     sqlite
@@ -786,7 +773,9 @@ impl SqliteBackend {
                         .map_err(|error| backend_error("clear active table", error))?;
                 }
             }
-        }
+            Ok(())
+        })
+        .await?;
         // Keep the in-memory mirror in sync with the persistent meta row so both backends behave
         // identically for callers that inspect their cached state.
         self.memory.set_active_table(table_id).await?;
@@ -794,24 +783,20 @@ impl SqliteBackend {
     }
 
     pub async fn active_view(&self, table_id: TableId) -> Result<Option<ViewId>> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
-        let sqlite = connection
-            .as_ref()
-            .ok_or_else(|| backend_error("read active view", "backend is not set up"))?;
-        let value: Option<String> = sqlite
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?",
-                params![active_view_key(table_id)],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| backend_error("read active view", error))?;
-        // A malformed row falls back to the first listed view instead of failing the load:
-        // restoring a view must never fail, like a stored sort for a missing column.
-        Ok(value.and_then(|value| value.parse().ok()).map(ViewId::new))
+        self.run_on_connection(move |sqlite| {
+            let value: Option<String> = sqlite
+                .query_row(
+                    "SELECT value FROM meta WHERE key = ?",
+                    params![active_view_key(table_id)],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| backend_error("read active view", error))?;
+            // A malformed row falls back to the first listed view instead of failing the load:
+            // restoring a view must never fail, like a stored sort for a missing column.
+            Ok(value.and_then(|value| value.parse().ok()).map(ViewId::new))
+        })
+        .await
     }
 
     pub async fn set_active_view(
@@ -819,14 +804,7 @@ impl SqliteBackend {
         table_id: TableId,
         view_id: Option<ViewId>,
     ) -> Result<()> {
-        {
-            let mut connection = self
-                .connection
-                .lock()
-                .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
-            let sqlite = connection
-                .as_mut()
-                .ok_or_else(|| backend_error("store active view", "backend is not set up"))?;
+        self.run_on_connection(move |sqlite| {
             match view_id {
                 Some(view_id) => {
                     sqlite
@@ -846,7 +824,9 @@ impl SqliteBackend {
                         .map_err(|error| backend_error("clear active view", error))?;
                 }
             }
-        }
+            Ok(())
+        })
+        .await?;
         // Keep the in-memory mirror in sync with the persistent meta row so both backends behave
         // identically for callers that inspect their cached state.
         self.memory.set_active_view(table_id, view_id).await?;
@@ -897,14 +877,7 @@ impl Backend for SqliteBackend {
     }
 
     async fn remove_table(&mut self, table_id: TableId) -> Result<()> {
-        {
-            let mut connection = self
-                .connection
-                .lock()
-                .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
-            let sqlite = connection
-                .as_mut()
-                .ok_or_else(|| backend_error("clear active view", "backend is not set up"))?;
+        self.run_on_connection(move |sqlite| {
             // Drop the removed table's active-view row so a later id reuse cannot inherit it.
             sqlite
                 .execute(
@@ -912,7 +885,9 @@ impl Backend for SqliteBackend {
                     params![active_view_key(table_id)],
                 )
                 .map_err(|error| backend_error("clear active view", error))?;
-        }
+            Ok(())
+        })
+        .await?;
         self.memory.remove_table(table_id).await
     }
 
@@ -1098,56 +1073,55 @@ impl Backend for SqliteBackend {
     async fn setup(&mut self) -> Result<()> {
         let path = database_path(&self.options.relative_path);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
+            tokio::fs::create_dir_all(parent)
+                .await
                 .map_err(|error| backend_error("create backend directory", error))?;
         }
 
         self.memory = InMemoryBackend::new(self.options.clone());
-        let loaded = {
-            let mut connection = self
-                .connection
-                .lock()
-                .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
-            if connection.is_none() {
-                *connection = Some(
+        {
+            let mut guard = self.connection.lock().await;
+            if guard.is_none() {
+                *guard = Some(
                     Connection::open(&path)
                         .map_err(|error| backend_error("open sqlite database", error))?,
                 );
             }
-            let sqlite = connection
-                .as_mut()
-                .ok_or_else(|| backend_error("open sqlite database", "no connection"))?;
-            if has_legacy_format(sqlite)? {
-                return Err(SheetahError::LegacySqliteFormat);
-            }
-            sqlite
-                .execute_batch(SCHEMA)
-                .map_err(|error| backend_error("create sqlite schema", error))?;
-            ensure_tags_schema(sqlite)?;
-            check_format(sqlite)?;
+        }
+        let loaded = self
+            .run_on_connection(|sqlite| {
+                if has_legacy_format(sqlite)? {
+                    return Err(SheetahError::LegacySqliteFormat);
+                }
+                sqlite
+                    .execute_batch(SCHEMA)
+                    .map_err(|error| backend_error("create sqlite schema", error))?;
+                ensure_tags_schema(sqlite)?;
+                check_format(sqlite)?;
 
-            let ids: Vec<Vec<u8>> = {
-                let mut statement = sqlite
-                    .prepare("SELECT id FROM sheetah_tables ORDER BY id")
-                    .map_err(|error| backend_error("prepare sqlite tables", error))?;
-                statement
-                    .query_map([], |row| row.get::<_, Vec<u8>>(0))
-                    .map_err(|error| backend_error("load sqlite tables", error))?
-                    .collect::<rusqlite::Result<_>>()
-                    .map_err(|error| backend_error("read sqlite tables", error))?
-            };
+                let ids: Vec<Vec<u8>> = {
+                    let mut statement = sqlite
+                        .prepare("SELECT id FROM sheetah_tables ORDER BY id")
+                        .map_err(|error| backend_error("prepare sqlite tables", error))?;
+                    statement
+                        .query_map([], |row| row.get::<_, Vec<u8>>(0))
+                        .map_err(|error| backend_error("load sqlite tables", error))?
+                        .collect::<rusqlite::Result<_>>()
+                        .map_err(|error| backend_error("read sqlite tables", error))?
+                };
 
-            let mut loaded = Vec::with_capacity(ids.len());
-            for id_bytes in ids {
-                let id = table_id_from_bytes(&id_bytes)?;
-                let table = load_table_metadata(sqlite, &id_bytes)?;
-                let cells = load_cells(sqlite, id, &table)?;
-                loaded.push((id, table, cells));
-            }
-            let tags = load_tags(sqlite)?;
-            let views = load_views(sqlite)?;
-            (loaded, tags, views)
-        };
+                let mut tables = Vec::with_capacity(ids.len());
+                for id_bytes in ids {
+                    let id = table_id_from_bytes(&id_bytes)?;
+                    let table = load_table_metadata(sqlite, &id_bytes)?;
+                    let cells = load_cells(sqlite, id, &table)?;
+                    tables.push((id, table, cells));
+                }
+                let tags = load_tags(sqlite)?;
+                let views = load_views(sqlite)?;
+                Ok((tables, tags, views))
+            })
+            .await?;
 
         for (id, table, cells) in loaded.0 {
             self.memory.insert_with_data(id, table, cells)?;
@@ -1164,11 +1138,10 @@ impl Backend for SqliteBackend {
     }
 
     async fn destroy(&mut self) -> Result<()> {
-        let mut connection = self
-            .connection
-            .lock()
-            .map_err(|_| backend_error("lock sqlite connection", "poisoned lock"))?;
-        drop(connection.take());
+        {
+            let mut guard = self.connection.lock().await;
+            drop(guard.take());
+        }
 
         let path = database_path(&self.options.relative_path);
         if path.exists() {
@@ -1946,7 +1919,7 @@ mod tests {
         let mut backend = SqliteBackend::new(options(&path));
         backend.setup().await?;
         {
-            let connection = backend.connection.lock().expect("sqlite connection lock");
+            let connection = backend.connection.lock().await;
             let sqlite = connection.as_ref().expect("open sqlite connection");
             sqlite
                 .execute(
@@ -2179,7 +2152,7 @@ mod tests {
         let mut backend = SqliteBackend::new(options(&path));
         backend.setup().await?;
         {
-            let connection = backend.connection.lock().expect("sqlite connection lock");
+            let connection = backend.connection.lock().await;
             let sqlite = connection.as_ref().expect("open sqlite connection");
             sqlite
                 .execute(
