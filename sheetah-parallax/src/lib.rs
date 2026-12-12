@@ -20,16 +20,16 @@ use sheetah_model::frontend::{
     SessionWorker, SpreadsheetSession, TableId, TableSummary, looks_like_markdown,
     render_markdown_cached, spreadsheet_column_name,
 };
-#[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
+#[cfg(feature = "backend-sqlite")]
 use sheetah_model::frontend::{BackendConfig, Settings};
 use std::future::Future;
 
-/// Notes session backing the shell: file-backed when a persistent workspace
-/// is available (desktop builds with the SQLite feature), in-memory
-/// otherwise (Android until platform storage lands).
-#[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
+/// Notes session backing the shell: file-backed whenever the SQLite feature
+/// is enabled (desktop workspace dir, or the Android app-private files dir
+/// when the platform resolves one), in-memory otherwise.
+#[cfg(feature = "backend-sqlite")]
 type NotesHandle = frontend::LocalNotesSession;
-#[cfg(not(all(feature = "backend-sqlite", not(target_os = "android"))))]
+#[cfg(not(feature = "backend-sqlite"))]
 type NotesHandle = frontend::MemoryNotesSession;
 
 // The four draft adapters below (`replace_draft`, `replace_rename_draft`,
@@ -1179,55 +1179,109 @@ fn persist_appearance_mode(dir: &std::path::Path, mode: ColorMode) {
     }
 }
 
+/// Where the persistent sessions live on this platform. Builds without the
+/// SQLite feature have no persistent root; the fields are cfg-gated so the
+/// same type flows through startup on every target.
+struct PersistentRoot {
+    #[cfg(feature = "backend-sqlite")]
+    dir: std::path::PathBuf,
+    #[cfg(feature = "backend-sqlite")]
+    settings: Settings,
+}
+
 /// Startup handles, built synchronously so `Demo::new` never blocks; [`startup`]
-/// opens them on the session worker. The workspace settings overlay is applied
-/// here so the handles resolve the same paths the old synchronous open used.
+/// opens them on the session worker. Paths resolve after the workspace
+/// settings overlay, as the previous synchronous open did.
 #[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
-fn session_handles() -> (NotesHandle, SpreadsheetSession) {
+fn session_handles(
+    _android_dir: Option<std::path::PathBuf>,
+) -> (NotesHandle, SpreadsheetSession, PersistentRoot) {
     let mut settings = Settings::load().unwrap_or_default();
     let dir = settings.workspace_dir();
     if let Err(error) = settings.overlay_workspace_config(&dir) {
         log::warn!("ignoring workspace settings overlay: {error}");
     }
-    let session = frontend::local_at(settings.resolve_in_workspace(&settings.database.path));
-    let notes = frontend::local_notes(settings.resolve_in_workspace(&settings.notes.vault_path));
+    let (notes, session) = persistent_handles(&dir, &settings);
+    (notes, session, PersistentRoot { dir, settings })
+}
+
+/// Android with the SQLite feature: persist into the app-private files
+/// directory when the platform resolves one. The JNI lookup failing is
+/// unexpected (the system always provides a files dir); fall back to a
+/// temp-dir workspace rather than losing the session types.
+#[cfg(all(feature = "backend-sqlite", target_os = "android"))]
+fn session_handles(
+    android_dir: Option<std::path::PathBuf>,
+) -> (NotesHandle, SpreadsheetSession, PersistentRoot) {
+    let mut settings = Settings::load().unwrap_or_default();
+    let dir = match android_dir {
+        Some(dir) => dir,
+        None => {
+            log::warn!("no Android files dir resolved; using a temp workspace");
+            std::env::temp_dir().join("sheetah")
+        }
+    };
+    if let Err(error) = settings.overlay_workspace_config(&dir) {
+        log::warn!("ignoring workspace settings overlay: {error}");
+    }
+    let (notes, session) = persistent_handles(&dir, &settings);
+    (notes, session, PersistentRoot { dir, settings })
+}
+
+/// In-memory handles for builds without the SQLite feature.
+#[cfg(not(feature = "backend-sqlite"))]
+fn session_handles(
+    _android_dir: Option<std::path::PathBuf>,
+) -> (NotesHandle, SpreadsheetSession, PersistentRoot) {
+    (
+        frontend::memory_notes(),
+        frontend::memory(),
+        PersistentRoot {},
+    )
+}
+
+/// Build persistent handles rooted at `dir`; absolute settings paths stay
+/// absolute.
+#[cfg(feature = "backend-sqlite")]
+fn persistent_handles(
+    dir: &std::path::Path,
+    settings: &Settings,
+) -> (frontend::LocalNotesSession, SpreadsheetSession) {
+    let resolve = |path: &std::path::PathBuf| {
+        if path.is_absolute() {
+            path.clone()
+        } else {
+            dir.join(path)
+        }
+    };
+    let session = frontend::local_at(resolve(&settings.database.path));
+    let notes = frontend::local_notes(resolve(&settings.notes.vault_path));
     (notes, session)
 }
 
-/// In-memory handles for Android, and builds without the SQLite feature.
-#[cfg(not(all(feature = "backend-sqlite", not(target_os = "android"))))]
-fn session_handles() -> (NotesHandle, SpreadsheetSession) {
-    (frontend::memory_notes(), frontend::memory())
-}
-
-/// Open the persistent sessions (desktop builds with the SQLite feature): the
-/// spreadsheet session on the settings backend inside the chosen workspace
-/// directory (attached, so backend switching works), and notes from the
-/// workspace vault. Attach failures fall back to the settings backend alone,
-/// mirroring the GPUI/TUI startup pattern.
-#[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
+/// Open the persistent sessions: the spreadsheet session on the settings
+/// backend inside the workspace (attached, so backend switching works) and
+/// notes from the workspace vault. Attach failures fall back to the settings
+/// backend alone, mirroring the GPUI/TUI startup pattern.
+#[cfg(feature = "backend-sqlite")]
 async fn open_sessions<S: sheetah_model::frontend::NoteStore + Send + Sync>(
     notes: &NotesSession<S>,
     session: SpreadsheetSession,
+    root: PersistentRoot,
 ) -> SpreadsheetSession {
-    let mut settings = Settings::load().unwrap_or_default();
-    let dir = settings.workspace_dir();
-    if let Err(error) = settings.overlay_workspace_config(&dir) {
-        log::warn!("ignoring workspace settings overlay: {error}");
-    }
     let first = BackendConfig {
         name: "local".to_string(),
         kind: "sqlite".to_string(),
         version: "0".to_string(),
-        relative_path: settings.database.path.clone(),
+        relative_path: root.settings.database.path.clone(),
     };
-    if let Err(error) = frontend::attach_local_workspace(&session, &dir, first).await {
-        log::warn!("attach workspace {dir:?} failed: {error}");
+    if let Err(error) = frontend::attach_local_workspace(&session, &root.dir, first).await {
+        log::warn!("attach workspace {:?} failed: {error}", root.dir);
     }
     if let Err(error) = session.open().await {
         log::error!("open the persistent session failed: {error}");
     }
-    if let Err(error) = Settings::record_workspace_in_global(&dir) {
+    if let Err(error) = Settings::record_workspace_in_global(&root.dir) {
         log::warn!("record workspace failed: {error}");
     }
     if let Err(error) = notes.open().await {
@@ -1236,13 +1290,14 @@ async fn open_sessions<S: sheetah_model::frontend::NoteStore + Send + Sync>(
     session
 }
 
-/// Open the in-memory sessions (Android, and builds without the SQLite
-/// feature): a workspace-backed memory session when available, plain
-/// in-memory otherwise. Nothing persists across launches yet.
-#[cfg(not(all(feature = "backend-sqlite", not(target_os = "android"))))]
+/// Open the in-memory sessions (builds without the SQLite feature): a
+/// workspace-backed memory session when available, plain in-memory otherwise.
+/// Nothing persists across launches.
+#[cfg(not(feature = "backend-sqlite"))]
 async fn open_sessions<S: sheetah_model::frontend::NoteStore + Send + Sync>(
     notes: &NotesSession<S>,
     session: SpreadsheetSession,
+    _root: PersistentRoot,
 ) -> SpreadsheetSession {
     if let Err(error) = notes.open().await {
         log::error!("open the notes session failed: {error}");
@@ -1258,7 +1313,6 @@ async fn open_sessions<S: sheetah_model::frontend::NoteStore + Send + Sync>(
         }
     }
 }
-
 /// Notes seeded on a fresh vault (first run or an empty store).
 const SAMPLE_NOTES: [(&str, &str); 3] = [
     (
@@ -1353,8 +1407,9 @@ async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
 async fn startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
     notes: NotesSession<S>,
     session: SpreadsheetSession,
+    root: PersistentRoot,
 ) -> Startup {
-    let session = open_sessions(&notes, session).await;
+    let session = open_sessions(&notes, session, root).await;
     finish_startup(notes, session).await
 }
 
@@ -1402,7 +1457,7 @@ impl Demo {
         );
     }
 
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new_with_workspace(cx: &mut Context<Self>, android_dir: Option<std::path::PathBuf>) -> Self {
         let line_field = cx.new(|cx| {
             TextField::new("note-line", cx)
                 .configuration(ime_configuration(FieldKind::Note))
@@ -1436,7 +1491,7 @@ impl Demo {
         // Build the handles now; `start_startup` opens them on the worker and
         // fills tabs/tree on completion (the first frames show the loading
         // pane rather than blocking the UI thread).
-        let (notes, session) = session_handles();
+        let (notes, session, root) = session_handles(android_dir);
         let mut demo = Self {
             tabs: Vec::new(),
             active_tab: 0,
@@ -1584,19 +1639,19 @@ impl Demo {
             folder_sub,
             tree_rename_sub,
         ];
-        demo.start_startup(cx);
+        demo.start_startup(cx, root);
         demo
     }
 
     /// Open the sessions and build the initial workspace on the worker: seed a
     /// fresh vault, select the first note, load the tree, then fill the tabs.
     /// `render` shows [`Demo::loading_view`] until the completion runs.
-    fn start_startup(&mut self, cx: &mut Context<Self>) {
+    fn start_startup(&mut self, cx: &mut Context<Self>, root: PersistentRoot) {
         let notes = self.notes.clone();
         let session = self.session.clone();
         self.run_on_worker(
             cx,
-            async move { startup(notes, session).await },
+            async move { startup(notes, session, root).await },
             |this, cx, startup| {
                 this.session = startup.session;
                 this.files = startup.files;
@@ -4082,9 +4137,39 @@ pub fn launch(cx: &mut App) {
     parallax::widgets::init(cx);
 }
 
+/// The Android app-private files directory via the Activity JNI object, when
+/// the platform resolves one. Desktop builds ignore this (their workspace
+/// comes from settings).
+#[cfg(target_os = "android")]
+fn android_workspace_dir(window: &Window) -> Option<std::path::PathBuf> {
+    parallax::android::with_activity(window, |env, activity| {
+        let file = env
+            .call_method(activity, "getFilesDir", "()Ljava/io/File;", &[])
+            .ok()?
+            .l()
+            .ok()?;
+        let path = env
+            .call_method(&file, "getAbsolutePath", "()Ljava/lang/String;", &[])
+            .ok()?;
+        let path: parallax::android::jni::objects::JString = path.l().ok()?.into();
+        let text = env.get_string(&path).ok()?;
+        Some(std::path::PathBuf::from(
+            text.to_string_lossy().into_owned(),
+        ))
+    })
+    .ok()
+    .flatten()
+}
+
+#[cfg(not(target_os = "android"))]
+fn android_workspace_dir(_window: &Window) -> Option<std::path::PathBuf> {
+    None
+}
+
 pub fn open_window(cx: &mut App) {
     let opened = cx.open_window(WindowOptions::default(), |window, cx| {
-        let demo = cx.new(Demo::new);
+        let workspace_dir = android_workspace_dir(window);
+        let demo = cx.new(move |cx| Demo::new_with_workspace(cx, workspace_dir));
         demo.update(cx, |demo, cx| demo.init(window, cx));
         demo
     });
