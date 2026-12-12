@@ -2,8 +2,9 @@
 
 Research for a possible P2P collaborative-editing foundation for Sheetah, written
 against primary sources only, plus a throwaway spike prototype
-(`sheetah-model/examples/loro_spike.rs`, behind the opt-in `loro-spike`
-feature) whose observed results are recorded in § Spike results below.
+(`spikes/loro-spike/`, a standalone crate outside the workspace so its
+dependency tree stays out of the shipped lockfile — see § Spike results)
+whose observed results are recorded in § Spike results below.
 
 - Date: 2026-12-12.
 - Context: branch `feat/loro-spike`, based on `origin/main` after the
@@ -1075,11 +1076,14 @@ a real `SpreadsheetSession` if placement 1 (§5.6) is prototyped.
 
 ## Spike results
 
-Prototype: `sheetah-model/examples/loro_spike.rs` (feature `loro-spike`,
-Loro 1.20.0 from the updated lockfile). Run:
+Prototype: `spikes/loro-spike/` (standalone crate with its own workspace
+and lockfile, Loro pinned to 1.20.0; deliberately not a workspace member —
+its transitive tree includes advisory-flagged heapless 0.7/0.8 via
+postcard/loro-delta, which must not enter the shipped lockfile that CI
+audits). Run from the repo root:
 
 ```bash
-cargo run -p sheetah-model --features loro-spike --example loro_spike
+cargo run --manifest-path spikes/loro-spike/Cargo.toml
 ```
 
 Model under test: root map `tables` → mergeable map per table (`t-1`);

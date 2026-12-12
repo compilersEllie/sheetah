@@ -1,7 +1,7 @@
 //! PROTOTYPE — throwaway Loro collaboration spike, not production code.
 //!
-//! Run with:
-//!   cargo run -p sheetah-model --features loro-spike --example loro_spike
+//! Run from the repo root with:
+//!   cargo run --manifest-path spikes/loro-spike/Cargo.toml
 //!
 //! Questions it answers (see docs/loro_collaboration_research.md):
 //! concurrent cell edits, peer-local undo after sync, transaction grouping,
