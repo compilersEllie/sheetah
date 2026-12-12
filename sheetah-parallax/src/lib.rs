@@ -17,11 +17,12 @@ use parallax::widgets::text_field::{TextField, TextFieldEvent, TextFieldPart};
 use parallax::widgets::{ControlSize, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
     self, ColorMode, Command, InlineStyle, InputMode, MarkdownLineKind, NotesSession, PaletteEntry,
-    SpreadsheetSession, TableId, TableSummary, looks_like_markdown, render_markdown_cached,
-    spreadsheet_column_name,
+    SessionWorker, SpreadsheetSession, TableId, TableSummary, looks_like_markdown,
+    render_markdown_cached, spreadsheet_column_name,
 };
 #[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
 use sheetah_model::frontend::{BackendConfig, Settings};
+use std::future::Future;
 
 /// Notes session backing the shell: file-backed when a persistent workspace
 /// is available (desktop builds with the SQLite feature), in-memory
@@ -76,9 +77,9 @@ fn replace_column_editor_name(session: &SpreadsheetSession, text: &str) {
 }
 
 /// Write `text` into the column editor and commit it through the session.
-fn commit_column_editor_text(session: &SpreadsheetSession, text: &str) {
+async fn commit_column_editor_text(session: &SpreadsheetSession, text: &str) {
     replace_column_editor_name(session, text);
-    match pollster::block_on(session.commit_column_editor()) {
+    match session.commit_column_editor().await {
         Ok(()) if session.state().column_editor.is_some() => {
             let state = session.state();
             let status = state.status.clone();
@@ -181,38 +182,38 @@ fn cycle_column_kind(session: &SpreadsheetSession, delta: i32) {
 
 /// Run one spreadsheet command through the session dispatcher (the shell's
 /// table toolbar goes through `Command`, not session mutators directly).
-fn dispatch(session: &SpreadsheetSession, command: Command) {
-    if let Err(error) = pollster::block_on(session.dispatch(command)) {
+async fn dispatch(session: &SpreadsheetSession, command: Command) {
+    if let Err(error) = session.dispatch(command).await {
         log::error!("dispatch failed: {error}");
     }
 }
 
-fn dispatch_add_row(session: &SpreadsheetSession) {
-    dispatch(session, Command::AddRow);
+async fn dispatch_add_row(session: &SpreadsheetSession) {
+    dispatch(session, Command::AddRow).await;
 }
 
-fn dispatch_add_column(session: &SpreadsheetSession) {
-    dispatch(session, Command::AddColumn);
+async fn dispatch_add_column(session: &SpreadsheetSession) {
+    dispatch(session, Command::AddColumn).await;
 }
 
 /// Autosave one cell-field change: replace the draft and commit it through
 /// the session in one step (no Save button). A programmatic echo of the
 /// already-displayed value is skipped.
-fn autosave_cell(session: &SpreadsheetSession, text: &str) {
+async fn autosave_cell(session: &SpreadsheetSession, text: &str) {
     let state = session.state();
     let displayed = state.displayed_cell(state.selected_column(), state.selected_row());
     if displayed == text && state.input_mode() != InputMode::Editing {
         return;
     }
     replace_draft(session, text);
-    if let Err(error) = pollster::block_on(session.commit_edit()) {
+    if let Err(error) = session.commit_edit().await {
         log::error!("cell autosave failed: {error}");
     }
 }
 
 /// Autosave one note-field change: start editing if needed, replace the
 /// draft, and commit it. Echoes of the displayed source are skipped.
-fn autosave_note<S: sheetah_model::frontend::NoteStore>(notes: &NotesSession<S>, text: &str) {
+async fn autosave_note<S: sheetah_model::frontend::NoteStore>(notes: &NotesSession<S>, text: &str) {
     let state = notes.state();
     if text == state.displayed_source() {
         return;
@@ -221,15 +222,15 @@ fn autosave_note<S: sheetah_model::frontend::NoteStore>(notes: &NotesSession<S>,
         notes.start_edit();
     }
     notes.set_draft(text.to_string());
-    if let Err(error) = pollster::block_on(notes.commit_edit()) {
+    if let Err(error) = notes.commit_edit().await {
         log::error!("note autosave failed: {error}");
     }
 }
 
 /// Open the session command palette (the Android entry point: the app-bar
 /// Commands button, since there is no keyboard shortcut harness here).
-fn open_palette(session: &SpreadsheetSession) {
-    dispatch(session, Command::BeginCommandPalette);
+async fn open_palette(session: &SpreadsheetSession) {
+    dispatch(session, Command::BeginCommandPalette).await;
 }
 
 /// Replace the palette query with the field's text via its char-level API.
@@ -246,9 +247,9 @@ fn sync_palette_query(session: &SpreadsheetSession, text: &str) {
 }
 
 /// Choose palette entry `ix` and run it (`Commit` executes the selection).
-fn run_palette_entry(session: &SpreadsheetSession, ix: usize) {
+async fn run_palette_entry(session: &SpreadsheetSession, ix: usize) {
     session.select_palette_entry(ix);
-    dispatch(session, Command::Commit);
+    dispatch(session, Command::Commit).await;
 }
 
 /// The appearance mode the shell starts in: follow the OS until the user picks
@@ -661,24 +662,24 @@ fn sanitized_file_name(input: &str) -> Option<String> {
 
 /// Rename the selected note (uid preserved by the session) and return its
 /// new slug label.
-fn rename_note_to<S: sheetah_model::frontend::NoteStore>(
+async fn rename_note_to<S: sheetah_model::frontend::NoteStore>(
     notes: &NotesSession<S>,
     new_name: &str,
 ) -> Option<String> {
-    if pollster::block_on(notes.rename_note(new_name)).is_err() {
+    if notes.rename_note(new_name).await.is_err() {
         return None;
     }
     notes.state().selected.map(|id| id.as_str().to_string())
 }
 
 /// Rename a table (identity preserved) through the session rename form API.
-fn rename_sheet_to(session: &SpreadsheetSession, id: TableId, new_name: &str) {
-    if pollster::block_on(session.select_table(id)).is_err() {
+async fn rename_sheet_to(session: &SpreadsheetSession, id: TableId, new_name: &str) {
+    if session.select_table(id).await.is_err() {
         return;
     }
     session.begin_rename();
     replace_rename_draft(session, new_name);
-    if let Err(error) = pollster::block_on(session.commit_rename()) {
+    if let Err(error) = session.commit_rename().await {
         log::error!("rename table failed: {error}");
     }
 }
@@ -764,16 +765,13 @@ fn tree_from_files(files: &[TreeFile]) -> Vec<FileNode> {
     roots
 }
 
-/// The active spreadsheet as CSV text for the file tree's sheet preview.
-fn sheet_csv(session: &SpreadsheetSession) -> String {
-    let state = session.state();
-    let mut out = state.column_names.join(",");
-    for row in 0..state.cells.len() {
+/// CSV text for the file tree's sheet preview: a header row plus one line
+/// per snapshot row.
+fn csv_from_rows(header: &[String], rows: &[Vec<String>]) -> String {
+    let mut out = header.join(",");
+    for row in rows {
         out.push('\n');
-        let cells: Vec<String> = (0..state.column_names.len())
-            .map(|c| state.displayed_cell(c as u32, row as u32).to_owned())
-            .collect();
-        out.push_str(&cells.join(","));
+        out.push_str(&row.join(","));
     }
     out
 }
@@ -782,13 +780,13 @@ fn sheet_csv(session: &SpreadsheetSession) -> String {
 /// name, with its stored source) under `notes/`, and every table as CSV
 /// under `sheets/<table name>.csv`. Until Android storage exists these
 /// come from the in-memory sessions seeded at startup.
-fn load_tree_files<S: sheetah_model::frontend::NoteStore>(
+async fn load_tree_files<S: sheetah_model::frontend::NoteStore>(
     notes: &NotesSession<S>,
     session: &SpreadsheetSession,
 ) -> Vec<TreeFile> {
     let mut files = Vec::new();
     for summary in notes.state().notes.iter() {
-        match pollster::block_on(notes.note_source(&summary.id)) {
+        match notes.note_source(&summary.id).await {
             Ok(source) => files.push(TreeFile {
                 path: std::path::PathBuf::from("notes").join(format!("{}.md", summary.id.as_str())),
                 content: Some(source),
@@ -796,23 +794,29 @@ fn load_tree_files<S: sheetah_model::frontend::NoteStore>(
             Err(error) => log::error!("loading {} for the file tree failed: {error}", summary.id),
         }
     }
-    // Every table as a CSV file under sheets/, named by table. Loading them
-    // walks the session's table switcher; restore the active table afterwards.
-    let tables = session.state().tables.clone();
-    let active = session.state().table_id;
+    // Every table as a CSV file under sheets/, named by table, read with
+    // `snapshot_table` so loading never switches the active table. The
+    // header comes from the active table's column names; other tables use
+    // the default spreadsheet column names (snapshots carry no headings).
+    let state = session.state();
+    let tables = state.tables.clone();
     for table in &tables {
-        if let Err(error) = pollster::block_on(session.select_table(table.id)) {
-            log::error!("loading {} for the file tree failed: {error}", table.name);
-            continue;
+        match session.snapshot_table(table.id).await {
+            Ok(rows) => {
+                let header: Vec<String> = if Some(table.id) == state.table_id {
+                    state.column_names.clone()
+                } else {
+                    let width = rows.first().map_or(0, Vec::len);
+                    (0..width).map(spreadsheet_column_name).collect()
+                };
+                let safe_name = table.name.replace('/', "-");
+                files.push(TreeFile {
+                    path: std::path::PathBuf::from("sheets").join(format!("{safe_name}.csv")),
+                    content: Some(csv_from_rows(&header, &rows)),
+                });
+            }
+            Err(error) => log::error!("loading {} for the file tree failed: {error}", table.name),
         }
-        let safe_name = table.name.replace('/', "-");
-        files.push(TreeFile {
-            path: std::path::PathBuf::from("sheets").join(format!("{safe_name}.csv")),
-            content: Some(sheet_csv(session)),
-        });
-    }
-    if let Some(active) = active {
-        let _ = pollster::block_on(session.select_table(active));
     }
     files
 }
@@ -1102,6 +1106,12 @@ struct Demo {
     /// `render` (which has the window needed to seed the field).
     seed_rename_field: bool,
     seed_column_field: bool,
+    /// Set by worker completions that changed the selection/table; consumed
+    /// in `render` to resync the cell field (which needs a window).
+    pending_cell_sync: bool,
+    /// Serial worker for session jobs: submitted futures run on its own
+    /// thread/runtime in submission order; `cx.spawn` only awaits results.
+    worker: SessionWorker,
     /// Palette LRU: recently run entry ids, most-recent first (capped).
     recent_commands: Vec<&'static str>,
     /// Palette pins, in pin order; always listed before recent entries.
@@ -1119,6 +1129,9 @@ struct Demo {
     _subs: Vec<Subscription>,
 }
 
+/// Startup only: sessions are opened before the worker/UI bridge exists, so
+/// this stays `block_on` for now (see the PR body).
+///
 /// Open the persistent sessions (desktop builds with the SQLite feature):
 /// the spreadsheet session on the settings backend inside the chosen
 /// workspace directory (attached, so backend switching works), and notes
@@ -1146,6 +1159,8 @@ fn open_sessions() -> (frontend::LocalNotesSession, SpreadsheetSession) {
     (notes, session)
 }
 
+/// Startup only: see the persistent variant above.
+///
 /// Open the in-memory sessions (Android, and builds without the SQLite
 /// feature): a workspace-backed memory session when available, plain
 /// in-memory otherwise. Nothing persists across launches yet.
@@ -1165,6 +1180,48 @@ fn open_sessions() -> (frontend::MemoryNotesSession, SpreadsheetSession) {
 }
 
 impl Demo {
+    /// UI bridge to the [`SessionWorker`]: `work` runs on the worker thread
+    /// (serially, in submission order); `cx.spawn` only awaits its result
+    /// over a channel and applies `on_done` to the entity. Order-sensitive
+    /// sequences belong entirely inside one `work` future.
+    fn run_on_worker<T, Work, Done>(&self, cx: &mut Context<Self>, work: Work, on_done: Done)
+    where
+        Work: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+        Done: FnOnce(&mut Self, &mut Context<Self>, T) + Send + 'static,
+    {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<T>();
+        let job = async move {
+            let value = work.await;
+            let _ = sender.send(value);
+        };
+        if let Err(error) = self.worker.spawn(job) {
+            log::error!("session worker spawn failed: {error}");
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            if let Ok(value) = receiver.await {
+                this.update(cx, move |this, cx| on_done(this, cx, value))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Dispatch one command on the worker, then apply `on_done` on its
+    /// completion (see [`Demo::run_on_worker`]).
+    fn dispatch_command<Done>(&self, command: Command, cx: &mut Context<Self>, on_done: Done)
+    where
+        Done: FnOnce(&mut Self, &mut Context<Self>) + Send + 'static,
+    {
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { dispatch(&session, command).await },
+            move |this, cx, ()| on_done(this, cx),
+        );
+    }
+
     fn new(cx: &mut Context<Self>) -> Self {
         let line_field = cx.new(|cx| {
             TextField::new("note-line", cx)
@@ -1240,11 +1297,13 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
 ",
                 ),
             ] {
+                // Startup seeding (before the Demo/worker exist): stays block_on.
                 pollster::block_on(notes.create_note(id, source)).expect("seed a note");
             }
             pollster::block_on(notes.select_note_by_name("inbox")).expect("select the first note");
         }
-        let files = load_tree_files(&notes, &session);
+        // Startup load (same reason); later refreshes run on the worker.
+        let files = pollster::block_on(load_tree_files(&notes, &session));
         let tree = tree_from_files(&files);
 
         let notes_state = notes.state();
@@ -1290,6 +1349,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             pending_palette_clear: false,
             seed_rename_field: false,
             seed_column_field: false,
+            pending_cell_sync: false,
+            worker: SessionWorker::new(),
             recent_commands: Vec::new(),
             pinned_commands: Vec::new(),
             notes,
@@ -1307,8 +1368,12 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             |this, field, event: &TextFieldEvent, cx| {
                 if matches!(event, TextFieldEvent::Change) {
                     let text = field.read(cx).text().to_string();
-                    autosave_note(&this.notes, &text);
-                    cx.notify();
+                    let notes = this.notes.clone();
+                    this.run_on_worker(
+                        cx,
+                        async move { autosave_note(&notes, &text).await },
+                        |_, cx, ()| cx.notify(),
+                    );
                 }
             },
         );
@@ -1317,9 +1382,15 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             |this, field, event: &TextFieldEvent, cx| {
                 if matches!(event, TextFieldEvent::Change | TextFieldEvent::Submit) {
                     let text = field.read(cx).text().to_string();
-                    autosave_cell(&this.session, &text);
-                    this.rescan_conversions();
-                    cx.notify();
+                    let session = this.session.clone();
+                    this.run_on_worker(
+                        cx,
+                        async move { autosave_cell(&session, &text).await },
+                        |this, cx, ()| {
+                            this.rescan_conversions();
+                            cx.notify();
+                        },
+                    );
                 }
             },
         );
@@ -1352,9 +1423,10 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     if this.palette_flow.is_some() {
                         this.submit_palette_flow(cx);
                     } else if this.session.state().command_step.is_some() {
-                        dispatch(&this.session, Command::Commit);
-                        this.pending_palette_clear = true;
-                        this.finish_palette_run(cx);
+                        this.dispatch_command(Command::Commit, cx, |this, cx| {
+                            this.pending_palette_clear = true;
+                            this.finish_palette_run(cx);
+                        });
                     } else {
                         let selected = this
                             .session
@@ -1431,33 +1503,49 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
 
     /// Activate the tab at `ix`, applying its document's selection side
     /// effects (note refresh + select, or table select) and field syncs.
-    fn activate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn activate_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.active_tab = ix;
         match self.tabs.get(ix).cloned() {
             Some(Pane::Note(name)) => {
-                let _ = pollster::block_on(self.notes.refresh());
-                if let Err(error) = pollster::block_on(self.notes.select_note_by_name(&name)) {
-                    log::error!("select note {name} failed: {error}");
-                }
                 self.editing_line = None;
+                let notes = self.notes.clone();
+                self.run_on_worker(
+                    cx,
+                    async move {
+                        let _ = notes.refresh().await;
+                        if let Err(error) = notes.select_note_by_name(&name).await {
+                            log::error!("select note {name} failed: {error}");
+                        }
+                    },
+                    |_, cx, ()| cx.notify(),
+                );
             }
             Some(Pane::Sheet(id)) => {
-                if let Err(error) = pollster::block_on(self.session.select_table(id)) {
-                    log::error!("select table failed: {error}");
-                }
-                self.sync_cell_field(window, cx);
+                let session = self.session.clone();
+                self.run_on_worker(
+                    cx,
+                    async move {
+                        if let Err(error) = session.select_table(id).await {
+                            log::error!("select table failed: {error}");
+                        }
+                    },
+                    |this, cx, ()| {
+                        this.pending_cell_sync = true;
+                        cx.notify();
+                    },
+                );
             }
             _ => {}
         }
         cx.notify();
     }
 
-    fn open_tab(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_tab(&mut self, pane: Pane, cx: &mut Context<Self>) {
         let ix = open_or_activate_tab(&mut self.tabs, &mut self.active_tab, pane);
-        self.activate_tab(ix, window, cx);
+        self.activate_tab(ix, cx);
     }
 
-    fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_tab_at(&mut self, ix: usize, cx: &mut Context<Self>) {
         close_tab(&mut self.tabs, &mut self.active_tab, ix);
         if self.tabs.is_empty() {
             // Keep one pane on screen: reopen the first note.
@@ -1472,7 +1560,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             self.active_tab = 0;
         }
         let active = self.active_tab;
-        self.activate_tab(active, window, cx);
+        self.activate_tab(active, cx);
     }
 
     fn set_appearance_mode(
@@ -1495,11 +1583,15 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             .as_ref()
             .and_then(|palette| palette.entries.get(ix))
             .map(|entry| entry.id);
-        run_palette_entry(&self.session, ix);
         if let Some(id) = id {
             record_recent(&mut self.recent_commands, id);
         }
-        self.finish_palette_run(cx);
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { run_palette_entry(&session, ix).await },
+            |this, cx, ()| this.finish_palette_run(cx),
+        );
     }
 
     /// Rebuild the visible tree from the loaded files plus user directories.
@@ -1515,14 +1607,24 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
     }
 
     /// Reload tree entries from the live sessions (new notes/tables appear),
-    /// reapplying presentation moves for files that still exist.
-    fn refresh_tree(&mut self) {
-        let mut files = load_tree_files(&self.notes, &self.session);
-        for (from, to) in &self.moved_files {
-            rewrite_path_prefix(&mut files, from, to);
-        }
-        self.files = files;
-        self.rebuild_tree();
+    /// reapplying presentation moves for files that still exist. The load
+    /// runs on the worker; the completion caches the files in `self.files`
+    /// and rebuilds the tree from them (never during render).
+    fn refresh_tree(&mut self, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { load_tree_files(&notes, &session).await },
+            |this, cx, mut files| {
+                for (from, to) in &this.moved_files {
+                    rewrite_path_prefix(&mut files, from, to);
+                }
+                this.files = files;
+                this.rebuild_tree();
+                cx.notify();
+            },
+        );
     }
 
     /// Apply the drawer rename form to its target: notes and sheets rename
@@ -1541,19 +1643,34 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
     fn apply_rename_target(&mut self, target: RenameTarget, text: &str, cx: &mut Context<Self>) {
         match target {
             RenameTarget::Note(old) => {
-                let _ = pollster::block_on(self.notes.select_note_by_name(&old));
-                if let Some(new_slug) = sanitized_file_name(text)
-                    && let Some(slug) = rename_note_to(&self.notes, &new_slug)
-                {
-                    for pane in self.tabs.iter_mut() {
-                        if let Pane::Note(name) = pane
-                            && *name == old
-                        {
-                            *name = slug.clone();
+                // Select-then-rename is one worker sequence (order matters).
+                let notes = self.notes.clone();
+                let work_old = old.clone();
+                let new_slug = sanitized_file_name(text);
+                self.run_on_worker(
+                    cx,
+                    async move {
+                        let _ = notes.select_note_by_name(&work_old).await;
+                        match new_slug.as_deref() {
+                            Some(new_slug) => rename_note_to(&notes, new_slug).await,
+                            None => None,
                         }
-                    }
-                }
-                self.refresh_tree();
+                    },
+                    move |this, cx, slug| {
+                        if let Some(slug) = slug {
+                            for pane in this.tabs.iter_mut() {
+                                if let Pane::Note(name) = pane
+                                    && *name == old
+                                {
+                                    *name = slug.clone();
+                                }
+                            }
+                        }
+                        this.refresh_tree(cx);
+                        cx.notify();
+                    },
+                );
+                return;
             }
             RenameTarget::Sheet(old) => {
                 let id = self
@@ -1564,9 +1681,19 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .find(|table| table.name == old)
                     .map(|table| table.id);
                 if let (Some(id), Some(new_name)) = (id, sanitized_file_name(text)) {
-                    rename_sheet_to(&self.session, id, &new_name);
+                    let session = self.session.clone();
+                    self.run_on_worker(
+                        cx,
+                        async move { rename_sheet_to(&session, id, &new_name).await },
+                        |this, cx, ()| {
+                            this.refresh_tree(cx);
+                            cx.notify();
+                        },
+                    );
+                } else {
+                    self.refresh_tree(cx);
                 }
-                self.refresh_tree();
+                return;
             }
             RenameTarget::Directory(path) | RenameTarget::File(path) => {
                 if let Some(new_name) = sanitized_file_name(text) {
@@ -1610,7 +1737,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
     /// editor), switch to that table's tab and flag the field for seeding
     /// in render; otherwise resync the cell field on the next render.
     fn finish_palette_run(&mut self, cx: &mut Context<Self>) {
-        self.refresh_tree();
+        self.refresh_tree(cx);
         let state = self.session.state();
         if state.renaming {
             self.seed_rename_field = true;
@@ -1642,13 +1769,21 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
     /// Push the field's text into the rename draft, then commit it.
     fn commit_table_rename(&mut self, cx: &mut Context<Self>) {
         let text = self.rename_field.read(cx).text().to_string();
-        replace_rename_draft(&self.session, &text);
-        match pollster::block_on(self.session.commit_rename()) {
-            Ok(()) => log::info!("table renamed"),
-            Err(error) => log::error!("table rename failed: {error}"),
-        }
-        self.refresh_tree();
-        cx.notify();
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move {
+                replace_rename_draft(&session, &text);
+                match session.commit_rename().await {
+                    Ok(()) => log::info!("table renamed"),
+                    Err(error) => log::error!("table rename failed: {error}"),
+                }
+            },
+            |this, cx, ()| {
+                this.refresh_tree(cx);
+                cx.notify();
+            },
+        );
     }
 
     fn cancel_table_rename(&mut self, cx: &mut Context<Self>) {
@@ -1670,20 +1805,26 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         let text = self.column_field.read(cx).text().to_string();
         // Capture requested kind + column before commit clears the editor.
         let requested = self.session.state().column_editor;
-        commit_column_editor_text(&self.session, &text);
-        if let Some(editor) = requested {
-            let kind_label = editor.kind().label().to_string();
-            let kind_index = editor.kind_index;
-            let column = editor.column as usize;
-            let session_applied = self.session.state().column_editor.is_none();
-            let invalid =
-                invalid_cells_for_kind(&self.session.state().cells, column, editor.kind());
-            if session_applied && !invalid.is_empty() {
-                self.register_conversion_if_invalid(column, kind_index, &kind_label);
-            }
-        }
-        self.rescan_conversions();
-        cx.notify();
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { commit_column_editor_text(&session, &text).await },
+            move |this, cx, ()| {
+                if let Some(editor) = requested {
+                    let kind_label = editor.kind().label().to_string();
+                    let kind_index = editor.kind_index;
+                    let column = editor.column as usize;
+                    let session_applied = this.session.state().column_editor.is_none();
+                    let invalid =
+                        invalid_cells_for_kind(&this.session.state().cells, column, editor.kind());
+                    if session_applied && !invalid.is_empty() {
+                        this.register_conversion_if_invalid(column, kind_index, &kind_label);
+                    }
+                }
+                this.rescan_conversions();
+                cx.notify();
+            },
+        );
     }
 
     fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
@@ -1696,21 +1837,29 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         cx.notify();
     }
 
-    /// Run a table command through the dispatcher, then resync the edit field
-    /// and grid (selection/table may have changed underneath us).
-    fn after_table_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_cell_field(window, cx);
+    /// After a table command completes on the worker, resync the edit field
+    /// (selection/table may have changed underneath us) and repaint.
+    fn after_table_command(&mut self, cx: &mut Context<Self>) {
+        self.pending_cell_sync = true;
         cx.notify();
     }
 
-    fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        dispatch_add_row(&self.session);
-        self.after_table_command(window, cx);
+    fn add_row(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { dispatch_add_row(&session).await },
+            |this, cx, ()| this.after_table_command(cx),
+        );
     }
 
-    fn add_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        dispatch_add_column(&self.session);
-        self.after_table_command(window, cx);
+    fn add_column(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { dispatch_add_column(&session).await },
+            |this, cx, ()| this.after_table_command(cx),
+        );
     }
 
     /// Open a multi-step palette flow: pick what to move, then where.
@@ -1993,20 +2142,33 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
 
     /// Delete a drawer target, shared across kinds (notes/sheets/dirs/
     /// files); one click, no separate confirmation panel.
-    fn delete_target(&mut self, target: RenameTarget, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete_target(&mut self, target: RenameTarget, cx: &mut Context<Self>) {
         match target {
             RenameTarget::Note(name) => {
-                let _ = pollster::block_on(self.notes.select_note_by_name(&name));
-                self.notes.request_delete();
-                let _ = pollster::block_on(self.notes.confirm_delete());
-                let mut ix = 0;
-                while ix < self.tabs.len() {
-                    if matches!(&self.tabs[ix], Pane::Note(n) if *n == name) {
-                        self.close_tab_at(ix, window, cx);
-                    } else {
-                        ix += 1;
-                    }
-                }
+                // Select → request → confirm is one worker sequence.
+                let notes = self.notes.clone();
+                let work_name = name.clone();
+                self.run_on_worker(
+                    cx,
+                    async move {
+                        let _ = notes.select_note_by_name(&work_name).await;
+                        notes.request_delete();
+                        let _ = notes.confirm_delete().await;
+                    },
+                    move |this, cx, ()| {
+                        let mut ix = 0;
+                        while ix < this.tabs.len() {
+                            if matches!(&this.tabs[ix], Pane::Note(n) if *n == name) {
+                                this.close_tab_at(ix, cx);
+                            } else {
+                                ix += 1;
+                            }
+                        }
+                        this.refresh_tree(cx);
+                        cx.notify();
+                    },
+                );
+                return;
             }
             RenameTarget::Sheet(name) => {
                 let id = self
@@ -2017,19 +2179,36 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .find(|table| table.name == name)
                     .map(|table| table.id);
                 if let Some(id) = id {
-                    let _ = pollster::block_on(self.session.select_table(id));
-                    dispatch(&self.session, Command::RequestDelete);
-                    dispatch(&self.session, Command::ConfirmDelete);
-                    let mut ix = 0;
-                    while ix < self.tabs.len() {
-                        if matches!(&self.tabs[ix], Pane::Sheet(sheet_id) if *sheet_id == id) {
-                            self.close_tab_at(ix, window, cx);
-                        } else {
-                            ix += 1;
-                        }
-                    }
+                    // Select → request-delete → confirm-delete is one worker
+                    // sequence, so the dispatch helper never blocks the UI.
+                    let session = self.session.clone();
+                    self.run_on_worker(
+                        cx,
+                        async move {
+                            let _ = session.select_table(id).await;
+                            dispatch(&session, Command::RequestDelete).await;
+                            dispatch(&session, Command::ConfirmDelete).await;
+                        },
+                        move |this, cx, ()| {
+                            let mut ix = 0;
+                            while ix < this.tabs.len() {
+                                if matches!(&this.tabs[ix], Pane::Sheet(sheet_id) if *sheet_id == id)
+                                {
+                                    this.close_tab_at(ix, cx);
+                                } else {
+                                    ix += 1;
+                                }
+                            }
+                            this.pending_cell_sync = true;
+                            this.refresh_tree(cx);
+                            cx.notify();
+                        },
+                    );
+                } else {
+                    self.pending_cell_sync = true;
+                    self.refresh_tree(cx);
                 }
-                self.sync_cell_field(window, cx);
+                return;
             }
             RenameTarget::Directory(path) | RenameTarget::File(path) => {
                 let path = &path;
@@ -2045,7 +2224,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 self.rebuild_tree();
             }
         }
-        self.refresh_tree();
+        self.refresh_tree(cx);
         cx.notify();
     }
 
@@ -2365,14 +2544,15 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
     }
 
     /// Create a table and show it in a sheet tab.
-    fn create_table_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        dispatch(&self.session, Command::CreateTable);
-        self.sync_cell_field(window, cx);
-        self.refresh_tree();
-        if let Some(id) = self.session.state().table_id {
-            self.open_tab(Pane::Sheet(id), window, cx);
-        }
-        cx.notify();
+    fn create_table_now(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_command(Command::CreateTable, cx, |this, cx| {
+            this.pending_cell_sync = true;
+            this.refresh_tree(cx);
+            if let Some(id) = this.session.state().table_id {
+                this.open_tab(Pane::Sheet(id), cx);
+            }
+            cx.notify();
+        });
     }
 
     /// Open external Markdown `content` as a note named `name` (file
@@ -2382,7 +2562,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         &mut self,
         name: &str,
         content: &str,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let stem = name
@@ -2390,9 +2570,19 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             .trim_end_matches(".markdown")
             .trim_end_matches(".txt");
         let slug = sanitized_file_name(stem).unwrap_or_else(|| "imported".to_string());
-        let _ = pollster::block_on(self.notes.create_note(&slug, content));
-        self.refresh_tree();
-        self.open_tab(Pane::Note(slug), window, cx);
+        let notes = self.notes.clone();
+        let content = content.to_string();
+        let work_slug = slug.clone();
+        self.run_on_worker(
+            cx,
+            async move {
+                let _ = notes.create_note(&work_slug, &content).await;
+            },
+            move |this, cx, ()| {
+                this.refresh_tree(cx);
+                this.open_tab(Pane::Note(slug), cx);
+            },
+        );
     }
 
     /// Open external CSV `content` as a table named `name`, filling cells
@@ -2402,57 +2592,76 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         &mut self,
         name: &str,
         content: &str,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let rows = parse_csv(content);
         if rows.is_empty() {
             return;
         }
-        let _ = pollster::block_on(self.session.create_table());
-        let id = self.session.state().table_id;
         let table_name = name.trim_end_matches(".csv").trim_end_matches(".tsv");
         let table_name = sanitized_file_name(table_name).unwrap_or_else(|| "Imported".to_string());
-        if let Some(id) = id {
-            rename_sheet_to(&self.session, id, &table_name);
-        }
-        let need_cols = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
-        let need_rows = rows.len().max(1);
-        let have_cols = self.session.state().column_names.len();
-        let have_rows = self.session.state().cells.len();
-        for _ in have_cols..need_cols {
-            dispatch_add_column(&self.session);
-        }
-        for _ in have_rows..need_rows {
-            dispatch_add_row(&self.session);
-        }
-        for (r, row) in rows.iter().enumerate() {
-            for (c, value) in row.iter().enumerate() {
-                self.session.select_cell(c as u32, r as u32);
-                replace_draft(&self.session, value);
-                if let Err(error) = pollster::block_on(self.session.commit_edit()) {
-                    log::error!("csv cell commit failed: {error}");
+        // Create → rename → size → fill is one order-sensitive worker job.
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move {
+                let _ = session.create_table().await;
+                let id = session.state().table_id;
+                if let Some(id) = id {
+                    rename_sheet_to(&session, id, &table_name).await;
                 }
-            }
-        }
-        self.sync_cell_field(window, cx);
-        self.refresh_tree();
-        if let Some(id) = self.session.state().table_id {
-            self.open_tab(Pane::Sheet(id), window, cx);
-        } else {
-            cx.notify();
-        }
+                let need_cols = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+                let need_rows = rows.len().max(1);
+                let have_cols = session.state().column_names.len();
+                let have_rows = session.state().cells.len();
+                for _ in have_cols..need_cols {
+                    dispatch_add_column(&session).await;
+                }
+                for _ in have_rows..need_rows {
+                    dispatch_add_row(&session).await;
+                }
+                for (r, row) in rows.iter().enumerate() {
+                    for (c, value) in row.iter().enumerate() {
+                        session.select_cell(c as u32, r as u32);
+                        replace_draft(&session, value);
+                        if let Err(error) = session.commit_edit().await {
+                            log::error!("csv cell commit failed: {error}");
+                        }
+                    }
+                }
+                session.state().table_id
+            },
+            |this, cx, id| {
+                this.pending_cell_sync = true;
+                this.refresh_tree(cx);
+                if let Some(id) = id {
+                    this.open_tab(Pane::Sheet(id), cx);
+                } else {
+                    cx.notify();
+                }
+            },
+        );
     }
 
     /// Create a note and show it in the editor.
-    fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn new_note(&mut self, cx: &mut Context<Self>) {
         let count = self.notes.state().notes.len();
         let name = format!("note-{}", count + 1);
-        if let Err(error) = pollster::block_on(self.notes.create_note(&name, "# New note\n\n")) {
-            log::error!("new note failed: {error}");
-        }
-        self.refresh_tree();
-        self.open_tab(Pane::Note(name), window, cx);
+        let notes = self.notes.clone();
+        let work_name = name.clone();
+        self.run_on_worker(
+            cx,
+            async move {
+                if let Err(error) = notes.create_note(&work_name, "# New note\n\n").await {
+                    log::error!("new note failed: {error}");
+                }
+            },
+            move |this, cx, ()| {
+                this.refresh_tree(cx);
+                this.open_tab(Pane::Note(name), cx);
+            },
+        );
     }
 
     /// Command palette panel: query field plus the ranked entries. Tapping
@@ -2491,9 +2700,10 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             cx.stop_propagation();
                             this.session.select_command_step_option(ix);
-                            dispatch(&this.session, Command::Commit);
-                            this.pending_palette_clear = true;
-                            this.finish_palette_run(cx);
+                            this.dispatch_command(Command::Commit, cx, |this, cx| {
+                                this.pending_palette_clear = true;
+                                this.finish_palette_run(cx);
+                            });
                         }))
                         .into_any_element(),
                 );
@@ -2653,16 +2863,12 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 })
                 .child(div().text_sm().child(pane_title(pane, &tables)))
                 .id(ElementId::named_usize("tab", ix))
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.activate_tab(ix, window, cx)),
-                );
+                .on_click(cx.listener(move |this, _, _window, cx| this.activate_tab(ix, cx)));
             let close = div()
                 .text_sm()
                 .child("✕")
                 .id(ElementId::named_usize("tab-close", ix))
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.close_tab_at(ix, window, cx)),
-                );
+                .on_click(cx.listener(move |this, _, _window, cx| this.close_tab_at(ix, cx)));
             chips.push(
                 div()
                     .flex()
@@ -2754,16 +2960,16 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                                 .py_1()
                                 .child(glyph("✕"))
                                 .id(ElementId::named_usize("tree-delete", ix))
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                                .on_click(cx.listener(move |this, _, _window, cx| {
                                     cx.stop_propagation();
                                     let label = path_label(&this.tree, &delete_path);
                                     let target = rename_target_for_label(&label);
-                                    this.delete_target(target, window, cx);
+                                    this.delete_target(target, cx);
                                 })),
                         )
                     })
                     .id(ElementId::named_usize("tree", ix))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, _, _window, cx| {
                         cx.stop_propagation();
                         this.selected_entry = Some(path.clone());
                         let was_dir = node_mut(&mut this.tree, &path).content.is_none();
@@ -2780,9 +2986,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                                 content,
                             });
                             match activation_for_label(&label) {
-                                TreeActivation::Note(name) => {
-                                    this.open_tab(Pane::Note(name), window, cx)
-                                }
+                                TreeActivation::Note(name) => this.open_tab(Pane::Note(name), cx),
                                 TreeActivation::Sheet(name) => {
                                     let id = this
                                         .session
@@ -2792,12 +2996,10 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                                         .find(|table| table.name == name)
                                         .map(|table| table.id);
                                     if let Some(id) = id {
-                                        this.open_tab(Pane::Sheet(id), window, cx);
+                                        this.open_tab(Pane::Sheet(id), cx);
                                     }
                                 }
-                                TreeActivation::File => {
-                                    this.open_tab(Pane::File(path.clone()), window, cx)
-                                }
+                                TreeActivation::File => this.open_tab(Pane::File(path.clone()), cx),
                                 TreeActivation::Folder => {}
                             }
                             // Keep the file manager open for managing files.
@@ -3044,8 +3246,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         Button::new("menu-settings")
                             .size(ControlSize::Small)
                             .child(icon("settings", cx))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_tab(Pane::Settings, window, cx);
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.open_tab(Pane::Settings, cx);
                                 this.show_menu = false;
                                 cx.notify();
                             })),
@@ -3400,12 +3602,12 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     .child(
                         Button::new("add-row")
                             .child("+ Row")
-                            .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
+                            .on_click(cx.listener(|this, _, _window, cx| this.add_row(cx))),
                     )
                     .child(
-                        Button::new("add-column").child("+ Column").on_click(
-                            cx.listener(|this, _, window, cx| this.add_column(window, cx)),
-                        ),
+                        Button::new("add-column")
+                            .child("+ Column")
+                            .on_click(cx.listener(|this, _, _window, cx| this.add_column(cx))),
                     ),
             )
             // What is selected, and how to move the selection.
@@ -3457,6 +3659,10 @@ impl Render for Demo {
                 self.column_field
                     .update(cx, |field, cx| field.set_text(&editor.name, window, cx));
             }
+        }
+        if self.pending_cell_sync {
+            self.pending_cell_sync = false;
+            self.sync_cell_field(window, cx);
         }
         let colors = cx.theme().colors;
         let insets = window.insets().effective();
@@ -3585,7 +3791,7 @@ impl Render for Demo {
                                     })
                                     .on_click(cx.listener(|this, _, _window, cx| {
                                         if !this.show_menu {
-                                            this.refresh_tree();
+                                            this.refresh_tree(cx);
                                         }
                                         this.show_menu = !this.show_menu;
                                         cx.notify();
@@ -3612,17 +3818,15 @@ impl Render for Demo {
                                     .size(ControlSize::Small)
                                     .child(icon("file-plus", cx))
                                     .on_click(
-                                        cx.listener(|this, _, window, cx| {
-                                            this.new_note(window, cx)
-                                        }),
+                                        cx.listener(|this, _, _window, cx| this.new_note(cx)),
                                     ),
                             )
                             .child(
                                 Button::new("new-table")
                                     .size(ControlSize::Small)
                                     .child(icon("table", cx))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.create_table_now(window, cx)
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.create_table_now(cx)
                                     })),
                             )
                             .child(
@@ -3641,15 +3845,21 @@ impl Render for Demo {
                                             || this.session.state().command_step.is_some()
                                             || this.palette_flow.is_some()
                                         {
-                                            dispatch(&this.session, Command::Cancel);
                                             this.palette_flow = None;
+                                            this.dispatch_command(Command::Cancel, cx, |_, cx| {
+                                                cx.notify()
+                                            });
                                         } else {
-                                            open_palette(&this.session);
+                                            let session = this.session.clone();
+                                            this.run_on_worker(
+                                                cx,
+                                                async move { open_palette(&session).await },
+                                                |_, cx, ()| cx.notify(),
+                                            );
                                             this.palette_field.update(cx, |field, cx| {
                                                 field.set_text("", window, cx)
                                             });
                                         }
-                                        cx.notify();
                                     })),
                             ),
                     ),
@@ -3745,7 +3955,7 @@ mod tests {
     fn committing_the_column_editor_field_renames_the_column() {
         let session = session();
         open_column_editor(&session, 0);
-        commit_column_editor_text(&session, "Amount");
+        pollster::block_on(commit_column_editor_text(&session, "Amount"));
         assert_eq!(session.state().column_names[0], "Amount");
         assert!(session.state().column_editor.is_none());
     }
@@ -3857,7 +4067,7 @@ mod tests {
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("inbox", "# Real inbox\n\nLoaded.")).expect("create");
         let sheet = session();
-        let files = load_tree_files(&notes, &sheet);
+        let files = pollster::block_on(load_tree_files(&notes, &sheet));
         let inbox = files
             .iter()
             .find(|f| f.path == std::path::Path::new("notes/inbox.md"))
@@ -3887,7 +4097,7 @@ mod tests {
             .collect();
         assert_eq!(names.len(), 2, "seeded Sheet1 plus the created table");
 
-        let files = load_tree_files(&notes, &sheet);
+        let files = pollster::block_on(load_tree_files(&notes, &sheet));
         for name in &names {
             let expected = std::path::PathBuf::from("sheets").join(format!("{name}.csv"));
             assert!(
@@ -3996,7 +4206,7 @@ mod tests {
     fn shell_add_row_dispatch_grows_the_grid() {
         let session = session();
         let before = session.state().cells.len();
-        dispatch_add_row(&session);
+        pollster::block_on(dispatch_add_row(&session));
         assert_eq!(session.state().cells.len(), before + 1);
     }
 
@@ -4004,7 +4214,7 @@ mod tests {
     fn shell_add_column_dispatch_grows_the_columns() {
         let session = session();
         let before = session.state().column_names.len();
-        dispatch_add_column(&session);
+        pollster::block_on(dispatch_add_column(&session));
         assert_eq!(session.state().column_names.len(), before + 1);
     }
 
@@ -4013,10 +4223,10 @@ mod tests {
         let session = session();
         pollster::block_on(session.create_table()).expect("create a second table");
         let first = session.state().active_table_name().to_owned();
-        dispatch(&session, Command::SelectAdjacentTable(1));
+        pollster::block_on(dispatch(&session, Command::SelectAdjacentTable(1)));
         let second = session.state().active_table_name().to_owned();
         assert_ne!(first, second, "next table selects the other table");
-        dispatch(&session, Command::SelectAdjacentTable(-1));
+        pollster::block_on(dispatch(&session, Command::SelectAdjacentTable(-1)));
         assert_eq!(session.state().active_table_name(), first);
     }
 
@@ -4024,7 +4234,7 @@ mod tests {
     fn autosaving_a_cell_commits_without_a_save_step() {
         let session = session();
         session.select_cell(0, 0);
-        autosave_cell(&session, "42");
+        pollster::block_on(autosave_cell(&session, "42"));
         assert_eq!(session.state().displayed_cell(0, 0), "42");
     }
 
@@ -4034,14 +4244,14 @@ mod tests {
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("n1", "hello")).expect("create");
         pollster::block_on(notes.select_note_by_name("n1")).expect("select");
-        autosave_note(&notes, "hello world");
+        pollster::block_on(autosave_note(&notes, "hello world"));
         assert_eq!(notes.state().source, "hello world");
     }
 
     #[test]
     fn running_a_palette_entry_executes_its_command() {
         let session = session();
-        open_palette(&session);
+        pollster::block_on(open_palette(&session));
         let before = session.state().cells.len();
         let ix = session
             .state()
@@ -4052,7 +4262,7 @@ mod tests {
             .iter()
             .position(|entry| entry.id == "row.add")
             .expect("add-row entry listed");
-        run_palette_entry(&session, ix);
+        pollster::block_on(run_palette_entry(&session, ix));
         assert_eq!(session.state().cells.len(), before + 1);
         assert!(
             session.state().command_palette.is_none(),
@@ -4063,7 +4273,7 @@ mod tests {
     #[test]
     fn palette_rename_entry_opens_the_rename_form_state() {
         let session = session();
-        open_palette(&session);
+        pollster::block_on(open_palette(&session));
         let ix = session
             .state()
             .command_palette
@@ -4073,7 +4283,7 @@ mod tests {
             .iter()
             .position(|entry| entry.id == "table.rename")
             .expect("rename entry listed");
-        run_palette_entry(&session, ix);
+        pollster::block_on(run_palette_entry(&session, ix));
         assert!(session.state().renaming, "rename form state is open");
     }
 
@@ -4226,13 +4436,13 @@ mod tests {
         pollster::block_on(notes.open()).expect("open the notes session");
         let sheet = session();
         assert!(
-            !load_tree_files(&notes, &sheet)
+            !pollster::block_on(load_tree_files(&notes, &sheet))
                 .iter()
                 .any(|f| f.path == std::path::Path::new("notes/later.md"))
         );
         pollster::block_on(notes.create_note("later", "# Later")).expect("create");
         assert!(
-            load_tree_files(&notes, &sheet)
+            pollster::block_on(load_tree_files(&notes, &sheet))
                 .iter()
                 .any(|f| f.path == std::path::Path::new("notes/later.md")),
             "reload sees the new note"
@@ -4374,7 +4584,7 @@ mod tests {
         pollster::block_on(notes.create_note("inbox", "# Inbox")).expect("create");
         pollster::block_on(notes.select_note_by_name("inbox")).expect("select");
         let uid_before = notes.state().selected.expect("selected").uid;
-        let new_slug = rename_note_to(&notes, "groceries").expect("rename");
+        let new_slug = pollster::block_on(rename_note_to(&notes, "groceries")).expect("rename");
         assert_eq!(new_slug, "groceries");
         let state = notes.state();
         assert_eq!(state.selected.expect("still selected").uid, uid_before);
@@ -4385,7 +4595,7 @@ mod tests {
     fn renaming_a_sheet_through_the_shell_keeps_its_identity() {
         let sheet = session();
         let id_before = sheet.state().table_id.expect("seeded table");
-        rename_sheet_to(&sheet, id_before, "Budget");
+        pollster::block_on(rename_sheet_to(&sheet, id_before, "Budget"));
         let state = sheet.state();
         assert_eq!(state.table_id, Some(id_before));
         assert_eq!(state.active_table_name(), "Budget");
