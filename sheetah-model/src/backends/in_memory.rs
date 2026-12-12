@@ -136,6 +136,7 @@ fn ensure_column_fields(table: &mut Table) -> Result<()> {
 }
 
 inventory::submit!(BackendKind {
+    id: "memory",
     name: "In Memory (volatile)",
     create: &|options| {
         Arc::new(RwLock::new(InMemoryBackend {

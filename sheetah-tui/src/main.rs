@@ -69,17 +69,20 @@ async fn run_tui(workspace: Option<std::path::PathBuf>) -> Result<(), Box<dyn Er
     if let Some(dir) = workspace {
         settings.active_workspace = Some(dir);
     }
+    let workspace_dir = settings.workspace_dir();
+    if let Err(error) = settings.overlay_workspace_config(&workspace_dir) {
+        eprintln!("sheetah: {error}; ignoring workspace settings overlay");
+    }
     let spreadsheet =
         sheetah_model::frontend::local_at(settings.resolve_in_workspace(&settings.database.path));
     // Attach the workspace when configured (backend manager); opening still
     // proceeds on the settings backend when anything goes wrong.
     let first_backend = sheetah_model::frontend::BackendConfig {
         name: "local".to_string(),
-        kind: "SQLite".to_string(),
+        kind: "sqlite".to_string(),
         version: "0".to_string(),
         relative_path: settings.database.path.clone(),
     };
-    let workspace_dir = settings.workspace_dir();
     if let Err(error) =
         sheetah_model::frontend::attach_local_workspace(&spreadsheet, &workspace_dir, first_backend)
             .await

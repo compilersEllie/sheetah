@@ -303,14 +303,26 @@ fn note_link_label(link: &NoteLink) -> String {
 }
 
 impl SheetahApp {
-    fn new(settings: Settings, cx: &mut Context<Self>) -> Self {
+    fn new(mut settings: Settings, cx: &mut Context<Self>) -> Self {
+        let dir = settings.workspace_dir();
+        if let Err(error) = settings.overlay_workspace_config(&dir) {
+            eprintln!("sheetah: {error}; ignoring workspace settings overlay");
+        }
         let notes_root = settings.resolve_in_workspace(&settings.notes.vault_path);
         Self::with_notes_root(settings, notes_root, cx)
     }
 
     /// Construct the app with an explicit notes directory so the screenshot harness can seed a
     /// temporary vault instead of touching the runtime one.
-    fn with_notes_root(settings: Settings, notes_root: PathBuf, cx: &mut Context<Self>) -> Self {
+    fn with_notes_root(
+        mut settings: Settings,
+        notes_root: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let overlay_dir = settings.workspace_dir();
+        if let Err(error) = settings.overlay_workspace_config(&overlay_dir) {
+            eprintln!("sheetah: {error}; ignoring workspace settings overlay");
+        }
         let database_path = settings.resolve_in_workspace(&settings.database.path);
         let workspace_dir = settings.workspace_dir();
         let this = Self {
@@ -329,7 +341,7 @@ impl SheetahApp {
         let session = this.session.clone();
         let first_backend = sheetah_model::frontend::BackendConfig {
             name: "local".to_string(),
-            kind: "SQLite".to_string(),
+            kind: "sqlite".to_string(),
             version: "0".to_string(),
             relative_path: database_path,
         };

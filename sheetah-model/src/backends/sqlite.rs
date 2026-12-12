@@ -818,6 +818,7 @@ impl SqliteBackend {
 }
 
 inventory::submit!(BackendKind {
+    id: "sqlite",
     name: "SQLite",
     create: &|options| Arc::new(RwLock::new(SqliteBackend::new(options))),
 });

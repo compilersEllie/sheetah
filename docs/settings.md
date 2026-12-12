@@ -129,8 +129,11 @@ use `Settings::write_to` in `sheetah-model`.
 
 A workspace directory can also carry one `sheetah.workspace.json` holding the workspace's
 resolved settings plus its configured backend list (`WorkspaceConfig` in `sheetah-model`):
-backends are named instances of a registered kind (`SQLite`, `In Memory (volatile)`, ...) with a
+backends are named instances of a registered kind (stable ids such as `sqlite` and `memory`;
+legacy display names like `SQLite` are still accepted on load and canonicalized on write) with a
 storage path relative to the workspace. `Workspace::open_config` opens exactly those backends.
+When the file exists, its embedded `settings` are the top settings layer over the global and
+workspace-overlay files (only keys present in the file override).
 Switching workspaces means loading a different workspace file (`SpreadsheetSession::switch_workspace`
 flushes the current backend, attaches the new workspace, and reopens on its first configured
 backend); creating one means writing the default config. The phased plan — filesystem backends, mirroring a workspace to a directory, and

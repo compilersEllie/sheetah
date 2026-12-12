@@ -107,6 +107,43 @@ fn workspace_choice_precedence_and_recents() {
 }
 
 #[test]
+fn workspace_config_settings_overlay_wins_when_present() {
+    let dir = TempDir::new("overlay");
+    // No workspace file: overlay is a no-op.
+    let mut settings = Settings::default();
+    settings
+        .overlay_workspace_config(dir.path())
+        .expect("missing config overlays nothing");
+    assert_eq!(settings.database.path, PathBuf::from("sheetah.sqlite"));
+
+    // Keys present in the workspace file win; absent keys keep loaded values.
+    dir.write(
+        WORKSPACE_CONFIG_FILE,
+        r#"{"settings":{"database":{"path":"/tmp/overlay-db.sqlite"}},"backends":[]}"#,
+    );
+    let mut settings = Settings {
+        database: crate::settings::DatabaseSettings {
+            path: PathBuf::from("/tmp/loaded-db.sqlite"),
+        },
+        notes: crate::settings::NotesSettings {
+            vault_path: PathBuf::from("/tmp/loaded-vault"),
+        },
+        ..Settings::default()
+    };
+    settings
+        .overlay_workspace_config(dir.path())
+        .expect("overlay applies");
+    assert_eq!(
+        settings.database.path,
+        PathBuf::from("/tmp/overlay-db.sqlite")
+    );
+    assert_eq!(
+        settings.notes.vault_path,
+        PathBuf::from("/tmp/loaded-vault")
+    );
+}
+
+#[test]
 fn defaults_serialize_as_a_complete_document() {
     let value = serde_json::to_value(Settings::default()).expect("defaults serialize");
     assert_eq!(value["database"]["path"], "sheetah.sqlite");
