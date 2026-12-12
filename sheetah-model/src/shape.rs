@@ -9,7 +9,7 @@ use stable_hash::{FieldAddress, StableHash, StableHasher, impl_stable_hash};
 
 pub type FieldId = u32;
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SortOrder {
     Ascending,
     Descending,
