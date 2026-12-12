@@ -60,8 +60,8 @@ migration PR fills the column.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Grid rendering and selection | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | GPUI click + arrows; TUI arrows; Parallax tap + on-screen pad; CLI has no interactive grid. |
 | Cell editing, validation, commit/cancel | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Invalid drafts stay open with `error: ...`. |
-| Multi-table list/create/rename/delete | ✅ | ✅ | ✅ | ✅ | 🚧 | Partial | CLI: `tables`, `new`, `delete`. Parallax: rename and delete confirmation only; no table list/create UI. |
-| Table switching | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | GPUI click; TUI `[`/`]`; CLI `show TABLE`. Parallax has no table switcher UI. |
+| Multi-table list/create/rename/delete | ✅ | ✅ | ✅ | ✅ | 🚧 | Partial | CLI: `tables`, `new`, `delete`. Parallax: create via `+` button and palette; rename/delete in the drawer; switching via the tree's sheets folder. |
+| Table switching | ✅ | ✅ | ✅ | ✅ | 🚧 | Partial | GPUI click; TUI `[`/`]`; CLI `show TABLE`. Parallax switches via tree sheets entries and tabs; no dedicated switcher chrome. |
 | Column schema inference and manual override | ✅ | ✅ | ✅ | ➖ | 🚧 | Partial | Column editor in GPUI/TUI/Parallax (manual override); inference is session-side. See [`auto_schema.md`](auto_schema.md). |
 | Column editor (rename + type) | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Tap a column header in Parallax. The edit pencil (`✎` Parallax, pencil glyph GPUI) shows only on the selected column. |
 | Display sort and filters | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Persisted per view. |
@@ -70,9 +70,9 @@ migration PR fills the column.
 | CSV import/export | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | GPUI/TUI path prompts; CLI takes paths. Parallax only previews synthetic CSV text in the file tree. |
 | Command palette | ✅ | ✅ | ✅ | 🚧 | 🚧 | Partial | Context-gated entries and multi-step flows (`table.new-named`, `table.switch`, `table.export`) in the model; GPUI/TUI render palette + step panels, Parallax renders both for model flows (its file-manager flows stay shell-local). CLI `commands` lists the registry; it cannot run palette entries interactively. |
 | Cell search (index-backed) | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Palette **Search cells…** multi-step flow; literal via trigram index, `/regex/` supported; selects first hit, count in status. See [`search.md`](search.md). |
-| Add row / add column | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Keys and palette entries. |
+| Add row / add column | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Keys and palette entries; Parallax `+ Row`/`+ Column` buttons. |
 | Structural edits (delete/insert/move rows and columns) | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | GPUI toolbar buttons; TUI `x`/`X`/`A`/`C`/`<`/`>`. Column deletion is confirmation-gated; field ids never rekey. See [`table_roadmap.md`](table_roadmap.md) slice 2. |
-| Save / flush persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | Mutations flush; `s` saves explicitly. Parallax commits into the in-memory backend only; nothing persists on device yet. |
+| Save / flush persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | Mutations flush; `s` saves explicitly. Parallax persists via SQLite (desktop workspace dir; Android app-private files dir). |
 | Path prompt | ✅ | ✅ | ✅ | ➖ | ➖ | Shipped | CLI receives paths as arguments instead. No file paths on the Android shell. |
 | Undo / redo | ✅ | ✅ | ✅ | ✅ | ✅ | Shipped | Per-session bounded history (100 entries) recorded by dispatch around mutating commands; `ctrl+z`/`ctrl+shift+z` defaults plus palette `Undo`/`Redo`; refused after a backend/workspace switch. Parallax: through the shared palette/dispatch (no keyboard chord on the touch shell). See [`commands.md`](commands.md#undo--redo). |
 | Formulas (arithmetic, references, `SUM`/`AVG`/`MIN`/`MAX`/`COUNT`) | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | `=`-cells store their text and display the cached result; recalculation on commit/load/`add_row`, cycles show `error: circular reference`. No `IF`, cross-table references, or Excel function library. See [`table_roadmap.md`](table_roadmap.md) slice 5. |
@@ -82,32 +82,32 @@ migration PR fills the column.
 
 ## Notes and PKM
 
-Notes run on GPUI and on Parallax (through `NotesSession` with the in-memory note store); the
-TUI notes tab is Slice E of [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md).
+Notes run on GPUI, TUI and Parallax, all over the shared `NotesSession` (file-backed on
+persistent builds).
 
 | Feature | sheetah-model | GPUI | TUI | CLI | Parallax | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Note create/edit/delete | ✅ | ✅ | ⏳ | ➖ | 🚧 | Partial | TUI notes tab is planned. Parallax: create/edit/save through `NotesSession`; no delete UI. |
-| Markdown rendering | ✅ | ✅ | ⏳ | ➖ | ✅ | Partial | Model returns styled spans; TUI does not render notes yet. Parallax renders the preview from those spans. |
+| Note create/edit/delete | ✅ | ✅ | 🚧 | ➖ | ✅ | Partial | TUI notes tab shipped (list/edit/delete/tag filter/quick switch/search) but has no new-note key yet. Parallax: create/edit/delete through `NotesSession` (drawer delete is one-click). |
+| Markdown rendering | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Model returns styled spans; GPUI/TUI/Parallax render the preview from those spans. |
 | Frontmatter: title, tags, aliases | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
 | Wiki links, standard links, embeds | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | Embeds are parsed; media rendering is planned. Parallax preview underlines links but does not navigate them. |
 | Backlinks | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
 | Notes tag filtering | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
-| Quick switcher | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | Fuzzy title/alias matching. Parallax has a plain segmented note switcher, not the quick switcher. |
-| Full-text note search | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | Snippets and click-to-open in GPUI. Backed by the trigram `TextSearchIndex`; `/regex/` queries narrow by required literal (see [`search.md`](search.md)). |
+| Quick switcher | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Fuzzy title/alias matching. Parallax has tabs and a tree, not the quick switcher. |
+| Full-text note search | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Snippets and click-to-open in GPUI/TUI. Backed by the trigram `TextSearchIndex`; `/regex/` queries narrow by required literal (see [`search.md`](search.md)). |
 | Editor cursor, selection, paste, undo/redo | ✅ | ✅ | ⏳ | ➖ | 🚧 | Partial | Shared editor slice is done in the model. Parallax uses the widget text field cursor/selection. |
 | Rich rendering: media, transclusion, task checkboxes, properties panel | 🚧 | 🚧 | ⏳ | ➖ | 🚧 | Planned | Slice D. |
-| Vault path config, last-note restore, external reload, TUI notes tab | 🚧 | 🚧 | ⏳ | ➖ | ⏳ | Planned | Slice E. Parallax notes are in-memory only until Android storage is wired. |
+| Vault path config, last-note restore, external reload, TUI notes tab | 🚧 | 🚧 | 🚧 | ➖ | 🚧 | Partial | Slice E: external reload (incl. the GPUI/TUI vault watcher) and the TUI notes tab have shipped; vault-path config and last-note restore remain. Parallax persists notes on persistent builds. |
 | Graph view | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | Post-MVP. |
-| Vault file tree | ➖ | ✅ | ⏳ | ➖ | 🚧 | Partial | GPUI sidebar notes list. Parallax: synthetic tree with collapsible folders; content is in-memory samples, not real storage. |
+| Vault file tree | ➖ | ✅ | ✅ | ➖ | 🚧 | Partial | GPUI sidebar notes list; TUI workspace tree pane. Parallax: shell-local tree over the persisted sessions (shared-model renderer pending, tree slice 7). |
 
 ## Storage and backup
 
 | Feature | sheetah-model | GPUI | TUI | CLI | Parallax | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Local SQLite persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | `sheetah.sqlite` by default in the workspace; shells attach the workspace config at startup. Parallax uses an in-memory workspace until Android storage is wired. |
-| Multiple workspace backends | ✅ | ✅ | ✅ | ✅ | 🚧 | Partial | Backend manager palette flows (add/switch/remove with confirmation) in GPUI/TUI/Parallax, persisted to `sheetah.workspace.json`; CLI `backends` list/add/remove (`--yes` required). Import targets a chosen backend; export reads any backend's tables. Parallax: in-memory workspace only, nothing persists on device yet. |
-| In-memory backend | ✅ | ➖ | ➖ | ➖ | ✅ | Shipped | Tests and conformance. Parallax spreadsheet and notes sessions run on the in-memory stores. |
+| Local SQLite persistence | ✅ | ✅ | ✅ | ✅ | ✅ | Shipped | `sheetah.sqlite` by default in the workspace; shells attach the workspace config at startup. Parallax persists to the workspace dir (desktop) or app-private files dir (Android). |
+| Multiple workspace backends | ✅ | ✅ | ✅ | ✅ | 🚧 | Partial | Backend manager palette flows (add/switch/remove with confirmation) in GPUI/TUI/Parallax, persisted to `sheetah.workspace.json`; CLI `backends` list/add/remove (`--yes` required). Import targets a chosen backend; export reads any backend's tables. Parallax: model multi-step flows render in the palette panel; no dedicated switcher UI. |
+| In-memory backend | ✅ | ➖ | ➖ | ➖ | ✅ | Shipped | Tests and conformance. Parallax fallback for builds without the SQLite feature. |
 | CSV backend | 🚧 | ➖ | ➖ | ➖ | ⏳ | Partial | Planned stub in `backends/`. |
 | Postgres / `sqlx` | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
 | Borg backup/restore | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |
@@ -136,7 +136,7 @@ Mirrors `BackendFeature` from [`frontend_backend_traits.md`](frontend_backend_tr
 | Surface | Status | Notes |
 | --- | --- | --- |
 | GPUI desktop shell | ✅ | Window, titlebar, tables view, notes view. |
-| TUI shell | ✅ | Tables, grid, overlays, notes tab planned. |
+| TUI shell | ✅ | Tables, grid, overlays, notes tab. |
 | Headless CLI | ✅ | `commands`, `tables`, `show`, `new`, `delete`, `import`, `export`. |
 | Parallax Android shell | ✅ | Android shell on `parallax`, in the main workspace. See [`sheetah-parallax/README.md`](../sheetah-parallax/README.md). |
 
