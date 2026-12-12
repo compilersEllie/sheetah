@@ -1166,6 +1166,17 @@ the command above):
   `Value` family sample exactly. Pinning byte-identical
   `name()`/`bytes()` against the real `Value` trait is production work
   (question 7's remaining half).
+- **Persistence checkpoint survives a pending import (follow-up spike):**
+  importing a change whose parent is missing parks it
+  (`ImportStatus.pending` names the missing range) with no visible state;
+  checkpointing that doc to SQLite (snapshot + `export_pending_updates`
+  sidecar + encoded VV in one transaction) and restarting with the peer
+  id restored *before* import preserves the pending change and the exact
+  version vector; delivering the missing parent afterwards resolves it
+  with no loss or double-apply, and the restarted peer keeps editing and
+  syncing under its restored identity. A second checkpoint generation
+  cleanly supersedes the first. This is an in-process restart simulation,
+  not an OS-level kill test (question 19 substantially answered).
 - **Deleted map child pitfall reproduced exactly as documented (§2.4):**
   undoing deletion of a *regular* child restored `{"x":"base"}` and lost
   the remote peer's `y` edit to the original container; the *mergeable*
@@ -1202,7 +1213,10 @@ touched: 2 (live manager + shallow import), 9 (schema) beyond the seed, 10
 (views), 11 (tags), 12 (offline ID minting — ids were pre-agreed literals),
 15 (presence — the `loro::awareness` re-export was not compiled by this
 spike), 17 (tree), 18 (Android/parallax build — see the PR evidence),
-19–22 (persistence checkpointing, shallow policy, trust, cross-table undo).
+19 (persistence checkpointing — prototypically answered: pending import
+survives checkpoint+restart via snapshot+sidecar+VV; process-kill
+atomicity is SQLite's transaction guarantee, not separately crash-tested),
+20–22 (shallow policy, trust, cross-table undo).
 
 ## Sources
 
