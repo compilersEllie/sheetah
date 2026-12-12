@@ -87,6 +87,12 @@ with SQLite demoted to durable store + projection (research §5.6 placement 3):
 - **SQLite authoritative, Loro sidecar mirror (§5.6 placement 2).** Two
   writers to keep consistent; rejected as a production shape (kept only as
   a possible throwaway prototype trick).
+- **Automerge instead of Loro.** Evaluated in
+  [`crdt_alternatives.md`](crdt_alternatives.md): audit-clean today and a
+  credible fallback if the heapless gate stalls, at the cost of
+  app-built undo (no core undo manager), conflict-preserving cells
+  needing a resolution policy, and autosurgeon's whole-value
+  hydrate/reconcile model. Yrs is the second alternative there.
 - **Stay snapshot-only.** #152 undo remains, no collaboration. This is the
   fallback if the gates below fail — the research doc and spike remain
   useful either way.
