@@ -203,7 +203,7 @@ mod tests {
 
         let mut info = info;
 
-        assert_eq!(info.type_id(), std::any::TypeId::of::<i32>());
+        assert_eq!(info.type_id_hash(), crate::value::type_id_hash::<i32>());
 
         info.set_format(OpticId::new(1));
         assert_eq!(info.format(), &Some(OpticId::new(1)));

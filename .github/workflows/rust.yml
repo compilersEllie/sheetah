@@ -93,7 +93,7 @@ jobs:
         tool: cargo-audit
     - name: Security Audit
       if: steps.changes.outputs.code == 'true'
-      run: cargo audit
+      run: cargo audit --deny warnings
 
     - uses: swatinem/rust-cache@v2
       if: steps.changes.outputs.code == 'true'
