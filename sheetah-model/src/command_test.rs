@@ -478,6 +478,32 @@ async fn dispatch_moves_the_selection_and_quits() -> Result<()> {
 }
 
 #[tokio::test]
+async fn dispatch_selects_an_absolute_cell_without_history() -> Result<()> {
+    let session = opened_session().await?;
+    session
+        .dispatch(Command::SelectCell { column: 2, row: 1 })
+        .await?;
+    let state = session.state();
+    assert!(state.is_selected(2, 1));
+    assert!(!state.can_undo, "selection is not recorded in history");
+
+    // Selecting clears the active draft, as the session helper does.
+    session.select_cell(0, 0);
+    session.dispatch(Command::StartEdit).await?;
+    session
+        .dispatch(Command::InsertText("draft".to_string()))
+        .await?;
+    session
+        .dispatch(Command::SelectCell { column: 1, row: 2 })
+        .await?;
+    let state = session.state();
+    assert!(state.is_selected(1, 2));
+    assert!(!state.editing);
+    assert!(state.draft.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn dispatch_runs_the_selected_palette_command() -> Result<()> {
     let session = opened_session().await?;
     let rows = session.state().cells.len();

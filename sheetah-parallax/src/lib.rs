@@ -2753,7 +2753,7 @@ impl Demo {
         &mut self,
         conversion_id: usize,
         error_index: usize,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(conversion) = self.conversions.iter().find(|c| c.id == conversion_id) else {
@@ -2763,11 +2763,17 @@ impl Demo {
             return;
         };
         let column = conversion.column;
-        // Index-addressed jumps have no command (only `MoveSelection` deltas);
-        // the grid cell tap below shares this direct path.
-        self.session.select_cell(column as u32, row as u32);
-        self.sync_cell_field(window, cx);
-        cx.notify();
+        self.dispatch_command(
+            Command::SelectCell {
+                column: column as u32,
+                row: row as u32,
+            },
+            cx,
+            |this, cx| {
+                this.pending_cell_sync = true;
+                cx.notify();
+            },
+        );
     }
 
     /// `ConversionNext` / `ConversionPrev`: walk combined errors.
@@ -2873,7 +2879,14 @@ impl Demo {
                 }
                 for (r, row) in rows.iter().enumerate() {
                     for (c, value) in row.iter().enumerate() {
-                        session.select_cell(c as u32, r as u32);
+                        dispatch(
+                            &session,
+                            Command::SelectCell {
+                                column: c as u32,
+                                row: r as u32,
+                            },
+                        )
+                        .await;
                         replace_draft(&session, value);
                         if let Err(error) = session.commit_edit().await {
                             log::error!("csv cell commit failed: {error}");
@@ -3754,12 +3767,18 @@ impl Demo {
                             })
                             .child(text)
                             .id(ElementId::named_usize("cell", r * columns + c))
-                            // Tapping a cell is index-addressed; no command
-                            // selects an absolute cell (only deltas).
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.session.select_cell(c as u32, r as u32);
-                                this.sync_cell_field(window, cx);
-                                cx.notify();
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.dispatch_command(
+                                    Command::SelectCell {
+                                        column: c as u32,
+                                        row: r as u32,
+                                    },
+                                    cx,
+                                    |this, cx| {
+                                        this.pending_cell_sync = true;
+                                        cx.notify();
+                                    },
+                                );
                             }))
                     }))
                     .into_any_element()
@@ -4565,6 +4584,21 @@ mod tests {
         assert!(
             !session.state().can_undo,
             "navigation is not recorded in undo history"
+        );
+    }
+
+    #[test]
+    fn shell_cell_taps_select_through_the_select_cell_command() {
+        let session = session();
+        pollster::block_on(dispatch(
+            &session,
+            Command::SelectCell { column: 2, row: 1 },
+        ));
+        let state = session.state();
+        assert!(state.is_selected(2, 1));
+        assert!(
+            !state.can_undo,
+            "selecting a cell is not recorded in undo history"
         );
     }
 

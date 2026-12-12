@@ -3965,6 +3965,7 @@ impl SpreadsheetSession {
                 _ => {}
             },
             Command::MoveSelection { columns, rows } => self.move_selection(columns, rows),
+            Command::SelectCell { column, row } => self.select_cell(column, row),
             Command::CycleColumnKind(delta) => self.cycle_column_editor_kind(delta),
             Command::SelectAdjacentTable(direction) => {
                 self.select_adjacent_table(direction).await?
