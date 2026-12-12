@@ -15,7 +15,7 @@
 use crate::error::{Result, SheetahError};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
@@ -70,10 +70,27 @@ impl ComputePool {
     }
 }
 
+/// Handle to the process-wide compute pool. Backends share it instead of spawning a pool per
+/// instance.
+pub fn shared_compute_handle() -> ComputeHandle {
+    static POOL: OnceLock<ComputePool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism().map_or(4, |count| count.get());
+        ComputePool::new(threads)
+    })
+    .handle()
+}
+
 /// Submit CPU-heavy jobs to a [`ComputePool`].
 #[derive(Clone)]
 pub struct ComputeHandle {
     sender: UnboundedSender<ComputeJob>,
+}
+
+impl std::fmt::Debug for ComputeHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ComputeHandle")
+    }
 }
 
 impl ComputeHandle {
