@@ -39,9 +39,24 @@ struct App {
     notes: NotesSession<FileNoteStore>,
     /// Workspace directory the notes session is currently rooted in.
     workspace_dir: Option<PathBuf>,
+    /// Control channel for the vault watcher thread (re-watch on switch).
+    vault_watch: Option<std::sync::mpsc::Sender<WatchCommand>>,
     notes_scroll: u16,
     tree: WorkspaceTree,
     tree_view: TreeView,
+}
+
+/// Events driving the interactive loop: terminal input and debounced
+/// vault-change ticks from the file watcher thread. Neither blocks the loop:
+/// the watcher runs on its own thread and only sends coalesced ticks.
+enum AppEvent {
+    Term(Event),
+    VaultChanged,
+}
+
+/// Commands understood by the vault watcher thread.
+enum WatchCommand {
+    Watch(std::path::PathBuf),
 }
 
 #[tokio::main]
@@ -91,9 +106,8 @@ async fn run_tui(workspace: Option<std::path::PathBuf>) -> Result<(), Box<dyn Er
     }
     let _ = Settings::record_workspace_in_global(&workspace_dir);
     spreadsheet.open().await?;
-    let notes = sheetah_model::frontend::local_notes(
-        settings.resolve_in_workspace(&settings.notes.vault_path),
-    );
+    let vault_path = settings.resolve_in_workspace(&settings.notes.vault_path);
+    let notes = sheetah_model::frontend::local_notes(vault_path.clone());
     notes.open().await?;
     let mut tree = WorkspaceTree::new();
     tree.sync_tables("local", &spreadsheet.state().tables)?;
@@ -108,16 +122,28 @@ async fn run_tui(workspace: Option<std::path::PathBuf>) -> Result<(), Box<dyn Er
         notes,
         notes_scroll: 0,
         workspace_dir: None,
+        vault_watch: None,
         tree,
         tree_view,
     };
+
+    let (event_tx, event_rx) = std::sync::mpsc::channel::<AppEvent>();
+    let term_tx = event_tx.clone();
+    std::thread::spawn(move || {
+        while let Ok(event) = event::read() {
+            if term_tx.send(AppEvent::Term(event)).is_err() {
+                break;
+            }
+        }
+    });
+    app.vault_watch = Some(spawn_vault_watcher(vault_path, event_tx));
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let result = run_loop(&mut app, &mut terminal, &settings).await;
+    let result = run_loop(&mut app, &mut terminal, &settings, event_rx).await;
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -125,20 +151,86 @@ async fn run_tui(workspace: Option<std::path::PathBuf>) -> Result<(), Box<dyn Er
     result
 }
 
+/// Spawn the vault watcher thread: it watches `initial` recursively and
+/// sends one debounced `VaultChanged` tick per burst of Markdown changes.
+/// Workspace switches re-target it through the returned control channel.
+/// All filesystem work happens on this thread; the loop only refreshes.
+fn spawn_vault_watcher(
+    initial: std::path::PathBuf,
+    events: std::sync::mpsc::Sender<AppEvent>,
+) -> std::sync::mpsc::Sender<WatchCommand> {
+    use notify::Watcher as _;
+    let (commands_tx, commands_rx) = std::sync::mpsc::channel::<WatchCommand>();
+    let (notify_tx, notify_rx) = std::sync::mpsc::channel::<notify::Result<notify::Event>>();
+    std::thread::spawn(move || {
+        let mut watcher = match notify::RecommendedWatcher::new(
+            move |event| {
+                let _ = notify_tx.send(event);
+            },
+            notify::Config::default(),
+        ) {
+            Ok(watcher) => watcher,
+            Err(error) => {
+                eprintln!("sheetah: vault watcher unavailable: {error}");
+                return;
+            }
+        };
+        let mut current: Option<std::path::PathBuf> = None;
+        let mut watch = |path: &std::path::Path| {
+            if let Some(old) = current.take() {
+                let _ = watcher.unwatch(&old);
+            }
+            let _ = std::fs::create_dir_all(path);
+            match watcher.watch(path, notify::RecursiveMode::Recursive) {
+                Ok(()) => current = Some(path.to_path_buf()),
+                Err(error) => {
+                    eprintln!("sheetah: cannot watch vault {}: {error}", path.display())
+                }
+            }
+        };
+        watch(&initial);
+        loop {
+            match commands_rx.try_recv() {
+                Ok(WatchCommand::Watch(path)) => {
+                    watch(&path);
+                    continue;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+            match notify_rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(Ok(event)) => {
+                    let markdown = event.paths.iter().any(|path| {
+                        path.extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+                    });
+                    if !markdown {
+                        continue;
+                    }
+                    // Coalesce a burst into one tick after a quiet period.
+                    while notify_rx
+                        .recv_timeout(std::time::Duration::from_millis(250))
+                        .is_ok()
+                    {}
+                    if events.send(AppEvent::VaultChanged).is_err() {
+                        break;
+                    }
+                }
+                Ok(Err(error)) => eprintln!("sheetah: vault watch error: {error}"),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    });
+    commands_tx
+}
+
 async fn run_loop(
     app: &mut App,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     settings: &Settings,
+    receiver: std::sync::mpsc::Receiver<AppEvent>,
 ) -> Result<(), Box<dyn Error>> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        while let Ok(event) = event::read() {
-            if sender.send(event).is_err() {
-                break;
-            }
-        }
-    });
-
     loop {
         let delta = app
             .tree
@@ -155,13 +247,17 @@ async fn run_loop(
             View::Notes => ui::draw_notes(frame, &app.notes.state(), app.notes_scroll),
         })?;
         match receiver.recv()? {
-            Event::Key(key) if key.kind == KeyEventKind::Press => {
+            AppEvent::Term(Event::Key(key)) if key.kind == KeyEventKind::Press => {
                 if handle_app_key(app, key, settings).await? {
                     break;
                 }
             }
-            Event::Resize(..) => {}
-            _ => {}
+            AppEvent::Term(_) => {}
+            AppEvent::VaultChanged => {
+                if let Err(error) = app.notes.refresh().await {
+                    eprintln!("sheetah: notes refresh failed: {error}");
+                }
+            }
         }
     }
     Ok(())
@@ -227,8 +323,11 @@ async fn sync_workspace_notes(app: &mut App) {
         let _ = Settings::record_workspace_in_global(dir);
     }
     if let Some(vault) = state.notes_vault_path.clone() {
-        app.notes = sheetah_model::frontend::local_notes(vault);
+        app.notes = sheetah_model::frontend::local_notes(vault.clone());
         let _ = app.notes.open().await;
+        if let Some(tx) = &app.vault_watch {
+            let _ = tx.send(WatchCommand::Watch(vault));
+        }
     }
     app.tree = WorkspaceTree::new();
     let backend = state
@@ -1032,6 +1131,7 @@ mod tests {
                 notes,
                 notes_scroll: 0,
                 workspace_dir: None,
+                vault_watch: None,
                 tree,
                 tree_view,
             },
@@ -1124,6 +1224,7 @@ mod tests {
             notes,
             notes_scroll: 0,
             workspace_dir: None,
+            vault_watch: None,
             tree: WorkspaceTree::new(),
             tree_view: TreeView::new(&WorkspaceTree::new()),
         };
@@ -1301,5 +1402,32 @@ mod tests {
         assert_eq!(app.notes.state().search_query, "t");
         handle_app_key(&mut app, key(KeyCode::Esc)).await?;
         Ok(())
+    }
+
+    #[test]
+    fn vault_watcher_ticks_on_markdown_changes_only() {
+        let vault = temp_notes_dir();
+        std::fs::create_dir_all(&vault).expect("create vault");
+        let (tx, rx) = std::sync::mpsc::channel::<AppEvent>();
+        let _watch = spawn_vault_watcher(vault.clone(), tx);
+
+        // Non-Markdown writes do not tick.
+        std::fs::write(vault.join("image.png"), b"png").expect("write png");
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(800))
+                .is_err(),
+            "non-markdown changes must not tick"
+        );
+
+        // An external editor-style save (write + rename over) ticks once.
+        let tmp = vault.join(".alpha.md.tmp");
+        std::fs::write(&tmp, "# Alpha\n").expect("write tmp note");
+        std::fs::rename(&tmp, vault.join("alpha.md")).expect("rename note into place");
+        let tick = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("markdown change ticks");
+        assert!(matches!(tick, AppEvent::VaultChanged));
+
+        std::fs::remove_dir_all(&vault).ok();
     }
 }
