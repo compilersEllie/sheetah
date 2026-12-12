@@ -2880,6 +2880,12 @@ impl SpreadsheetSession {
             .pop();
     }
 
+    /// Replace the path draft wholesale (native file dialogs sync back this
+    /// way, mirroring `set_command_step_draft`).
+    pub fn set_path_draft(&self, text: impl Into<String>) {
+        self.state.lock().expect("session state lock").path_draft = text.into();
+    }
+
     pub fn cancel_path_prompt(&self) {
         let mut state = self.state.lock().expect("session state lock");
         state.path_prompt = None;

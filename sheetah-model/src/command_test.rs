@@ -7,7 +7,7 @@ use crate::command::{
     next_command_step, palette_entries,
 };
 use crate::error::Result;
-use crate::session::{InputMode, SpreadsheetSession};
+use crate::session::{InputMode, PathPrompt, SpreadsheetSession};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -678,6 +678,9 @@ async fn dispatch_routes_text_into_every_draft_mode() -> Result<()> {
     assert_eq!(session.state().path_draft, "a.csv");
     session.dispatch(Command::Backspace).await?;
     assert_eq!(session.state().path_draft, "a.cs");
+    session.set_path_draft("/tmp/leads.csv");
+    assert_eq!(session.state().path_prompt, Some(PathPrompt::ImportCsv));
+    assert_eq!(session.state().path_draft, "/tmp/leads.csv");
     session.dispatch(Command::Cancel).await?;
 
     session.dispatch(Command::BeginColumnEditor).await?;
