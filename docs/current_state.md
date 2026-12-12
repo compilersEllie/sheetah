@@ -114,10 +114,10 @@ content sync/session, note parsing/store/session with `NoteUid` identity, media-
 resolution, note transclusion, task-checkbox toggling, frontmatter property editing, fuzzy
 quick-switch ranking, trigram full-text/regex search, layered settings with global/workspace
 overlays and key chords, contract-doc cross-checks, and defensive no-op/error paths), 36
-`sheetah-gpui` tests, 64 `sheetah-tui` tests, and 53 `sheetah-parallax` tests (session edit
-bridge, table rename/delete, column schema, navigation through the command layer, icon tints,
-note counts, note commit and the vault tree; host runs need `libxkbcommon-x11-dev`, which CI
-installs). Counts verified 2026-12-12 with
+`sheetah-gpui` tests, 64 `sheetah-tui` tests, and 54 `sheetah-parallax` tests (session edit
+bridge, table rename/delete, column schema, navigation through the command layer, async
+startup seeding, icon tints, note counts, note commit and the vault tree; host runs need
+`libxkbcommon-x11-dev`, which CI installs). Counts verified 2026-12-12 with
 `cargo test --locked -- --list` per crate. The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, icons, themes, and TUI rendering with `TestBackend`; GPUI
