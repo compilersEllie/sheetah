@@ -1040,8 +1040,11 @@ fn rising_bars(tile: f32) -> impl IntoElement {
 fn lucide_icon(svg_source: &str, color_hex: &str, size: f32) -> impl IntoElement {
     let svg = svg_source.replace("currentColor", color_hex);
     let bytes = svg.into_bytes();
-    let rgb = u32::from_str_radix(color_hex.trim_start_matches('#'), 16).unwrap_or(0);
-    let color = parallax::gpui::Hsla::from(parallax::gpui::rgb(rgb));
+    let color = if color_hex == "#FFFFFF" {
+        parallax::gpui::Hsla::white()
+    } else {
+        parallax::gpui::Hsla::black()
+    };
     parallax::gpui::svg()
         .data(&bytes)
         .w(px(size))
@@ -1050,31 +1053,16 @@ fn lucide_icon(svg_source: &str, color_hex: &str, size: f32) -> impl IntoElement
         .text_color(color)
 }
 
-/// Brand tint for a Lucide icon, from the Rising Bars palette
-/// (`docs/branding.md`): taupe → tan → cream → amber → orange. Dark mode
-/// uses the bar colours verbatim; light mode uses darkened shades of the
-/// same hues (the cream/amber/orange bars fall below 3:1 on white). The
-/// taupe settings tint passes on both appearances — including on the
-/// active Settings tab chip, whose `primary` background flips with the
-/// appearance.
-fn icon_tint_hex(name: &str, dark: bool) -> &'static str {
-    match (name, dark) {
-        ("settings", _) => "#8A7663",
-        ("folder-plus", true) => "#B99B78",
-        ("folder-plus", false) => "#93765A",
-        ("file-plus", true) => "#D8BE96",
-        ("file-plus", false) => "#A67C52",
-        ("folder-arrow", true) => "#ED8F2F",
-        ("folder-arrow", false) => "#B95E14",
-        ("table", true) => "#F07F24",
-        ("table", false) => "#C25E10",
-        (_, true) => "#ED8F2F",
-        (_, false) => "#B95E14",
+/// Hex colour for icons: black on light, white on dark (monochrome match).
+fn icon_color_hex(cx: &Context<Demo>) -> &'static str {
+    match cx.theme().appearance {
+        parallax::widgets::Appearance::Light => "#000000",
+        parallax::widgets::Appearance::Dark => "#FFFFFF",
     }
 }
 
 /// A Lucide icon `name`, vendored under `sheetah-parallax/icons/`, tinted
-/// with its Rising Bars brand colour (see [`icon_tint_hex`]).
+/// black/white for the current appearance.
 fn icon(name: &str, cx: &Context<Demo>) -> impl IntoElement {
     let source: &str = match name {
         "settings" => include_str!("../icons/settings.svg"),
@@ -1084,8 +1072,7 @@ fn icon(name: &str, cx: &Context<Demo>) -> impl IntoElement {
         "table" => include_str!("../icons/table.svg"),
         _ => include_str!("../icons/arrow-right.svg"),
     };
-    let dark = matches!(cx.theme().appearance, parallax::widgets::Appearance::Dark);
-    lucide_icon(source, icon_tint_hex(name, dark), 18.)
+    lucide_icon(source, icon_color_hex(cx), 18.)
 }
 
 struct Demo {
@@ -4495,41 +4482,6 @@ mod tests {
             "final bar is cheetah orange"
         );
         let _ = rising_bars(48.);
-    }
-
-    #[test]
-    fn icon_tints_use_the_rising_bars_palette() {
-        // Dark mode tints are the brand bar colours verbatim … and distinct
-        // per icon, ascending taupe → tan → cream → amber → orange.
-        let dark: Vec<&str> = [
-            "settings",
-            "folder-plus",
-            "file-plus",
-            "folder-arrow",
-            "table",
-        ]
-        .iter()
-        .map(|name| icon_tint_hex(name, true))
-        .collect();
-        assert_eq!(
-            dark,
-            ["#8A7663", "#B99B78", "#D8BE96", "#ED8F2F", "#F07F24"],
-            "dark tints follow the Rising Bars gradient"
-        );
-        // … while light mode darkens the low-contrast bars (settings' taupe
-        // already passes on white, so it stays).
-        assert_eq!(icon_tint_hex("settings", false), "#8A7663");
-        for name in ["folder-plus", "file-plus", "folder-arrow", "table"] {
-            assert_ne!(
-                icon_tint_hex(name, false),
-                icon_tint_hex(name, true),
-                "{name} needs a darker light-mode shade"
-            );
-            assert!(
-                !["#000000", "#FFFFFF"].contains(&icon_tint_hex(name, false)),
-                "{name} is tinted, not monochrome"
-            );
-        }
     }
 
     #[test]
