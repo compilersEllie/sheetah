@@ -418,6 +418,8 @@ pub struct GridKeybindings {
     pub move_column_left: KeyChord,
     pub move_column_right: KeyChord,
     pub command_palette: KeyChord,
+    pub undo: KeyChord,
+    pub redo: KeyChord,
 }
 
 impl Default for GridKeybindings {
@@ -447,6 +449,8 @@ impl Default for GridKeybindings {
             move_column_left: KeyChord::plain("<"),
             move_column_right: KeyChord::plain(">"),
             command_palette: KeyChord::plain(":"),
+            undo: KeyChord::ctrl("z"),
+            redo: KeyChord::ctrl_shift("z"),
         }
     }
 }
@@ -480,6 +484,8 @@ impl GridKeybindings {
             (&self.move_column_left, Command::MoveColumn(-1)),
             (&self.move_column_right, Command::MoveColumn(1)),
             (&self.command_palette, Command::BeginCommandPalette),
+            (&self.undo, Command::Undo),
+            (&self.redo, Command::Redo),
         ];
         bindings
             .into_iter()
@@ -540,8 +546,23 @@ impl Keybindings {
                 return command_for_key(state, key);
             }
             // Shift is already baked into the typed text (`:` from Shift+;), so only named keys
-            // distinguish it.
-            let shift = modifiers.shift && !matches!(key, Key::Text(_));
+            // distinguish it — except on ctrl chords, where it must stay visible so
+            // `ctrl+shift+z` (redo) differs from `ctrl+z` (undo). Terminals report that
+            // chord as either `z` with the shift modifier or as an uppercase `Z`; fold the
+            // letter so both forms match the lowercase chord key.
+            let ctrl_key = if modifiers.ctrl {
+                match key {
+                    Key::Text(text) if text.chars().count() == 1 => text
+                        .chars()
+                        .next()
+                        .map(|character| Key::char(character.to_ascii_lowercase())),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let key = ctrl_key.as_ref().unwrap_or(key);
+            let shift = modifiers.shift && (!matches!(key, Key::Text(_)) || modifiers.ctrl);
             return self
                 .grid
                 .command_for(key, KeyModifiers { shift, ..modifiers });
@@ -599,6 +620,15 @@ impl KeyChord {
     pub fn ctrl(key: impl Into<String>) -> Self {
         Self {
             ctrl: true,
+            ..Self::plain(key)
+        }
+    }
+
+    /// A `ctrl+shift+<key>` chord (for example the redo default `ctrl+shift+z`).
+    pub fn ctrl_shift(key: impl Into<String>) -> Self {
+        Self {
+            ctrl: true,
+            shift: true,
             ..Self::plain(key)
         }
     }
