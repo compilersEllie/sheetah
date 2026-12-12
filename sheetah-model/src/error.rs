@@ -55,6 +55,9 @@ pub enum SheetahError {
     #[error("Note store error: {0}")]
     NoteStoreError(String),
 
+    #[error("Invalid reference: {0}")]
+    InvalidReference(String),
+
     #[error("Tree node not found: {0}")]
     TreeNodeNotFound(String),
 

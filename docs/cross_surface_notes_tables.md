@@ -334,8 +334,8 @@ A shell may support one direction without the other (for example, a note viewer 
 
 ## 11. Migration plan
 
-1. **Note identity**: `NoteUid` in frontmatter, store/session key migration, name index, lazy label cache, adoption of existing vaults.
-2. **Reference types and parsing**: `Reference`, `NoteRef`, `TableRef`, wiki/`sheetah:` parsing, table embed options, resolution helpers. No UI.
+1. ✅ **Note identity**: `NoteUid` in frontmatter, store/session key migration, name index, lazy label cache, adoption of existing vaults.
+2. 🚧 **Reference types and parsing**: table wiki/`sheetah:`/fenced parsing and `TableEmbedOptions` are implemented in `sheetah-model/src/reference.rs`; the note-cell `NoteRef`, `Note` column value and resolution helpers remain.
 3. **Note column kind**: `ColumnKind::Note`, `NoteRef` value, SQLite mapping, schema inference rules.
 4. **WorkspaceSession**: surface stack, commands, breadcrumbs, cycle/depth rules, label refresh.
 5. **TUI rendering**: embeds, breadcrumbs, note cells, detail pane, broken/cycle placeholders; goldens.
