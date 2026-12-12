@@ -5,8 +5,8 @@
 //! window. Without a command, `main` opens the interactive TUI.
 
 use sheetah_model::frontend::{
-    self, Settings, TableId, TableSummary, WORKSPACE_CONFIG_FILE, Workspace, WorkspaceConfig, csv,
-    palette_entries,
+    self, Command, Settings, TableId, TableSummary, WORKSPACE_CONFIG_FILE, Workspace,
+    WorkspaceConfig, csv, palette_entries,
 };
 use std::{error::Error, io, path::PathBuf};
 
@@ -32,6 +32,8 @@ Commands:
   delete TABLE          Delete a table
   import CSV            Import a CSV file as a new table
   export TABLE CSV      Export a table to a CSV file
+  undo                  Undo the last spreadsheet change in this session
+  redo                  Redo the last undone spreadsheet change in this session
   completions SHELL     Print shell completion (bash, zsh, fish, powershell)
   help                  Show this help
 ";
@@ -56,6 +58,8 @@ pub enum CliCommand {
         table: String,
         csv: String,
     },
+    Undo,
+    Redo,
     Backends,
     BackendsAdd {
         kind: String,
@@ -137,6 +141,8 @@ pub fn parse(args: &[String]) -> Result<CliCommand, String> {
             }),
             _ => Err("export takes a table name and a CSV path".to_string()),
         },
+        "undo" => no_args(rest, CliCommand::Undo),
+        "redo" => no_args(rest, CliCommand::Redo),
         "backends" => parse_backends(rest),
         "completions" => match rest {
             [shell] => CompletionShell::parse(shell)
@@ -270,21 +276,36 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
             print!("{}", csv::write(&state.cells));
         }
         CliCommand::New => {
-            session.create_table().await?;
+            session.dispatch(Command::CreateTable).await?;
             println!("{}", session.state().active_table_name());
         }
         CliCommand::Delete { table } => {
             select(&session, Some(&table)).await?;
-            session.request_delete();
-            session.confirm_delete().await?;
+            session.dispatch(Command::RequestDelete).await?;
+            session.dispatch(Command::ConfirmDelete).await?;
         }
         CliCommand::Import { csv } => {
-            session.import_csv(csv).await?;
+            session.dispatch(Command::BeginImportCsv).await?;
+            session.dispatch(Command::InsertText(csv.clone())).await?;
+            session.dispatch(Command::Commit).await?;
             println!("{}", session.state().active_table_name());
         }
         CliCommand::Export { table, csv } => {
             select(&session, Some(&table)).await?;
-            session.export_csv(csv).await?;
+            session.dispatch(Command::BeginExportCsv).await?;
+            session.dispatch(Command::InsertText(csv.clone())).await?;
+            session.dispatch(Command::Commit).await?;
+        }
+        CliCommand::Undo => {
+            // Spreadsheet history is per-session, so a fresh CLI process
+            // reports `nothing to undo`; the command still goes through the
+            // shared dispatch path like every interactive frontend.
+            session.dispatch(Command::Undo).await?;
+            println!("{}", session.state().status);
+        }
+        CliCommand::Redo => {
+            session.dispatch(Command::Redo).await?;
+            println!("{}", session.state().status);
         }
     }
     Ok(())
@@ -448,6 +469,9 @@ mod tests {
                 table: Some("Budget".to_string())
             })
         );
+        assert_eq!(parse(&args(&["undo"])), Ok(CliCommand::Undo));
+        assert_eq!(parse(&args(&["redo"])), Ok(CliCommand::Redo));
+        assert!(parse(&args(&["undo", "extra"])).is_err());
     }
 
     #[test]

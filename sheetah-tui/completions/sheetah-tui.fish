@@ -8,6 +8,8 @@ complete -c sheetah-tui -f -n '__fish_use_subcommand' -a new -d 'Create a table'
 complete -c sheetah-tui -f -n '__fish_use_subcommand' -a delete -d 'Delete a table'
 complete -c sheetah-tui -f -n '__fish_use_subcommand' -a import -d 'Import a CSV file'
 complete -c sheetah-tui -f -n '__fish_use_subcommand' -a export -d 'Export a table to CSV'
+complete -c sheetah-tui -f -n '__fish_use_subcommand' -a undo -d 'Undo the last spreadsheet change'
+complete -c sheetah-tui -f -n '__fish_use_subcommand' -a redo -d 'Redo the last undone spreadsheet change'
 complete -c sheetah-tui -f -n '__fish_use_subcommand' -a completions -d 'Print shell completion'
 complete -c sheetah-tui -f -n '__fish_use_subcommand' -a help -d 'Show help'
 
