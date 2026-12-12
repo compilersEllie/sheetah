@@ -1146,6 +1146,26 @@ the command above):
   whole table subtree is re-read) converged identically on both peers
   after offline edits and sync (question 13, encoding + rebuild halves —
   incremental projection and 1,000-row cost remain open).
+- **Incremental projection works without rebuilds (follow-up spike):** a
+  projector subscribed at the root applied every diff incrementally —
+  path-routed `MapDelta` entries for name/cells and retain/delete/insert
+  scripts for the order lists — across local edits, imports, a concurrent
+  column move, a concurrent rename, and a row deletion, ending exactly
+  equal to full rebuilds on both peers (`needs_rebuild` never set).
+  Hidden rows' cells are retained by the projector (filtered out only by
+  the render-visible view), matching the doc-side retention. At 1,000
+  rows × 2 cols (debug build): full rebuild averaged ≈58 ms versus
+  ≈0.5 ms for a single-cell edit including its incremental apply — an
+  order-of-magnitude signal that rebuild-per-edit does not scale to
+  interactive rates and incremental projection is required; snapshot for
+  that table was 74,346 bytes. Release-build numbers remain unmeasured
+  (question 16 partially answered).
+- **Typed encoding scheme round-trips (scheme level):** a kind+payload
+  encoding (`i8` via `I64`, `i128`/`date`/`formula` via `String`, `f32`
+  via `Double`, `blank` via explicit `Null` kind) round-trips every
+  `Value` family sample exactly. Pinning byte-identical
+  `name()`/`bytes()` against the real `Value` trait is production work
+  (question 7's remaining half).
 - **Deleted map child pitfall reproduced exactly as documented (§2.4):**
   undoing deletion of a *regular* child restored `{"x":"base"}` and lost
   the remote peer's `y` edit to the original container; the *mergeable*
@@ -1172,16 +1192,17 @@ Question coverage: answered or partly answered — 1 (new-manager reset,
 all three export modes), 3 (grouping, simple cases), 4 (remote intervening
 edit in a *different* cell; same-cell remote-wins undo not exercised),
 5 (whole-value LWW only; text cells not tried), 6 (rows; columns/views
-not), 8 (formula text transport only), 13 (`MapDelta` deletion encoding +
-rebuild-on-diff; incremental projection and scale unmeasured), 14
-(local-update streaming for edits/undo/import). Not yet touched: 2 (live
-manager + shallow import), 7 (typed value round-trip beyond string
-prefixes), 9 (schema) beyond the seed, 10 (views), 11 (tags), 12 (offline
-ID minting — ids were pre-agreed literals), 15 (presence — the
-`loro::awareness` re-export was not compiled by this spike), 16
-(performance/memory), 17 (tree), 18 (Android/parallax build — see the PR
-evidence), 19–22 (persistence checkpointing, shallow policy, trust,
-cross-table undo).
+not), 7 (kind+payload scheme round-trips all families at scheme level;
+byte-identical pin against the real `Value` trait outstanding), 8 (formula
+text transport only), 13 (`MapDelta` deletion encoding, rebuild- and
+incremental projection both verified), 14 (local-update streaming for
+edits/undo/import), 16 (one debug-build scale point: 1,000-row rebuild
+≈58 ms vs edit+incremental ≈0.5 ms; release numbers outstanding). Not yet
+touched: 2 (live manager + shallow import), 9 (schema) beyond the seed, 10
+(views), 11 (tags), 12 (offline ID minting — ids were pre-agreed literals),
+15 (presence — the `loro::awareness` re-export was not compiled by this
+spike), 17 (tree), 18 (Android/parallax build — see the PR evidence),
+19–22 (persistence checkpointing, shallow policy, trust, cross-table undo).
 
 ## Sources
 

@@ -101,9 +101,17 @@ research questions:
    1,000 rows (Q13, Q16). Gate: incremental projection is correct under
    concurrent move/delete races, and rebuild cost is acceptable or
    incremental is proven needed.
+   *Follow-up spike (done): incremental application handled every diff
+   with no rebuilds across concurrent move/delete/rename races; at
+   1,000×2 (debug) full rebuild ≈58 ms vs edit+incremental ≈0.5 ms, so
+   incremental is required at interactive rates. Release numbers and
+   10k-row scale remain open under Q16.*
 2. **Typed value round-trip** for the `kind`+payload cell encoding,
    including i128/Date/Blank-vs-absent (Q7). Gate: byte-identical
    `name()`/`bytes()` round-trip for every `Value` impl.
+   *Follow-up spike (partial): the scheme round-trips all families at
+   scheme level; the byte-identical pin against the real `Value` trait
+   remains production work.*
 3. **Persistence checkpoint** prototype: snapshot + sidecar + VV in SQLite,
    kill-and-restart with a pending import in flight, peer-id-before-import
    ordering in the real load path (Q19). Gate: no lost/double-applied ops.
