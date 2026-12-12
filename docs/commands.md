@@ -84,6 +84,13 @@ and should be converted as their frontends grow:
   CSV draft openers, column-editor commit/cancel, tag filter, palette button) dispatch shared
   commands through `run_command`, so their mutations are recorded in the undo history below;
   changes made through the direct paths above are not.
+- `sheetah-parallax`: navigation (`MoveSelection`), column-type cycling (`CycleColumnKind`),
+  rename/column-editor cancel (`Cancel`) and the drawer's rename opener (`BeginRename`) dispatch
+  shared commands on the session worker. Still direct: index-addressed cell taps and
+  conversion jumps (`select_cell`), palette and command-step selection by index, per-keystroke
+  palette/step draft sync and the char-level draft adapters (the session has no set-draft
+  command), opening the column editor on a tapped but unselected column, and notes-session
+  mutations (notes commands are not unified yet).
 - The notes view's `NotesKeyAction` map. Notes commands are not unified yet.
 - The TUI CLI reads (`tables`, `show`) and table selection by name/id call session methods
   directly; `new`, `delete`, `import`, `export`, `undo`, and `redo` dispatch shared commands,

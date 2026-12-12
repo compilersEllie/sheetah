@@ -32,6 +32,14 @@ type NotesHandle = frontend::LocalNotesSession;
 #[cfg(not(all(feature = "backend-sqlite", not(target_os = "android"))))]
 type NotesHandle = frontend::MemoryNotesSession;
 
+// The four draft adapters below (`replace_draft`, `replace_rename_draft`,
+// `replace_column_editor_name`, `sync_palette_query`) exist because the
+// session has no whole-draft command: `Command::InsertText`/`Backspace`
+// append and delete, so seeding a field from arbitrary text would replay the
+// whole string one command at a time. They drive the same char-level API the
+// command handlers use. Convert them (or add a set-draft command) when the
+// model grows one.
+
 /// Replace the session's edit draft with `text`, using the session's char-level
 /// edit API (there is no whole-text setter).
 fn replace_draft(session: &SpreadsheetSession, text: &str) {
@@ -57,7 +65,9 @@ fn replace_rename_draft(session: &SpreadsheetSession, text: &str) {
     }
 }
 
-/// Open the column editor for `column` and return the name to seed the field with.
+/// Open the column editor for `column` and return the name to seed the field
+/// with. The shared `Command::BeginColumnEditor` opens on the *selected*
+/// column, so a tapped column that is not selected still opens directly.
 fn open_column_editor(session: &SpreadsheetSession, column: u32) -> Option<String> {
     session.begin_column_editor(column);
     session.state().column_editor.map(|editor| editor.name)
@@ -176,8 +186,9 @@ fn ordered_entry_indexes(entries: &[PaletteEntry], pinned: &[&str], recent: &[&s
     out
 }
 
-fn cycle_column_kind(session: &SpreadsheetSession, delta: i32) {
-    session.cycle_column_editor_kind(delta);
+/// Cycle the open column editor's type through the command layer.
+async fn cycle_column_kind(session: &SpreadsheetSession, delta: i32) {
+    dispatch(session, Command::CycleColumnKind(delta)).await;
 }
 
 /// Run one spreadsheet command through the session dispatcher (the shell's
@@ -247,6 +258,9 @@ fn sync_palette_query(session: &SpreadsheetSession, text: &str) {
 }
 
 /// Choose palette entry `ix` and run it (`Commit` executes the selection).
+/// The shared commands only move the highlight by a delta
+/// (`MovePaletteSelection`/`MoveCommandStepSelection`); a tap addresses an
+/// absolute index, so the selection lands directly and `Commit` runs it.
 async fn run_palette_entry(session: &SpreadsheetSession, ix: usize) {
     session.select_palette_entry(ix);
     dispatch(session, Command::Commit).await;
@@ -674,10 +688,11 @@ async fn rename_note_to<S: sheetah_model::frontend::NoteStore>(
 
 /// Rename a table (identity preserved) through the session rename form API.
 async fn rename_sheet_to(session: &SpreadsheetSession, id: TableId, new_name: &str) {
-    if session.select_table(id).await.is_err() {
+    if let Err(error) = session.select_table(id).await {
+        log::error!("rename table: select failed: {error}");
         return;
     }
-    session.begin_rename();
+    dispatch(session, Command::BeginRename).await;
     replace_rename_draft(session, new_name);
     if let Err(error) = session.commit_rename().await {
         log::error!("rename table failed: {error}");
@@ -1162,11 +1177,17 @@ fn open_sessions() -> (frontend::LocalNotesSession, SpreadsheetSession) {
         relative_path: settings.database.path.clone(),
     };
     pollster::block_on(async {
-        let _ = frontend::attach_local_workspace(&session, &dir, first).await;
+        // Attach failures fall back to the settings backend alone (the
+        // session still opens), so log and continue.
+        if let Err(error) = frontend::attach_local_workspace(&session, &dir, first).await {
+            log::warn!("attach workspace {dir:?} failed: {error}");
+        }
         session.open().await
     })
     .expect("open the persistent session");
-    let _ = Settings::record_workspace_in_global(&dir);
+    if let Err(error) = Settings::record_workspace_in_global(&dir) {
+        log::warn!("record workspace failed: {error}");
+    }
     let notes = frontend::local_notes(settings.resolve_in_workspace(&settings.notes.vault_path));
     pollster::block_on(notes.open()).expect("open the notes session");
     (notes, session)
@@ -1206,6 +1227,7 @@ impl Demo {
         let (sender, receiver) = tokio::sync::oneshot::channel::<T>();
         let job = async move {
             let value = work.await;
+            // The receiver is dropped when the entity is gone; nothing to do.
             let _ = sender.send(value);
         };
         if let Err(error) = self.worker.spawn(job) {
@@ -1426,6 +1448,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                         flow.query = text;
                         flow.selected = 0;
                     } else if this.session.state().command_step.is_some() {
+                        // No set-draft command: the field delivers the whole
+                        // text on every change (see the draft adapters).
                         this.session.set_command_step_draft(text);
                     } else {
                         sync_palette_query(&this.session, &text);
@@ -1525,7 +1549,9 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 self.run_on_worker(
                     cx,
                     async move {
-                        let _ = notes.refresh().await;
+                        if let Err(error) = notes.refresh().await {
+                            log::warn!("refresh notes failed: {error}");
+                        }
                         if let Err(error) = notes.select_note_by_name(&name).await {
                             log::error!("select note {name} failed: {error}");
                         }
@@ -1663,7 +1689,9 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 self.run_on_worker(
                     cx,
                     async move {
-                        let _ = notes.select_note_by_name(&work_old).await;
+                        if let Err(error) = notes.select_note_by_name(&work_old).await {
+                            log::error!("rename note: select {work_old} failed: {error}");
+                        }
                         match new_slug.as_deref() {
                             Some(new_slug) => rename_note_to(&notes, new_slug).await,
                             None => None,
@@ -1800,8 +1828,7 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
     }
 
     fn cancel_table_rename(&mut self, cx: &mut Context<Self>) {
-        self.session.cancel_rename();
-        cx.notify();
+        self.dispatch_command(Command::Cancel, cx, |_, cx| cx.notify());
     }
 
     /// Open the column editor for `column` and seed its name field.
@@ -1841,13 +1868,25 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
     }
 
     fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
-        self.session.cancel_column_editor();
-        cx.notify();
+        self.dispatch_command(Command::Cancel, cx, |_, cx| cx.notify());
     }
 
     fn cycle_column_kind(&mut self, delta: i32, cx: &mut Context<Self>) {
-        cycle_column_kind(&self.session, delta);
-        cx.notify();
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { cycle_column_kind(&session, delta).await },
+            |_, cx, ()| cx.notify(),
+        );
+    }
+
+    /// Move the grid selection by a delta through the command layer, then
+    /// resync the cell field on completion.
+    fn move_selection(&mut self, columns: i32, rows: i32, cx: &mut Context<Self>) {
+        self.dispatch_command(Command::MoveSelection { columns, rows }, cx, |this, cx| {
+            this.pending_cell_sync = true;
+            cx.notify();
+        });
     }
 
     /// After a table command completes on the worker, resync the edit field
@@ -2075,8 +2114,6 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             );
         }
         for (ix, option) in filtered.iter().enumerate() {
-            let option_value = option.value.clone();
-            let _ = option_value;
             rows.push(
                 div()
                     .flex()
@@ -2164,9 +2201,13 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                 self.run_on_worker(
                     cx,
                     async move {
-                        let _ = notes.select_note_by_name(&work_name).await;
+                        if let Err(error) = notes.select_note_by_name(&work_name).await {
+                            log::error!("delete note: select {work_name} failed: {error}");
+                        }
                         notes.request_delete();
-                        let _ = notes.confirm_delete().await;
+                        if let Err(error) = notes.confirm_delete().await {
+                            log::error!("delete note {work_name} failed: {error}");
+                        }
                     },
                     move |this, cx, ()| {
                         let mut ix = 0;
@@ -2198,7 +2239,9 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                     self.run_on_worker(
                         cx,
                         async move {
-                            let _ = session.select_table(id).await;
+                            if let Err(error) = session.select_table(id).await {
+                                log::error!("delete table: select failed: {error}");
+                            }
                             dispatch(&session, Command::RequestDelete).await;
                             dispatch(&session, Command::ConfirmDelete).await;
                         },
@@ -2532,6 +2575,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             return;
         };
         let column = conversion.column;
+        // Index-addressed jumps have no command (only `MoveSelection` deltas);
+        // the grid cell tap below shares this direct path.
         self.session.select_cell(column as u32, row as u32);
         self.sync_cell_field(window, cx);
         cx.notify();
@@ -2589,7 +2634,9 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         self.run_on_worker(
             cx,
             async move {
-                let _ = notes.create_note(&work_slug, &content).await;
+                if let Err(error) = notes.create_note(&work_slug, &content).await {
+                    log::error!("open external markdown: create note failed: {error}");
+                }
             },
             move |this, cx, ()| {
                 this.refresh_tree(cx);
@@ -2619,7 +2666,9 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
         self.run_on_worker(
             cx,
             async move {
-                let _ = session.create_table().await;
+                if let Err(error) = session.create_table().await {
+                    log::error!("open external csv: create table failed: {error}");
+                }
                 let id = session.state().table_id;
                 if let Some(id) = id {
                     rename_sheet_to(&session, id, &table_name).await;
@@ -3517,6 +3566,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
                             })
                             .child(text)
                             .id(ElementId::named_usize("cell", r * columns + c))
+                            // Tapping a cell is index-addressed; no command
+                            // selects an absolute cell (only deltas).
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.session.select_cell(c as u32, r as u32);
                                 this.sync_cell_field(window, cx);
@@ -3531,10 +3582,8 @@ Notes are Markdown, so headings, **bold**, *italic*, `code`,
             let nav = |label: &'static str, id: &'static str, dx: i32, dy: i32| {
                 Button::new(id)
                     .child(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.session.move_selection(dx, dy);
-                        this.sync_cell_field(window, cx);
-                        cx.notify();
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.move_selection(dx, dy, cx);
                     }))
             };
             div()
@@ -3983,7 +4032,7 @@ mod tests {
             .column_editor
             .expect("open editor")
             .kind_index;
-        cycle_column_kind(&session, 1);
+        pollster::block_on(cycle_column_kind(&session, 1));
         let after = session
             .state()
             .column_editor
@@ -4276,6 +4325,33 @@ mod tests {
         assert_ne!(first, second, "next table selects the other table");
         pollster::block_on(dispatch(&session, Command::SelectAdjacentTable(-1)));
         assert_eq!(session.state().active_table_name(), first);
+    }
+
+    #[test]
+    fn shell_navigation_moves_the_selection_through_the_move_command() {
+        let session = session();
+        session.select_cell(0, 0);
+        pollster::block_on(dispatch(
+            &session,
+            Command::MoveSelection {
+                columns: 1,
+                rows: 0,
+            },
+        ));
+        assert_eq!(session.state().selected_column(), 1);
+        // The session clamps at the grid edge, as the nav pad relies on.
+        pollster::block_on(dispatch(
+            &session,
+            Command::MoveSelection {
+                columns: -1,
+                rows: 0,
+            },
+        ));
+        assert_eq!(session.state().selected_column(), 0);
+        assert!(
+            !session.state().can_undo,
+            "navigation is not recorded in undo history"
+        );
     }
 
     #[test]
