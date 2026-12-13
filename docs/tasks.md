@@ -19,8 +19,9 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 - [ ] Sort/filter chrome: header sort affordance, filter draft UI
       (palette entries exist; drafts have nowhere to be typed).
 - [ ] Tag filter UI: chips/draft (palette entry exists, no draft surface).
-- [ ] Notes: quick switcher, full-text search, backlinks panel, link
-      navigation in preview.
+- [ ] Notes: quick switcher, full-text search in Parallax (backlinks
+      panel and link following shipped; on-device screenshot pending —
+      seeded vault has no internal links to capture).
 - [ ] CSV import/export via Android intents/share sheet
       (`open_external_*` scaffolds in `sheetah-parallax/src/lib.rs` are
       dead code pending intent routing).
@@ -139,6 +140,8 @@ UUID note identity (step 1) has landed; the rest has not.
       GPUI interactive direct calls now reduce to the pencil preselect.
 - [x] CLI `notes links`/`notes backlinks` (completes the `notes-browse`
       group for CLI; matrix ✅, `CliFrontend` claims it).
+- [x] Parallax note Links/Backlinks sections with tap-to-follow/open
+      (host tests; on-device screenshot still owed, cells 🚧).
 - [x] Parallax async startup; zero production `block_on` (#161).
 - [x] Parallax command-layer cleanup: navigation/cancel/kind cycling (#158).
 - [x] `Command::SelectCell` (model + Parallax + GPUI clicks) (#166).
