@@ -978,6 +978,10 @@ Recorded here so the spike does not inherit them as facts:
 - **Platform support** (Android/parallax NDK build, WASM) was not investigated;
   no primary source fetched covers it. Sheetah ships Android via
   `sheetah-parallax`, so this is a spike build check, not a paper claim (question 18).
+  *Resolved at build level by the Android smoke spike (§ Spike results):
+  loro 1.20.0 checks and links for both Android targets under NDK r30;
+  on-device execution and the full parallax integration build remain
+  production checks.*
 - **Heapless < 0.9.4 in Loro's tree (verified locally; upstream fix pending).**
   Loro 1.20.0 pulls heapless 0.7.17 via postcard (loro-internal/serde_columnar)
   and heapless 0.8.0 via loro-delta; nine advisories (RUSTSEC-2026-0574…0582)
@@ -1177,6 +1181,17 @@ the command above):
   syncing under its restored identity. A second checkpoint generation
   cleanly supersedes the first. This is an in-process restart simulation,
   not an OS-level kill test (question 19 substantially answered).
+- **Android build smoke passes (follow-up spike, gate 4):** a minimal
+  loro-only crate (`spikes/loro-android-smoke/`, exercising map+text
+  edits, commit, incremental export/import, and convergence asserts)
+  runs on the host, then `cargo check` passes for both
+  `aarch64-linux-android` and `x86_64-linux-android`, and a full
+  `cargo build` (link) passes for `aarch64-linux-android` — all with
+  NDK r30 API-26 clang wrappers on this machine. The release aarch64
+  binary is 7.0 MB unstripped for the minimal bin (debug: 132 MB with
+  debuginfo). Not covered: execution on a device/emulator, the full
+  `sheetah-parallax` integration build with Loro in its dependency
+  tree, and WASM (question 18's build half answered; runtime half open).
 - **Deleted map child pitfall reproduced exactly as documented (§2.4):**
   undoing deletion of a *regular* child restored `{"x":"base"}` and lost
   the remote peer's `y` edit to the original container; the *mergeable*
@@ -1212,7 +1227,8 @@ edits/undo/import), 16 (one debug-build scale point: 1,000-row rebuild
 touched: 2 (live manager + shallow import), 9 (schema) beyond the seed, 10
 (views), 11 (tags), 12 (offline ID minting — ids were pre-agreed literals),
 15 (presence — the `loro::awareness` re-export was not compiled by this
-spike), 17 (tree), 18 (Android/parallax build — see the PR evidence),
+spike), 17 (tree), 18 (Android build/link for both targets under NDK
+r30; on-device execution and full parallax integration outstanding),
 19 (persistence checkpointing — prototypically answered: pending import
 survives checkpoint+restart via snapshot+sidecar+VV; process-kill
 atomicity is SQLite's transaction guarantee, not separately crash-tested),
