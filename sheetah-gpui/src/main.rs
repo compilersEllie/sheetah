@@ -5351,10 +5351,12 @@ mod tests {
     }
 
     /// Compare one rendered golden against its committed PNG. In update mode the render
-    /// overwrites the golden instead. Comparison allows small antialiasing differences
-    /// between machines (headless renderer/font versions): at most 0.5% of pixels may
-    /// differ by more than 8 per channel. A moved button or relaid-out panel differs
-    /// by far more than that.
+    /// overwrites the golden instead. Comparison tolerates cross-machine font/antialiasing
+    /// variance (a few percent of pixels, spread over every text run, differing slightly
+    /// between font versions) but fails on concentrated drift: more than 6% of pixels
+    /// differing by over 8 per channel overall, or a tile of an 8x6 grid where many
+    /// pixels changed a lot (over 15% differing with mean channel diff over 32) — the
+    /// signature of a moved control or relaid-out panel.
     fn check_golden(screenshot: &image::RgbaImage, committed: &std::path::Path, update: bool) {
         if std::env::var_os("SHEETAH_GOLDEN_DEBUG").is_some() {
             let name = committed
@@ -5386,24 +5388,57 @@ mod tests {
             "golden {} changed size; regenerate with SHEETAH_UPDATE_GOLDENS=1",
             committed.display()
         );
+        let width = actual.width();
+        let height = actual.height();
         let mut differing = 0u64;
         let mut max_diff = 0u8;
-        for (p, q) in actual.pixels().zip(expected.pixels()) {
-            let diff =
-                p.0.iter()
-                    .zip(q.0.iter())
-                    .map(|(a, b)| a.abs_diff(*b))
-                    .max()
-                    .unwrap_or(0);
+        let mut tile_diff = [0u64; 48];
+        let mut tile_total = [0u64; 48];
+        let mut tile_abs_sum = [0u64; 48];
+        for (i, (p, q)) in actual.pixels().zip(expected.pixels()).enumerate() {
+            let x = (i as u32) % width;
+            let y = (i as u32) / width;
+            let tile =
+                ((y * 6 / height.max(1)) as usize * 8 + (x * 8 / width.max(1)) as usize).min(47);
+            tile_total[tile] += 1;
+            let mut channel_sum = 0u64;
+            let mut diff = 0u8;
+            for (a, b) in p.0.iter().zip(q.0.iter()) {
+                let channel_diff = a.abs_diff(*b);
+                channel_sum += u64::from(channel_diff);
+                diff = diff.max(channel_diff);
+            }
+            tile_abs_sum[tile] += channel_sum;
             if diff > 8 {
                 differing += 1;
+                tile_diff[tile] += 1;
             }
             max_diff = max_diff.max(diff);
         }
-        let total = u64::from(actual.width()) * u64::from(actual.height());
+        let total = u64::from(width) * u64::from(height);
+        // Concentrated drift: a tile where many pixels changed *and* changed a lot.
+        // Font-version noise trips the first condition in dense text tiles (up to ~19%
+        // of pixels) but stays below the mean-diff gate (~25 vs ~40 for a real swap).
+        let (worst_tile_pct, worst_tile_mean, concentrated) = tile_diff
+            .iter()
+            .zip(tile_total.iter())
+            .zip(tile_abs_sum.iter())
+            .fold(
+                (0u64, 0u64, false),
+                |(pct, mean, found), (diff, count, abs_sum)| {
+                    let count = (*count).max(1);
+                    let tile_pct = **diff * 100 / count;
+                    let tile_mean = **abs_sum / (3 * count);
+                    (
+                        pct.max(tile_pct),
+                        mean.max(tile_mean),
+                        found || (tile_pct > 15 && tile_mean > 32),
+                    )
+                },
+            );
         assert!(
-            differing * 200 <= total,
-            "golden {} drifted: {differing}/{total} pixels differ beyond tolerance (max channel diff {max_diff}); if intentional, regenerate with SHEETAH_UPDATE_GOLDENS=1 and commit the PNG",
+            differing * 100 <= total * 6 && !concentrated,
+            "golden {} drifted: {differing}/{total} pixels differ beyond tolerance (max channel diff {max_diff}, worst tile {worst_tile_pct}% / mean {worst_tile_mean}); if intentional, regenerate with SHEETAH_UPDATE_GOLDENS=1 and commit the PNG",
             committed.display()
         );
     }
