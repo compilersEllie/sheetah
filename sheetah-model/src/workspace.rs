@@ -5,7 +5,7 @@ use crate::shape::FieldId;
 use crate::table::{Table, TableId, TableName};
 use futures::future::join_all;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -245,22 +245,6 @@ impl Workspace {
             )));
         };
         self.get_backend_for_table_id(&table_id)
-    }
-
-    pub async fn read(_workspace_dir: &Path) -> Result<Self> {
-        let this = Self::new();
-        // TODO(feat): Read workspace data #1
-        Ok(this)
-    }
-
-    pub async fn merge(&mut self, _other: &Self) -> Result<()> {
-        // TODO(feat): Merge two workspaces #2
-        Ok(())
-    }
-
-    pub async fn load(&mut self, workspace_dir: &Path) -> Result<()> {
-        let other = Self::read(workspace_dir).await?;
-        self.merge(&other).await
     }
 }
 
@@ -968,21 +952,5 @@ mod tests {
         };
         let error = workspace.get_backend_for_table_name(&name).unwrap_err();
         assert!(matches!(error, SheetahError::InternalError(_)));
-    }
-
-    #[tokio::test]
-    async fn read_initialises_backend_kinds_and_load_is_non_destructive() -> Result<()> {
-        let mut workspace = Workspace::new();
-        let (backend, _) = into_backend(MockBackend::new("existing"));
-        workspace.backends.insert("existing".to_string(), backend);
-
-        workspace.load(Path::new("/nonexistent/workspace")).await?;
-
-        assert!(workspace.get_backend("existing").is_ok());
-
-        let read = Workspace::read(Path::new("/nonexistent/workspace")).await?;
-        assert!(read.backends.is_empty());
-        assert!(read.backend_kinds.contains_key("In Memory (volatile)"));
-        Ok(())
     }
 }

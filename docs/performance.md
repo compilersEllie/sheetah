@@ -1,0 +1,158 @@
+# Performance queue
+
+Ranked work queue from the 2026-12-13 audits (model/SQLite, GPUI+Parallax
+render, TUI render, notes/search/markdown). Each slice lands only with its
+regression gate green: the existing test suite for the touched crates, a
+criterion bench added or re-run for the path it changes, and before/after
+numbers recorded in the slice commit message. Line references are to `main`
+at 3cdc83b.
+
+## How to run the benches
+
+```bash
+cargo bench -p sheetah-model --locked --features test-support --bench hot_paths
+cargo bench -p sheetah-model --locked -- --sample-size 10 --measurement-time 2 --warm-up-time 1
+```
+
+Baselines measured 2026-12-13 (short-sample criterion runs, this machine;
+re-measure with defaults before quoting in a commit):
+
+| Bench | Baseline |
+| --- | --- |
+| `TreeView` full flatten (1k nodes) | 13.1µs |
+| `TreeView` incremental rename | 6.1µs |
+| `ComputePool` round trip | 4.7µs |
+| `SessionWorker` round trip | 4.1µs |
+
+Already landed before this queue: rusqlite work runs on the shared compute
+pool, the spreadsheet cell-search index is keyed by `(cells_version, table_id)`,
+`TreeView` flattening is incremental, and markdown/search results are cached
+(the caches' hit costs are slices 1 and 4 below).
+
+Slice 1 landed 2026-12-13 on `perf/queue`. Before/after (short-sample
+criterion, same machine): `dependency_order` 1k chain 13.23ms → 867µs;
+`find_literal` over 500 docs 1.35ms → 169µs; `find` regex 533µs → 345µs;
+`fuzzy_score` 274ns → 112ns. Column widths are unchanged for short cells
+(the hybrid counter keeps `chars().count()`'s fast path there and only
+caps the scan for long texts; equivalence is unit-tested). The regex
+bench still compiles once per query inside `TextSearchIndex::find`; the
+per-hit compiles removed in 1a were in `note_search::match_range`.
+Gate: workspace tests pass (model 722 incl. one new test, gpui 37,
+parallax 58, tui 76), clippy `-D warnings` clean, GPUI goldens pass
+unchanged under `SHEETAH_GOLDEN_SCREENSHOTS=1`.
+
+## Slice 1 — Quick wins (low risk, no API change)
+
+- [x] 1a (model): hoist `references(&cell.formula)` out of the inner loop in
+  `dependency_order` (`formula.rs:215` allocates a `Vec` per pair);
+  move-not-clone the undo
+  `before` capture (`session.rs:3887`, `:3656`); early-exit char counting at
+  the 32-char clamp in `desired_column_widths` (`session.rs:353`);
+  dedupe trigrams per document at index time and compute query trigrams once
+  in `candidates` (`search_index.rs:83`, `:178`); compile a search regex once
+  and thread it through `match_range` instead of per hit
+  (`note_search.rs:156`); merge fuzzy/body hits via a uid map instead of
+  linear scans (`note_search.rs:240`).
+  Gate: `cargo test -p sheetah-model`, new `hot_paths` benches
+  (dependency order, trigram/regex search, markdown cache hit, column
+  widths) recorded before/after.
+- [x] 1b (shells): GPUI editor line-start/selection computed once per frame
+  (`sheetah-gpui/src/main.rs:3139`); Parallax `rescan_conversions` early
+  return when no conversions are in flight (`sheetah-parallax/src/lib.rs:3619`);
+  TUI `looks_like_markdown` gate before per-cell markdown rendering
+  (`sheetah-tui/src/ui.rs:288`); drop Parallax's guaranteed extra render on
+  last-opened persistence (`lib.rs:5063`).
+  Gate: per-shell tests (`sheetah-gpui`, `sheetah-parallax`, `sheetah-tui`)
+  plus golden screenshots unchanged (these fixes must not alter output).
+
+## Slice 2 — Cheap state snapshots (medium-high risk, API change)
+
+`SpreadsheetSession::state()` (`session.rs:1162`) and `NotesSession::state()`
+(`notes_session.rs:504`) deep-clone the whole state under lock; shells call
+them 3–8× per keypress/frame (worst in Parallax, which also clones on every
+worker submission for pending snapshots). Two steps:
+
+- [x] 2a: small read accessors (`tables()`, `input_mode()`, selected note uid,
+  workspace dir, keymap context) so key handling and sync checks never clone.
+  Landed 2026-12-13: `with_state` scoped borrows plus named accessors on
+  both sessions (`tables`, `table_id`, `input_mode`, `workspace_dir`,
+  `palette_or_step_open`, `path_prompt`, `column_editor`, `next_view_name`,
+  `dimensions`, `cells`, `active_table_name`; notes: `selected_uid`,
+  `selected_note`, `body_line_offset`, `visible_note_count`,
+  `visible_note_id_at`, `note_summaries`, `next_note_name`,
+  `first_note_link_target`, `draft_line`), with agreement tests against the
+  `state()` snapshot in both session test modules. All non-render production
+  clone sites migrated: TUI loop/key handling (sync, last-opened check,
+  workspace sync, follow-link, vim jumps, keymap resolution), GPUI
+  `handle_key`/`run_command`/dialog openers/workspace sync, and Parallax
+  worker-submit snapshots, IME autosave paths, palette/event handlers, and
+  tree loading. Remaining `.state()` clones are the render paths (2b) and
+  tests. Gate: workspace tests pass (model 724, gpui 37, parallax 58,
+  tui 76), clippy clean, GPUI goldens unchanged.
+- [ ] 2b: `Arc<State>` copy-on-write snapshots or a `state_version` counter
+  with shell-side snapshot caching, re-cloning only on version change.
+  This is what makes the render-path clones (one per GPUI render, ~6 per
+  Parallax render, TUI draw clones) cheap; `state clone` bench in
+  `hot_paths` (367µs at 1k×8) is its regression measure.
+
+Gate (2b): all shell test suites + GPUI goldens; bench `state clone` in
+`hot_paths`; conformance crate still compiles against the new seam.
+
+## Slice 3 — Incremental SQLite persistence (high risk/effort)
+
+`flush()` (`backends/sqlite.rs:1230`) deep-clones the whole in-memory mirror
+on the async thread, then DROP/CREATEs every data table and re-INSERTs every
+cell (re-parsing each via `sql_value`) — and the session calls it after
+nearly every mutation (~25 sites in `session.rs`), sometimes redundantly
+after `set_cell`'s single-row UPDATE fast path (`session.rs:2310`).
+
+- [ ] Drop the redundant session flush after a successful `set_cell`.
+- [ ] Dirty tracking per table/metadata so flush rewrites only changed tables;
+  prepare each INSERT once; wrap the mirror in `Arc` to kill the pre-flush clone.
+- [ ] Delta-based undo (inverse cell/spec changes) instead of whole-table
+  captures, and a byte cap on history (today: 100 captures × whole table).
+
+Gate: full `sheetah-model` suite incl. SQLite persistence/undo tests, a
+flush bench over a seeded multi-table database, and an unchanged on-disk
+format (existing `sheetah.sqlite` files must still open).
+
+## Slice 4 — Incremental notes vault (medium risk/effort)
+
+The file store cache is all-or-nothing (`note_store.rs:406`): any one changed
+file — including every own save, which invalidates at `note_store.rs:543` —
+re-reads and re-parses every note (YAML 3× per file), and hits still
+deep-clone every note. `load_note_view` multiplies this per embed
+(backlinks + each `resolve_link` re-enters the vault), and watcher refresh
+(`notes_session.rs:631`) invalidates the search index even on no-ops.
+
+- [ ] Per-file `Arc<ParsedNote>` reuse keyed by stamp diff; name/alias and
+  backlink indexes built once per snapshot; own writes update one entry.
+- [ ] Incremental search index (per-uid add/remove) instead of total rebuild
+  after any save/refresh; build from one snapshot, not N `get_note` calls.
+- [ ] Watcher passes changed paths; refresh diffs and updates only those,
+  suppressing echoes of own writes.
+- [ ] Markdown cache returns `Arc<MarkdownDocument>` with LRU eviction
+  instead of deep-clone-on-hit with clear-all at 256 (`markdown.rs:255`).
+
+Gate: notes session/store/search test suites, a vault bench (seeded temp
+vault: save one note, backlinks for a hub note with embeds, search after
+one edit), identity-repair behaviour unchanged.
+
+## Slice 5 — Viewport slicing / virtualization (large, high risk)
+
+No shell virtualizes: GPUI builds an element per cell for all rows in a
+non-scrollable container (`sheetah-gpui/src/main.rs:2300`), Parallax builds
+all rows×cols into a `ScrollView` (`lib.rs:4832`), the TUI builds all rows
+before ratatui clips (`sheetah-tui/src/ui.rs:190`). Slice to the visible
+window (GPUI `uniform_list` for the fixed-height grid; windowed rows/lines
+elsewhere), memoize column widths by `cells_version`, and take only the
+markdown-cache hit path for visible cells.
+
+Gate: golden screenshots regenerated only where intended, keyboard
+navigation into unrendered rows exercised by shell tests, frame-cost bench
+or screenshot harness timing at 10k rows recorded in the commit.
+
+## Tracking
+
+`docs/tasks.md` §8 links here. Update this file's checkboxes and the tasks
+entry in the same commit that lands each slice.

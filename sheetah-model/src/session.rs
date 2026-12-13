@@ -199,6 +199,30 @@ pub enum InputMode {
     Grid,
 }
 
+/// Character count capped just past the width clamp: widths are
+/// `(count + 2).clamp(10, 32)`, so any count the cap reaches (30+) already
+/// yields the clamped maximum and longer texts need no full scan.
+///
+/// Short texts take the exact `chars().count()` path (its fast counting
+/// specialization beats any capped decode at these lengths — measured);
+/// long texts count UTF-8 leading bytes (non-continuation) and stop at
+/// the cap, which is exact below the cap and clamped-equivalent above it.
+fn capped_char_count(text: &str) -> usize {
+    if text.len() <= 48 {
+        return text.chars().count();
+    }
+    let mut count = 0usize;
+    for byte in text.bytes() {
+        if byte & 0xC0 != 0x80 {
+            count += 1;
+            if count == 31 {
+                break;
+            }
+        }
+    }
+    count
+}
+
 impl SpreadsheetState {
     pub fn active_table_name(&self) -> &str {
         self.tables
@@ -338,12 +362,12 @@ impl SpreadsheetState {
     /// Desired width in characters for a column: wide enough for its heading or any displayed
     /// value, capped so one long cell cannot hide the rest of the grid.
     pub fn desired_column_width(&self, column: u32) -> usize {
-        let heading = self.column_heading(column).chars().count();
+        let heading = capped_char_count(&self.column_heading(column));
         let value = self
             .cells
             .iter()
             .enumerate()
-            .map(|(row, _)| self.displayed_cell(column, row as u32).chars().count())
+            .map(|(row, _)| capped_char_count(self.displayed_cell(column, row as u32)))
             .max()
             .unwrap_or(0);
         (heading.max(value) + 2).clamp(10, 32)
@@ -356,10 +380,7 @@ impl SpreadsheetState {
         let mut value_widths = vec![0usize; columns];
         for row in 0..rows {
             for (column, widest) in value_widths.iter_mut().enumerate() {
-                let width = self
-                    .displayed_cell(column as u32, row as u32)
-                    .chars()
-                    .count();
+                let width = capped_char_count(self.displayed_cell(column as u32, row as u32));
                 *widest = (*widest).max(width);
             }
         }
@@ -367,7 +388,7 @@ impl SpreadsheetState {
             .into_iter()
             .enumerate()
             .map(|(column, value)| {
-                let heading = self.column_heading(column as u32).chars().count();
+                let heading = capped_char_count(&self.column_heading(column as u32));
                 (heading.max(value) + 2).clamp(10, 32)
             })
             .collect()
@@ -1161,6 +1182,81 @@ impl SpreadsheetSession {
     /// Take a snapshot of the state for rendering or input handling.
     pub fn state(&self) -> SpreadsheetState {
         self.state.lock().expect("session state lock").clone()
+    }
+
+    /// Borrow the state briefly without cloning it. The closure runs under
+    /// the state lock: it must return small owned values (or a decision),
+    /// must not call back into the session (the lock is not re-entrant),
+    /// and must not be held across an `await`.
+    pub fn with_state<R>(&self, read: impl FnOnce(&SpreadsheetState) -> R) -> R {
+        read(&self.state.lock().expect("session state lock"))
+    }
+
+    /// Table summaries only — the cheap slice of [`Self::state`] that tree
+    /// sync and tab strips need on every keypress/frame.
+    pub fn tables(&self) -> Vec<TableSummary> {
+        self.with_state(|state| state.tables.clone())
+    }
+
+    /// The active table, if any.
+    pub fn table_id(&self) -> Option<TableId> {
+        self.with_state(|state| state.table_id)
+    }
+
+    /// Display name of the active table (`"Untitled"` when none).
+    pub fn active_table_name(&self) -> String {
+        self.with_state(|state| state.active_table_name().to_string())
+    }
+
+    /// The current input mode (see [`SpreadsheetState::input_mode`]).
+    pub fn input_mode(&self) -> InputMode {
+        self.with_state(SpreadsheetState::input_mode)
+    }
+
+    /// Workspace directory the session is rooted at, if any.
+    pub fn workspace_dir(&self) -> Option<PathBuf> {
+        self.with_state(|state| state.workspace_dir.clone())
+    }
+
+    /// Whether the command palette is open.
+    pub fn has_command_palette(&self) -> bool {
+        self.with_state(|state| state.command_palette.is_some())
+    }
+
+    /// Whether a multi-step command flow is open.
+    pub fn has_command_step(&self) -> bool {
+        self.with_state(|state| state.command_step.is_some())
+    }
+
+    /// Whether either the command palette or a command step is open.
+    pub fn palette_or_step_open(&self) -> bool {
+        self.with_state(|state| state.command_palette.is_some() || state.command_step.is_some())
+    }
+
+    /// Open CSV path prompt kind, if any.
+    pub fn path_prompt(&self) -> Option<PathPrompt> {
+        self.with_state(|state| state.path_prompt)
+    }
+
+    /// The open column editor, if any (a small value clone).
+    pub fn column_editor(&self) -> Option<ColumnEditor> {
+        self.with_state(|state| state.column_editor.clone())
+    }
+
+    /// The next free `ViewN` name for the active table's views.
+    pub fn next_view_name(&self) -> String {
+        self.with_state(|state| next_view_name(&state.views))
+    }
+
+    /// `(columns, rows)` of the display grid.
+    pub fn dimensions(&self) -> (usize, usize) {
+        self.with_state(|state| (state.cells.first().map_or(0, Vec::len), state.cells.len()))
+    }
+
+    /// The display cells only (clone of the grid, without the rest of the
+    /// state snapshot).
+    pub fn cells(&self) -> Vec<Vec<String>> {
+        self.with_state(|state| state.cells.clone())
     }
 
     /// Set a status message directly. Only session commands call this; async completions use the
@@ -3648,15 +3744,17 @@ impl SpreadsheetSession {
             self.select_table(id).await?;
         }
         let replay_result = self.apply_replay(&entry.replay).await;
-        let success_restore = match (&fresh_restore, &replay_result) {
+        // Consuming `fresh_restore` moves the capture into the redo entry
+        // instead of cloning every boxed cell again.
+        let success_restore = match (fresh_restore, &replay_result) {
             (_, Err(_)) => None,
             (RestoreData::Existing(before), Ok(())) => {
                 match self.capture_restore_point(before.table_id).await {
                     Some(after) if !before.same_table_content(&after) => {
-                        Some(RestoreData::Existing(before.clone()))
+                        Some(RestoreData::Existing(before))
                     }
                     None if matches!(entry.replay, ReplayAction::ConfirmDeleteTable { .. }) => {
-                        Some(RestoreData::Existing(before.clone()))
+                        Some(RestoreData::Existing(before))
                     }
                     _ => None,
                 }
@@ -3666,12 +3764,12 @@ impl SpreadsheetSession {
                 state
                     .table_id
                     .filter(|id| {
-                        Some(*id) != *active_before
+                        Some(*id) != active_before
                             && state.tables.iter().any(|table| table.id == *id)
                     })
                     .map(|created_id| RestoreData::Created {
                         created_id: Some(created_id),
-                        active_before: *active_before,
+                        active_before,
                     })
             }
         };
@@ -3880,14 +3978,16 @@ impl SpreadsheetSession {
         if !epoch_delta_matches(plan.guard, plan.epoch_delta, &epochs_before, &epochs_after) {
             return Ok(follow_up);
         }
-        let record_restore = match (&plan.kind, &restore_before) {
+        // `restore_before` is consumed (not borrowed) so recording the entry
+        // moves the capture instead of cloning every boxed cell a third time.
+        let record_restore = match (&plan.kind, restore_before) {
             (HistoryKind::Existing(id), Some(RestoreData::Existing(before))) => {
                 match self.capture_restore_point(*id).await {
                     Some(after) if !before.same_table_content(&after) => {
-                        Some(RestoreData::Existing(before.clone()))
+                        Some(RestoreData::Existing(before))
                     }
                     None if matches!(plan.replay, ReplayAction::ConfirmDeleteTable { .. }) => {
-                        Some(RestoreData::Existing(before.clone()))
+                        Some(RestoreData::Existing(before))
                     }
                     _ => None,
                 }
@@ -5542,6 +5642,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cheap_accessors_agree_with_the_state_snapshot() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let state = session.state();
+
+        assert_eq!(session.tables(), state.tables);
+        assert_eq!(session.table_id(), state.table_id);
+        assert_eq!(session.active_table_name(), state.active_table_name());
+        assert_eq!(session.input_mode(), state.input_mode());
+        assert_eq!(session.workspace_dir(), state.workspace_dir);
+        assert_eq!(
+            session.has_command_palette(),
+            state.command_palette.is_some()
+        );
+        assert_eq!(session.has_command_step(), state.command_step.is_some());
+        assert!(!session.palette_or_step_open());
+        assert_eq!(session.path_prompt(), state.path_prompt);
+        assert_eq!(session.column_editor(), state.column_editor);
+        assert_eq!(session.next_view_name(), next_view_name(&state.views));
+        assert_eq!(
+            session.dimensions(),
+            (state.cells.first().map_or(0, Vec::len), state.cells.len())
+        );
+        assert_eq!(session.cells(), state.cells);
+        // with_state can read several fields under one brief lock.
+        assert_eq!(
+            session.with_state(|s| (s.table_id, s.input_mode())),
+            (state.table_id, state.input_mode())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn setting_table_tags_updates_state_and_persists() -> Result<()> {
         let session = SpreadsheetSession::opened(backend()).await?;
         let table = TableId::new(1);
@@ -5834,6 +5966,24 @@ mod tests {
         let widths = state.desired_column_widths();
         assert_eq!(widths[0], 32);
         assert_eq!(widths[1], 10);
+    }
+
+    #[test]
+    fn capped_char_count_matches_full_count() {
+        // Short path (exact count) and long path (capped leading-byte scan)
+        // must agree below the cap, including multi-byte text over the
+        // 48-byte short-path threshold, and clamp to the same width above it.
+        for text in [
+            "".to_string(),
+            "abc".to_string(),
+            "é".repeat(20),  // 40 bytes, 20 chars: short path
+            "é".repeat(30),  // 60 bytes, 30 chars: long path, exact
+            "é".repeat(100), // 200 bytes, 100 chars: capped at 31
+            "x".repeat(80),
+        ] {
+            let expected = text.chars().count().min(31);
+            assert_eq!(capped_char_count(&text), expected, "{text:?}");
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ are historical/future targets; the shipped thin slice is described in
 
 - `sheetah-model`: domain model, storage, and the shared spreadsheet session. Key types are the
   async `Backend` trait, `BackendKind` / `BackendOptions` / `BackendSummary`, `Table` / `TableName` /
-  `TableId`, `Shape` / `FieldId`, `Value` / `Values` / `Values2D`, `Editor` / `View` / `Pos` / `Rect`,
+  `TableId`, `Shape` / `FieldId`, `Value` / `Values` / `Values2D`, `View` / `Pos` / `Rect`,
   `Workspace`, and `SheetahError`. The `schema` module defines `ColumnKind`, `NumberKind`,
   `SchemaSource`, `ColumnSchema`, `infer_column`, `parse_for`, and `parse_value`. `tags` provides
   normalized `#tag` parsing and `TaggedItem`/`TagSummary` ownership; `markdown` renders `Text` cells
@@ -115,7 +115,7 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 721 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 718 `sheetah-model` tests (including schema inference/parsing, the session
 layer, spreadsheet undo/redo on both backends, native-column SQLite persistence, legacy-format
 rejection, typed SQLite conversion, tags, markdown rendering, view sorting/filtering,
 named-view management, structural row/column
@@ -135,11 +135,11 @@ command layer, async startup seeding, note counts, note commit and the vault tre
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, icons, themes, and TUI rendering with `TestBackend`; GPUI
 window/render wiring remains covered by the opt-in screenshot harness.
-Coverage was regenerated 2026-12-13: tarpaulin prints 8573/9702 lines (88.36%) for
+Coverage was regenerated 2026-12-13: tarpaulin prints 8588/9708 lines (88.46%) for
 `sheetah-model` with the documented LLVM engine (including frontend/conformance lines the
 command pulls in), with the new shared theme module at 82/84; of the critical-core modules in
 `AGENTS.md`, value/optic/shape/table/editor are at 100% in this run and workspace.rs is at
-117/129. The frontend ptrace figures quoted here before (2026-12-12) predate the theme-palette
+109/121. The frontend ptrace figures quoted here before (2026-12-12) predate the theme-palette
 extraction (GPUI `theme.rs` now delegates to the model palette; the TUI gained `theme.rs`), so
 regenerate them rather than quoting the old figures after structural changes.
 `cargo fmt --all -- --check`, `cargo test --locked`, `cargo clippy --all-features -- -D

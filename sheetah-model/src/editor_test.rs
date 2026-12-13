@@ -1,19 +1,9 @@
 #[cfg(test)]
 mod tests {
-    use crate::editor::{Editor, Index, Pos, Rect, Tab, View};
+    use crate::editor::{Index, Pos, Rect, View};
     use crate::shape::Shape;
     use crate::table::TableId;
     use proptest::prelude::*;
-    use std::path::PathBuf;
-
-    #[test]
-    fn test_tab() {
-        let tab = Tab {
-            active_pane: Index::new(0),
-            ..Tab::default()
-        };
-        assert_eq!(tab.active_pane, Index::new(0));
-    }
 
     #[test]
     fn test_view() {
@@ -39,16 +29,6 @@ mod tests {
         };
         assert_eq!(view.table, table_id);
         assert_eq!(view.cursor.column, Index::new(0));
-    }
-
-    #[tokio::test]
-    async fn editor_new_sets_workspace_dir() {
-        let workspace_dir = PathBuf::from("/tmp/sheetah-workspace");
-        let editor = Editor::new(workspace_dir.clone()).await.unwrap();
-
-        assert_eq!(editor.workspace_dir, Some(workspace_dir));
-        assert_eq!(editor.active_tab, Index::new(0));
-        assert!(editor.tabs.is_empty());
     }
 
     #[test]

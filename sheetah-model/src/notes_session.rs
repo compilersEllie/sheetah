@@ -505,6 +505,87 @@ impl<S: NoteStore> NotesSession<S> {
         self.state.lock().expect("notes state lock").clone()
     }
 
+    /// Borrow the state briefly without cloning it. The closure runs under
+    /// the state lock: it must return small owned values (or a decision),
+    /// must not call back into the session (the lock is not re-entrant),
+    /// and must not be held across an `await`.
+    pub fn with_state<R>(&self, read: impl FnOnce(&NotesState) -> R) -> R {
+        read(&self.state.lock().expect("notes state lock"))
+    }
+
+    /// Uid of the selected note, if any (last-opened persistence checks).
+    pub fn selected_uid(&self) -> Option<NoteUid> {
+        self.with_state(|state| state.selected.as_ref().map(|id| id.uid))
+    }
+
+    /// The selected note's id, if any.
+    pub fn selected_note(&self) -> Option<NoteId> {
+        self.with_state(|state| state.selected.clone())
+    }
+
+    /// The current input mode (see [`NotesState::input_mode`]).
+    pub fn input_mode(&self) -> NotesInputMode {
+        self.with_state(NotesState::input_mode)
+    }
+
+    /// Draft lines before the body starts (see [`NotesState::body_line_offset`]).
+    pub fn body_line_offset(&self) -> usize {
+        self.with_state(NotesState::body_line_offset)
+    }
+
+    /// Number of notes matching the active tag filter, without cloning
+    /// their summaries.
+    pub fn visible_note_count(&self) -> usize {
+        self.with_state(|state| match &state.tag_filter {
+            Some(tag) => state
+                .notes
+                .iter()
+                .filter(|note| note.tags.iter().any(|candidate| candidate == tag))
+                .count(),
+            None => state.notes.len(),
+        })
+    }
+
+    /// Id of the `index`th visible note (tag-filtered, in list order).
+    pub fn visible_note_id_at(&self, index: usize) -> Option<NoteId> {
+        self.with_state(|state| match &state.tag_filter {
+            Some(tag) => state
+                .notes
+                .iter()
+                .filter(|note| note.tags.iter().any(|candidate| candidate == tag))
+                .nth(index)
+                .map(|note| note.id.clone()),
+            None => state.notes.get(index).map(|note| note.id.clone()),
+        })
+    }
+
+    /// All note summaries (titles/tags/aliases only — no note bodies).
+    pub fn note_summaries(&self) -> Vec<NoteSummary> {
+        self.with_state(|state| state.notes.clone())
+    }
+
+    /// The next free `Untitled N` name for a new note.
+    pub fn next_note_name(&self) -> String {
+        self.with_state(|state| crate::presentation::next_note_name(&state.notes))
+    }
+
+    /// One draft line by index (empty when out of range) — the inline
+    /// editor's per-line read without cloning the whole draft state.
+    pub fn draft_line(&self, index: usize) -> String {
+        self.with_state(|state| state.draft.split('\n').nth(index).unwrap_or("").to_string())
+    }
+
+    /// Target of the selected note's first note-kind link, if any.
+    pub fn first_note_link_target(&self) -> Option<String> {
+        self.with_state(|state| {
+            state
+                .links
+                .iter()
+                .find(|link| link.kind == LinkKind::Note)
+                .map(|link| link.target.clone())
+        })
+    }
+
     /// Load one note and its backlinks, replacing the current selection. Selection is by uid:
     /// passing an id whose label is stale still selects the note (and refreshes the label).
     pub async fn select_note(&self, id: NoteId) -> Result<()> {

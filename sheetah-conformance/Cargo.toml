@@ -6,7 +6,6 @@ edition = "2024"
 description = "Probe harness for the Sheetah frontend/backend capability contract"
 license = "MIT"
 repository = "https://github.com/compilersEllie/sheetah"
-homepage = "https://github.com/compilersEllie/sheetah"
 keywords = ["sheetah", "conformance", "contract", "testing"]
 categories = ["development-tools::testing"]
 
