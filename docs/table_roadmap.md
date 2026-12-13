@@ -44,7 +44,7 @@ apply_loaded / cycle_filter
   stored_row(display) / commit_edit unchanged: edits still target the stored row
 
 column_heading(column)
-  append a marker (e.g. ` ⛌` or ` ⊂`) when the column carries a filter, next to ▲/▼
+  append a marker (e.g. ` ▽`) when the column carries a filter, next to ▲/▼
 ```
 
 Session commands, mirroring the sort/tag patterns: `begin_filter(column)`,

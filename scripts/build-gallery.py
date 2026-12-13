@@ -99,12 +99,16 @@ ENTRIES = [
         "state": "Default (--state default)",
         "caption": (
             "The desktop shell at rest: Files drawer with the local backend, "
-            "Sheet1 and its default view (with new-view/rename/delete), "
-            "table-tag and note-tag searches, and the grid with typed "
-            "headings, inverted A1 selection, structural commands "
-            "(+ Row / + Column / Save, insert/delete/move, Import/Export "
-            "CSV), the A1 navigation pad, and the bottom bar with the new "
-            "note, new table, and command-palette buttons."
+            "Sheet1 and its default view nested beneath it (rename/delete "
+            "affordances on the rows), separate table-tag and note-tag "
+            "searches, and a grid-first layout — a toolbar panel above "
+            "the grid "
+            "(+ Row / + Column / Save, insert/delete/move-column, "
+            "Import/Export CSV, and the A1 navigation pad at its right), "
+            "typed headings, a highlighted A1 selection, and a quiet "
+            "+ Add row affordance under the last row. The bottom bar "
+            "carries status plus the new-note, new-table, and "
+            "command-palette buttons."
         ),
         "trigger": "Launch the desktop shell (cargo run -p sheetah-gpui) and open a table tab.",
         "detail": "screenshots.md#current-ui",
@@ -181,14 +185,14 @@ ENTRIES = [
         "golden": True,
         "state": "FilterDraft (--state filter-draft)",
         "caption": (
-            "Pressing / (or the subset button beside a heading) opens a "
-            "per-column filter draft: plain text is a case-insensitive "
-            "substring, =text is an exact match (here =0 on column A), "
-            "and * matches non-blank cells. Enter applies, Esc cancels, "
-            "an empty draft clears; the subset marker shows an active "
-            "filter."
+            "Pressing / (or the hollow-triangle chip beside a heading) opens "
+            "a per-column filter draft, rendered above the toolbar: plain "
+            "text is a case-insensitive substring, =text is an exact match "
+            "(here =0 on column A), and * matches non-blank cells. Enter "
+            "applies, Esc cancels, an empty draft clears; the triangle "
+            "marker in the heading shows an active filter."
         ),
-        "trigger": "Press / in the grid, or click the subset button beside a heading.",
+        "trigger": "Press / in the grid, or click the triangle chip beside a heading.",
         "detail": "screenshots.md#gpui-view-filters",
     },
     {

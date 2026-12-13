@@ -2225,7 +2225,7 @@ impl SheetahApp {
 
         // Header row: a gutter corner over the row numbers, then button-like headings on a
         // raised surface (the selected column lifts to the hover surface). The heading's name
-        // cycles the sort; the `⊂` chip beside it opens a filter draft for the column. Sibling
+        // cycles the sort; the `▽` chip beside it opens a filter draft for the column. Sibling
         // targets, so one click cannot trigger both. The edit pencil shows only on the selected
         // column; the column being edited is inverted. The name renders bold with the effective
         // type and view markers muted after it, so `Amount · text (manual)` scans as one heading.
@@ -2294,7 +2294,7 @@ impl SheetahApp {
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                             this.run_command(Command::BeginFilterAt(column_u32), cx);
                         }))
-                        .child("⊂"),
+                        .child("▽"),
                 );
             if state.selected_column() == column_u32 {
                 // The edit pencil shows only on the selected column.

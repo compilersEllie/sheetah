@@ -336,7 +336,7 @@ impl SpreadsheetState {
     }
 
     /// Heading containing the column's name, effective type, and view markers: `▲`/`▼` for the
-    /// active sort and `⊂` when the column's filter hides rows from this view.
+    /// active sort and `▽` when the column's filter hides rows from this view.
     pub fn column_heading(&self, column: u32) -> String {
         let sort_marker = self
             .sort
@@ -347,7 +347,7 @@ impl SpreadsheetState {
                 SortOrder::Descending => " ▼",
             });
         let filter_marker = if self.filters.iter().any(|filter| filter.column == column) {
-            " ⊂"
+            " ▽"
         } else {
             ""
         };
@@ -7891,8 +7891,8 @@ mod tests {
             field_id: 1,
             predicate: Predicate::Contains("x".to_string()),
         }];
-        // The `⊂` marker sits next to the sort marker: the column shows a subset of the rows.
-        assert_eq!(state.column_heading(0), "Value · text ⊂");
+        // The `▽` marker sits next to the sort marker: the column shows a subset of the rows.
+        assert_eq!(state.column_heading(0), "Value · text ▽");
         assert_eq!(state.column_heading(1), "Other · text");
     }
 
@@ -7914,7 +7914,7 @@ mod tests {
         assert_eq!(state.row_order, vec![0, 3]);
         assert_eq!(state.displayed_cell(0, 0), "10");
         assert_eq!(state.displayed_cell(0, 1), "item10");
-        assert_eq!(state.column_heading(0), "A · text ⊂");
+        assert_eq!(state.column_heading(0), "A · text ▽");
         // Stored cells and their order are untouched.
         assert_eq!(
             state.cells,
@@ -7981,7 +7981,7 @@ mod tests {
         assert_eq!(state.displayed_cell(0, 1), "10");
         assert_eq!(state.displayed_cell(0, 2), "");
         assert_eq!(state.column_heading(0), "A · text ▲");
-        assert_eq!(state.column_heading(1), "B · text ⊂");
+        assert_eq!(state.column_heading(1), "B · text ▽");
         // The active view stores both the sort and the filter.
         let view = state.views.first().expect("active view");
         assert_eq!(view.spec.sorts, vec![(1, SortOrder::Ascending)]);
@@ -8253,7 +8253,7 @@ mod tests {
         assert_eq!(state.row_order, vec![1]);
         assert_eq!(state.filters.len(), 1);
         assert_eq!(state.displayed_cell(0, 0), "10");
-        assert!(state.column_heading(0).ends_with("⊂"));
+        assert!(state.column_heading(0).ends_with("▽"));
         let view = state.views.first().expect("restored view");
         assert_eq!(
             view.spec.filters,
