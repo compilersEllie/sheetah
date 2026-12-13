@@ -11,7 +11,9 @@
 //! `docs/cross_surface_notes_tables.md`.
 
 use crate::error::{Result, SheetahError};
+use crate::note::NoteUid;
 use crate::shape::SortOrder;
+use crate::value::Value;
 
 /// Display options for one embedded table. They never mutate the stored table.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -272,4 +274,46 @@ fn parse_sort(item: &str) -> Result<(String, SortOrder)> {
 
 fn invalid(message: impl Into<String>) -> SheetahError {
     SheetahError::InvalidReference(message.into())
+}
+
+/// A note reference stored in a `ColumnKind::Note` cell.
+///
+/// The value is the stable [`NoteUid`]; the note's name is resolved lazily by
+/// the note store so a rename never invalidates the cell.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NoteRef {
+    pub uid: NoteUid,
+}
+
+impl NoteRef {
+    pub fn new(uid: NoteUid) -> Self {
+        Self { uid }
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        Ok(Self {
+            uid: NoteUid::parse(text)?,
+        })
+    }
+}
+
+#[typetag::serde]
+impl Value for NoteRef {
+    fn name(&self) -> String {
+        "note reference".to_string()
+    }
+
+    fn cloned(&self) -> Box<dyn Value> {
+        Box::new(*self)
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut bytes = vec![b'r'];
+        bytes.extend_from_slice(self.uid.as_uuid().as_bytes());
+        bytes
+    }
+
+    fn to_text(&self) -> String {
+        self.uid.to_string()
+    }
 }

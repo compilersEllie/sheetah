@@ -34,6 +34,12 @@ pub use crate::command::{
 
 pub use crate::executor::{ComputeHandle, ComputePool, SessionWorker};
 
+// Cross-surface references -------------------------------------------------------------------
+
+pub use crate::reference::{
+    NoteRef, TableEmbedOptions, TableReference, parse_table_embed_options, parse_table_references,
+};
+
 // Spreadsheet state -------------------------------------------------------------------------
 
 pub use crate::editor::{Index, Pos, Rect, View};

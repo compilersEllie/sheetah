@@ -234,7 +234,9 @@ fn sql_value(value: &dyn Value, kind: ColumnKind) -> Result<rusqlite::types::Val
                 .ok_or_else(|| backend_error("store native bool", "expected bool"))?;
             Ok(rusqlite::types::Value::Integer(*boolean as i64))
         }
-        ColumnKind::Text | ColumnKind::Date => Ok(rusqlite::types::Value::Text(typed.to_text())),
+        ColumnKind::Text | ColumnKind::Date | ColumnKind::Note => {
+            Ok(rusqlite::types::Value::Text(typed.to_text()))
+        }
         ColumnKind::Number(number) => {
             use crate::schema::NumberKind;
             let integer = |number: i128| -> Result<rusqlite::types::Value> {
@@ -300,7 +302,9 @@ fn value_from_sql(
         ValueRef::Null => Ok(Box::new(crate::value::Blank)),
         ValueRef::Integer(number) => match kind {
             ColumnKind::Bool => Ok(Box::new(number != 0)),
-            ColumnKind::Text | ColumnKind::Date => parse_for(kind, &number.to_string()),
+            ColumnKind::Text | ColumnKind::Date | ColumnKind::Note => {
+                parse_for(kind, &number.to_string())
+            }
             ColumnKind::Number(crate::schema::NumberKind::F32) => Ok(Box::new(number as f32)),
             ColumnKind::Number(crate::schema::NumberKind::F64) => Ok(Box::new(number as f64)),
             ColumnKind::Number(crate::schema::NumberKind::I8) => {
@@ -324,7 +328,9 @@ fn value_from_sql(
         ValueRef::Real(number) => match kind {
             ColumnKind::Number(crate::schema::NumberKind::F32) => Ok(Box::new(number as f32)),
             ColumnKind::Number(crate::schema::NumberKind::F64) => Ok(Box::new(number)),
-            ColumnKind::Text | ColumnKind::Date => parse_for(kind, &number.to_string()),
+            ColumnKind::Text | ColumnKind::Date | ColumnKind::Note => {
+                parse_for(kind, &number.to_string())
+            }
             _ => Err(backend_error(
                 "read native value",
                 "expected REAL, INTEGER or TEXT for this kind",
