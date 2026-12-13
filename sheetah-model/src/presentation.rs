@@ -235,11 +235,10 @@ pub fn frontmatter_panel_value(key: FrontmatterKey, frontmatter: &Frontmatter) -
     }
 }
 
-/// Placeholder text for the notes search field (quick switch / full-text find).
+/// Placeholder text for the unified notes search field.
 pub fn search_placeholder(state: &NotesState) -> &'static str {
     match state.search_mode {
-        Some(NotesSearchMode::QuickSwitch) => "Quick switch to a note…",
-        Some(NotesSearchMode::FullText) => "Search note bodies…",
+        Some(NotesSearchMode::Search) => "Search notes by title, tag, or body…",
         None => "",
     }
 }
@@ -256,10 +255,7 @@ pub fn search_hit_detail(hit: &SearchHit) -> String {
 /// The message shown when a notes search has no results to list.
 pub fn search_empty_message(state: &NotesState) -> &'static str {
     if state.search_query.trim().is_empty() {
-        match state.search_mode {
-            Some(NotesSearchMode::FullText) => "Type to search note bodies",
-            _ => "Type to filter notes",
-        }
+        "Type to search titles, tags, and bodies"
     } else {
         "No matches"
     }

@@ -3,7 +3,9 @@
 //! Frontends own the overlay and key mapping; the ranking and snippet rules live here so the
 //! GPUI shell and any future TUI share one implementation.
 
-use crate::note::{NoteId, NoteSummary, ParsedNote};
+#[cfg(test)]
+use crate::note::ParsedNote;
+use crate::note::{NoteId, NoteSummary, NoteUid};
 use crate::search_index::{SearchQuery, TextSearchIndex};
 
 /// One row in the quick switcher or full-text search overlay.
@@ -99,6 +101,7 @@ pub fn body_search_hits(query: &str, notes: &[ParsedNote]) -> Vec<SearchHit> {
 /// regex queries by their required literal when they have one. An invalid
 /// regex yields no rows (the caller surfaces the empty result). An empty
 /// query returns no rows so the overlay does not dump every note body.
+#[cfg(test)]
 pub fn indexed_body_search_hits(query: &SearchQuery, notes: &[ParsedNote]) -> Vec<SearchHit> {
     let empty = match query {
         SearchQuery::Literal(text) | SearchQuery::Regex(text) => text.trim().is_empty(),
@@ -165,6 +168,7 @@ fn best_score(query: &str, note: &NoteSummary) -> Option<i32> {
         .aliases
         .iter()
         .map(String::as_str)
+        .chain(note.tags.iter().map(String::as_str))
         .chain(std::iter::once(note.id.as_str()))
     {
         if let Some(score) = fuzzy_score(query, candidate) {
@@ -172,6 +176,82 @@ fn best_score(query: &str, note: &NoteSummary) -> Option<i32> {
         }
     }
     best
+}
+
+/// Body hits answered through a cached [`TextSearchIndex`] whose document
+/// ids are positions in `notes`: the snippet and line come from the indexed
+/// text, so repeated queries over a stable corpus touch no store. Hits are
+/// sorted by title, matching [`indexed_body_search_hits`].
+pub fn body_hits_from_index(
+    query: &SearchQuery,
+    notes: &[NoteSummary],
+    index: &TextSearchIndex,
+) -> Vec<SearchHit> {
+    let empty = match query {
+        SearchQuery::Literal(text) | SearchQuery::Regex(text) => text.trim().is_empty(),
+    };
+    if empty {
+        return Vec::new();
+    }
+    let Ok(doc_ids) = index.find(query) else {
+        return Vec::new();
+    };
+    let mut hits: Vec<SearchHit> = Vec::new();
+    for doc_id in doc_ids {
+        let Some(note) = notes.get(doc_id as usize) else {
+            continue;
+        };
+        let Some(body) = index.text(doc_id) else {
+            continue;
+        };
+        let body_chars: Vec<char> = body.chars().collect();
+        let Some((start, end)) = match_range(query, body, &body_chars) else {
+            continue;
+        };
+        let line = body_chars[..start]
+            .iter()
+            .filter(|character| **character == '\n')
+            .count()
+            + 1;
+        hits.push(SearchHit {
+            id: note.id.clone(),
+            title: note.title.clone(),
+            detail: snippet_around(&body_chars, start, end),
+            line,
+        });
+    }
+    hits.sort_by_cached_key(|hit| (hit.title.to_lowercase(), hit.id.clone()));
+    hits
+}
+
+/// Merge fuzzy title/alias/tag hits with body hits into the one ranked
+/// list the unified search shows: fuzzy rank order first (a note matching
+/// in the body too keeps its fuzzy position but shows the body snippet),
+/// then body-only hits in their given (title) order. Notes matching both
+/// appear once.
+pub fn unified_search_hits(
+    query: &str,
+    notes: &[NoteSummary],
+    body_hits: &[SearchHit],
+) -> Vec<SearchHit> {
+    let fuzzy = quick_switch_hits(query, notes);
+    let mut merged: Vec<SearchHit> = Vec::with_capacity(fuzzy.len() + body_hits.len());
+    for mut hit in fuzzy {
+        if let Some(body) = body_hits.iter().find(|body| body.id.uid == hit.id.uid) {
+            // Keep the fuzzy hit's display title; borrow the snippet/line.
+            hit.detail = body.detail.clone();
+            hit.line = body.line;
+        }
+        merged.push(hit);
+    }
+    let fuzzy_uids: Vec<NoteUid> = merged.iter().map(|hit| hit.id.uid).collect();
+    merged.extend(
+        body_hits
+            .iter()
+            .filter(|body| !fuzzy_uids.contains(&body.id.uid))
+            .cloned(),
+    );
+    merged
 }
 
 fn note_detail(note: &NoteSummary) -> String {

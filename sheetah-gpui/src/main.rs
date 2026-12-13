@@ -673,13 +673,9 @@ impl SheetahApp {
         });
     }
 
-    fn begin_quick_switch(&mut self, cx: &mut Context<Self>) {
-        self.notes.begin_quick_switch();
-        self.run_note_search(cx);
-    }
-
-    fn begin_full_text_search(&mut self, cx: &mut Context<Self>) {
-        self.notes.begin_full_text_search();
+    /// Open the one unified search (Ctrl+P and Ctrl+F land here).
+    fn begin_search(&mut self, cx: &mut Context<Self>) {
+        self.notes.begin_search();
         self.run_note_search(cx);
     }
 
@@ -853,12 +849,8 @@ impl SheetahApp {
                             self.notes.push_tag_filter_char(character);
                         }
                     }
-                    NotesKeyAction::BeginQuickSwitch => {
-                        self.begin_quick_switch(cx);
-                        return;
-                    }
-                    NotesKeyAction::BeginFullTextSearch => {
-                        self.begin_full_text_search(cx);
+                    NotesKeyAction::BeginQuickSwitch | NotesKeyAction::BeginFullTextSearch => {
+                        self.begin_search(cx);
                         return;
                     }
                     NotesKeyAction::OpenSearchResult => {
@@ -2997,13 +2989,8 @@ impl SheetahApp {
                     ))
                     .child(button(
                         &theme,
-                        "Quick switch",
-                        cx.listener(|this: &mut Self, _, _, cx| this.begin_quick_switch(cx)),
-                    ))
-                    .child(button(
-                        &theme,
-                        "Find",
-                        cx.listener(|this: &mut Self, _, _, cx| this.begin_full_text_search(cx)),
+                        "Search",
+                        cx.listener(|this: &mut Self, _, _, cx| this.begin_search(cx)),
                     )),
             );
         if state.pending_delete.is_some() {
@@ -4954,13 +4941,19 @@ mod tests {
                 });
                 cx.run_until_parked();
                 // Poll until the Tokio search lands (parked does not wait for it).
-                for _attempt in 0..50 {
-                    let done = app.update(&mut cx, |this, _| {
+                let mut done = false;
+                for _attempt in 0..600 {
+                    done = app.update(&mut cx, |this, _| {
                         !this.notes.state().search_results.is_empty()
                     });
                     if done {
                         break;
                     }
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert!(done, "search results did not land for golden capture");
+                for _ in 0..5 {
                     cx.run_until_parked();
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
@@ -5018,13 +5011,19 @@ mod tests {
                 });
                 cx.run_until_parked();
                 // Poll until the Tokio search lands (parked does not wait for it).
-                for _attempt in 0..50 {
-                    let done = app.update(&mut cx, |this, _| {
+                let mut done = false;
+                for _attempt in 0..600 {
+                    done = app.update(&mut cx, |this, _| {
                         !this.notes.state().search_results.is_empty()
                     });
                     if done {
                         break;
                     }
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert!(done, "search results did not land for golden capture");
+                for _ in 0..5 {
                     cx.run_until_parked();
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
@@ -5082,15 +5081,18 @@ mod tests {
                     .detach();
                 });
                 // Session commits run on backend IO that `run_until_parked` does not wait
-                // out; poll until the sorted values are visible.
+                // out; poll until the sorted values are visible. The budget covers
+                // slow shared runners: expiring silently used to capture the
+                // unsorted grid as a pixel drift instead of failing loudly.
                 let first_row_value = if cycles == 2 { "item10" } else { "2" };
                 let sort_marker = if cycles == 2 { '▼' } else { '▲' };
+                let mut done = false;
                 // Wall-clock budget, not attempt count: slow CI runners need
                 // real seconds for the Tokio demo sequence to land.
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
                 loop {
                     cx.run_until_parked();
-                    let done = spreadsheet.update(&mut cx, |this, _| {
+                    done = spreadsheet.update(&mut cx, |this, _| {
                         let state = this.session.state();
                         state.displayed_cell(0, 0) == first_row_value
                             && state.column_heading(0).contains(sort_marker)
@@ -5100,12 +5102,20 @@ mod tests {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(25));
                 }
+                assert!(done, "sort demo sequence did not settle for golden capture");
+                // Let the settled state present: capture grabs the last
+                // presented frame, which can lag the state predicate above.
+                for _ in 0..5 {
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
             }
             ScreenshotState::FilterDraft => {
                 let app = window.entity(&cx).expect("screenshot entity");
                 // Poll until the draft sticks (a late startup `open()` can reset it).
-                for _attempt in 0..50 {
-                    let mut settled = false;
+                let mut settled = false;
+                for _attempt in 0..600 {
+                    settled = false;
                     app.update(&mut cx, |this, cx| {
                         let draft = this.session.state().filter_draft.clone();
                         settled = draft
@@ -5126,6 +5136,7 @@ mod tests {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
+                assert!(settled, "filter draft did not stick for golden capture");
             }
             ScreenshotState::Formula => {
                 let spreadsheet = window.entity(&cx).expect("screenshot entity");
@@ -5165,10 +5176,11 @@ mod tests {
                     .detach();
                 });
                 // Poll until the formula results are visible (see the sort arm).
+                let mut done = false;
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
                 loop {
                     cx.run_until_parked();
-                    let done = spreadsheet.update(&mut cx, |this, _| {
+                    done = spreadsheet.update(&mut cx, |this, _| {
                         let state = this.session.state();
                         state.displayed_cell(1, 0) == "100" && state.displayed_cell(1, 1) == "25"
                     });
@@ -5177,12 +5189,21 @@ mod tests {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(25));
                 }
+                assert!(
+                    done,
+                    "formula demo sequence did not settle for golden capture"
+                );
+                for _ in 0..5 {
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
             }
             ScreenshotState::CsvPathPrompt => {
                 let app = window.entity(&cx).expect("screenshot entity");
                 // Poll until the prompt sticks (a late startup `open()` can reset it).
-                for _attempt in 0..50 {
-                    let mut settled = false;
+                let mut settled = false;
+                for _attempt in 0..600 {
+                    settled = false;
                     app.update(&mut cx, |this, cx| {
                         let state = this.session.state();
                         settled = state.path_prompt.is_some() && state.path_draft == "leads.csv";
@@ -5200,6 +5221,7 @@ mod tests {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
+                assert!(settled, "path prompt did not stick for golden capture");
             }
             ScreenshotState::CommandPalette => {
                 let app = window.entity(&cx).expect("screenshot entity");
@@ -5599,7 +5621,7 @@ mod tests {
         );
 
         let mut state = notes_state();
-        state.search_mode = Some(NotesSearchMode::QuickSwitch);
+        state.search_mode = Some(NotesSearchMode::Search);
         assert_eq!(
             notes_key_action(&state, false, false, false, "enter", None),
             NotesKeyAction::OpenSearchResult
