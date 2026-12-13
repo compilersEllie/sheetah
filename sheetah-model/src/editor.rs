@@ -1,4 +1,3 @@
-use crate::error::Result;
 use crate::shape::Shape;
 use crate::table::TableId;
 use stable_hash::impl_stable_hash;

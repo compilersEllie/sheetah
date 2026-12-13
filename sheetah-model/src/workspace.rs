@@ -5,7 +5,7 @@ use crate::shape::FieldId;
 use crate::table::{Table, TableId, TableName};
 use futures::future::join_all;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
