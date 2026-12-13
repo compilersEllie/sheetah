@@ -114,7 +114,15 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
+<<<<<<< HEAD
 The suite currently has 700 `sheetah-model` tests (including schema inference/parsing, the sessionlayer, spreadsheet undo/redo on both backends, native-column SQLite persistence, legacy-format
+||||||| parent of 1240088 (feat(sheetah-model): add absolute palette/step/kind selection commands)
+The suite currently has 688 `sheetah-model` tests (including schema inference/parsing, the session
+layer, spreadsheet undo/redo on both backends, native-column SQLite persistence, legacy-format
+=======
+The suite currently has 691 `sheetah-model` tests (including schema inference/parsing, the session
+layer, spreadsheet undo/redo on both backends, native-column SQLite persistence, legacy-format
+>>>>>>> 1240088 (feat(sheetah-model): add absolute palette/step/kind selection commands)
 rejection, typed SQLite conversion, tags, markdown rendering, view sorting/filtering,
 named-view management, structural row/column
 edits and view-definition storage, formula parsing/

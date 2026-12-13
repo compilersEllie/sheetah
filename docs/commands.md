@@ -80,14 +80,15 @@ and should be converted as their frontends grow:
 
 - GPUI click handlers without a command equivalent: the
   column-editor pencil's synchronous preselect (`select_cell`, kept sync so
-  `BeginColumnEditor` opens on that column), and index-addressed palette/step/column-kind
-  helpers (`select_palette_entry`, `select_command_step_option`,
-  `select_column_editor_kind`). Grid cell clicks dispatch `SelectCell`, column-heading
+  `BeginColumnEditor` opens on that column). Grid cell clicks dispatch `SelectCell`, column-heading
   clicks dispatch `CycleSortAt`/`BeginFilterAt` for the clicked column (the keyboard
   `CycleSort`/`BeginFilter` act on the selected column), sidebar table clicks dispatch
   `SelectTable`, and view-row/button clicks dispatch `SelectView`/`CreateView`/
   `DeleteView`/`BeginViewRename`, so heading sorts and view create/delete are recorded in
-  the undo history below. The remaining GPUI buttons
+  the undo history below. Palette-row, command-step-option, and column-kind-dropdown
+  clicks dispatch `RunPaletteEntryAt`/`RunCommandStepOptionAt`/`SelectColumnEditorKindAt`
+  (selection and run/commit are atomic in one dispatch, so a queued `Commit` cannot race
+  a highlight). The remaining GPUI buttons
   (create/delete table, add/insert/delete row, add/insert/delete/move column, save, rename and
   CSV draft openers, column-editor commit/cancel, tag filter, palette button) dispatch shared
   commands through `run_command`, so their mutations are recorded in the undo history below;
@@ -98,8 +99,9 @@ and should be converted as their frontends grow:
   rename/column-editor cancel (`Cancel`) and the drawer's rename opener (`BeginRename`) dispatch
   shared commands on the session worker. CSV import/export open the Android document picker
   (SAF) when their path prompt appears; the workspace-directory step browses the readable
-  filesystem in-app instead of relying on a typed path. Still direct: palette and command-step selection by
-  index, per-keystroke palette/step draft sync and the char-level draft adapters (the session
+  filesystem in-app instead of relying on a typed path. Palette/step taps dispatch
+  `RunPaletteEntryAt`/`RunCommandStepOptionAt`. Still direct:
+  per-keystroke palette/step draft sync and the char-level draft adapters (the session
   has no set-draft command), opening the column editor on a tapped but unselected column, and
   notes-session mutations (notes commands are not unified yet).
 - The notes view's `NotesKeyAction` map. Notes commands are not unified yet.

@@ -127,12 +127,25 @@ pub enum Command {
     BeginCommandPalette,
     /// Move the palette highlight by a delta, wrapping.
     MovePaletteSelection(i32),
+    /// Run the palette entry at an absolute index (a clicked palette row):
+    /// highlight it and run it in the same dispatch, so no second
+    /// `Commit` dispatch can race the selection. Out-of-range taps and a
+    /// closed palette are no-ops.
+    RunPaletteEntryAt(usize),
     /// Start the multi-step command flow registered under this id (see
     /// [`multi_step_flow`]). Steps are answered with `Commit` until the flow
     /// finishes and runs its final action.
     BeginMultiStep(&'static str),
     /// Move the multi-step option highlight by a delta, wrapping.
     MoveCommandStepSelection(i32),
+    /// Answer the current multi-step flow with the option at an absolute
+    /// index (a tapped/clicked step row): select it and commit the step in
+    /// the same dispatch. Out-of-range taps are no-ops.
+    RunCommandStepOptionAt(usize),
+    /// Select a column-editor kind by absolute dropdown index (a clicked
+    /// dropdown row); the keyboard `CycleColumnKind` cycles by delta.
+    /// Out-of-range taps are ignored.
+    SelectColumnEditorKindAt(usize),
     /// Undo the last recorded spreadsheet mutation, restoring the table state
     /// captured before it ran. A no-op with a `nothing to undo` status when the
     /// session history is empty.
