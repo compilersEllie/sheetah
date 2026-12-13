@@ -114,15 +114,36 @@ cell (re-parsing each via `sql_value`) — and the session calls it after
 nearly every mutation (~25 sites in `session.rs`), sometimes redundantly
 after `set_cell`'s single-row UPDATE fast path (`session.rs:2310`).
 
-- [ ] Drop the redundant session flush after a successful `set_cell`.
-- [ ] Dirty tracking per table/metadata so flush rewrites only changed tables;
+- [x] Drop the redundant session flush after a successful `set_cell`.
+  Done effectively rather than by deleting the call: with dirty tracking
+  (below) the post-commit flush is a flag check when nothing is owed —
+  `set_cell`'s fast-path UPDATE already persisted the cell, and recalc
+  writebacks bind the same formula TEXT, so a typical commit flips no
+  dirty flags and the flush is a ~300ns no-op.
+- [x] Dirty tracking per table/metadata so flush rewrites only changed tables;
   prepare each INSERT once; wrap the mirror in `Arc` to kill the pre-flush clone.
+  Landed 2026-12-13: `SqliteBackend` tracks dirty tables, a meta flag, and
+  removed data-table names; `flush` snapshots only dirty tables' data
+  (clean tables are never cloned) and `flush_connection` rewrites only
+  those, drops only removed tables, touches metadata only when flagged,
+  and prepares each INSERT once. `set_data` compares before/after SQL
+  representations so cache-only writebacks dirty nothing; `set_cell` marks
+  dirty around its UPDATE and unmarks only if it introduced the flag.
+  Also: `recalculate` probes borrowed refs for formula cells and skips
+  the whole-grid clone entirely when a table has none.
+  Bench (4 tables, ~500 rows): Save/flush 2.25ms → 322ns clean;
+  cell commit 2.36ms → 63µs.
 - [ ] Delta-based undo (inverse cell/spec changes) instead of whole-table
   captures, and a byte cap on history (today: 100 captures × whole table).
 
 Gate: full `sheetah-model` suite incl. SQLite persistence/undo tests, a
 flush bench over a seeded multi-table database, and an unchanged on-disk
 format (existing `sheetah.sqlite` files must still open).
+Landed gate for the two items above: model 721 incl. the
+reload-after-every-command SQLite tests, workspace suites green, clippy
+clean, GPUI goldens unchanged (one flaky settle failure, pass on rerun);
+on-disk format untouched — incremental flush writes the same tables and
+columns as the full rewrite.
 
 ## Slice 4 — Incremental notes vault (medium risk/effort)
 

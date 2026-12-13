@@ -4915,7 +4915,53 @@ async fn stored_grid<B: Backend + ?Sized>(
 /// is evaluated against the stored grid. Recalculated caches are written back so the backend's
 /// typed values (and every later validation) see them; the stored TEXT never changes, so the
 /// writebacks need no flush.
+/// Whether a stored table holds any formula cell, probing borrowed data
+/// refs without cloning the grid. Most tables have none, and recalculation
+/// runs on every commit/load — the probe keeps the common case clone-free.
+async fn table_has_formulas(backend: &dyn Backend, table: TableId) -> Result<bool> {
+    let bounds = {
+        let info = backend.get(&table).await?;
+        (info.dims().column.raw(), info.dims().row.raw())
+    };
+    if bounds.0 == 0 || bounds.1 == 0 {
+        return Ok(false);
+    }
+    let view = View {
+        table,
+        cursor: Pos::default(),
+        window: Rect {
+            start: Pos {
+                column: Index::new(0),
+                row: Index::new(0),
+            },
+            columns: Index::new(bounds.0),
+            rows: Index::new(bounds.1),
+        },
+        text_start: 0,
+        text_length: 0,
+        selected: Vec::new(),
+        shape: Default::default(),
+    };
+    let data = backend.get_data(&view).await?;
+    for row in 0..bounds.1 {
+        for column in 0..bounds.0 {
+            let value = data.get(Index::new(column), Index::new(row));
+            if (value as &dyn Any).downcast_ref::<FormulaValue>().is_some() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 async fn recalculate(backend: &mut dyn Backend, id: TableId) -> Result<RecalcReport> {
+    if !table_has_formulas(backend, id).await? {
+        return Ok(RecalcReport {
+            displays: Vec::new(),
+            formulas: HashMap::new(),
+            error: None,
+        });
+    }
     let (grid, bounds) = stored_grid(backend, id).await?;
 
     // Collect every stored formula cell in row-major order, with its text and current display.

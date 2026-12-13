@@ -115,9 +115,11 @@ UUID note identity (step 1) has landed; the rest has not.
       Full ranked queue in [`performance.md`](performance.md): slice 1
       (quick wins), slice 2a (cheap state accessors), and slice 2b
       (`Arc` copy-on-write snapshots, 367µs → 23ns per `state()`) landed
-      2026-12-13 with benches/tests/goldens green; incremental SQLite
-      flush, incremental notes vault, and virtualization remain queued
-      there, each gated on benches plus the touched crates' tests.
+      2026-12-13 with benches/tests/goldens green; slice 3 incremental
+      SQLite flush (dirty-tracked, 2.25ms → 322ns clean flush) also
+      landed the same day; delta undo, incremental notes vault, and
+      virtualization remain queued there, each gated on benches plus
+      the touched crates' tests.
 - [ ] Autosave coalescing: one worker job + task per keystroke on
       Parallax; collapse to latest-value if the backend lags.
 - [ ] Branch hygiene: dozens of squash-merged remote branches await

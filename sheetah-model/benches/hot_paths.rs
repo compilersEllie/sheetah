@@ -6,7 +6,11 @@
 //! Formula/fuzzy helpers are reached through the `test-support` re-exports
 //! so the shipped frontend contract stays unchanged.
 
+#[cfg(feature = "backend-sqlite")]
+use criterion::async_executor::FuturesExecutor;
 use criterion::{Criterion, criterion_group, criterion_main};
+#[cfg(feature = "backend-sqlite")]
+use sheetah_model::frontend::local_at;
 use sheetah_model::frontend::{
     Command, SpreadsheetState, TextSearchIndex, memory, parse_search_query, render_markdown_cached,
 };
@@ -113,6 +117,51 @@ fn hot_paths(c: &mut Criterion) {
     c.bench_function("fuzzy_score (title match)", |b| {
         b.iter(|| fuzzy_score(black_box("quickbrown"), black_box("The Quick Brown Fox")));
     });
+
+    // Slice 3 measures: full-database flush on Save, and a plain cell
+    // commit (set_cell + recalc) on a 4-table SQLite database whose first
+    // table has ~500 rows. Seeding happens once, outside the timed loops.
+    #[cfg(feature = "backend-sqlite")]
+    {
+        let dir = std::env::temp_dir().join(format!("sheetah-hot-bench-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("bench.sqlite");
+        let _ = std::fs::remove_file(&path);
+        let session = futures::executor::block_on(async {
+            let session = local_at(&path);
+            session.open().await.expect("sqlite session opens");
+            for _ in 0..500 {
+                session.dispatch(Command::AddRow).await.expect("seed row");
+            }
+            for _ in 0..3 {
+                session
+                    .dispatch(Command::CreateTable)
+                    .await
+                    .expect("seed table");
+            }
+            session
+        });
+        c.bench_function("sqlite Save (flush, 4 tables, ~500 rows)", |b| {
+            b.to_async(FuturesExecutor).iter(|| {
+                let session = &session;
+                async move {
+                    session.dispatch(Command::Save).await.expect("save");
+                }
+            });
+        });
+        c.bench_function("sqlite cell commit (no formulas)", |b| {
+            b.to_async(FuturesExecutor).iter(|| {
+                let session = &session;
+                async move {
+                    session.start_edit();
+                    // Numeric: the seeded columns infer a Number kind, and
+                    // an invalid draft would bail before set_cell/flush.
+                    session.set_edit_draft("123");
+                    session.dispatch(Command::Commit).await.expect("commit");
+                }
+            });
+        });
+    }
 }
 
 criterion_group!(benches, hot_paths);
