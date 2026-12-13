@@ -1809,6 +1809,104 @@ async fn external_rename_refreshes_the_cached_label_on_refresh() {
 }
 
 #[tokio::test]
+async fn refresh_changed_skips_echoes_and_updates_search_bodies_incrementally() {
+    let root = notes_temp_dir("session-refresh-changed");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    let mut file_store = FileNoteStore::new(root.clone());
+    let trip = file_store
+        .create_note("Trip", "---\ntitle: Trip\n---\n\nPlan.\n".to_owned())
+        .await
+        .unwrap();
+    let packing = file_store
+        .create_note(
+            "Packing",
+            "---\ntitle: Packing\n---\n\nBoots and layers.\n".to_owned(),
+        )
+        .await
+        .unwrap();
+    let store = Arc::new(RwLock::new(file_store));
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    session
+        .select_note(trip.id.clone())
+        .await
+        .expect("select trip");
+
+    // A subdir-only change is beneath the root-level store scan: no-op.
+    session
+        .refresh_changed(&[root.join("sub").join("deep.md")])
+        .await
+        .expect("subdir refresh");
+    assert_eq!(session.state().selected, Some(trip.id.clone()));
+
+    // Build the search cache, then change Packing's body externally
+    // (summaries unchanged): refresh_changed point-updates the index.
+    session.begin_search();
+    session.set_search_query("glacier");
+    session.run_search().await.expect("initial search");
+    assert!(session.state().search_results.is_empty());
+    tokio::fs::write(
+        root.join("packing.md"),
+        format!(
+            "---\ntitle: Packing\nuid: {}\n---\n\nGlacier views ahead.\n",
+            packing.id.uid
+        ),
+    )
+    .await
+    .unwrap();
+    session
+        .refresh_changed(&[root.join("packing.md")])
+        .await
+        .expect("incremental refresh");
+    let state = session.state();
+    assert_eq!(
+        state.search_results.len(),
+        1,
+        "search reran against the updated body"
+    );
+    assert_eq!(state.search_results[0].title, "Packing");
+    assert_eq!(state.selected, Some(trip.id.clone()), "selection untouched");
+    session.cancel_search();
+
+    // Own-write echo: saving Trip then reporting its path changes nothing
+    // (status stays "saved", the edited source is not reloaded away).
+    session.start_edit();
+    session.set_draft("---\ntitle: Trip\n---\n\nPlan, revised.\n".to_owned());
+    session.commit_edit().await.expect("save trip");
+    assert_eq!(session.state().status, "saved");
+    session
+        .refresh_changed(&[root.join("trip.md")])
+        .await
+        .expect("echo refresh");
+    let state = session.state();
+    assert_eq!(state.status, "saved", "echo did not clobber status");
+    assert!(state.source.contains("Plan, revised."));
+
+    // A real external change to the selected note escalates to a reload.
+    tokio::fs::write(
+        root.join("trip.md"),
+        format!(
+            "---\ntitle: Trip\nuid: {}\n---\n\nExternally rewritten.\n",
+            trip.id.uid
+        ),
+    )
+    .await
+    .unwrap();
+    session
+        .refresh_changed(&[root.join("trip.md")])
+        .await
+        .expect("selected-change refresh");
+    assert!(
+        session.state().source.contains("Externally rewritten."),
+        "selected source reloaded: {}",
+        session.state().source
+    );
+
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
 async fn refresh_preserves_a_property_edit_and_only_updates_labels() {
     let store = store_with_trip_and_packing().await;
     let session = NotesSession::opened(Arc::clone(&store))

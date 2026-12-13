@@ -154,18 +154,44 @@ deep-clone every note. `load_note_view` multiplies this per embed
 (backlinks + each `resolve_link` re-enters the vault), and watcher refresh
 (`notes_session.rs:631`) invalidates the search index even on no-ops.
 
-- [ ] Per-file `Arc<ParsedNote>` reuse keyed by stamp diff; name/alias and
+- [x] Per-file `Arc<ParsedNote>` reuse keyed by stamp diff; name/alias and
   backlink indexes built once per snapshot; own writes update one entry.
-- [ ] Incremental search index (per-uid add/remove) instead of total rebuild
+  Landed 2026-12-13: `VaultSnapshot` (by-uid/by-name/links-by-target
+  indexes plus cached summaries) over per-path `Arc<ParsedNote>`s; rebuilds
+  re-read only changed/new files (identity repair runs over the combined
+  set unchanged, one frontmatter parse saved per changed file), and
+  `put_note`/`remove_note` update the cache in place. In-memory store
+  caches parsed notes on write likewise. Bench (100-note vault): save
+  flow (put + list + backlinks) 2.34ms → 776µs.
+- [x] Incremental search index (per-uid add/remove) instead of total rebuild
   after any save/refresh; build from one snapshot, not N `get_note` calls.
-- [ ] Watcher passes changed paths; refresh diffs and updates only those,
+  Landed 2026-12-13: `TextSearchIndex` tracks per-document trigram sets so
+  replace/remove touch only that document's posting lists (500-doc
+  replace bench 7.19µs → 2.56µs); `NoteStore::bodies_for` fetches bodies
+  in one snapshot pass (file store) instead of N `get_note` scans;
+  `save_source` point-updates the saved note's cached body (the unified
+  search test now asserts zero store loads after a save). Create/delete/
+  rename/refresh still invalidate — positions shift there.
+- [x] Watcher passes changed paths; refresh diffs and updates only those,
   suppressing echoes of own writes.
-- [ ] Markdown cache returns `Arc<MarkdownDocument>` with LRU eviction
+  Landed 2026-12-13: `NotesSession::refresh_changed` filters to
+  root-level note files, escalates to full refresh only when summaries
+  or the selected source actually changed, otherwise point-updates
+  search bodies (and re-runs an open search) leaving status untouched.
+  GPUI/TUI watchers carry coalesced path lists; the TUI banks paths
+  while in Tables view and applies them on entering Notes.
+- [x] Markdown cache returns `Arc<MarkdownDocument>` with LRU eviction
   instead of deep-clone-on-hit with clear-all at 256 (`markdown.rs:255`).
+  Landed 2026-12-13 as `Arc` hits with FIFO eviction (hit bench
+  ~5.6µs → 524ns on a ~2.8KB document); shells iterate the shared
+  document by reference.
 
 Gate: notes session/store/search test suites, a vault bench (seeded temp
 vault: save one note, backlinks for a hub note with embeds, search after
 one edit), identity-repair behaviour unchanged.
+Landed gate: model 722 incl. identity-repair, search-cache, and new
+`refresh_changed` suites; workspace suites green, clippy clean, GPUI
+goldens unchanged.
 
 ## Slice 5 — Viewport slicing / virtualization (large, high risk)
 

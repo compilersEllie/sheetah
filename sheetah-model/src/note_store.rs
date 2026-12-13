@@ -117,9 +117,8 @@ fn resolve_in_arcs(notes: &[Arc<ParsedNote>], target: &str) -> Option<NoteId> {
 
 #[derive(Debug)]
 struct MemoryNote {
-    /// Cached name slug.
+    /// Cached name slug (the parsed note in `parsed` carries the source).
     name: String,
-    source: String,
 }
 
 /// Volatile note store used by tests and previews. Uids live in the map keys; sources are kept
@@ -175,7 +174,6 @@ impl NoteStore for InMemoryNoteStore {
             id.uid,
             MemoryNote {
                 name: id.name.to_string(),
-                source,
             },
         );
         Ok(parsed)
