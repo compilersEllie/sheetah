@@ -142,6 +142,29 @@ impl NotesState {
         }
     }
 
+    /// The draft with frontmatter stripped: the text live-preview rendering
+    /// pretty-prints line by line. Equals the saved body when not editing.
+    pub fn draft_body(&self) -> &str {
+        crate::note::split_body(&self.draft).0
+    }
+
+    /// Draft lines before the body starts (the frontmatter block). Body line
+    /// `i` is draft line `body_line_offset() + i`.
+    pub fn body_line_offset(&self) -> usize {
+        crate::note::split_body(&self.draft).1
+    }
+
+    /// Draft line range to render as source in live preview: the lines the
+    /// cursor/selection touches, clamped to the draft. Every other body line
+    /// renders pretty.
+    pub fn active_line_range(&self) -> std::ops::Range<usize> {
+        let anchor_line = self.selection_anchor.unwrap_or(self.cursor).line;
+        let start = anchor_line.min(self.cursor.line);
+        let end = anchor_line.max(self.cursor.line);
+        let line_count = self.draft.split('\n').count().max(1);
+        start.min(line_count - 1)..(end + 1).min(line_count)
+    }
+
     pub fn title(&self) -> &str {
         self.selected
             .as_ref()
@@ -276,6 +299,8 @@ impl NotesState {
         self.media_root = view.media_root;
         self.transclusions = view.transclusions;
         self.editing = false;
+        self.cursor = Cursor::default();
+        self.selection_anchor = None;
     }
 
     /// Clear the selection when the last note is gone.
@@ -731,6 +756,23 @@ impl<S: NoteStore> NotesSession<S> {
             visible[index].id.clone()
         };
         self.select_note(next).await
+    }
+
+    /// Enter the editing session without resetting cursor, selection, or
+    /// history — the live-preview entry point (clicking/typing in the one
+    /// rendered surface). The draft already mirrors the saved source while
+    /// not editing (load/commit/cancel invariants), so this only flips the
+    /// flag and clamps the cursor into the draft.
+    pub fn ensure_editing(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        if state.selected.is_none() || state.editing {
+            return;
+        }
+        state.cursor = clamp_cursor(&state.draft, state.cursor);
+        state.editing = true;
+        if state.status.starts_with("error:") {
+            state.status = "ready".to_owned();
+        }
     }
 
     /// Begin editing the selected note with the saved source as the initial draft.

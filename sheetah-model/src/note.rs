@@ -475,6 +475,16 @@ pub fn ensure_note_uid(source: &str, uid: &NoteUid) -> String {
     format!("---\n{line}\n---\n\n{source}")
 }
 
+/// Split source into its body (frontmatter removed, leading blank lines
+/// trimmed like [`split_frontmatter`]) and the number of source lines before
+/// the body starts, for live-preview line mapping. Sources without
+/// frontmatter return themselves and offset 0.
+pub(crate) fn split_body(source: &str) -> (&str, usize) {
+    let (_, body) = split_frontmatter(source);
+    let prefix = &source[..source.len() - body.len()];
+    (body, prefix.matches('\n').count())
+}
+
 fn split_frontmatter(source: &str) -> (Option<&str>, &str) {
     let Some(rest) = source.strip_prefix("---\n") else {
         return (None, source);
