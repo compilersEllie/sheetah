@@ -124,7 +124,7 @@ resolution, note transclusion, task-checkbox toggling, frontmatter property edit
 quick-switch ranking, trigram full-text/regex search, layered settings with global/workspace
 overlays and key chords, shared theme-palette parsing/selection, contract-doc cross-checks,
 and defensive no-op/error paths), 38
-`sheetah-gpui` tests (one of them the ignored golden-screenshot test CI runs explicitly), 71
+`sheetah-gpui` tests (one of them the env-gated golden-screenshot test CI sets explicitly), 71
 `sheetah-tui` tests, and 50 `sheetah-parallax` tests (session edit
 bridge, table rename/delete, column schema, navigation and absolute selection through the
 command layer, async startup seeding, note counts, note commit and the vault tree; host runs need

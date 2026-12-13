@@ -251,19 +251,21 @@ adb exec-out screencap -p > sheetah-parallax/docs/screenshots/<name>.png
 
 ## Golden tests (CI)
 
-The committed GPUI PNGs in this directory are goldens. The ignored-by-default test
+The committed GPUI PNGs in this directory are goldens. The test
 `golden_screenshots_match_committed` in `sheetah-gpui/src/main.rs` re-renders every
 documented state headlessly (the same `render_screenshot_state` helper the capture script
 uses) and compares each render against its committed PNG — at most 0.5% of pixels may
 differ by more than 8 per channel, which absorbs antialiasing variation between machines
-while still catching real layout changes. CI runs it explicitly (the `Golden screenshots`
-step in `.github/workflows/rust.yml`), so a UI change whose screenshots were not
+while still catching real layout changes. The test is env-gated (`SHEETAH_GOLDEN_SCREENSHOTS=1`,
+like the capture harness, because rendering needs a headless GPU adapter); CI sets it in the
+`Golden screenshots` step in `.github/workflows/rust.yml` (with Mesa's lavapipe software
+Vulkan driver installed for GPU-less runners), so a UI change whose screenshots were not
 regenerated fails the build.
 
 To check locally:
 
 ```bash
-cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --ignored --nocapture
+SHEETAH_GOLDEN_SCREENSHOTS=1 cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --nocapture
 rm -f sheetah-gpui/sheetah.sqlite
 ```
 
@@ -271,7 +273,7 @@ To regenerate the goldens after an intentional UI change, run the same command w
 `SHEETAH_UPDATE_GOLDENS=1` and commit the rewritten PNGs in the same change:
 
 ```bash
-SHEETAH_UPDATE_GOLDENS=1 cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --ignored --nocapture
+SHEETAH_UPDATE_GOLDENS=1 cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --nocapture
 rm -f sheetah-gpui/sheetah.sqlite
 ```
 
