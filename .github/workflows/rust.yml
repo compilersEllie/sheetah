@@ -110,11 +110,13 @@ jobs:
       uses: awalsh128/cache-apt-pkgs-action@v2
       with:
         # Only what the build actually probes: fontconfig (pulls freetype)
-        # and wayland-client, plus xkbcommon-x11 for the Parallax shell.
+        # and wayland-client, plus xkbcommon-x11 for the Parallax shell, and
+        # Mesa's lavapipe software Vulkan driver so the golden-screenshot
+        # headless renderer finds a usable adapter on GPU-less runners.
         packages: >-
-          libfontconfig-dev libwayland-dev libxkbcommon-x11-dev
+          libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers
         # Bump to start a fresh cache (the runner image is not part of the key).
-        version: ubuntu-latest-2
+        version: ubuntu-latest-3
 
     - name: Install clippy
       if: steps.changes.outputs.code == 'true'
@@ -145,7 +147,9 @@ jobs:
     # SHEETAH_UPDATE_GOLDENS=1 and commit the PNGs (see docs/screenshots.md).
     - name: Golden screenshots
       if: steps.changes.outputs.code == 'true'
-      run: cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --ignored --nocapture
+      env:
+        SHEETAH_GOLDEN_SCREENSHOTS: "1"
+      run: cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --nocapture
 
     # Backend feature matrix (contract plan Phase 1c): each backend feature
     # set must compile/pass on its own; workspace feature unification must not

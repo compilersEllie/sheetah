@@ -5429,13 +5429,17 @@ mod tests {
 
     /// Golden screenshot tests: every documented GPUI state is re-rendered headlessly and
     /// compared against the committed PNG in `docs/screenshots/`, so a layout change
-    /// without regenerated goldens fails. Ignored by default (CI runs them explicitly);
-    /// regenerate with `SHEETAH_UPDATE_GOLDENS=1 cargo test -p sheetah-gpui
-    /// golden_screenshots_match_committed -- --ignored` and commit the PNGs.
+    /// without regenerated goldens fails. Env-gated like the capture harness (CI sets
+    /// `SHEETAH_GOLDEN_SCREENSHOTS=1`; rendering needs a headless GPU adapter, which
+    /// plain `cargo test` environments may not have); regenerate with
+    /// `SHEETAH_UPDATE_GOLDENS=1 cargo test -p sheetah-gpui
+    /// golden_screenshots_match_committed` and commit the PNGs.
     #[test]
-    #[ignore]
     fn golden_screenshots_match_committed() {
         let update = std::env::var_os("SHEETAH_UPDATE_GOLDENS").is_some();
+        if !update && std::env::var_os("SHEETAH_GOLDEN_SCREENSHOTS").is_none() {
+            return;
+        }
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/screenshots");
         let cases: &[(ScreenshotState, &[&str])] = &[
             (
