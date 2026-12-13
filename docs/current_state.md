@@ -54,7 +54,7 @@ are historical/future targets; the shipped thin slice is described in
   (dyn-backend) and `SpreadsheetState`, which own table lifecycle (select/create/rename/delete), tag
   filter/set commands, cell editing, row/column growth, display-only view sorting (ascending,
   descending, then unsorted; numeric and natural-order comparison) stored as per-table view
-  definitions in `sheetah_views`, save, startup seeding/active-table restore, status messages,
+  definitions in `sheetah_meta_views`, save, startup seeding/active-table restore, status messages,
   async stale-update guards, and bounded per-session undo/redo history (recorded by `dispatch`
   around mutating commands; refused across a backend/workspace switch; never persisted).
   Guards are per command kind (table/data/rename), so
@@ -148,8 +148,8 @@ regenerated with `scripts/capture-tui-screenshot.sh`. See [`screenshots.md`](scr
 ## `TableId` caveat
 
 `Table::id()` is a content-derived stable hash of the table's name, dependencies, derivation, and
-shape, so it changes after a rename or schema growth. The persisted SQLite keys (`sheetah_tables.id`,
-the relational `table_id` columns, the `table_<id>` data table name, and `meta.active_table`) must
+shape, so it changes after a rename or schema growth. The persisted SQLite keys (`sheetah_meta_tables.id`,
+the relational `table_id` columns, the `sheetah_data_<id>` data table name, and `sheetah_meta.active_table`) must
 be preserved; never recompute them as storage keys. Column schema metadata is deliberately excluded
 from the stable hash. The
 shared session allocates new storage ids from the highest existing stored id instead, so both
