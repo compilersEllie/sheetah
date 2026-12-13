@@ -8,7 +8,7 @@
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use sheetah_model::frontend::{
-    SpreadsheetState, TextSearchIndex, parse_search_query, render_markdown_cached,
+    Command, SpreadsheetState, TextSearchIndex, memory, parse_search_query, render_markdown_cached,
 };
 use sheetah_model::test_support::formula::{FormulaCell, dependency_order, parse_formula};
 use sheetah_model::test_support::note_search::fuzzy_score;
@@ -74,8 +74,22 @@ fn hot_paths(c: &mut Criterion) {
     c.bench_function("desired_column_widths (1k x 8)", |b| {
         b.iter(|| state.desired_column_widths());
     });
-    c.bench_function("SpreadsheetState clone (1k x 8)", |b| {
+    c.bench_function("SpreadsheetState owned clone (1k x 8)", |b| {
         b.iter(|| black_box(state.clone()));
+    });
+
+    // The 2b measure: session.state() is an Arc refcount bump since the
+    // copy-on-write snapshot landed (was a full deep clone, ~367µs).
+    let session = futures::executor::block_on(async {
+        let session = memory();
+        session.open().await.expect("memory session opens");
+        for _ in 0..ROWS {
+            session.dispatch(Command::AddRow).await.expect("add row");
+        }
+        session
+    });
+    c.bench_function("session.state() Arc snapshot (1k rows)", |b| {
+        b.iter(|| black_box(session.state()));
     });
 
     let index = search_index();

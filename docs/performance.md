@@ -89,14 +89,22 @@ worker submission for pending snapshots). Two steps:
   tree loading. Remaining `.state()` clones are the render paths (2b) and
   tests. Gate: workspace tests pass (model 724, gpui 37, parallax 58,
   tui 76), clippy clean, GPUI goldens unchanged.
-- [ ] 2b: `Arc<State>` copy-on-write snapshots or a `state_version` counter
+- [x] 2b: `Arc<State>` copy-on-write snapshots or a `state_version` counter
   with shell-side snapshot caching, re-cloning only on version change.
   This is what makes the render-path clones (one per GPUI render, ~6 per
   Parallax render, TUI draw clones) cheap; `state clone` bench in
   `hot_paths` (367µs at 1k×8) is its regression measure.
-
-Gate (2b): all shell test suites + GPUI goldens; bench `state clone` in
-`hot_paths`; conformance crate still compiles against the new seam.
+  Landed 2026-12-13 as copy-on-write: both sessions store
+  `Mutex<Arc<State>>`; `state()` returns the `Arc` (refcount bump,
+  measured 22.7ns at 1k rows vs 367µs for the old deep clone), and all
+  internal mutation goes through a `CowGuard` whose `DerefMut` calls
+  `Arc::make_mut` — in-place when no shell snapshot is outstanding,
+  one copy when a render snapshot is alive. Shells needed only
+  move-out-of-`Arc` fixes (`.clone()` on owned fields, accessor swaps);
+  render helpers keep taking `&SpreadsheetState` via deref coercion.
+  Snapshot-stability tests in both session test modules pin the
+  semantics. Gate: workspace tests pass (model 724, gpui 37, parallax
+  58, tui 76, conformance 5), clippy clean, GPUI goldens unchanged.
 
 ## Slice 3 — Incremental SQLite persistence (high risk/effort)
 
