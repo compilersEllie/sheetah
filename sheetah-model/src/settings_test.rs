@@ -2,8 +2,9 @@ use crate::command::{Command, Key};
 use crate::error::SheetahError;
 use crate::session::{ColumnFilterDraft, SpreadsheetState};
 use crate::settings::{
-    AppearanceSettings, BackendConfig, ColorMode, KeyChord, KeyModifiers, Keybindings, Settings,
-    WORKSPACE_CONFIG_FILE, WORKSPACE_SETTINGS_FILE, WorkspaceConfig, config_dir_in,
+    AppearanceSettings, BackendConfig, ColorMode, FilePickerMode, KeyChord, KeyModifiers,
+    Keybindings, Settings, WORKSPACE_CONFIG_FILE, WORKSPACE_SETTINGS_FILE, WorkspaceConfig,
+    config_dir_in,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -149,6 +150,7 @@ fn defaults_serialize_as_a_complete_document() {
     assert_eq!(value["database"]["path"], "sheetah.sqlite");
     assert_eq!(value["notes"]["vault_path"], "notes");
     assert_eq!(value["appearance"]["color_mode"], "dark");
+    assert_eq!(value["files"]["file_picker"], "system");
     assert_eq!(value["keybindings"]["grid"]["save"], "s");
     assert_eq!(value["keybindings"]["notes"]["quick_switch"], "ctrl+p");
 }
@@ -180,6 +182,24 @@ fn auto_color_mode_parses_and_resolves_against_the_system() {
     // Forced modes ignore the system appearance.
     assert_eq!(ColorMode::Light.resolved(true), ColorMode::Light);
     assert_eq!(ColorMode::Dark.resolved(false), ColorMode::Dark);
+}
+
+#[test]
+fn file_picker_mode_defaults_to_system_and_overlays() {
+    assert_eq!(
+        Settings::default().files.file_picker,
+        FilePickerMode::System
+    );
+    assert_eq!(FilePickerMode::System.label(), "System");
+    assert_eq!(FilePickerMode::InApp.label(), "In-app");
+
+    let dir = TempDir::new("picker");
+    let global = dir.write("settings.json", r#"{"files": {"file_picker": "in-app"}}"#);
+    let settings = Settings::load_from(Some(&global), None).expect("picker settings load");
+    assert_eq!(settings.files.file_picker, FilePickerMode::InApp);
+    // Serializes back in kebab-case for the settings files.
+    let value = serde_json::to_value(&settings).expect("picker settings serialize");
+    assert_eq!(value["files"]["file_picker"], "in-app");
 }
 
 #[test]
