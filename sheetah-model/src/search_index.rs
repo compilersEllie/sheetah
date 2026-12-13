@@ -51,6 +51,9 @@ fn lowered_chars(text: &str) -> Vec<char> {
 #[derive(Clone, Debug, Default)]
 pub struct TextSearchIndex {
     texts: HashMap<u64, String>,
+    /// Lowercased characters per document, computed once at index time so
+    /// verification never re-lowers a haystack per query.
+    lowered: HashMap<u64, Vec<char>>,
     postings: HashMap<Trigram, Vec<u64>>,
 }
 
@@ -71,6 +74,7 @@ impl TextSearchIndex {
     /// Drop every document.
     pub fn clear(&mut self) {
         self.texts.clear();
+        self.lowered.clear();
         self.postings.clear();
     }
 
@@ -80,15 +84,24 @@ impl TextSearchIndex {
             self.retain_postings(id, false);
         }
         let text = text.into();
-        for trigram in trigrams(&lowered_chars(&text)) {
+        let lowered = lowered_chars(&text);
+        // One posting per (trigram, document): without dedup a trigram that
+        // occurs k times in a document lists the id k times, and candidate
+        // verification then re-checks the same document k times.
+        let mut grams = trigrams(&lowered);
+        grams.sort_unstable();
+        grams.dedup();
+        for trigram in grams {
             self.postings.entry(trigram).or_default().push(id);
         }
+        self.lowered.insert(id, lowered);
         self.texts.insert(id, text);
     }
 
     /// Remove the document `id`, if present.
     pub fn remove(&mut self, id: u64) {
         if self.texts.remove(&id).is_some() {
+            self.lowered.remove(&id);
             self.retain_postings(id, true);
         }
     }
@@ -112,15 +125,15 @@ impl TextSearchIndex {
     pub fn find_literal(&self, needle: &str) -> Vec<u64> {
         let needle_chars = lowered_chars(needle);
         if needle_chars.len() < 3 {
-            return self.scan(|text| contains_ignore_case(text, needle));
+            return self.scan_lowered(&needle_chars);
         }
         let mut hits: Vec<u64> = self
             .candidates(&needle_chars)
             .into_iter()
             .filter(|id| {
-                self.texts
+                self.lowered
                     .get(id)
-                    .is_some_and(|text| contains_ignore_case(text, needle))
+                    .is_some_and(|chars| contains_chars(chars, &needle_chars))
             })
             .collect();
         hits.sort_unstable();
@@ -161,6 +174,17 @@ impl TextSearchIndex {
         self.texts.get(&id).map(String::as_str)
     }
 
+    fn scan_lowered(&self, needle_chars: &[char]) -> Vec<u64> {
+        let mut ids: Vec<u64> = self
+            .lowered
+            .iter()
+            .filter(|(_, chars)| contains_chars(chars, needle_chars))
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
     fn scan(&self, matches: impl Fn(&str) -> bool) -> Vec<u64> {
         let mut ids: Vec<u64> = self
             .texts
@@ -175,11 +199,16 @@ impl TextSearchIndex {
     /// Ids whose text contains every trigram of the (already lowercased)
     /// needle: the intersection of the per-trigram posting lists.
     fn candidates(&self, needle_chars: &[char]) -> Vec<u64> {
-        let mut lists: Vec<&Vec<u64>> = trigrams(needle_chars)
+        // Compute (and dedupe) the needle's trigrams once: intersecting the
+        // same posting list twice cannot change the result.
+        let mut needle_trigrams = trigrams(needle_chars);
+        needle_trigrams.sort_unstable();
+        needle_trigrams.dedup();
+        let mut lists: Vec<&Vec<u64>> = needle_trigrams
             .iter()
             .filter_map(|trigram| self.postings.get(trigram))
             .collect();
-        if lists.len() != trigrams(needle_chars).len() {
+        if lists.len() != needle_trigrams.len() {
             return Vec::new();
         }
         lists.sort_by_key(|list| list.len());
@@ -194,15 +223,16 @@ impl TextSearchIndex {
     }
 }
 
-fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() {
+fn contains_chars(haystack: &[char], needle_chars: &[char]) -> bool {
+    if needle_chars.is_empty() {
         return true;
     }
-    let lowered = lowered_chars(haystack);
-    let needle_chars = lowered_chars(needle);
-    lowered
+    if needle_chars.len() > haystack.len() {
+        return false;
+    }
+    haystack
         .windows(needle_chars.len())
-        .any(|window| window == needle_chars.as_slice())
+        .any(|window| window == needle_chars)
 }
 
 /// A literal substring that every match of `pattern` must contain, if the

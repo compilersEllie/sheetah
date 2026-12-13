@@ -208,11 +208,14 @@ pub fn dependency_order(cells: &[FormulaCell], bounds: (u32, u32)) -> (Vec<CellR
     let mut outstanding: Vec<Vec<usize>> = cells
         .iter()
         .map(|cell| {
+            // Hoisted out of the inner scan: this used to allocate a fresh
+            // reference list for every (cell, other) pair.
+            let cell_references = references(&cell.formula);
             let mut deps: Vec<usize> = cells
                 .iter()
                 .enumerate()
                 .filter(|(_, other)| {
-                    references(&cell.formula)
+                    cell_references
                         .iter()
                         .any(|reference| covers(*reference, other.pos, bounds))
                 })

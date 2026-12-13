@@ -199,6 +199,30 @@ pub enum InputMode {
     Grid,
 }
 
+/// Character count capped just past the width clamp: widths are
+/// `(count + 2).clamp(10, 32)`, so any count the cap reaches (30+) already
+/// yields the clamped maximum and longer texts need no full scan.
+///
+/// Short texts take the exact `chars().count()` path (its fast counting
+/// specialization beats any capped decode at these lengths — measured);
+/// long texts count UTF-8 leading bytes (non-continuation) and stop at
+/// the cap, which is exact below the cap and clamped-equivalent above it.
+fn capped_char_count(text: &str) -> usize {
+    if text.len() <= 48 {
+        return text.chars().count();
+    }
+    let mut count = 0usize;
+    for byte in text.bytes() {
+        if byte & 0xC0 != 0x80 {
+            count += 1;
+            if count == 31 {
+                break;
+            }
+        }
+    }
+    count
+}
+
 impl SpreadsheetState {
     pub fn active_table_name(&self) -> &str {
         self.tables
@@ -338,12 +362,12 @@ impl SpreadsheetState {
     /// Desired width in characters for a column: wide enough for its heading or any displayed
     /// value, capped so one long cell cannot hide the rest of the grid.
     pub fn desired_column_width(&self, column: u32) -> usize {
-        let heading = self.column_heading(column).chars().count();
+        let heading = capped_char_count(&self.column_heading(column));
         let value = self
             .cells
             .iter()
             .enumerate()
-            .map(|(row, _)| self.displayed_cell(column, row as u32).chars().count())
+            .map(|(row, _)| capped_char_count(self.displayed_cell(column, row as u32)))
             .max()
             .unwrap_or(0);
         (heading.max(value) + 2).clamp(10, 32)
@@ -356,10 +380,7 @@ impl SpreadsheetState {
         let mut value_widths = vec![0usize; columns];
         for row in 0..rows {
             for (column, widest) in value_widths.iter_mut().enumerate() {
-                let width = self
-                    .displayed_cell(column as u32, row as u32)
-                    .chars()
-                    .count();
+                let width = capped_char_count(self.displayed_cell(column as u32, row as u32));
                 *widest = (*widest).max(width);
             }
         }
@@ -367,7 +388,7 @@ impl SpreadsheetState {
             .into_iter()
             .enumerate()
             .map(|(column, value)| {
-                let heading = self.column_heading(column as u32).chars().count();
+                let heading = capped_char_count(&self.column_heading(column as u32));
                 (heading.max(value) + 2).clamp(10, 32)
             })
             .collect()
@@ -3648,15 +3669,17 @@ impl SpreadsheetSession {
             self.select_table(id).await?;
         }
         let replay_result = self.apply_replay(&entry.replay).await;
-        let success_restore = match (&fresh_restore, &replay_result) {
+        // Consuming `fresh_restore` moves the capture into the redo entry
+        // instead of cloning every boxed cell again.
+        let success_restore = match (fresh_restore, &replay_result) {
             (_, Err(_)) => None,
             (RestoreData::Existing(before), Ok(())) => {
                 match self.capture_restore_point(before.table_id).await {
                     Some(after) if !before.same_table_content(&after) => {
-                        Some(RestoreData::Existing(before.clone()))
+                        Some(RestoreData::Existing(before))
                     }
                     None if matches!(entry.replay, ReplayAction::ConfirmDeleteTable { .. }) => {
-                        Some(RestoreData::Existing(before.clone()))
+                        Some(RestoreData::Existing(before))
                     }
                     _ => None,
                 }
@@ -3666,12 +3689,12 @@ impl SpreadsheetSession {
                 state
                     .table_id
                     .filter(|id| {
-                        Some(*id) != *active_before
+                        Some(*id) != active_before
                             && state.tables.iter().any(|table| table.id == *id)
                     })
                     .map(|created_id| RestoreData::Created {
                         created_id: Some(created_id),
-                        active_before: *active_before,
+                        active_before,
                     })
             }
         };
@@ -3880,14 +3903,16 @@ impl SpreadsheetSession {
         if !epoch_delta_matches(plan.guard, plan.epoch_delta, &epochs_before, &epochs_after) {
             return Ok(follow_up);
         }
-        let record_restore = match (&plan.kind, &restore_before) {
+        // `restore_before` is consumed (not borrowed) so recording the entry
+        // moves the capture instead of cloning every boxed cell a third time.
+        let record_restore = match (&plan.kind, restore_before) {
             (HistoryKind::Existing(id), Some(RestoreData::Existing(before))) => {
                 match self.capture_restore_point(*id).await {
                     Some(after) if !before.same_table_content(&after) => {
-                        Some(RestoreData::Existing(before.clone()))
+                        Some(RestoreData::Existing(before))
                     }
                     None if matches!(plan.replay, ReplayAction::ConfirmDeleteTable { .. }) => {
-                        Some(RestoreData::Existing(before.clone()))
+                        Some(RestoreData::Existing(before))
                     }
                     _ => None,
                 }
@@ -5834,6 +5859,24 @@ mod tests {
         let widths = state.desired_column_widths();
         assert_eq!(widths[0], 32);
         assert_eq!(widths[1], 10);
+    }
+
+    #[test]
+    fn capped_char_count_matches_full_count() {
+        // Short path (exact count) and long path (capped leading-byte scan)
+        // must agree below the cap, including multi-byte text over the
+        // 48-byte short-path threshold, and clamp to the same width above it.
+        for text in [
+            "".to_string(),
+            "abc".to_string(),
+            "é".repeat(20),  // 40 bytes, 20 chars: short path
+            "é".repeat(30),  // 60 bytes, 30 chars: long path, exact
+            "é".repeat(100), // 200 bytes, 100 chars: capped at 31
+            "x".repeat(80),
+        ] {
+            let expected = text.chars().count().min(31);
+            assert_eq!(capped_char_count(&text), expected, "{text:?}");
+        }
     }
 
     #[test]
