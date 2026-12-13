@@ -1,0 +1,129 @@
+//! Truecolor palette for the terminal UI, derived from the shared model
+//! theme (`assets/themes/*.json`, selected by `AppearanceSettings`) — the
+//! same source the GPUI shell renders from, so both shells match.
+//!
+//! Tokens may be translucent (e.g. `code.background`); those are blended
+//! over the theme background, which is the only compositing a terminal
+//! cell can do.
+
+use ratatui::style::Color;
+use sheetah_model::frontend::{AppearanceSettings, ThemePalette};
+use std::path::Path;
+
+/// Ratatui colors for every token the TUI draws with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub background: Color,
+    pub foreground: Color,
+    pub panel_background: Color,
+    pub editor_background: Color,
+    pub surface: Color,
+    pub surface_hover: Color,
+    pub border: Color,
+    pub selected: Color,
+    pub muted_foreground: Color,
+    pub danger_background: Color,
+    pub danger: Color,
+    pub link: Color,
+    /// Inline-code background, blended over `background`.
+    pub code_background: Color,
+}
+
+impl Default for Palette {
+    /// Catppuccin Mocha, the shipped default GPUI also falls back to.
+    fn default() -> Self {
+        Self::from_theme(&ThemePalette::catppuccin_mocha())
+    }
+}
+
+impl Palette {
+    /// Load the palette for `appearance`: any theme in the workspace
+    /// `assets/themes/` directory (the directory GPUI prefers), else the
+    /// embedded Catppuccin theme for the requested mode.
+    pub fn load(appearance: &AppearanceSettings) -> Self {
+        let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/themes"));
+        let palette = ThemePalette::from_dir(dir, appearance)
+            .unwrap_or_else(|| ThemePalette::embedded_for_appearance(appearance));
+        Self::from_theme(&palette)
+    }
+
+    /// Convert a shared model palette, blending translucent tokens over
+    /// the palette background.
+    pub fn from_theme(theme: &ThemePalette) -> Self {
+        let background = channels(theme.background);
+        let on_background = |packed: u32| blended(packed, background);
+        Self {
+            background: Color::Rgb(background.0, background.1, background.2),
+            foreground: on_background(theme.foreground),
+            panel_background: on_background(theme.panel_background),
+            editor_background: on_background(theme.editor_background),
+            surface: on_background(theme.surface),
+            surface_hover: on_background(theme.surface_hover),
+            border: on_background(theme.border),
+            selected: on_background(theme.selected),
+            muted_foreground: on_background(theme.muted_foreground),
+            danger_background: on_background(theme.danger_background),
+            danger: on_background(theme.danger),
+            link: on_background(theme.link),
+            code_background: on_background(theme.code_background),
+        }
+    }
+}
+
+/// Packed `0xRRGGBBAA` as `(r, g, b, a)` channels.
+fn channels(packed: u32) -> (u8, u8, u8, u8) {
+    (
+        (packed >> 24) as u8,
+        (packed >> 16) as u8,
+        (packed >> 8) as u8,
+        packed as u8,
+    )
+}
+
+/// A packed token composited over an opaque RGB background.
+fn blended(packed: u32, over: (u8, u8, u8, u8)) -> Color {
+    let (r, g, b, a) = channels(packed);
+    if a == 0xff {
+        return Color::Rgb(r, g, b);
+    }
+    let a = a as u32;
+    let mix = |fg: u8, bg: u8| ((fg as u32 * a + bg as u32 * (255 - a)) / 255) as u8;
+    Color::Rgb(mix(r, over.0), mix(g, over.1), mix(b, over.2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sheetah_model::frontend::ColorMode;
+
+    #[test]
+    fn default_palette_is_catppuccin_mocha() {
+        let palette = Palette::default();
+        assert_eq!(palette.background, Color::Rgb(0x1e, 0x1e, 0x2e));
+        assert_eq!(palette.foreground, Color::Rgb(0xcd, 0xd6, 0xf4));
+        assert_eq!(palette.muted_foreground, Color::Rgb(0x93, 0x99, 0xb2));
+        assert_eq!(palette.border, Color::Rgb(0x45, 0x47, 0x5a));
+        assert_eq!(palette.selected, Color::Rgb(0x58, 0x5b, 0x70));
+        assert_eq!(palette.danger, Color::Rgb(0xe8, 0x11, 0x23));
+        assert_eq!(palette.link, Color::Rgb(0x47, 0x99, 0xeb));
+    }
+
+    #[test]
+    fn translucent_code_background_blends_over_the_background() {
+        // #ffffff14 (alpha 20) over Mocha base #1e1e2e.
+        assert_eq!(Palette::default().code_background, Color::Rgb(47, 47, 62));
+    }
+
+    #[test]
+    fn load_follows_the_appearance_mode() {
+        let dark = Palette::load(&AppearanceSettings::default());
+        assert_eq!(dark, Palette::default());
+
+        let light = Palette::load(&AppearanceSettings {
+            theme: None,
+            color_mode: ColorMode::Light,
+        });
+        assert_eq!(light.background, Color::Rgb(0xef, 0xf1, 0xf5));
+        assert_eq!(light.foreground, Color::Rgb(0x4c, 0x4f, 0x69));
+    }
+}

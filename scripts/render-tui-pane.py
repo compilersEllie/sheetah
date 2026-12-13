@@ -80,6 +80,21 @@ def parse_lines(source):
                         else:
                             bg = color
                         index += 2
+                    elif (
+                        code in (38, 48)
+                        and index + 4 < len(params)
+                        and params[index + 1] == 2
+                    ):
+                        color = (
+                            params[index + 2],
+                            params[index + 3],
+                            params[index + 4],
+                        )
+                        if code == 38:
+                            fg = color
+                        else:
+                            bg = color
+                        index += 4
                     index += 1
                 position = match.end()
                 continue

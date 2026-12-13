@@ -97,6 +97,11 @@ mod settings;
 #[cfg(test)]
 mod settings_test;
 
+mod theme;
+
+#[cfg(test)]
+mod theme_test;
+
 mod optics;
 mod shape;
 
