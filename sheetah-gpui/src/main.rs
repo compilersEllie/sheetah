@@ -2223,10 +2223,13 @@ impl SheetahApp {
         let column_widths = state.desired_column_widths();
         let editor_column = state.column_editor.as_ref().map(|editor| editor.column);
 
-        // Header row: a gutter corner over the row numbers, then centred plain headings. The
-        // heading's name cycles the sort; the `⊂` chip beside it opens a filter draft for the
-        // column. Sibling targets, so one click cannot trigger both. The edit pencil shows
-        // only on the selected column; the column being edited is inverted.
+        // Header row: a gutter corner over the row numbers, then button-like headings on a
+        // raised surface (the selected column lifts to the hover surface). The heading's name
+        // cycles the sort; the `⊂` chip beside it opens a filter draft for the column. Sibling
+        // targets, so one click cannot trigger both. The edit pencil shows only on the selected
+        // column; the column being edited is inverted. The name renders bold with the effective
+        // type and view markers muted after it, so `Amount · text (manual)` scans as one heading.
+        // Columns flex to fill the grid width, keeping their desired width as the minimum.
         let mut header = div()
             .id("grid-header")
             .flex()
@@ -2240,24 +2243,47 @@ impl SheetahApp {
             } else {
                 theme.muted_foreground
             };
+            let heading = state.column_heading(column_u32);
+            let name = state.column_name(column_u32).into_owned();
+            let type_part = heading
+                .strip_prefix(&name)
+                .unwrap_or(&heading)
+                .trim_start()
+                .to_string();
             let mut header_cell = div()
                 .id(format!("column-{column}"))
-                .w(width)
-                .flex_shrink_0()
+                .flex_1()
+                .min_w(width)
                 .px_2()
                 .py_1()
                 .flex()
                 .items_center()
                 .justify_center()
                 .gap_1()
+                .border_1()
+                .border_color(theme.border)
+                .bg(if state.selected_column() == column_u32 {
+                    theme.surface_hover
+                } else {
+                    theme.surface
+                })
                 .child(
                     div()
                         .id(format!("column-name-{column}"))
+                        .flex()
+                        .items_center()
+                        .gap_1()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                             this.run_command(Command::CycleSortAt(column_u32), cx);
                         }))
-                        .child(div().text_sm().child(state.column_heading(column_u32))),
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::BOLD)
+                                .child(name.clone()),
+                        )
+                        .child(div().text_xs().text_color(chip_color).child(type_part)),
                 )
                 .child(
                     div()
@@ -2303,12 +2329,19 @@ impl SheetahApp {
             header = header.child(header_cell);
         }
 
-        // Body rows: a centred row-number gutter, then bordered cells with centred text; the
-        // selected cell is inverted. `row_order` is the visible row list after sorts and
-        // filters; `displayed_cell` maps each display row back to its stored row.
+        // Body rows: a row-number gutter (the selected row's number takes the foreground
+        // colour), then bordered cells whose columns flex to fill the grid width. Cell text
+        // aligns by column kind (see `grid_cell_alignment`); the selected cell is inverted.
+        // `row_order` is the visible row list after sorts and filters; `displayed_cell` maps
+        // each display row back to its stored row.
         let mut rows = div().id("grid-rows").flex().flex_col();
         for row in 0..state.row_order.len() {
             let row_u32 = row as u32;
+            let gutter_color = if row_u32 == state.selected_row() {
+                theme.foreground
+            } else {
+                theme.muted_foreground
+            };
             let mut row_element = div().flex().child(
                 div()
                     .w(px(32.))
@@ -2317,7 +2350,7 @@ impl SheetahApp {
                     .items_center()
                     .justify_center()
                     .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .text_color(gutter_color)
                     .child(format!("{}", row + 1)),
             );
             for (column, width_chars) in column_widths.iter().enumerate() {
@@ -2336,17 +2369,23 @@ impl SheetahApp {
                             cx,
                         );
                     }))
-                    .w(width)
-                    .flex_shrink_0()
+                    .flex_1()
+                    .min_w(width)
                     .px_2()
                     .py_1()
                     .border_1()
                     .border_color(theme.border)
                     .flex()
                     .items_center()
-                    .justify_center()
                     .text_sm()
                     .child(markdown_cell_text(state, column_u32, text, &theme));
+                cell = match grid_cell_alignment(
+                    state.column_schema(column_u32).map(|schema| schema.kind),
+                ) {
+                    ColumnAlignment::Right => cell.justify_end(),
+                    ColumnAlignment::Center => cell.justify_center(),
+                    ColumnAlignment::Left | ColumnAlignment::None => cell.justify_start(),
+                };
                 if selected {
                     cell = cell.bg(theme.foreground).text_color(theme.background);
                 }
@@ -2354,6 +2393,16 @@ impl SheetahApp {
             }
             rows = rows.child(row_element);
         }
+        // An add-row affordance at the grid's own edge, so growing the sheet is discoverable
+        // where the empty space below the last row otherwise reads as dead canvas.
+        rows = rows.child(div().flex().child(div().w(px(32.)).flex_shrink_0()).child(
+            ghost_button(
+                &theme,
+                "grid-add-row",
+                "+ Add row",
+                cx.listener(Self::add_row),
+            ),
+        ));
 
         // The column editor sits directly under the header, as on Parallax: heading, name
         // field, type dropdown, Save/Cancel.
@@ -2414,9 +2463,14 @@ impl SheetahApp {
                         ),
                 );
             if self.column_dropdown_open {
+                // The list scrolls inside a capped height so the editor panel (and its
+                // Save/Cancel row) stays within the window below the toolbar.
                 panel = panel.child(
                     div()
+                        .id("column-type-list")
                         .ml(px(56.))
+                        .max_h(px(176.))
+                        .overflow_y_scroll()
                         .flex()
                         .flex_col()
                         .p_1()
@@ -2480,9 +2534,9 @@ impl SheetahApp {
             panel
         });
 
-        // Bottom stack, Parallax-style: transient lines and confirmations, the primary
-        // structure commands, the quieter structural edits they do not cover, then the
-        // selection address with its navigation pad.
+        // Transient lines and confirmations (filter draft, rename, path prompt, delete
+        // confirmations) render above the toolbar; the toolbar panel itself is built after
+        // them and sits directly above the grid header.
         let mut stack = div().flex().flex_col().gap_2();
         if let Some(line) = filter_draft_line(state) {
             stack = stack.child(
@@ -2594,15 +2648,65 @@ impl SheetahApp {
                     )),
             );
         }
-        stack = stack
+        let address = selected_cell_address(state);
+        let nav_button = |label: &'static str,
+                          id: &'static str,
+                          columns: i32,
+                          rows_delta: i32,
+                          cx: &mut Context<Self>|
+         -> Stateful<Div> {
+            ghost_button(
+                &theme,
+                id,
+                label,
+                cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.run_command(
+                        Command::MoveSelection {
+                            columns,
+                            rows: rows_delta,
+                        },
+                        cx,
+                    );
+                }),
+            )
+        };
+        // Toolbar panel above the grid: the primary structure commands share their row with
+        // the selection address and its navigation pad (right-aligned, wrapping below on
+        // narrow windows); the quieter structural edits wrap on the second row.
+        let toolbar = div()
+            .id("grid-toolbar")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.editor_background)
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .child(button(&theme, "+ Row", cx.listener(Self::add_row)))
                     .child(button(&theme, "+ Column", cx.listener(Self::add_column)))
-                    .child(button(&theme, "Save", cx.listener(Self::save))),
+                    .child(button(&theme, "Save", cx.listener(Self::save)))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("cell-address")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(theme.surface)
+                            .text_sm()
+                            .child(address),
+                    )
+                    .child(nav_button("◀", "nav-left", -1, 0, cx))
+                    .child(nav_button("▲", "nav-up", 0, -1, cx))
+                    .child(nav_button("▼", "nav-down", 0, 1, cx))
+                    .child(nav_button("▶", "nav-right", 1, 0, cx)),
             )
             .child(
                 div()
@@ -2636,13 +2740,13 @@ impl SheetahApp {
                     .child(ghost_button(
                         &theme,
                         "move-column-left",
-                        "Col ◀",
+                        "Move col ◀",
                         cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(-1, cx)),
                     ))
                     .child(ghost_button(
                         &theme,
                         "move-column-right",
-                        "Col ▶",
+                        "Move col ▶",
                         cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(1, cx)),
                     ))
                     .child(ghost_button(
@@ -2658,48 +2762,6 @@ impl SheetahApp {
                         cx.listener(Self::begin_export_csv),
                     )),
             );
-        let address = selected_cell_address(state);
-        let nav_button = |label: &'static str,
-                          id: &'static str,
-                          columns: i32,
-                          rows_delta: i32,
-                          cx: &mut Context<Self>|
-         -> Stateful<Div> {
-            ghost_button(
-                &theme,
-                id,
-                label,
-                cx.listener(move |this: &mut Self, _, _, cx| {
-                    this.run_command(
-                        Command::MoveSelection {
-                            columns,
-                            rows: rows_delta,
-                        },
-                        cx,
-                    );
-                }),
-            )
-        };
-        stack = stack.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .id("cell-address")
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(theme.surface)
-                        .text_sm()
-                        .child(address),
-                )
-                .child(nav_button("◀", "nav-left", -1, 0, cx))
-                .child(nav_button("▲", "nav-up", 0, -1, cx))
-                .child(nav_button("▼", "nav-down", 0, 1, cx))
-                .child(nav_button("▶", "nav-right", 1, 0, cx)),
-        );
 
         div()
             .id("tables-main")
@@ -2709,18 +2771,22 @@ impl SheetahApp {
             .flex_col()
             .gap_2()
             .p_4()
+            .child(stack)
+            // While the column editor is open it takes the space the toolbar would,
+            // keeping its Save/Cancel row in view instead of pushing it off-window.
+            .children((state.column_editor.is_none()).then_some(toolbar))
             .child(header)
             .children(editor_panel)
             .child(
                 div()
+                    .id("grid-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_hidden()
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .child(rows),
             )
-            .child(stack)
     }
 
     /// The command palette sheet: ranked entries first (scrolling), the query field below
@@ -3586,6 +3652,17 @@ async fn apply_step_pick(
     })
 }
 
+/// How a grid cell's content aligns, from the column's effective kind: numbers and dates
+/// right (so digit columns scan down their edges), booleans centred, everything else left.
+/// `ColumnAlignment` is the shared vocabulary the Markdown table renderer already uses.
+fn grid_cell_alignment(kind: Option<ColumnKind>) -> ColumnAlignment {
+    match kind {
+        Some(ColumnKind::Number(_) | ColumnKind::Date) => ColumnAlignment::Right,
+        Some(ColumnKind::Bool) => ColumnAlignment::Center,
+        _ => ColumnAlignment::Left,
+    }
+}
+
 /// Sidebar row data for one view of the active table: the element id, the label, and whether it
 /// is the active view.
 fn view_row(state: &SpreadsheetState, view: &ViewDefinition) -> (String, String, bool) {
@@ -4226,6 +4303,28 @@ mod tests {
             key_char,
             &Keybindings::default(),
         )
+    }
+
+    #[test]
+    fn grid_cell_alignment_follows_the_column_kind() {
+        use sheetah_model::frontend::NumberKind;
+        assert_eq!(
+            grid_cell_alignment(Some(ColumnKind::Number(NumberKind::I32))),
+            ColumnAlignment::Right
+        );
+        assert_eq!(
+            grid_cell_alignment(Some(ColumnKind::Date)),
+            ColumnAlignment::Right
+        );
+        assert_eq!(
+            grid_cell_alignment(Some(ColumnKind::Bool)),
+            ColumnAlignment::Center
+        );
+        assert_eq!(
+            grid_cell_alignment(Some(ColumnKind::Text)),
+            ColumnAlignment::Left
+        );
+        assert_eq!(grid_cell_alignment(None), ColumnAlignment::Left);
     }
 
     #[test]
