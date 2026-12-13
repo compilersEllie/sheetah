@@ -8,7 +8,8 @@
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use sheetah_model::frontend::{
-    Command, SpreadsheetState, TextSearchIndex, memory, parse_search_query, render_markdown_cached,
+    Command, FileNoteStore, NoteId, NoteStore, NoteUid, SpreadsheetState, TextSearchIndex, memory,
+    parse_search_query, render_markdown_cached,
 };
 use sheetah_model::test_support::backend::{Backend as _, BackendOptions};
 use sheetah_model::test_support::backends::sqlite::SqliteBackend;
@@ -216,6 +217,54 @@ fn hot_paths(c: &mut Criterion) {
     );
     let _ = futures::executor::block_on(backend.destroy());
     let _ = std::fs::remove_file(&path);
+
+    // Perf slice 4 measure: listing a 200-note vault after one own write.
+    // Full rescans re-read and re-parse every file; updating the one cache
+    // entry should keep this close to the warm-cache listing.
+    let vault_dir =
+        std::env::temp_dir().join(format!("sheetah-vault-bench-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&vault_dir);
+    std::fs::create_dir_all(&vault_dir).expect("vault dir");
+    let mut seed_id = None;
+    let mut seed_source = String::new();
+    for index in 0..200 {
+        let uid = NoteUid::from_u128(10_000 + index as u128);
+        let source = format!(
+            "---\nuid: {uid}\ntitle: Note {index}\ntags: [bench]\n---\n# Note {index}\nBody with a link to [[note-001]] and searchable needle {index}.\n"
+        );
+        std::fs::write(vault_dir.join(format!("note-{index:03}.md")), &source).expect("seed note");
+        if index == 0 {
+            seed_id = Some(NoteId::new(uid, "note-000").expect("seed id"));
+            seed_source = source;
+        }
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("bench runtime");
+    let mut store = FileNoteStore::new(&vault_dir);
+    let seed_id = seed_id.expect("seeded");
+    runtime.block_on(async {
+        let listed = store.list_notes().await.expect("warm vault cache");
+        assert_eq!(listed.len(), 200);
+    });
+    c.bench_function("vault list_notes (200 notes, warm cache)", |b| {
+        b.iter(|| {
+            runtime.block_on(async { black_box(store.list_notes().await.expect("list notes")) })
+        });
+    });
+    c.bench_function("vault list_notes after one put_note (200 notes)", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                store
+                    .put_note(&seed_id, seed_source.clone())
+                    .await
+                    .expect("bench put_note");
+                black_box(store.list_notes().await.expect("list notes"))
+            })
+        });
+    });
+    let _ = std::fs::remove_dir_all(&vault_dir);
 }
 
 criterion_group!(benches, hot_paths);

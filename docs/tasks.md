@@ -111,9 +111,10 @@ UUID note identity (step 1) has landed; the rest has not.
       (`Arc` copy-on-write snapshots, 367µs → 23ns per `state()`) landed
       2026-12-13 with benches/tests/goldens green; incremental SQLite flush
       (slice 3 step 1: dirty-tracked per-table rewrites, flush bench
-      29.9ms → 6.7ms) landed 2026-12-14; incremental notes vault and
-      virtualization remain queued there, each gated on benches plus the
-      touched crates' tests.
+      29.9ms → 6.7ms) landed 2026-12-14; incremental notes vault (slice 4
+      step 1: own-write cache updates, vault bench 4.27ms → 1.14ms) landed
+      2026-12-14; the rest of slice 4 and virtualization remain queued
+      there, each gated on benches plus the touched crates' tests.
 - [ ] Autosave coalescing: one worker job + task per keystroke on
       Parallax; collapse to latest-value if the backend lags.
 - [ ] Branch hygiene: squash-merged remote branches are pruned on merge;
