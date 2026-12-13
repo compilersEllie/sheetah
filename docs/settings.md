@@ -126,6 +126,13 @@ Grid defaults:
 Notes defaults: `save` `ctrl+s`, `quick_switch` `ctrl+p`, `full_text_search` `ctrl+f`, `new_note`
 `n`.
 
+`keybindings.vim_mode` (bool, default `false`): vim-style navigation keys on top of the
+defaults, always contextually scoped like commands — in the grid's command mode `h`/`j`/`k`/`l`
+move the selection and `g`/`G` jump to the first/last row (the same letters still type text
+while a draft is open, and a user-rebound grid chord wins over the vim fallback); in the TUI
+notes list `j`/`k` move between notes and the pending-`g` sequences `gg` (first note) and `gf`
+(follow the first link) apply. GPUI notes keys are unaffected (its grid honors the vim keys).
+
 Rules:
 
 - In the grid, configured bindings replace the default command keys: rebinding `column_editor`
