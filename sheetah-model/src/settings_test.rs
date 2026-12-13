@@ -492,6 +492,94 @@ fn grid_keybindings_resolve_commands_and_rebinding_frees_the_old_key() {
 }
 
 #[test]
+fn vim_mode_adds_grid_hjkl_and_gg_only_in_grid_mode() {
+    let state = SpreadsheetState {
+        selected: crate::editor::Pos {
+            column: crate::editor::Index::new(1),
+            row: crate::editor::Index::new(1),
+        },
+        row_order: vec![0, 1, 2],
+        ..SpreadsheetState::default()
+    };
+    let mut keys = Keybindings::default();
+    let none = KeyModifiers::default();
+
+    // Off by default: `j` is unbound in grid mode.
+    assert!(!keys.vim_mode);
+    assert_eq!(keys.command_for(&state, &Key::char('j'), none), None);
+
+    keys.vim_mode = true;
+    assert_eq!(
+        keys.command_for(&state, &Key::char('j'), none),
+        Some(Command::MoveSelection {
+            columns: 0,
+            rows: 1
+        })
+    );
+    assert_eq!(
+        keys.command_for(&state, &Key::char('k'), none),
+        Some(Command::MoveSelection {
+            columns: 0,
+            rows: -1
+        })
+    );
+    assert_eq!(
+        keys.command_for(&state, &Key::char('h'), none),
+        Some(Command::MoveSelection {
+            columns: -1,
+            rows: 0
+        })
+    );
+    assert_eq!(
+        keys.command_for(&state, &Key::char('l'), none),
+        Some(Command::MoveSelection {
+            columns: 1,
+            rows: 0
+        })
+    );
+    assert_eq!(
+        keys.command_for(&state, &Key::char('g'), none),
+        Some(Command::SelectCell { column: 1, row: 0 })
+    );
+    assert_eq!(
+        keys.command_for(&state, &Key::char('G'), none),
+        Some(Command::SelectCell { column: 1, row: 2 })
+    );
+
+    // Modified keys never fall through to vim.
+    let ctrl = KeyModifiers {
+        ctrl: true,
+        ..KeyModifiers::default()
+    };
+    assert_eq!(keys.command_for(&state, &Key::char('j'), ctrl), None);
+
+    // A user rebinding of the same key wins over the vim fallback.
+    keys.grid.save = KeyChord::plain("j");
+    assert_eq!(
+        keys.command_for(&state, &Key::char('j'), none),
+        Some(Command::Save)
+    );
+    keys.grid.save = KeyChord::plain("s");
+
+    // Contextual: while editing a cell, `j` types instead of moving.
+    let editing = SpreadsheetState {
+        editing: true,
+        ..state.clone()
+    };
+    assert_eq!(
+        keys.command_for(&editing, &Key::char('j'), none),
+        Some(Command::InsertText("j".to_string()))
+    );
+
+    // The setting round-trips through JSON and defaults off when absent.
+    let parsed: Keybindings =
+        serde_json::from_str(r#"{"vim_mode":true}"#).expect("vim_mode parses");
+    assert!(parsed.vim_mode);
+    let absent: Keybindings = serde_json::from_str("{}").expect("empty keybindings parse");
+    assert!(!absent.vim_mode);
+}
+
+#[test]
 fn modifier_bindings_resolve_in_grid_mode_only() {
     let state = SpreadsheetState::default();
     let mut keys = Keybindings::default();

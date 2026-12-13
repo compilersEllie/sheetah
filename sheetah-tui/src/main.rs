@@ -16,8 +16,8 @@ use sheetah_model::{
     frontend::{CommandOutcome, FileNoteStore, Key},
     frontend::{InputMode, SpreadsheetSession},
     frontend::{KeyModifiers as ChordModifiers, Settings},
+    frontend::{LinkKind, NotesInputMode, NotesSession},
     frontend::{NodeId, TreeView, WorkspaceTree},
-    frontend::{NotesInputMode, NotesSession},
 };
 use std::{error::Error, io, path::PathBuf};
 
@@ -45,6 +45,8 @@ struct App {
     /// Control channel for the vault watcher thread (re-watch on switch).
     vault_watch: Option<std::sync::mpsc::Sender<WatchCommand>>,
     notes_scroll: u16,
+    /// Vim-mode `g` prefix pending in the notes list (`gg`/`gf` sequences).
+    notes_pending_g: bool,
     tree: WorkspaceTree,
     tree_view: TreeView,
     /// Truecolor palette from the shared theme, loaded from settings.
@@ -158,6 +160,7 @@ async fn run_tui(
         spreadsheet,
         notes,
         notes_scroll: 0,
+        notes_pending_g: false,
         // The workspace was already attached above, so seed the synced
         // directory: leaving it `None` would make the first keypress look
         // like a workspace switch and re-root notes at the spreadsheet
@@ -359,7 +362,7 @@ async fn handle_app_key(
             Pane::Tree => handle_tree_key(app, key).await,
             Pane::Grid => handle_key(&app.spreadsheet, key, settings).await,
         },
-        View::Notes => handle_notes_key(app, key).await,
+        View::Notes => handle_notes_key(app, key, settings.keybindings.vim_mode).await,
     };
     sync_workspace_notes(app).await;
     result
@@ -440,9 +443,47 @@ async fn handle_tree_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn E
     Ok(false)
 }
 
+/// Follow the selected note's first note-kind link (`f` in the list, or the
+/// vim-mode `gf` sequence). Media links are not followable; with no note
+/// link this is a no-op. Contextual: only called from list mode.
+async fn follow_first_link(app: &mut App) -> Result<(), Box<dyn Error>> {
+    let target = app
+        .notes
+        .state()
+        .links
+        .iter()
+        .find(|link| link.kind == LinkKind::Note)
+        .map(|link| link.target.clone());
+    if let Some(target) = target {
+        app.notes.follow_link(&target).await?;
+    }
+    Ok(())
+}
+
+/// Select the `index`th visible note (vim-mode `gg`/`G` jumps).
+async fn select_visible_note_at(app: &mut App, index: usize) -> Result<(), Box<dyn Error>> {
+    let id = app
+        .notes
+        .state()
+        .visible_notes()
+        .get(index)
+        .map(|summary| summary.id.clone());
+    if let Some(id) = id {
+        app.notes.select_note(id).await?;
+    }
+    Ok(())
+}
+
 /// Map a key press onto the shared notes session while the notes tab is active.
-async fn handle_notes_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn Error>> {
+async fn handle_notes_key(
+    app: &mut App,
+    key: KeyEvent,
+    vim_mode: bool,
+) -> Result<bool, Box<dyn Error>> {
     let mode = app.notes.state().input_mode();
+    if mode != NotesInputMode::List {
+        app.notes_pending_g = false;
+    }
     let control = key.modifiers.intersects(
         KeyModifiers::CONTROL
             | KeyModifiers::ALT
@@ -477,6 +518,23 @@ async fn handle_notes_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn 
             }
         }
         return Ok(false);
+    }
+    // Vim-mode `g` sequences (`gg` first note, `gf` follow first link) are
+    // pending-prefix state in the shell, consumed only in list mode; any
+    // other key aborts the sequence and is then processed normally.
+    if vim_mode && mode == NotesInputMode::List && app.notes_pending_g {
+        app.notes_pending_g = false;
+        match key.code {
+            KeyCode::Char('f') => {
+                follow_first_link(app).await?;
+                return Ok(false);
+            }
+            KeyCode::Char('g') => {
+                select_visible_note_at(app, 0).await?;
+                return Ok(false);
+            }
+            _ => {}
+        }
     }
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     match mode {
@@ -528,6 +586,17 @@ async fn handle_notes_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn 
             KeyCode::PageUp => app.notes_scroll = app.notes_scroll.saturating_sub(5),
             KeyCode::PageDown => app.notes_scroll = app.notes_scroll.saturating_add(5),
             KeyCode::Char('t') => app.notes.begin_tag_filter(),
+            // Follow the first link in both modes (`gf` is the vim spelling);
+            // Enter still edits, and Ctrl+Enter is not reliably reported by
+            // terminals, so plain `f` is the non-vim follow key.
+            KeyCode::Char('f') => follow_first_link(app).await?,
+            KeyCode::Char('j') if vim_mode => app.notes.select_adjacent_note(1).await?,
+            KeyCode::Char('k') if vim_mode => app.notes.select_adjacent_note(-1).await?,
+            KeyCode::Char('g') if vim_mode => app.notes_pending_g = true,
+            KeyCode::Char('G') if vim_mode => {
+                let last = app.notes.state().visible_notes().len().saturating_sub(1);
+                select_visible_note_at(app, last).await?;
+            }
             KeyCode::Char('n') => {
                 let name = next_note_name(&app.notes.state().notes);
                 let source = format!("---\ntitle: {name}\n---\n\n");
@@ -1190,6 +1259,7 @@ mod tests {
                 spreadsheet,
                 notes,
                 notes_scroll: 0,
+                notes_pending_g: false,
                 workspace_dir: None,
                 vault_watch: None,
                 tree,
@@ -1285,6 +1355,7 @@ mod tests {
             spreadsheet,
             notes,
             notes_scroll: 0,
+            notes_pending_g: false,
             workspace_dir: None,
             vault_watch: None,
             tree: WorkspaceTree::new(),
@@ -1381,6 +1452,80 @@ mod tests {
         handle_app_key(&mut app, key(KeyCode::Char('d'))).await?;
         handle_app_key(&mut app, key(KeyCode::Char('y'))).await?;
         assert_eq!(app.notes.state().notes.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_list_f_follows_the_first_link() -> Result<(), Box<dyn Error>> {
+        let notes_root = temp_notes_dir();
+        let mut store = FileNoteStore::new(&notes_root);
+        store
+            .put_note(
+                &note_id("Alpha"),
+                "---\ntitle: Alpha\n---\n\nSee [[Beta]].\n".to_owned(),
+            )
+            .await?;
+        store
+            .put_note(
+                &note_id("Beta"),
+                "---\ntitle: Beta\n---\n\nbeta\n".to_owned(),
+            )
+            .await?;
+        let (mut app, _db) = opened_app(store, notes_root).await?;
+        enter_notes(&mut app).await?;
+
+        // Non-vim follow binding: `f` in the list (Enter still edits).
+        handle_app_key(&mut app, key(KeyCode::Char('f'))).await?;
+        assert_eq!(
+            app.notes.state().selected.map(|id| id.as_str().to_string()),
+            Some("beta".to_string())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_list_vim_keys_navigate_and_follow_links() -> Result<(), Box<dyn Error>> {
+        let notes_root = temp_notes_dir();
+        let mut store = FileNoteStore::new(&notes_root);
+        for (name, source) in [
+            ("Alpha", "---\ntitle: Alpha\n---\n\nSee [[Beta]].\n"),
+            ("Beta", "---\ntitle: Beta\n---\n\nbeta\n"),
+            ("Gamma", "---\ntitle: Gamma\n---\n\ngamma\n"),
+        ] {
+            store.put_note(&note_id(name), source.to_owned()).await?;
+        }
+        let (mut app, _db) = opened_app(store, notes_root).await?;
+        enter_notes(&mut app).await?;
+        let mut vim = Settings::default();
+        vim.keybindings.vim_mode = true;
+        async fn press(
+            app: &mut App,
+            code: KeyCode,
+            vim: &Settings,
+        ) -> Result<bool, Box<dyn Error>> {
+            super::handle_app_key(app, key(code), vim).await
+        }
+        let selected = |app: &App| app.notes.state().selected.map(|id| id.as_str().to_string());
+
+        press(&mut app, KeyCode::Char('j'), &vim).await?;
+        assert_eq!(selected(&app).as_deref(), Some("beta"));
+        press(&mut app, KeyCode::Char('G'), &vim).await?;
+        assert_eq!(selected(&app).as_deref(), Some("gamma"));
+        press(&mut app, KeyCode::Char('g'), &vim).await?;
+        press(&mut app, KeyCode::Char('g'), &vim).await?;
+        assert_eq!(selected(&app).as_deref(), Some("alpha"));
+        press(&mut app, KeyCode::Char('g'), &vim).await?;
+        press(&mut app, KeyCode::Char('f'), &vim).await?;
+        assert_eq!(
+            selected(&app).as_deref(),
+            Some("beta"),
+            "gf follows alpha's link"
+        );
+        press(&mut app, KeyCode::Char('k'), &vim).await?;
+        assert_eq!(selected(&app).as_deref(), Some("alpha"));
+        // Like ArrowUp, `k` wraps past the top (shared select_adjacent_note).
+        press(&mut app, KeyCode::Char('k'), &vim).await?;
+        assert_eq!(selected(&app).as_deref(), Some("gamma"));
         Ok(())
     }
 

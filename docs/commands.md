@@ -53,7 +53,11 @@ the same commands with the same semantics.
 ## Frontends
 
 - `sheetah-tui`: translates crossterm events with `translate_key`, then calls
-  `command_for_key` + `dispatch`. `:` opens the palette from the grid.
+  `command_for_key` + `dispatch`. `:` opens the palette from the grid. With
+  `keybindings.vim_mode` on, the grid also accepts `hjkl`/`g`/`G` (through
+  `Keybindings::command_for`, grid command mode only), and the notes list accepts
+  `j`/`k`/`gg`/`G`/`gf`; in the notes list `f` follows the first note link in both
+  modes (Enter still edits; Ctrl+Enter is not reliably reported by terminals).
 - `sheetah-gpui`: translates GPUI keystrokes with `translate_key` (the tables view), then calls
   `command_for_key` + `run_command`, which dispatches on the entity context and repaints when the
   command completes. The palette is rendered as a panel with clickable rows.
