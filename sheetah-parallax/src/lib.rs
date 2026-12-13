@@ -3616,6 +3616,11 @@ impl Demo {
 
     /// Re-scan invalid cells for all in-flight conversions.
     fn rescan_conversions(&mut self) {
+        // Called on every cell-field completion; with nothing in flight the
+        // whole-grid clone below is pure waste.
+        if self.conversions.is_empty() {
+            return;
+        }
         let cells = self.session.state().cells.clone();
         for conversion in self.conversions.iter_mut() {
             conversion.invalid =
@@ -3677,11 +3682,13 @@ impl Demo {
     }
 
     /// Cells highlighted as invalid conversion cells `(row, column)`.
-    fn conversion_invalid_cells(&self) -> Vec<(usize, usize)> {
-        let mut out = Vec::new();
+    /// A set: the grid renderer probes membership per cell, so a Vec scan
+    /// made highlighting O(rows × cols × invalid).
+    fn conversion_invalid_cells(&self) -> std::collections::HashSet<(usize, usize)> {
+        let mut out = std::collections::HashSet::new();
         for conversion in &self.conversions {
             for (row, _) in &conversion.invalid {
-                out.push((*row, conversion.column));
+                out.insert((*row, conversion.column));
             }
         }
         out
@@ -5060,7 +5067,9 @@ impl Render for Demo {
                         let _ =
                             sheetah_model::frontend::Settings::record_last_opened_in_global(&uid);
                     },
-                    |_, cx, ()| cx.notify(),
+                    // No notify: nothing changed in the view, and notifying
+                    // here forced a second full render per selection change.
+                    |_, _, ()| {},
                 );
             }
             self.last_recorded_note = selected_uid;
