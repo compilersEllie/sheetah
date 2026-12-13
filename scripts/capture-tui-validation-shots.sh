@@ -39,14 +39,18 @@ if ! python3 -c 'import PIL' >/dev/null 2>&1; then
 fi
 
 cargo build -p sheetah-tui --locked --quiet
-binary="$workspace_root/target/debug/sheetah-tui"
+target_dir=${CARGO_TARGET_DIR:-$workspace_root/target}
+binary="$target_dir/debug/sheetah-tui"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 new_session() {
     local name=$1 dir=$2
     mkdir -p "$dir"
-    tmux new-session -d -s "$name" -x 120 -y 30 -c "$dir" "$binary"
+    # Isolate global settings AND pin the workspace: each session records
+    # its own workspace in the shared config, which would otherwise point
+    # the next session at the previous session's directory.
+    tmux new-session -d -s "$name" -x 120 -y 30 -c "$dir" "XDG_CONFIG_HOME=$work/config SHEETAH_WORKSPACE_DIR=$dir \"$binary\""
     sleep 1
 }
 
@@ -81,6 +85,21 @@ cleanup_session "$editor_session"
 schema_dir="$work/schema"
 schema_session="sheetah-schema-$$"
 new_session "$schema_session" "$schema_dir"
+# Wait for the startup open to create the tables before quitting: racing
+# the open leaves an empty database file with no metadata table to update.
+for _ in $(seq 1 300); do
+    if python3 -c "
+import sqlite3, sys
+try:
+    tables = {row[0] for row in sqlite3.connect(sys.argv[1]).execute(\"SELECT name FROM sqlite_master WHERE type = 'table'\")}
+except sqlite3.Error:
+    tables = set()
+sys.exit(0 if 'sheetah_meta_fields' in tables else 1)
+" "$schema_dir/sheetah.sqlite" 2>/dev/null; then
+        break
+    fi
+    sleep 0.2
+done
 tmux send-keys -t "$schema_session" q
 sleep 1
 cleanup_session "$schema_session"
@@ -91,11 +110,11 @@ import sys
 
 connection = sqlite3.connect(sys.argv[1])
 connection.execute(
-    "UPDATE sheetah_fields SET name = 'Amount', source = 'manual', "
+    "UPDATE sheetah_meta_fields SET name = 'Amount', source = 'manual', "
     "column_kind = 'text', number_kind = NULL WHERE field_id = 1"
 )
 connection.execute(
-    "UPDATE sheetah_fields SET name = 'Active', source = 'manual', "
+    "UPDATE sheetah_meta_fields SET name = 'Active', source = 'manual', "
     "column_kind = 'bool', number_kind = NULL WHERE field_id = 2"
 )
 connection.commit()

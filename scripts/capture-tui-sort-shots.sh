@@ -55,7 +55,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-tmux new-session -d -s "$session" -x 90 -y 28 -c "$work" "$binary"
+# Isolate global settings so a recorded active_workspace cannot point the
+# app at the developer's real workspace instead of this temp dir.
+tmux new-session -d -s "$session" -x 90 -y 28 -c "$work" "XDG_CONFIG_HOME=$work/config SHEETAH_WORKSPACE_DIR=$work \"$binary\""
 sleep 1
 
 # Seed a numeric demo column (10, 2, 100, 33) on Sheet1, then cycle the view sort.
