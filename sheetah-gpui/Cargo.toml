@@ -18,6 +18,7 @@ backend-csv = ["sheetah-model/backend-csv"]
 
 [dependencies]
 gpui = { package = "gpui-fast", version = "0.1.0" }
+rfd = "0.17"
 gpui_platform = { package = "gpui-fast-platform", version = "0.1.0", features = ["wayland"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

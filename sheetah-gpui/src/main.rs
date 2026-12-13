@@ -67,6 +67,9 @@ struct SheetahApp {
     tokio: Arc<tokio::runtime::Runtime>,
     titlebar_drag_armed: bool,
     column_dropdown_open: bool,
+    /// Outcome of the last native file dialog (picked path or the error it
+    /// surfaced), shown beside the status line until the next command runs.
+    dialog_notice: Option<String>,
     focus_handle: FocusHandle,
 }
 
@@ -341,6 +344,7 @@ impl SheetahApp {
             tokio: Arc::new(tokio::runtime::Runtime::new().expect("start tokio runtime")),
             titlebar_drag_armed: false,
             column_dropdown_open: false,
+            dialog_notice: None,
             focus_handle: cx.focus_handle(),
         };
         let session = this.session.clone();
@@ -745,22 +749,223 @@ impl SheetahApp {
     /// Run one shared command on the session and repaint when it completes. Commands are spawned
     /// through the entity context so backend work never blocks rendering; the session's epoch
     /// guards make overlapping commands safe.
+    ///
+    /// CSV import/export prompts and multi-step path answers open the
+    /// platform file dialog instead of relying on typed paths (see
+    /// `open_path_prompt_dialog` and `open_step_path_dialog`); cancelling
+    /// the dialog leaves the typed prompt/step open as the fallback.
     fn run_command(&mut self, command: Command, cx: &mut Context<Self>) {
         // The type dropdown is window chrome, not session state: close it whenever a key begins,
         // commits, or cancels the column editor, and leave it open while its name is typed.
         if closes_column_dropdown(&command, self.state().input_mode()) {
             self.column_dropdown_open = false;
         }
+        self.dialog_notice = None;
+        let state = self.state();
+        let step_before = command_step_signature(&state);
+        let prompt_before = state.path_prompt;
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             let _ = session.dispatch(command).await;
             this.update(cx, |this, cx| {
                 this.sync_notes_workspace(cx);
+                this.open_path_prompt_dialog(prompt_before, cx);
+                this.open_step_path_dialog(step_before, cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// When a dispatch opens a CSV path prompt (toolbar button, `i`/`w` key,
+    /// or the palette entries — whose typed prompt appears inside the
+    /// session's own dispatch loop, past `run_command`), open the matching
+    /// platform dialog and answer the prompt with the pick. The prompt is
+    /// already open at that point, so the pick only syncs the draft and
+    /// commits; cancelling leaves the typed prompt as the fallback. The
+    /// outcome is surfaced beside the status line (`dialog_notice`).
+    fn open_path_prompt_dialog(
+        &mut self,
+        prompt_before: Option<PathPrompt>,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.state();
+        let Some(kind) = state.path_prompt else {
+            return;
+        };
+        if prompt_before == Some(kind) {
+            return;
+        }
+        let session = self.session.clone();
+        match kind {
+            PathPrompt::ImportCsv => {
+                cx.spawn(async move |this, cx| {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Import CSV")
+                        .pick_file()
+                        .await
+                        .map(|file| file.path().to_path_buf());
+                    let notice = match picked {
+                        Some(path) => {
+                            session.set_path_draft(path.to_string_lossy().into_owned());
+                            match session.dispatch(Command::Commit).await {
+                                Ok(_) => Some(format!("Imported {}", path.display())),
+                                Err(error) => Some(format!("Import failed: {error}")),
+                            }
+                        }
+                        None => None,
+                    };
+                    this.update(cx, |this, cx| {
+                        this.dialog_notice = notice;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            PathPrompt::ExportCsv => {
+                let directory = state
+                    .workspace_dir
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from("."));
+                let suggested = format!("{}.csv", state.active_table_name().replace('/', "-"));
+                cx.spawn(async move |this, cx| {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Export CSV")
+                        .set_directory(&directory)
+                        .set_file_name(&suggested)
+                        .save_file()
+                        .await
+                        .map(|file| file.path().to_path_buf());
+                    let notice = match picked {
+                        Some(path) => {
+                            session.set_path_draft(path.to_string_lossy().into_owned());
+                            match session.dispatch(Command::Commit).await {
+                                Ok(_) => Some(format!("Exported to {}", path.display())),
+                                Err(error) => Some(format!("Export failed: {error}")),
+                            }
+                        }
+                        None => None,
+                    };
+                    this.update(cx, |this, cx| {
+                        this.dialog_notice = notice;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// If `command` advanced a multi-step flow into a path step (workspace
+    /// directory, import/export path, backend path), open the matching
+    /// platform dialog and answer the step with the pick. Typing stays
+    /// available when the dialog is cancelled or unavailable. The outcome
+    /// is surfaced beside the status line (`dialog_notice`).
+    fn open_step_path_dialog(
+        &mut self,
+        step_before: Option<(String, usize, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let step = self.state().command_step.clone();
+        let Some(step) = step else {
+            return;
+        };
+        if command_step_signature(&self.state()) == step_before || !step.free_text {
+            return;
+        }
+        // (success label, failure label) for the status-line notice.
+        let (picked_label, failed_label) = match (step.flow_id, step.answers.len()) {
+            ("workspace.switch", 1) => ("Workspace", "Workspace switch failed"),
+            ("table.import", 1) => ("Imported", "Import failed"),
+            ("table.export", 1) => ("Exported to", "Export failed"),
+            ("backend.add", 2) => ("Backend added", "Add backend failed"),
+            _ => return,
+        };
+        let directory = self
+            .state()
+            .workspace_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let session = self.session.clone();
+        match (step.flow_id, step.answers.len()) {
+            ("workspace.switch", 1) => {
+                cx.spawn(async move |this, cx| {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Switch workspace")
+                        .pick_folder()
+                        .await
+                        .map(|file| file.path().to_path_buf());
+                    let notice = apply_step_pick(session, picked, picked_label, failed_label).await;
+                    this.update(cx, |this, cx| {
+                        this.dialog_notice = notice;
+                        this.sync_notes_workspace(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            ("table.import", 1) => {
+                cx.spawn(async move |this, cx| {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Import CSV")
+                        .pick_file()
+                        .await
+                        .map(|file| file.path().to_path_buf());
+                    let notice = apply_step_pick(session, picked, picked_label, failed_label).await;
+                    this.update(cx, |this, cx| {
+                        this.dialog_notice = notice;
+                        this.sync_notes_workspace(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            ("table.export", 1) => {
+                cx.spawn(async move |this, cx| {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Export CSV")
+                        .set_directory(&directory)
+                        .set_file_name("export.csv")
+                        .save_file()
+                        .await
+                        .map(|file| file.path().to_path_buf());
+                    let notice = apply_step_pick(session, picked, picked_label, failed_label).await;
+                    this.update(cx, |this, cx| {
+                        this.dialog_notice = notice;
+                        this.sync_notes_workspace(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            ("backend.add", 2) => {
+                let suggested = format!("{}.sqlite", step.answers[1]);
+                cx.spawn(async move |this, cx| {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Add backend")
+                        .set_directory(&directory)
+                        .set_file_name(&suggested)
+                        .save_file()
+                        .await
+                        .map(|file| file.path().to_path_buf());
+                    let notice = apply_step_pick(session, picked, picked_label, failed_label).await;
+                    this.update(cx, |this, cx| {
+                        this.dialog_notice = notice;
+                        this.sync_notes_workspace(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            _ => {}
+        }
     }
 
     /// When the spreadsheet session switched workspace (palette flow), point
@@ -1430,7 +1635,16 @@ impl SheetahApp {
                         }),
                     )),
             )
-            .child(div().px_4().py_1().text_sm().child(status_line(state)))
+            .child(
+                div()
+                    .px_4()
+                    .py_1()
+                    .text_sm()
+                    .child(match &self.dialog_notice {
+                        Some(notice) => format!("{} — {notice}", status_line(state)),
+                        None => status_line(state),
+                    }),
+            )
             .children(
                 filter_draft_line(state).map(|line| div().px_4().py_1().text_sm().child(line)),
             )
@@ -2343,6 +2557,35 @@ fn pending_delete_name(state: &SpreadsheetState) -> String {
         .find(|table| table.id == id)
         .map_or("this table", |table| table.name.as_str())
         .to_string()
+}
+
+/// Answer a multi-step path step from a native-dialog pick and report the
+/// outcome for the status line. A cancelled dialog (`None`) leaves the
+/// typed step open and reports nothing.
+async fn apply_step_pick(
+    session: SpreadsheetSession,
+    picked: Option<PathBuf>,
+    picked_label: &str,
+    failed_label: &str,
+) -> Option<String> {
+    let path = picked?;
+    session.set_command_step_draft(path.to_string_lossy().into_owned());
+    Some(match session.dispatch(Command::Commit).await {
+        Ok(_) => format!("{picked_label} {}", path.display()),
+        Err(error) => format!("{failed_label}: {error}"),
+    })
+}
+
+/// Identity of the active command step (flow, answers so far, prompt), used
+/// to notice when a dispatch advances a flow into a new step.
+fn command_step_signature(state: &SpreadsheetState) -> Option<(String, usize, String)> {
+    state.command_step.as_ref().map(|step| {
+        (
+            step.flow_id.to_string(),
+            step.answers.len(),
+            step.prompt.clone(),
+        )
+    })
 }
 
 /// The label shown while a CSV path prompt is open: the operation and the typed draft.
