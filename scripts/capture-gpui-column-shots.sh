@@ -47,11 +47,11 @@ import sys
 
 connection = sqlite3.connect(sys.argv[1])
 connection.execute(
-    "UPDATE sheetah_fields SET name = 'Amount', source = 'manual', "
+    "UPDATE sheetah_meta_fields SET name = 'Amount', source = 'manual', "
     "column_kind = 'text', number_kind = NULL WHERE field_id = 1"
 )
 connection.execute(
-    "UPDATE sheetah_fields SET name = 'Active', source = 'manual', "
+    "UPDATE sheetah_meta_fields SET name = 'Active', source = 'manual', "
     "column_kind = 'bool', number_kind = NULL WHERE field_id = 2"
 )
 connection.commit()

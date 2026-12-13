@@ -4844,7 +4844,18 @@ mod tests {
             })
             .expect("open screenshot window");
 
-        cx.run_until_parked();
+        // Wait for the startup attach/open to settle (it runs on Tokio-backed IO that
+        // `run_until_parked` does not wait out): capturing earlier shows the pre-open
+        // state (no seeded table tab, unsynced tree), which made captures flaky.
+        let app = window.entity(&cx).expect("screenshot entity");
+        for _attempt in 0..50 {
+            cx.run_until_parked();
+            let settled = app.update(&mut cx, |this, _| this.session.state().table_id.is_some());
+            if settled {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         match prepared {
             ScreenshotState::Editor => {
                 let spreadsheet = window.entity(&cx).expect("screenshot entity");
@@ -5403,8 +5414,8 @@ mod tests {
     fn seed_column_shots_db() {
         let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sheetah.sqlite");
         let sql = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); \
-            c.execute(\"UPDATE sheetah_fields SET name='Amount', source='manual', column_kind='text', number_kind=NULL WHERE field_id=1\"); \
-            c.execute(\"UPDATE sheetah_fields SET name='Active', source='manual', column_kind='bool', number_kind=NULL WHERE field_id=2\"); \
+            c.execute(\"UPDATE sheetah_meta_fields SET name='Amount', source='manual', column_kind='text', number_kind=NULL WHERE field_id=1\"); \
+            c.execute(\"UPDATE sheetah_meta_fields SET name='Active', source='manual', column_kind='bool', number_kind=NULL WHERE field_id=2\"); \
             c.commit(); c.close()";
         let status = std::process::Command::new("python3")
             .args(["-c", sql, &db.to_string_lossy()])
