@@ -1090,6 +1090,9 @@ struct Demo {
     /// Outcome of the last native file dialog (picked path or the error it
     /// surfaced), shown beside the sheet status until the next dialog runs.
     dialog_notice: Option<String>,
+    /// Uid of the selected note as last recorded in the global settings
+    /// (`notes.last_opened`); render-time diffs record changes when they differ.
+    last_recorded_note: Option<String>,
     /// `System` opens the OS document picker for CSV paths; `InApp` uses
     /// the filesystem browser below instead (the workspace step always
     /// browses: the platform layer has no folder picker).
@@ -1182,6 +1185,19 @@ struct PersistentRoot {
 }
 
 impl PersistentRoot {
+    /// The last-opened note uid from the overlaid settings (`None` on
+    /// builds without persistent settings, where nothing survives a launch).
+    fn last_opened(&self) -> Option<String> {
+        #[cfg(feature = "backend-sqlite")]
+        {
+            self.settings.notes.last_opened.clone()
+        }
+        #[cfg(not(feature = "backend-sqlite"))]
+        {
+            None
+        }
+    }
+
     /// The file-picker preference from the overlaid settings (system picker
     /// on builds without persistent settings).
     fn file_picker(&self) -> FilePickerMode {
@@ -1377,6 +1393,7 @@ struct Startup {
 async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
     notes: NotesSession<S>,
     session: SpreadsheetSession,
+    last_opened: Option<String>,
 ) -> Startup {
     if notes.state().notes.is_empty() {
         for (id, source) in SAMPLE_NOTES {
@@ -1387,6 +1404,11 @@ async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
         if let Err(error) = notes.select_note_by_name("inbox").await {
             log::error!("select the first note failed: {error}");
         }
+    }
+    if let Some(uid) = &last_opened
+        && let Err(error) = notes.restore_by_uid(uid).await
+    {
+        log::error!("restore the last-opened note failed: {error}");
     }
     let files = load_tree_files(&notes, &session).await;
     let notes_state = notes.state();
@@ -1416,8 +1438,9 @@ async fn startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
     session: SpreadsheetSession,
     root: PersistentRoot,
 ) -> Startup {
+    let last_opened = root.last_opened();
     let session = open_sessions(&notes, session, root).await;
-    finish_startup(notes, session).await
+    finish_startup(notes, session, last_opened).await
 }
 
 impl Demo {
@@ -1939,6 +1962,7 @@ impl Demo {
             pending_cell_sync: false,
             starting: true,
             dialog_notice: None,
+            last_recorded_note: None,
             file_picker_mode,
             fs_browser_dir: None,
             fs_browser_entries: Vec::new(),
@@ -4411,6 +4435,20 @@ impl Render for Demo {
         if self.starting {
             return self.loading_view(cx);
         }
+        // Persist selection changes as the last-opened note (restored on
+        // the next launch); the diff keeps this to one write per change.
+        let selected_uid = self
+            .notes
+            .state()
+            .selected
+            .as_ref()
+            .map(|id| id.uid.to_string());
+        if selected_uid != self.last_recorded_note {
+            if let Some(uid) = &selected_uid {
+                let _ = Settings::record_last_opened_in_global(uid);
+            }
+            self.last_recorded_note = selected_uid;
+        }
         if self.pending_palette_clear {
             self.pending_palette_clear = false;
             self.palette_field
@@ -4882,12 +4920,33 @@ mod tests {
     }
 
     #[test]
+    fn startup_restores_the_last_opened_note_by_uid() {
+        let notes = frontend::memory_notes();
+        pollster::block_on(notes.open()).expect("open the notes session");
+        pollster::block_on(notes.create_note("inbox", "# Inbox\n")).expect("create inbox");
+        pollster::block_on(notes.create_note("guide", "# Guide\n")).expect("create guide");
+        let guide_uid = notes
+            .state()
+            .notes
+            .iter()
+            .find(|note| note.title == "guide")
+            .expect("guide listed")
+            .id
+            .uid
+            .to_string();
+        let sheet = frontend::memory();
+        pollster::block_on(sheet.open()).expect("open the in-memory session");
+        let startup = pollster::block_on(finish_startup(notes, sheet, Some(guide_uid)));
+        assert_eq!(startup.first_note, "guide", "the restored note is selected");
+    }
+
+    #[test]
     fn startup_seeds_a_fresh_vault_and_lists_the_tree() {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         let sheet = frontend::memory();
         pollster::block_on(sheet.open()).expect("open the in-memory session");
-        let startup = pollster::block_on(finish_startup(notes, sheet));
+        let startup = pollster::block_on(finish_startup(notes, sheet, None));
         assert_eq!(startup.first_note, "inbox", "the seeded note is selected");
         assert!(
             startup.first_sheet.is_some(),

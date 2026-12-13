@@ -128,6 +128,7 @@ fn workspace_config_settings_overlay_wins_when_present() {
         },
         notes: crate::settings::NotesSettings {
             vault_path: PathBuf::from("/tmp/loaded-vault"),
+            last_opened: None,
         },
         ..Settings::default()
     };
@@ -141,6 +142,25 @@ fn workspace_config_settings_overlay_wins_when_present() {
     assert_eq!(
         settings.notes.vault_path,
         PathBuf::from("/tmp/loaded-vault")
+    );
+}
+
+#[test]
+fn last_opened_note_defaults_to_none_and_round_trips() {
+    let dir = TempDir::new("last-opened");
+    let global = dir.write("settings.json", "{}");
+
+    let mut settings = Settings::load_from(Some(&global), None).expect("settings load");
+    // Files written before the field existed load with no last-opened note.
+    assert_eq!(settings.notes.last_opened, None);
+
+    settings.record_last_opened("11111111-1111-1111-1111-111111111111");
+    settings.write_to(&global).expect("settings write");
+
+    let reloaded = Settings::load_from(Some(&global), None).expect("settings reload");
+    assert_eq!(
+        reloaded.notes.last_opened.as_deref(),
+        Some("11111111-1111-1111-1111-111111111111")
     );
 }
 
