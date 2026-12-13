@@ -2936,6 +2936,7 @@ fn note_line_element(
         spans: Vec::new(),
         task: line.task,
         table: line.table,
+        source_line: line.source_line,
     };
     let mut segments: Vec<AnyElement> = Vec::new();
     for span in line.spans {
@@ -2987,6 +2988,7 @@ fn flush_pending(pending: &mut MarkdownLine, segments: &mut Vec<AnyElement>, the
             spans: Vec::new(),
             task,
             table,
+            source_line: pending.source_line,
         },
     );
     segments.push(line_text_element(line, theme).into_any_element());
@@ -3121,6 +3123,7 @@ fn table_row_element(table: &MarkdownTableRow, theme: &Theme) -> Div {
             spans: table.cells.get(column).cloned().unwrap_or_default(),
             task: None,
             table: None,
+            source_line: 0,
         };
         let mut cell = div()
             .w(px((*width).max(1) as f32 * 8.0 + 32.0))
