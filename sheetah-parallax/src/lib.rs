@@ -940,12 +940,17 @@ fn pane_title(pane: &Pane, tables: &[TableSummary]) -> String {
     }
 }
 
+/// Tab icon key for `pane`: a vendored Lucide name resolved by [`icon`]
+/// (`note` is the lined document, `table` the square grid, `settings` the
+/// gear), except previewed files, which keep the `▥` glyph. The document
+/// vs grid pair replaces the old `▤`/`▦` glyphs, near-identical small
+/// filled squares that were hard to tell apart in the tab strip.
 fn pane_icon(pane: &Pane) -> &'static str {
     match pane {
-        Pane::Note(_) => "▤",
-        Pane::Sheet(_) => "▦",
+        Pane::Note(_) => "note",
+        Pane::Sheet(_) => "table",
         Pane::File(_) => "▥",
-        Pane::Settings => "⚙\u{FE0E}",
+        Pane::Settings => "settings",
     }
 }
 
@@ -1113,18 +1118,38 @@ fn icon_color_hex(cx: &Context<Demo>) -> &'static str {
     }
 }
 
-/// A Lucide icon `name`, vendored under `sheetah-parallax/icons/`, tinted
-/// black/white for the current appearance.
-fn icon(name: &str, cx: &Context<Demo>) -> impl IntoElement {
-    let source: &str = match name {
+/// The vendored SVG source for a Lucide icon `name` (`sheetah-parallax/icons/`).
+fn icon_source(name: &str) -> &'static str {
+    match name {
         "settings" => include_str!("../icons/settings.svg"),
         "folder-plus" => include_str!("../icons/folder-plus.svg"),
         "folder-arrow" => include_str!("../icons/folder-symlink.svg"),
         "file-plus" => include_str!("../icons/file-plus.svg"),
+        "note" => include_str!("../icons/note.svg"),
         "table" => include_str!("../icons/table.svg"),
         _ => include_str!("../icons/arrow-right.svg"),
-    };
-    lucide_icon(source, icon_color_hex(cx), 18.)
+    }
+}
+
+/// A Lucide icon `name`, vendored under `sheetah-parallax/icons/`, tinted
+/// black/white for the current appearance.
+fn icon(name: &str, cx: &Context<Demo>) -> impl IntoElement {
+    lucide_icon(icon_source(name), icon_color_hex(cx), 18.)
+}
+
+/// Icon colour for a tab chip: the active chip inverts to the theme's
+/// primary background, so its icon takes the opposite tint to the
+/// appearance-based [`icon_color_hex`] an inactive chip uses.
+fn tab_icon_color_hex(cx: &Context<Demo>, active: bool) -> &'static str {
+    tab_icon_color_hex_for(cx.theme().appearance, active)
+}
+
+fn tab_icon_color_hex_for(appearance: parallax::widgets::Appearance, active: bool) -> &'static str {
+    use parallax::widgets::Appearance;
+    match (appearance, active) {
+        (Appearance::Light, true) | (Appearance::Dark, false) => "#FFFFFF",
+        (Appearance::Light, false) | (Appearance::Dark, true) => "#000000",
+    }
 }
 
 struct Demo {
@@ -3671,10 +3696,14 @@ impl Demo {
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(if matches!(pane, Pane::Settings) {
-                    icon("settings", cx).into_any_element()
-                } else {
-                    glyph(pane_icon(pane)).into_any_element()
+                .child(match pane_icon(pane) {
+                    "note" | "table" | "settings" => lucide_icon(
+                        icon_source(pane_icon(pane)),
+                        tab_icon_color_hex(cx, ix == active),
+                        18.,
+                    )
+                    .into_any_element(),
+                    file_glyph => glyph(file_glyph).into_any_element(),
                 })
                 .child(div().text_sm().child(pane_title(pane, &tables)))
                 .id(ElementId::named_usize("tab", ix))
@@ -5089,7 +5118,28 @@ mod tests {
             pane_icon(&Pane::Note("inbox".to_string())),
             pane_icon(&Pane::Settings)
         );
+        // The lined document and the square grid must read differently in
+        // the tab strip; the old ▤/▦ glyph pair did not.
+        assert_ne!(
+            pane_icon(&Pane::Note("inbox".to_string())),
+            pane_icon(&Pane::Sheet(TableId::new(1)))
+        );
         assert_ne!(pane_icon(&Pane::Settings), pane_icon(&Pane::File(vec![0])));
+        assert_ne!(
+            pane_icon(&Pane::Sheet(TableId::new(1))),
+            pane_icon(&Pane::File(vec![0]))
+        );
+    }
+
+    #[test]
+    fn active_tab_icons_invert_the_appearance_tint() {
+        use parallax::widgets::Appearance;
+        // Inactive chips sit on the app background; active chips invert to
+        // the primary background, so their SVG icons must flip tint too.
+        assert_eq!(tab_icon_color_hex_for(Appearance::Dark, false), "#FFFFFF");
+        assert_eq!(tab_icon_color_hex_for(Appearance::Dark, true), "#000000");
+        assert_eq!(tab_icon_color_hex_for(Appearance::Light, false), "#000000");
+        assert_eq!(tab_icon_color_hex_for(Appearance::Light, true), "#FFFFFF");
     }
 
     #[test]

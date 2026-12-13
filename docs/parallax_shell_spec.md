@@ -32,8 +32,10 @@ guide note's "tap a column header to edit its schema" is true again.
 - Opening a document that is already open activates its tab instead of
   duplicating it; closing the active tab activates its neighbour.
   Seams: `Pane`, `open_or_activate_tab`, `close_tab`, `pane_title`,
-  `pane_icon` (icon practices: every tab carries a kind glyph plus its
-  document title, never icon-only).
+  `pane_icon` (icon practices: every tab carries a kind icon plus its
+  document title, never icon-only — vendored Lucide lined-document for
+  notes and square grid for tables, gear for Settings, `▥` glyph for
+  previewed files, so note and table tabs read differently at a glance).
   Tests: `opening_a_document_twice_activates_its_existing_tab`,
   `closing_the_active_tab_activates_its_neighbour`,
   `pane_titles_and_icons_name_the_document_not_a_mode`.
