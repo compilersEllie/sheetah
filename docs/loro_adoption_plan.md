@@ -132,6 +132,11 @@ research questions:
 4. **Platform build:** `loro = "=1.20.0"` under the Parallax Android/NDK
    toolchain and binary-size delta per frontend (Q18). Gate: builds, or
    Android falls back to a non-Loro backend by design.
+   *Follow-up smoke (done, build level): a minimal loro-only crate
+   checks for both Android targets and links for aarch64 under NDK r30
+   (API 26 wrappers); release binary 7.0 MB unstripped for the minimal
+   bin. On-device execution and the full parallax integration build
+   remain before gate 6.*
 5. **Upstream heapless bump** (loro#818) or an accepted audit exception.
    Gate: `cargo audit --deny warnings` green with Loro in the shipped
    lockfile.
