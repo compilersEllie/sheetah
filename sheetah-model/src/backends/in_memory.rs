@@ -9,7 +9,7 @@ use crate::value::ValueInfo;
 use crate::value::{Value, Values, Values2D, Values2DRef};
 use crate::view::{ViewDefinition, ViewId};
 use async_trait::async_trait;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Debug;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -64,6 +64,27 @@ impl InMemoryBackend {
 
     pub(crate) fn replace_tags(&mut self, tags: HashMap<TaggedItem, BTreeSet<String>>) {
         self.tags = tags;
+    }
+
+    /// Clone only the given tables (and optionally the tags/views sections)
+    /// into a fresh store. Used by the SQLite backend to snapshot just the
+    /// dirty tables for a flush job instead of cloning the whole mirror.
+    /// Ids absent from the mirror (removed tables) are simply omitted.
+    pub(crate) fn subset(&self, tables: &HashSet<TableId>, include_meta: bool) -> Self {
+        let mut out = Self::new(self.options.clone());
+        for id in tables {
+            if let Some(table) = self.tables.get(id) {
+                out.tables.insert(*id, table.clone());
+            }
+            if let Some(data) = self.table_data.get(id) {
+                out.table_data.insert(*id, data.clone());
+            }
+        }
+        if include_meta {
+            out.tags = self.tags.clone();
+            out.views = self.views.clone();
+        }
+        out
     }
 
     /// Insert a table and its already-decoded cells. Used when loading typed SQLite storage where

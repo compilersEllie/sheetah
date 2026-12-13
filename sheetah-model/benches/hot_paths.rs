@@ -10,8 +10,14 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use sheetah_model::frontend::{
     Command, SpreadsheetState, TextSearchIndex, memory, parse_search_query, render_markdown_cached,
 };
+use sheetah_model::test_support::backend::{Backend as _, BackendOptions};
+use sheetah_model::test_support::backends::sqlite::SqliteBackend;
+use sheetah_model::test_support::editor::{Index, Pos};
 use sheetah_model::test_support::formula::{FormulaCell, dependency_order, parse_formula};
 use sheetah_model::test_support::note_search::fuzzy_score;
+use sheetah_model::test_support::shape::FieldInfo;
+use sheetah_model::test_support::table::{Table, TableName};
+use sheetah_model::test_support::value::{ValueInfo, Values2D};
 use std::hint::black_box;
 
 const FORMULAS: u32 = 1_000;
@@ -64,6 +70,35 @@ fn search_index() -> TextSearchIndex {
     index
 }
 
+fn bench_table(name: &str, columns: u32, rows: u32) -> Table {
+    let mut table = Table::named(TableName {
+        name: Some(name.to_string()),
+        clash: 0,
+    });
+    let mut field_id = 1;
+    for _ in 0..columns {
+        table
+            .shape
+            .add_field(FieldInfo::new(field_id, None, ValueInfo::default()))
+            .expect("column field");
+        table
+            .shape
+            .columns
+            .add(None, field_id)
+            .expect("column dimension");
+        field_id += 1;
+    }
+    for _ in 0..rows {
+        table
+            .shape
+            .add_field(FieldInfo::new(field_id, None, ValueInfo::default()))
+            .expect("row field");
+        table.shape.rows.add(None, field_id).expect("row dimension");
+        field_id += 1;
+    }
+    table
+}
+
 fn hot_paths(c: &mut Criterion) {
     let cells = formula_cells();
     c.bench_function("dependency_order (1k chain)", |b| {
@@ -113,6 +148,74 @@ fn hot_paths(c: &mut Criterion) {
     c.bench_function("fuzzy_score (title match)", |b| {
         b.iter(|| fuzzy_score(black_box("quickbrown"), black_box("The Quick Brown Fox")));
     });
+
+    // perf slice 3 measure: flush after touching one cell of one table in a
+    // four-table database. Whole-database rewrites scale with every table;
+    // dirty-tracked flush should only rewrite the touched one.
+    let path =
+        std::env::temp_dir().join(format!("sheetah-flush-bench-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut backend = SqliteBackend::new(BackendOptions {
+        name: "bench".to_string(),
+        version: "0".to_string(),
+        relative_path: path.clone(),
+    });
+    let first_id = futures::executor::block_on(async {
+        backend.setup().await.expect("bench backend setup");
+        let mut first = None;
+        for index in 0..4 {
+            let table = bench_table(&format!("Sheet{index}"), 4, ROWS);
+            let id = table.id();
+            backend.insert(id, table).await.expect("bench insert");
+            let values: Vec<_> = (0..4 * ROWS)
+                .map(|cell| Box::new(format!("row-{}-cell-{cell}", cell / 4)) as Box<_>)
+                .collect();
+            backend
+                .set_data(
+                    id,
+                    &Pos {
+                        column: Index::new(0),
+                        row: Index::new(0),
+                    },
+                    Values2D::new(Index::new(4), Index::new(ROWS), values).expect("seed grid"),
+                )
+                .await
+                .expect("seed data");
+            if first.is_none() {
+                first = Some(id);
+            }
+        }
+        backend.flush().await.expect("seed flush");
+        first.expect("seeded tables")
+    });
+    c.bench_function(
+        "sqlite flush after set_data one cell (4 tables x 1k rows)",
+        |b| {
+            b.iter(|| {
+                futures::executor::block_on(async {
+                    backend
+                        .set_data(
+                            first_id,
+                            &Pos {
+                                column: Index::new(0),
+                                row: Index::new(0),
+                            },
+                            Values2D::new(
+                                Index::new(1),
+                                Index::new(1),
+                                vec![Box::new("changed".to_string())],
+                            )
+                            .expect("one cell"),
+                        )
+                        .await
+                        .expect("bench set_data");
+                    backend.flush().await.expect("bench flush");
+                });
+            });
+        },
+    );
+    let _ = futures::executor::block_on(backend.destroy());
+    let _ = std::fs::remove_file(&path);
 }
 
 criterion_group!(benches, hot_paths);
