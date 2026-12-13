@@ -834,7 +834,8 @@ def render_markdown():
 
 
 CSS = """
-:root{color-scheme:dark;--bg:#181825;--panel:#1e1e2e;--ink:#cdd6f4;--muted:#a6adc8;--accent:#fab387;--line:#313244}
+:root{color-scheme:light dark;--bg:#f6f6fa;--panel:#fff;--ink:#1e1e2e;--muted:#6c6f85;--accent:#b45a1b;--line:#dcdce6}
+@media (prefers-color-scheme:dark){:root{--bg:#181825;--panel:#1e1e2e;--ink:#cdd6f4;--muted:#a6adc8;--accent:#fab387;--line:#313244}}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
 header{padding:2.5rem 1rem 1rem;text-align:center}header img{width:72px;height:72px}
 h1{margin:.5rem 0 .25rem;font-size:2.2rem}header p{color:var(--muted);max-width:44rem;margin:.25rem auto}
