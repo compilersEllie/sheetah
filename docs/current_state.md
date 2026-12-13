@@ -133,7 +133,7 @@ command layer, async startup seeding, note counts, note commit and the vault tre
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, icons, themes, and TUI rendering with `TestBackend`; GPUI
 window/render wiring remains covered by the opt-in screenshot harness.
-Coverage was regenerated 2026-12-13: tarpaulin prints 8289/9369 lines (88.47%) for
+Coverage was regenerated 2026-12-13: tarpaulin prints 8417/9509 lines (88.52%) for
 `sheetah-model` with the documented LLVM engine (including frontend/conformance lines the
 command pulls in), with the new shared theme module at 82/84; of the critical-core modules in
 `AGENTS.md`, value/optic/shape/table/editor are at 100% in this run and workspace.rs is at
