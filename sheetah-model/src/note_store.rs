@@ -44,6 +44,19 @@ pub trait NoteStore: Debug + Send + Sync {
         self.put_note(&id, source).await
     }
     async fn remove_note(&mut self, uid: &NoteUid) -> Result<()>;
+    /// Bodies for `uids` in request order, skipping notes that fail to
+    /// load. The default reads one by one; vault-backed stores override
+    /// with a single snapshot pass so index rebuilds do not rescan the
+    /// vault per note.
+    async fn bodies_for(&self, uids: &[NoteUid]) -> Vec<(NoteUid, String)> {
+        let mut bodies = Vec::with_capacity(uids.len());
+        for uid in uids {
+            if let Ok(note) = self.get_note(uid).await {
+                bodies.push((*uid, note.body));
+            }
+        }
+        bodies
+    }
     async fn backlinks(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>>;
     /// Resolve a link target to the note it points at. A parseable uid string wins first
     /// (stored-id resolution order), then the normalized name and frontmatter aliases.
@@ -174,6 +187,12 @@ impl NoteStore for InMemoryNoteStore {
             .remove(uid)
             .map(|_| ())
             .ok_or_else(|| SheetahError::NoteNotFound(*uid))
+    }
+
+    async fn bodies_for(&self, uids: &[NoteUid]) -> Vec<(NoteUid, String)> {
+        uids.iter()
+            .filter_map(|uid| self.parsed.get(uid).map(|note| (*uid, note.body.clone())))
+            .collect()
     }
 
     async fn backlinks(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
@@ -752,6 +771,31 @@ impl NoteStore for FileNoteStore {
                 Err(SheetahError::NoteNotFound(*uid))
             }
             Err(error) => Err(store_error(error)),
+        }
+    }
+
+    async fn bodies_for(&self, uids: &[NoteUid]) -> Vec<(NoteUid, String)> {
+        match self.snapshot().await {
+            Ok(snapshot) => uids
+                .iter()
+                .filter_map(|uid| {
+                    snapshot
+                        .by_uid
+                        .get(uid)
+                        .map(|&index| (*uid, snapshot.notes[index].body.clone()))
+                })
+                .collect(),
+            // A failed snapshot (e.g. an unreadable neighbour) degrades to
+            // the tolerant per-note reads, matching `get_note`.
+            Err(_) => {
+                let mut bodies = Vec::with_capacity(uids.len());
+                for uid in uids {
+                    if let Ok(note) = self.get_note_tolerant(uid).await {
+                        bodies.push((*uid, note.body));
+                    }
+                }
+                bodies
+            }
         }
     }
 

@@ -18,7 +18,7 @@ use crate::note_store::NoteStore;
 use crate::search_index::{SearchQuery, TextSearchIndex, parse_search_query};
 use crate::session::{CowGuard, error_status};
 use crate::tags::parse_tag_query;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
@@ -757,10 +757,18 @@ impl<S: NoteStore> NotesSession<S> {
                     let body_hits = if query.trim().is_empty() {
                         Vec::new()
                     } else {
+                        let uids: Vec<NoteUid> =
+                            notes.iter().map(|summary| summary.id.uid).collect();
+                        let bodies = store.bodies_for(&uids).await;
+                        let positions: HashMap<NoteUid, usize> = notes
+                            .iter()
+                            .enumerate()
+                            .map(|(position, summary)| (summary.id.uid, position))
+                            .collect();
                         let mut index = TextSearchIndex::new();
-                        for (position, summary) in notes.iter().enumerate() {
-                            if let Ok(note) = store.get_note(&summary.id.uid).await {
-                                index.add(position as u64, note.body);
+                        for (uid, body) in bodies {
+                            if let Some(&position) = positions.get(&uid) {
+                                index.add(position as u64, body);
                             }
                         }
                         let hits = body_hits_from_index(&parsed_query, &notes, &index);
@@ -1114,10 +1122,35 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Drop the cached body index; the next body search rebuilds it.
-    /// Called at every mutation funnel (save/create/delete/rename/refresh)
-    /// so cached hits never outlive the bodies they came from.
+    /// Called when note positions may have shifted (create/delete/rename/
+    /// refresh), where per-note updates cannot apply; body-only saves go
+    /// through [`Self::update_search_cache_note`] instead.
     fn invalidate_search_cache(&self) {
         self.search_cache.lock().expect("search cache lock").take();
+    }
+
+    /// Point-update one cached body in place (save funnel): the note keeps
+    /// its index position, so only its document is re-indexed. If the
+    /// cache has no such position it is stale against the current list —
+    /// drop it so the next search rebuilds.
+    fn update_search_cache_note(&self, uid: NoteUid, body: String) {
+        let mut cache = self.search_cache.lock().expect("search cache lock");
+        let Some(cache) = cache.as_mut() else {
+            return;
+        };
+        match cache
+            .summaries
+            .iter()
+            .position(|summary| summary.id.uid == uid)
+        {
+            Some(position) => cache.index.add(position as u64, body),
+            None => {
+                *cache = SearchCache {
+                    index: TextSearchIndex::new(),
+                    summaries: Vec::new(),
+                }
+            }
+        }
     }
 
     /// Body hits for `query` from the cached index, building it from the
@@ -1142,13 +1175,22 @@ impl<S: NoteStore> NotesSession<S> {
         if !fresh {
             let store = Arc::clone(&self.store);
             let store = store.read().await;
+            // One bulk fetch (one vault snapshot on file stores) instead
+            // of a per-note load.
+            let uids: Vec<NoteUid> = summaries.iter().map(|summary| summary.id.uid).collect();
+            let bodies = store.bodies_for(&uids).await;
+            drop(store);
+            let positions: HashMap<NoteUid, usize> = summaries
+                .iter()
+                .enumerate()
+                .map(|(position, summary)| (summary.id.uid, position))
+                .collect();
             let mut index = TextSearchIndex::new();
-            for (position, summary) in summaries.iter().enumerate() {
-                if let Ok(note) = store.get_note(&summary.id.uid).await {
-                    index.add(position as u64, note.body);
+            for (uid, body) in bodies {
+                if let Some(&position) = positions.get(&uid) {
+                    index.add(position as u64, body);
                 }
             }
-            drop(store);
             let mut cache = self.search_cache.lock().expect("search cache lock");
             *cache = Some(SearchCache {
                 index,
@@ -1347,7 +1389,6 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Write `source` for note `id`, reload the note list, and refresh the selected view.
     async fn save_source(&self, id: &NoteId, source: String) -> Result<()> {
-        self.invalidate_search_cache();
         let expected = self.bump();
         let store = Arc::clone(&self.store);
         let note_id = id.clone();
@@ -1365,6 +1406,9 @@ impl<S: NoteStore> NotesSession<S> {
 
         match result {
             Ok((note, notes, view, report)) => {
+                // Body-only change at a known position: update the cached
+                // index in place instead of invalidating the whole cache.
+                self.update_search_cache_note(note_uid, note.body.clone());
                 self.try_apply(expected, |state| {
                     if !state
                         .selected

@@ -101,6 +101,13 @@ fn hot_paths(c: &mut Criterion) {
     c.bench_function("TextSearchIndex find_literal (500 docs)", |b| {
         b.iter(|| index.find_literal(black_box("repeated")));
     });
+    let mut replace_index = search_index();
+    c.bench_function("TextSearchIndex replace one doc (500 docs)", |b| {
+        b.iter(|| {
+            replace_index.add(250, "replacement body with repeated repeated words");
+        });
+    });
+
     c.bench_function("TextSearchIndex find regex (500 docs)", |b| {
         let query = parse_search_query("/quick brown fox [0-9]+/");
         b.iter(|| index.find(black_box(&query)));
