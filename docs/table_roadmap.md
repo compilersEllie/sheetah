@@ -6,6 +6,10 @@ TDD, shared session logic for both frontends, `cargo test`/fmt/clippy green befo
 crate-scoped conventional commits. This document is the spec for each branch; the shipped
 docs (`spreadsheet_mvp.md`, `multi_table.md`) are updated by the slice that ships, not here.
 
+**Status:** all five slices shipped; kept as the design record. Shipped
+behaviour lives in the owner docs above; unfinished work is indexed in
+[`tasks.md`](tasks.md).
+
 Status snapshot (2026-12-12, verified against this checkout):
 
 1. ✅ Shipped — [Per-view row filters](#1-per-view-row-filters) — `ViewSpec` grows a filter list.
