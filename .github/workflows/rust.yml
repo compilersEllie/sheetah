@@ -139,6 +139,14 @@ jobs:
         cargo test -p sheetah-parallax --locked
         cargo test -p sheetah-conformance --locked
 
+    # Golden screenshots (sheetah-gpui): re-render every documented state headlessly
+    # and compare against the committed PNGs in docs/screenshots. A UI change whose
+    # goldens were not regenerated fails here; regenerate locally with
+    # SHEETAH_UPDATE_GOLDENS=1 and commit the PNGs (see docs/screenshots.md).
+    - name: Golden screenshots
+      if: steps.changes.outputs.code == 'true'
+      run: cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --ignored --nocapture
+
     # Backend feature matrix (contract plan Phase 1c): each backend feature
     # set must compile/pass on its own; workspace feature unification must not
     # hide a broken platform set (e.g. Parallax memory-only on Android).
