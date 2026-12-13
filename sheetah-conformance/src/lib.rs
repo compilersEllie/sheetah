@@ -26,16 +26,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 /// Shrinking only: a migration PR removes its shell's entry in the same
 /// commit that adds the declaration (and flips its `feature_status.md`
 /// column from ⏳).
-pub const MIGRATION_ALLOWLIST: &[(&str, &str)] = &[
-    (
-        "gpui",
-        "no GpuiFrontend declaration yet; static-list check pending",
-    ),
-    (
-        "parallax",
-        "no ParallaxFrontend declaration yet; static-list check pending",
-    ),
-];
+pub const MIGRATION_ALLOWLIST: &[(&str, &str)] = &[];
 
 /// Contract double: a `Frontend` whose declaration is exactly the list it is
 /// constructed with. Exercises the harness itself (contract section 8.4).
