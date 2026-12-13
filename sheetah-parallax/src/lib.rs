@@ -373,7 +373,7 @@ fn render_markdown_table(
     let colors = cx.theme().colors;
     let document = render_markdown_cached(block);
     let mut grid: Vec<AnyElement> = Vec::new();
-    for line in document.lines {
+    for line in &document.lines {
         if !matches!(line.kind, MarkdownLineKind::TableRow) {
             continue;
         }
@@ -3274,7 +3274,7 @@ impl Demo {
         let colors = cx.theme().colors;
         let document = render_markdown_cached(source);
         let mut rendered_lines: Vec<Div> = Vec::new();
-        for (line_index, line) in document.lines.into_iter().enumerate() {
+        for (line_index, line) in document.lines.iter().cloned().enumerate() {
             let mut row = div().flex().flex_wrap();
             if !line.prefix.is_empty() {
                 let color = match line.kind {

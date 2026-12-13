@@ -3124,7 +3124,7 @@ impl SheetahApp {
         }
         let document = render_markdown_cached(state.draft_body());
         let mut lines: Vec<AnyElement> = Vec::new();
-        for line in document.lines {
+        for line in document.lines.iter().cloned() {
             let draft_line = offset + line.source_line;
             if active.contains(&draft_line) {
                 let raw = draft_lines.get(draft_line).copied().unwrap_or("");
@@ -3329,7 +3329,8 @@ fn rendered_markdown_lines(
     let document = render_markdown_cached(text);
     let lines: Vec<AnyElement> = document
         .lines
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|line| note_line_element(line, theme, state, transclude))
         .collect();
     div().flex().flex_col().children(lines)
@@ -4686,7 +4687,7 @@ mod tests {
 
     #[test]
     fn task_marker_is_stripped_from_rendered_task_lines() {
-        let mut line = render_markdown_cached("- [x] done\n").lines.remove(0);
+        let mut line = render_markdown_cached("- [x] done\n").lines[0].clone();
         assert_eq!(
             line.task,
             Some(TaskMarker {

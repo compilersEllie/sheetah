@@ -290,7 +290,8 @@ fn markdown_cell_text(
     let document = render_markdown_cached(text);
     let lines = document
         .lines
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|line| {
             let line_style = markdown_line_style(line.kind, base, palette);
             let mut spans = Vec::new();
@@ -710,7 +711,7 @@ pub fn note_live_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static
 
     let draft_lines: Vec<&str> = state.draft.split('\n').collect();
     let document = render_markdown_cached(state.draft_body());
-    for line in document.lines {
+    for line in &document.lines {
         let draft_line = offset + line.source_line;
         if active.contains(&draft_line) {
             let raw = draft_lines.get(draft_line).copied().unwrap_or("");
@@ -897,7 +898,7 @@ fn note_markdown_lines(
 ) -> Vec<Line<'static>> {
     let document = render_markdown_cached(text);
     let mut lines = Vec::new();
-    for line in document.lines {
+    for line in &document.lines {
         if expand_notes
             && line.prefix.is_empty()
             && line.spans.len() == 1
