@@ -52,10 +52,12 @@ scripts/capture-screenshot.sh notes-view.png --state notes
 
 ![GPUI notes editor with a block cursor and selection](screenshots/notes-editing.png)
 
-Edit opens the source pane. Arrows, Home, and End move the cursor; Shift extends the
-selection; clicking a line jumps the cursor to it. The block cursor and selection background
-render inline, Enter inserts a newline, and Ctrl+S saves, Ctrl+V pastes, Ctrl+A selects all,
-Ctrl+Z/Y undo and redo. The status line marks unsaved drafts (`edited`). Seeded from the same
+There is one notes surface (live preview): the body stays pretty-rendered except the
+cursor/selection lines, which show raw source. Clicking any line puts the cursor there (that
+line flips to source); clicking a pretty link follows it. Arrows, Home, and End move the
+cursor; Shift extends the selection. The block cursor and selection background render inline,
+Enter inserts a newline, and Ctrl+S saves, Ctrl+V pastes, Ctrl+A selects all, Ctrl+Z/Y undo
+and redo. The status line marks unsaved drafts (`edited`). Seeded from the same
 temporary vault as the notes view; the seeded notes carry a fixed `uid:` frontmatter line so
 the capture is deterministic (the golden tests rely on it):
 
