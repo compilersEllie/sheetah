@@ -1,8 +1,9 @@
 use crate::note::{NoteId, NoteSummary, NoteUid, parse_note};
 use crate::note_search::{
-    body_search_hits, fuzzy_score, indexed_body_search_hits, quick_switch_hits,
+    SearchHit, body_hits_from_index, body_search_hits, fuzzy_score, indexed_body_search_hits,
+    quick_switch_hits, unified_search_hits,
 };
-use crate::search_index::SearchQuery;
+use crate::search_index::{SearchQuery, TextSearchIndex};
 
 fn note(id: &str, title: &str, tags: &[&str], aliases: &[&str]) -> NoteSummary {
     NoteSummary {
@@ -78,6 +79,66 @@ fn quick_switch_empty_query_lists_every_note() {
     assert_eq!(hits[0].title, "Packing");
     assert_eq!(hits[1].title, "Spring Trip");
     assert_eq!(hits[0].line, 0);
+}
+
+#[test]
+fn quick_switch_matches_tags() {
+    let notes = vec![
+        note("spring-trip", "Spring Trip", &["travel"], &[]),
+        note("packing", "Packing", &["home"], &[]),
+    ];
+
+    let hits = quick_switch_hits("travel", &notes);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, note_id("spring-trip"));
+}
+
+#[test]
+fn unified_search_merges_fuzzy_rank_with_body_hits() {
+    let notes = vec![
+        note("spring-trip", "Spring Trip", &["travel"], &["Falls"]),
+        note("packing", "Packing", &[], &[]),
+    ];
+    // Both notes match "trip" in the body; Packing matches nowhere else.
+    let body_hits = vec![
+        SearchHit {
+            id: note_id("packing"),
+            title: "Packing".to_owned(),
+            detail: "See [[Trip]]".to_owned(),
+            line: 1,
+        },
+        SearchHit {
+            id: note_id("spring-trip"),
+            title: "Spring Trip".to_owned(),
+            detail: "…the falls on this trip…".to_owned(),
+            line: 3,
+        },
+    ];
+
+    let merged = unified_search_hits("trip", &notes, &body_hits);
+    assert_eq!(merged.len(), 2, "each note appears once");
+    // Fuzzy rank first, with the body snippet substituted for the alias detail.
+    assert_eq!(merged[0].id, note_id("spring-trip"));
+    assert_eq!(merged[0].detail, "…the falls on this trip…");
+    assert_eq!(merged[0].line, 3);
+    // Body-only hits follow in title order.
+    assert_eq!(merged[1].id, note_id("packing"));
+}
+
+#[test]
+fn body_hits_from_index_maps_positions_to_summaries() {
+    let notes = vec![
+        note("spring-trip", "Spring Trip", &[], &[]),
+        note("packing", "Packing", &[], &[]),
+    ];
+    let mut index = TextSearchIndex::new();
+    index.add(0, "Tents by the falls.");
+    index.add(1, "Packing list.");
+
+    let hits = body_hits_from_index(&SearchQuery::Literal("falls".to_owned()), &notes, &index);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, note_id("spring-trip"));
+    assert_eq!(hits[0].line, 1);
 }
 
 #[test]

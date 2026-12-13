@@ -1434,10 +1434,7 @@ mod tests {
             KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
         )
         .await?;
-        assert_eq!(
-            app.notes.state().search_mode,
-            Some(NotesSearchMode::QuickSwitch)
-        );
+        assert_eq!(app.notes.state().search_mode, Some(NotesSearchMode::Search));
         handle_app_key(&mut app, key(KeyCode::Char('a'))).await?;
         assert_eq!(app.notes.state().search_query, "a");
         assert!(!app.notes.state().search_results.is_empty());
@@ -1449,10 +1446,7 @@ mod tests {
             KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
         )
         .await?;
-        assert_eq!(
-            app.notes.state().search_mode,
-            Some(NotesSearchMode::FullText)
-        );
+        assert_eq!(app.notes.state().search_mode, Some(NotesSearchMode::Search));
         handle_app_key(&mut app, key(KeyCode::Char('t'))).await?;
         handle_app_key(&mut app, key(KeyCode::Char('e'))).await?;
         assert_eq!(app.notes.state().search_query, "te");

@@ -339,14 +339,14 @@ fn shell_chrome_strings_are_shared() {
     // Search placeholder/detail/empty-message vocabulary.
     let mut notes_state = NotesState::default();
     assert_eq!(search_placeholder(&notes_state), "");
-    assert_eq!(search_empty_message(&notes_state), "Type to filter notes");
-    notes_state.search_mode = Some(crate::notes_session::NotesSearchMode::QuickSwitch);
-    assert_eq!(search_placeholder(&notes_state), "Quick switch to a note…");
-    notes_state.search_mode = Some(crate::notes_session::NotesSearchMode::FullText);
-    assert_eq!(search_placeholder(&notes_state), "Search note bodies…");
     assert_eq!(
         search_empty_message(&notes_state),
-        "Type to search note bodies"
+        "Type to search titles, tags, and bodies"
+    );
+    notes_state.search_mode = Some(crate::notes_session::NotesSearchMode::Search);
+    assert_eq!(
+        search_placeholder(&notes_state),
+        "Search notes by title, tag, or body…"
     );
     notes_state.search_query = "tent".to_string();
     assert_eq!(search_empty_message(&notes_state), "No matches");

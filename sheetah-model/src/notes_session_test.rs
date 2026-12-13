@@ -406,6 +406,107 @@ impl NoteStore for GatedStore {
     }
 }
 
+/// Counts `get_note` loads so the search-cache test can prove repeated
+/// keystrokes do not re-read every body from the store.
+#[derive(Debug)]
+struct CountingStore {
+    inner: InMemoryNoteStore,
+    loads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait]
+impl NoteStore for CountingStore {
+    async fn list_notes(&self) -> Result<Vec<NoteSummary>> {
+        self.inner.list_notes().await
+    }
+
+    async fn get_note(&self, uid: &NoteUid) -> Result<ParsedNote> {
+        self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.get_note(uid).await
+    }
+
+    async fn put_note(&mut self, id: &NoteId, source: String) -> Result<ParsedNote> {
+        self.inner.put_note(id, source).await
+    }
+
+    async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
+        self.inner.remove_note(uid).await
+    }
+
+    async fn backlinks(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
+        self.inner.backlinks(uid).await
+    }
+
+    async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
+        self.inner.resolve_link(target).await
+    }
+}
+
+#[tokio::test]
+async fn unified_search_caches_the_index_and_invalidates_on_save() {
+    use std::sync::atomic::Ordering;
+
+    let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut inner = InMemoryNoteStore::new();
+    inner
+        .put_note(&note_id("Trip"), TRIP.to_owned())
+        .await
+        .unwrap();
+    inner
+        .put_note(&note_id("Packing"), PACKING.to_owned())
+        .await
+        .unwrap();
+    let store = Arc::new(RwLock::new(CountingStore {
+        inner,
+        loads: Arc::clone(&loads),
+    }));
+    let session = NotesSession::opened(store).await.expect("session opens");
+
+    session.begin_search();
+    session.set_search_query("trip");
+    session.run_search().await.expect("first search runs");
+    let titles: Vec<String> = session
+        .state()
+        .search_results
+        .iter()
+        .map(|hit| hit.title.clone())
+        .collect();
+    assert_eq!(
+        titles,
+        ["Trip", "Packing"],
+        "fuzzy hit first, body hit after"
+    );
+    assert!(
+        loads.load(Ordering::SeqCst) > 0,
+        "first search builds the index"
+    );
+
+    // Second keystroke over the same corpus: no store loads at all.
+    loads.store(0, Ordering::SeqCst);
+    session.set_search_query("pack");
+    session.run_search().await.expect("cached search runs");
+    assert_eq!(
+        loads.load(Ordering::SeqCst),
+        0,
+        "cached search reads nothing"
+    );
+
+    // Editing+saving invalidates: the new body text is findable.
+    session.cancel_search();
+    session.select_note(note_id("Trip")).await.unwrap();
+    session.start_edit();
+    session.move_cursor(CursorMovement::DocumentEnd, false);
+    session.insert_text(" glacier");
+    session.commit_edit().await.unwrap();
+    session.begin_search();
+    session.set_search_query("glacier");
+    session.run_search().await.expect("search after save runs");
+    let state = session.state();
+    assert_eq!(state.search_results.len(), 1);
+    assert_eq!(state.search_results[0].title, "Trip");
+    assert!(state.search_results[0].detail.contains("glacier"));
+}
+
 #[tokio::test]
 async fn stale_selection_does_not_override_newer_selection() {
     let blocked = note_id("Trip");
@@ -1084,10 +1185,7 @@ async fn quick_switch_matches_aliases_and_opens_the_highlighted_note() {
     let session = NotesSession::opened(store).await.expect("session opens");
 
     session.begin_quick_switch();
-    assert_eq!(
-        session.state().search_mode,
-        Some(NotesSearchMode::QuickSwitch)
-    );
+    assert_eq!(session.state().search_mode, Some(NotesSearchMode::Search));
 
     session.set_search_query("falls");
     session.run_search().await.expect("search runs");
@@ -1128,7 +1226,7 @@ async fn full_text_search_finds_body_text_with_a_snippet() {
     let session = NotesSession::opened(store).await.expect("session opens");
 
     session.begin_full_text_search();
-    assert_eq!(session.state().search_mode, Some(NotesSearchMode::FullText));
+    assert_eq!(session.state().search_mode, Some(NotesSearchMode::Search));
     session.set_search_query("SLEEPING");
     session.run_search().await.expect("search runs");
 
@@ -1147,13 +1245,14 @@ async fn full_text_search_finds_body_text_with_a_snippet() {
 }
 
 #[tokio::test]
-async fn full_text_search_is_empty_until_a_query_is_typed_and_cancels_cleanly() {
+async fn unified_search_empty_query_lists_every_note_and_cancels_cleanly() {
     let store = store_for_search().await;
     let session = NotesSession::opened(store).await.expect("session opens");
 
     session.begin_full_text_search();
     session.run_search().await.expect("search runs");
-    assert!(session.state().search_results.is_empty());
+    // The unified search lists every note before typing (quick-switch style).
+    assert_eq!(session.state().search_results.len(), 2);
 
     session.push_search_char('t');
     session.push_search_char('e');
@@ -1631,8 +1730,11 @@ async fn refresh_reruns_an_open_search() {
     session.begin_quick_switch();
     session.set_search_query("trip");
     session.run_search().await.expect("search runs");
-    assert_eq!(session.state().search_results.len(), 1);
+    // Unified search: the fuzzy Trip title hit ranks first; Packing's body
+    // mention of Trip follows as a body hit.
+    assert_eq!(session.state().search_results.len(), 2);
     assert_eq!(session.state().search_results[0].title, "Trip");
+    assert_eq!(session.state().search_results[1].title, "Packing");
 
     // Rename Trip to Journey behind the session's back.
     let mut store_lock = store.write().await;
@@ -1650,10 +1752,12 @@ async fn refresh_reruns_an_open_search() {
     session.refresh().await.expect("refresh");
 
     let state = session.state();
-    assert_eq!(state.search_mode, Some(NotesSearchMode::QuickSwitch));
+    assert_eq!(state.search_mode, Some(NotesSearchMode::Search));
     assert_eq!(state.search_query, "trip");
-    // "trip" no longer matches any title; the stale Trip hit is gone.
-    assert!(state.search_results.is_empty());
+    // "trip" no longer matches any title, so the stale Trip hit is gone;
+    // Packing's body still references [[Trip]] and remains as a body hit.
+    assert_eq!(state.search_results.len(), 1);
+    assert_eq!(state.search_results[0].title, "Packing");
 }
 
 #[tokio::test]

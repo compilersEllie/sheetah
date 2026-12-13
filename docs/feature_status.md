@@ -93,8 +93,8 @@ persistent builds).
 | Wiki links, standard links, embeds | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | Embeds are parsed; media rendering is planned. Parallax preview underlines links but does not navigate them. |
 | Backlinks | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
 | Notes tag filtering | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
-| Quick switcher | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Fuzzy title/alias matching. Parallax has tabs and a tree, not the quick switcher. |
-| Full-text note search | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Snippets and click-to-open in GPUI/TUI. Backed by the trigram `TextSearchIndex`; `/regex/` queries narrow by required literal (see [`search.md`](search.md)). |
+| Quick switcher | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Fuzzy title/alias/tag matching in the one unified search overlay (shared with full-text below; both chords open it). Parallax has tabs and a tree, not the quick switcher. |
+| Full-text note search | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Snippets and click-to-open in GPUI/TUI via the unified search overlay, backed by a session-cached trigram `TextSearchIndex` (built once, invalidated on mutation); `/regex/` queries narrow by required literal (see [`search.md`](search.md)). |
 | Editor cursor, selection, paste, undo/redo | ✅ | ✅ | ⏳ | ➖ | 🚧 | Partial | Shared editor slice is done in the model. Parallax uses the widget text field cursor/selection. |
 | Rich rendering: media, transclusion, task checkboxes, properties panel | 🚧 | 🚧 | ⏳ | ➖ | 🚧 | Planned | Slice D. |
 | Vault path config, last-note restore, external reload, TUI notes tab | ✅ | ✅ | ✅ | ➖ | 🚧 | Partial | Slice E shipped: external reload (incl. the GPUI/TUI vault watcher), the TUI notes tab, vault-path config (config file everywhere; `--vault` in the TUI; GPUI Settings picker) and last-note restore (all shells). Parallax has no vault picker yet (config file / workspace attach only) and persists notes on persistent builds. |
