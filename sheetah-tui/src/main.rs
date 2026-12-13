@@ -580,7 +580,13 @@ async fn handle_notes_key(
             _ => {}
         },
         NotesInputMode::List => match key.code {
-            KeyCode::Enter => app.notes.start_edit(),
+            KeyCode::Enter => {
+                // Live preview: enter the document at its first body line
+                // instead of resetting to the top of the draft.
+                app.notes.ensure_editing();
+                let line = app.notes.state().body_line_offset();
+                app.notes.cursor_to_line(line);
+            }
             KeyCode::Up => app.notes.select_adjacent_note(-1).await?,
             KeyCode::Down => app.notes.select_adjacent_note(1).await?,
             KeyCode::PageUp => app.notes_scroll = app.notes_scroll.saturating_sub(5),
@@ -1545,10 +1551,12 @@ mod tests {
         handle_app_key(&mut app, key(KeyCode::Enter)).await?;
         assert!(app.notes.state().editing);
 
+        // Enter lands at the first body line (live preview), so `X` inserts
+        // at the start of the body, not the draft.
         handle_app_key(&mut app, key(KeyCode::Char('X'))).await?;
-        assert!(app.notes.state().draft.starts_with('X'));
+        assert!(app.notes.state().draft_body().starts_with('X'));
         handle_app_key(&mut app, key(KeyCode::Backspace)).await?;
-        assert!(!app.notes.state().draft.starts_with('X'));
+        assert!(!app.notes.state().draft_body().starts_with('X'));
 
         handle_app_key(&mut app, key(KeyCode::Right)).await?;
         handle_app_key(
