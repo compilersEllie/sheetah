@@ -28,10 +28,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 /// column from ⏳).
 pub const MIGRATION_ALLOWLIST: &[(&str, &str)] = &[
     (
-        "tui",
-        "no TuiFrontend declaration yet (sheetah-tui frontend.rs has CliFrontend only)",
-    ),
-    (
         "gpui",
         "no GpuiFrontend declaration yet; static-list check pending",
     ),
