@@ -86,7 +86,7 @@ fn sort_summaries(summaries: &mut [NoteSummary]) {
     });
 }
 
-fn resolve_in_notes(notes: &[ParsedNote], target: &str) -> Option<NoteId> {
+fn resolve_in_notes(notes: &[&ParsedNote], target: &str) -> Option<NoteId> {
     if let Ok(uid) = NoteUid::parse(target)
         && let Some(note) = notes.iter().find(|note| note.id.uid == uid)
     {
@@ -197,7 +197,9 @@ impl NoteStore for InMemoryNoteStore {
     }
 
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
-        Ok(resolve_in_notes(&self.all_notes()?, target))
+        let all = self.all_notes()?;
+        let refs: Vec<&ParsedNote> = all.iter().collect();
+        Ok(resolve_in_notes(&refs, target))
     }
 }
 
@@ -214,7 +216,9 @@ struct FileStamp {
 #[derive(Clone, Debug)]
 struct CachedNotes {
     files: BTreeMap<PathBuf, FileStamp>,
-    notes: Vec<ParsedNote>,
+    /// Shared so a cache snapshot is a refcount bump per note, not a deep
+    /// clone of every parsed note (perf slice 4).
+    notes: Vec<Arc<ParsedNote>>,
     paths: BTreeMap<NoteUid, PathBuf>,
 }
 
@@ -244,6 +248,79 @@ impl FileNoteStore {
 
     fn invalidate_cache(&self) {
         *self.cache.lock().expect("note cache lock") = None;
+    }
+
+    /// Fold an own write into the cache instead of invalidating it: the next
+    /// scan's stamps still match, so listing does not re-read the vault.
+    /// A populated cache stays path-ordered like a fresh scan; an absent
+    /// cache stays absent (the next scan builds it). Falls back to full
+    /// invalidation when the written file cannot be stamped.
+    async fn update_cache_after_put(
+        &self,
+        id: &NoteId,
+        target: &Path,
+        previous: Option<&Path>,
+        parsed: Arc<ParsedNote>,
+    ) {
+        let stamp = match tokio::fs::metadata(target).await {
+            Ok(metadata) => FileStamp {
+                len: metadata.len(),
+                modified: metadata.modified().ok(),
+                created: metadata.created().ok(),
+            },
+            Err(_) => {
+                self.invalidate_cache();
+                return;
+            }
+        };
+        let mut guard = self.cache.lock().expect("note cache lock");
+        let Some(cached) = guard.as_mut() else {
+            return;
+        };
+        if let Some(previous) = previous {
+            cached.files.remove(previous);
+        }
+        // Saving under a name another uid holds overwrites that note's file;
+        // evict the overwritten note from the cache with the file.
+        let evicted: Vec<NoteUid> = cached
+            .paths
+            .iter()
+            .filter(|(uid, path)| **uid != id.uid && *path == target)
+            .map(|(uid, _)| *uid)
+            .collect();
+        for uid in &evicted {
+            cached.paths.remove(uid);
+        }
+        cached
+            .notes
+            .retain(|note| note.id.uid != id.uid && !evicted.contains(&note.id.uid));
+        cached.files.insert(target.to_path_buf(), stamp);
+        cached.paths.insert(id.uid, target.to_path_buf());
+        cached.notes.push(parsed);
+        // Restore fresh-scan order (by path) after the in-place update.
+        let mut by_uid: std::collections::HashMap<NoteUid, Arc<ParsedNote>> = cached
+            .notes
+            .iter()
+            .map(|note| (note.id.uid, Arc::clone(note)))
+            .collect();
+        let mut by_path: Vec<(&PathBuf, &NoteUid)> =
+            cached.paths.iter().map(|(uid, path)| (path, uid)).collect();
+        by_path.sort();
+        cached.notes = by_path
+            .into_iter()
+            .filter_map(|(_, uid)| by_uid.remove(uid))
+            .collect();
+    }
+
+    /// Evict a removed note (and its stamp/path) from the cache in place.
+    fn update_cache_after_remove(&self, uid: &NoteUid, path: &Path) {
+        let mut guard = self.cache.lock().expect("note cache lock");
+        let Some(cached) = guard.as_mut() else {
+            return;
+        };
+        cached.files.remove(path);
+        cached.paths.remove(uid);
+        cached.notes.retain(|note| note.id.uid != *uid);
     }
 
     fn push_report(&self, line: String) {
@@ -403,7 +480,7 @@ impl FileNoteStore {
         Ok(notes)
     }
 
-    async fn all_notes(&self) -> Result<Vec<ParsedNote>> {
+    async fn all_notes(&self) -> Result<Vec<Arc<ParsedNote>>> {
         let mut current_files = self.scan_note_files().await?;
         if let Some(cached) = self.cache.lock().expect("note cache lock").as_ref()
             && cached.files == current_files
@@ -416,7 +493,10 @@ impl FileNoteStore {
             .iter()
             .map(|(path, note)| (note.id.uid, path.clone()))
             .collect();
-        let notes: Vec<ParsedNote> = located.into_iter().map(|(_, note)| note).collect();
+        let notes: Vec<Arc<ParsedNote>> = located
+            .into_iter()
+            .map(|(_, note)| Arc::new(note))
+            .collect();
         *self.cache.lock().expect("note cache lock") = Some(CachedNotes {
             files: current_files,
             notes: notes.clone(),
@@ -475,7 +555,7 @@ impl NoteStore for FileNoteStore {
             .all_notes()
             .await?
             .iter()
-            .map(ParsedNote::summary)
+            .map(|note| note.summary())
             .collect();
         sort_summaries(&mut summaries);
         Ok(summaries)
@@ -490,7 +570,7 @@ impl NoteStore for FileNoteStore {
                 && cached.files == current_files
                 && let Some(note) = cached.notes.iter().find(|note| note.id.uid == *uid)
             {
-                return Ok(note.clone());
+                return Ok(note.as_ref().clone());
             }
         }
 
@@ -531,17 +611,19 @@ impl NoteStore for FileNoteStore {
         tokio::fs::write(&target, ensured)
             .await
             .map_err(store_error)?;
-        if let Some(previous) = previous
-            && previous != target
+        if let Some(previous) = &previous
+            && *previous != target
         {
-            match tokio::fs::remove_file(&previous).await {
+            match tokio::fs::remove_file(previous).await {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(store_error(error)),
             }
         }
-        self.invalidate_cache();
-        Ok(parsed)
+        let parsed = Arc::new(parsed);
+        self.update_cache_after_put(id, &target, previous.as_deref(), Arc::clone(&parsed))
+            .await;
+        Ok(parsed.as_ref().clone())
     }
 
     async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
@@ -550,7 +632,7 @@ impl NoteStore for FileNoteStore {
         };
         match tokio::fs::remove_file(&path).await {
             Ok(()) => {
-                self.invalidate_cache();
+                self.update_cache_after_remove(uid, &path);
                 Ok(())
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -565,19 +647,21 @@ impl NoteStore for FileNoteStore {
         let names = all
             .iter()
             .find(|note| note.id.uid == *uid)
-            .map(note_names)
+            .map(|note| note_names(note.as_ref()))
             .unwrap_or_default();
         let mut backlinks: Vec<_> = all
             .iter()
-            .filter(|note| is_backlink(note, &names))
-            .map(ParsedNote::summary)
+            .filter(|note| is_backlink(note.as_ref(), &names))
+            .map(|note| note.summary())
             .collect();
         sort_summaries(&mut backlinks);
         Ok(backlinks)
     }
 
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
-        Ok(resolve_in_notes(&self.all_notes().await?, target))
+        let all = self.all_notes().await?;
+        let refs: Vec<&ParsedNote> = all.iter().map(|note| note.as_ref()).collect();
+        Ok(resolve_in_notes(&refs, target))
     }
 
     fn identity_report(&self) -> Vec<String> {

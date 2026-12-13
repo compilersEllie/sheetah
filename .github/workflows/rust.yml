@@ -193,6 +193,7 @@ jobs:
         rm -rf target/criterion
         cargo bench -p sheetah-model --bench executor --profile dev -- --output-format bencher --noplot | tee bench.out
         cargo bench -p sheetah-model --bench tree --profile dev -- --output-format bencher --noplot | tee -a bench.out
+        cargo bench -p sheetah-model --features test-support --bench hot_paths --profile dev -- --output-format bencher --noplot | tee -a bench.out
         python3 scripts/check_bench_regression.py bench.out
 
     - name: Build
