@@ -23,6 +23,7 @@ _sheetah_tui() {
         'export:Export a table to CSV'
         'undo:Undo the last spreadsheet change'
         'redo:Redo the last undone spreadsheet change'
+        'notes:List, show, and search vault notes'
         'completions:Print shell completion'
         'help:Show help'
     )

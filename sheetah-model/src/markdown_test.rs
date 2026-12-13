@@ -1,6 +1,7 @@
 use crate::markdown::{
     ColumnAlignment, InlineStyle, MarkdownDocument, MarkdownLine, MarkdownLineKind, TaskMarker,
-    looks_like_markdown, render_markdown, render_markdown_cached, toggle_task_marker,
+    looks_like_markdown, render_markdown, render_markdown_cached, rendered_source_lines,
+    toggle_task_marker,
 };
 
 #[test]
@@ -516,6 +517,98 @@ fn sheetah_table_fences_render_a_compact_summary() {
             .iter()
             .any(|span| span.style.contains(InlineStyle::TABLE_REF))
     );
+}
+
+#[test]
+fn link_spans_carry_their_destination() {
+    let doc = render_markdown("See [the trip](<Trip Plan>) and [[Budget]] now.");
+    let links: Vec<(&str, Option<&str>)> = doc
+        .lines
+        .iter()
+        .flat_map(|line| line.spans.iter())
+        .filter(|span| span.style.contains(InlineStyle::LINK))
+        .map(|span| (span.text.as_str(), span.link.as_deref()))
+        .collect();
+    assert_eq!(
+        links,
+        [("the trip", Some("Trip Plan")), ("Budget", Some("Budget")),]
+    );
+
+    let doc = render_markdown("[Budget](sheetah:table/1)");
+    assert_eq!(
+        doc.lines[0].spans[0].link.as_deref(),
+        Some("sheetah:table/1")
+    );
+}
+
+#[test]
+fn rendered_source_lines_map_plain_prose_one_to_one() {
+    let body = "# Title\n\nSome text here.\n- one\n- two\n\nAfter.";
+    let map = rendered_source_lines(body);
+    let document = render_markdown_cached(body);
+    assert_eq!(map.len(), document.lines.len(), "{map:?}");
+    assert_eq!(map.first(), Some(&0));
+    // Source indices never go backwards, and content lines land on their own
+    // source lines (inserted blank separators may share the next line).
+    assert!(map.windows(2).all(|pair| pair[0] <= pair[1]), "{map:?}");
+    let source_of = |needle: &str| {
+        let line = document
+            .lines
+            .iter()
+            .find(|line| line.plain_text().contains(needle))
+            .expect("rendered line");
+        Some(map[line_source_index(&document, line)])
+    };
+    assert_eq!(source_of("Some text"), Some(2));
+    assert_eq!(source_of("one"), Some(3));
+    assert_eq!(source_of("After"), Some(6));
+
+    fn line_source_index(document: &MarkdownDocument, target: &MarkdownLine) -> usize {
+        document
+            .lines
+            .iter()
+            .position(|line| std::ptr::eq(line, target))
+            .expect("line in document")
+    }
+}
+
+#[test]
+fn rendered_source_lines_skip_table_dividers_and_fences() {
+    let body = "Before\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```rust\nlet x = 1;\n```\n\nAfter";
+    let map = rendered_source_lines(body);
+    let document = render_markdown_cached(body);
+    assert_eq!(
+        map.len(),
+        document.lines.len(),
+        "{map:?} vs {:?}",
+        document.lines
+    );
+
+    let source: Vec<&str> = body.split('\n').collect();
+    let mapped: Vec<&str> = map.iter().map(|index| source[*index]).collect();
+    // The divider and both fences are consumed without rendered lines; the
+    // code content and the final paragraph still map to their own lines.
+    assert!(mapped.contains(&"let x = 1;"), "{mapped:?}");
+    assert_eq!(mapped.last(), Some(&"After"));
+}
+
+#[test]
+fn rendered_source_lines_collapse_table_embed_fences() {
+    let body = "Before\n\n```sheetah-table\ntable: Budget\nlimit: 5\n```\n\nAfter";
+    let map = rendered_source_lines(body);
+    let document = render_markdown_cached(body);
+    assert_eq!(map.len(), document.lines.len(), "{map:?}");
+    let source: Vec<&str> = body.split('\n').collect();
+    let embed = document
+        .lines
+        .iter()
+        .position(|line| line.kind == MarkdownLineKind::TableEmbed)
+        .expect("embed line");
+    assert_eq!(
+        source[map[embed]], "```sheetah-table",
+        "embed maps to its opening fence"
+    );
+    assert_eq!(source[*map.last().expect("non-empty map")], "After");
 }
 
 #[test]

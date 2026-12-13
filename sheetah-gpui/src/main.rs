@@ -32,7 +32,7 @@ use sheetah_model::frontend::{
 };
 use sheetah_model::frontend::{
     render_markdown_cached, strip_task_marker, task_indent, ColumnAlignment, InlineStyle,
-    MarkdownLine, MarkdownLineKind, MarkdownTableRow, TaskMarker,
+    MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, TaskMarker,
 };
 #[cfg(test)]
 use sheetah_model::frontend::{ColumnEditor, NoteLink, NotesSearchMode};
@@ -696,12 +696,7 @@ impl SheetahApp {
     fn select_table(&mut self, id: TableId, cx: &mut Context<Self>) {
         self.view = AppView::Tables;
         open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Table(id));
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.select_table(id).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::SelectTable(id), cx);
     }
 
     fn create_table(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -718,26 +713,15 @@ impl SheetahApp {
             return;
         }
         let name = next_view_name(&state.views);
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.create_view(&name).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::CreateView(name), cx);
     }
 
     fn select_view(&mut self, id: ViewId, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            session.select_view(id).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::SelectView(id), cx);
     }
 
     fn begin_view_rename(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.session.begin_view_rename();
-        cx.notify();
+        self.run_command(Command::BeginViewRename, cx);
     }
 
     /// Delete the active view; the session refuses to delete a table's last remaining view.
@@ -747,12 +731,7 @@ impl SheetahApp {
             return;
         }
         let id = state.active_view;
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.delete_view(id).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::DeleteView(id), cx);
     }
 
     fn begin_rename(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -833,7 +812,14 @@ impl SheetahApp {
                     NotesKeyAction::CancelEdit => self.notes.cancel_edit(),
                     NotesKeyAction::Backspace => self.notes.backspace(),
                     NotesKeyAction::InsertEdit(text) => self.notes.insert_text(&text),
-                    NotesKeyAction::StartEdit => self.notes.start_edit(),
+                    NotesKeyAction::StartEdit => {
+                        // Live preview: entering the document keeps the
+                        // cursor where it is (first body line after load)
+                        // instead of resetting to the top of the draft.
+                        self.notes.ensure_editing();
+                        let line = self.notes.state().body_line_offset();
+                        self.notes.cursor_to_line(line);
+                    }
                     NotesKeyAction::NewNote => {
                         self.create_note(cx);
                         return;
@@ -1213,21 +1199,6 @@ impl SheetahApp {
                 });
             }
         }
-    }
-
-    fn cycle_sort(&mut self, column: u32, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            session.cycle_sort(column).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
-    }
-
-    /// Open a filter draft for `column` (the `⊂` affordance on the heading and the `/` key).
-    fn begin_filter(&mut self, column: u32, cx: &mut Context<Self>) {
-        self.session.begin_filter(column);
-        cx.notify();
     }
 
     fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
@@ -2274,7 +2245,7 @@ impl SheetahApp {
                         .id(format!("column-name-{column}"))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                            this.cycle_sort(column_u32, cx);
+                            this.run_command(Command::CycleSortAt(column_u32), cx);
                         }))
                         .child(div().text_sm().child(state.column_heading(column_u32))),
                 )
@@ -2285,7 +2256,7 @@ impl SheetahApp {
                         .text_color(chip_color)
                         .cursor_pointer()
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                            this.begin_filter(column_u32, cx);
+                            this.run_command(Command::BeginFilterAt(column_u32), cx);
                         }))
                         .child("⊂"),
                 );
@@ -2456,9 +2427,11 @@ impl SheetahApp {
                                     .text_xs()
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                                        this.session.select_column_editor_kind(index);
                                         this.column_dropdown_open = false;
-                                        cx.notify();
+                                        this.run_command(
+                                            Command::SelectColumnEditorKindAt(index),
+                                            cx,
+                                        );
                                     }))
                                     .child(if selected {
                                         format!("✓ {}", kind.label())
@@ -2788,8 +2761,7 @@ impl SheetahApp {
                             .flex_1()
                             .cursor_pointer()
                             .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                                this.session.select_palette_entry(index);
-                                this.run_command(Command::Commit, cx);
+                                this.run_command(Command::RunPaletteEntryAt(index), cx);
                             }))
                             .child(entry.label),
                     )
@@ -2880,8 +2852,7 @@ impl SheetahApp {
                         .rounded_sm()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                            this.session.select_command_step_option(index);
-                            this.run_command(Command::Commit, cx);
+                            this.run_command(Command::RunCommandStepOptionAt(index), cx);
                         }))
                         .child(option.label.clone());
                     row = if index == step.selected {
@@ -2950,30 +2921,20 @@ impl SheetahApp {
             .flex_col()
             .gap_2()
             .p_4()
-            .child(if state.editing {
-                self.editor_pane(state, &theme, cx).into_any_element()
-            } else {
+            .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
                     .child(self.note_properties_panel(state, &theme, cx))
-                    .child(self.note_body_element(state, &theme, cx))
-                    .into_any_element()
-            })
+                    .child(self.live_note_pane(state, &theme, cx))
+                    .into_any_element(),
+            )
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(button(
-                        &theme,
-                        "Edit",
-                        cx.listener(|this: &mut Self, _, _, cx| {
-                            this.notes.start_edit();
-                            cx.notify();
-                        }),
-                    ))
                     .child(button(
                         &theme,
                         "Save",
@@ -3127,52 +3088,169 @@ impl SheetahApp {
             )
     }
 
-    /// The editing pane: one clickable line per draft row, with the selection highlighted and a
-    /// block cursor on the character at the cursor. Clicks move the cursor to the clicked line.
-    fn editor_pane(
+    /// The one notes surface (live preview): pretty-rendered body lines
+    /// everywhere except the cursor/selection lines, which render as raw
+    /// source with the block cursor. Clicking a pretty line places the
+    /// cursor there (the line flips to source); clicking a pretty link
+    /// follows it. There is no separate display/edit mode.
+    fn live_note_pane(
         &self,
         state: &NotesState,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let selection = state
-            .selection_anchor
-            .map(|anchor| selection_range(&state.draft, anchor, state.cursor));
-        let cursor = state.cursor;
-        let mut char_offset = 0usize;
-        let mut lines = Vec::new();
-        for (line_index, line) in state.draft.split('\n').enumerate() {
-            let line_start = char_offset;
-            char_offset += line.chars().count() + 1;
-            let index = line_index;
-            let cursor_column = (cursor.line == line_index).then_some(cursor.column);
-            let mut element = div()
-                .id(format!("editor-line-{index}"))
-                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                    this.notes.cursor_to_line(index);
-                    cx.notify();
-                }))
-                .child(
-                    StyledText::new(line.to_owned()).with_highlights(editor_line_highlights(
-                        line,
-                        line_start,
-                        selection.clone(),
-                        cursor_column,
-                        theme,
-                    )),
-                );
-            if line.is_empty() {
-                element = element.h(px(22.));
+        let offset = state.body_line_offset();
+        let active = state.active_line_range();
+        let draft_lines: Vec<&str> = state.draft.split('\n').collect();
+        let document = render_markdown_cached(state.draft_body());
+        let mut lines: Vec<AnyElement> = Vec::new();
+        for line in document.lines {
+            let draft_line = offset + line.source_line;
+            if active.contains(&draft_line) {
+                let raw = draft_lines.get(draft_line).copied().unwrap_or("");
+                lines.push(self.editor_line_element(state, draft_line, raw, theme, cx));
+            } else if let Some(task) = line.task {
+                let pretty = self.task_line_element(line, task, theme, state, cx);
+                lines.push(self.live_line_click(pretty, draft_line, cx));
+            } else {
+                let pretty = self.live_pretty_line(line, theme, state, cx);
+                lines.push(self.live_line_click(pretty, draft_line, cx));
             }
-            lines.push(element);
         }
         div()
-            .id("note-editor")
+            .id("note-body")
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .children(lines)
+    }
+
+    /// One raw source line with selection highlight and block cursor;
+    /// clicking places the cursor on it.
+    fn editor_line_element(
+        &self,
+        state: &NotesState,
+        line_index: usize,
+        line: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selection = state
+            .selection_anchor
+            .map(|anchor| selection_range(&state.draft, anchor, state.cursor));
+        let line_start: usize = state
+            .draft
+            .split('\n')
+            .take(line_index)
+            .map(|previous| previous.chars().count() + 1)
+            .sum();
+        let cursor_column = (state.cursor.line == line_index).then_some(state.cursor.column);
+        let mut element = div()
+            .id(format!("editor-line-{line_index}"))
+            .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                this.notes.ensure_editing();
+                this.notes.cursor_to_line(line_index);
+                cx.notify();
+            }))
+            .child(
+                StyledText::new(line.to_owned()).with_highlights(editor_line_highlights(
+                    line,
+                    line_start,
+                    selection,
+                    cursor_column,
+                    theme,
+                )),
+            );
+        if line.is_empty() {
+            element = element.h(px(22.));
+        }
+        element.into_any_element()
+    }
+
+    /// Wrap a pretty line so clicking it places the cursor on its source line.
+    fn live_line_click(
+        &self,
+        element: AnyElement,
+        draft_line: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id(format!("note-live-line-{draft_line}"))
+            .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                this.notes.ensure_editing();
+                this.notes.cursor_to_line(draft_line);
+                cx.notify();
+            }))
+            .child(element)
+            .into_any_element()
+    }
+
+    /// A pretty body line. Lines carrying followable note links (and no
+    /// image embeds) render span-by-span so links are clickable; everything
+    /// else uses the shared embed-aware renderer.
+    fn live_pretty_line(
+        &self,
+        line: MarkdownLine,
+        theme: &Theme,
+        state: &NotesState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let followable =
+            |span: &MarkdownSpan| span.link.as_deref().is_some_and(followable_note_link_dest);
+        if line.spans.iter().any(|span| span.image.is_some())
+            || !line.spans.iter().any(followable)
+            || !matches!(
+                line.kind,
+                MarkdownLineKind::Paragraph | MarkdownLineKind::ListItem
+            )
+        {
+            return note_line_element(line, theme, Some(state), true);
+        }
+        let mut row = div().flex().flex_wrap().items_center();
+        if !line.prefix.is_empty() {
+            row = row.child(div().child(line.prefix.clone()));
+        }
+        for (span_index, span) in line.spans.iter().enumerate() {
+            let mut element = div()
+                .id(format!("note-link-{}-{span_index}", line.source_line))
+                .child(span.text.clone());
+            if span.style.contains(InlineStyle::BOLD) {
+                element = element.font_weight(FontWeight::BOLD);
+            }
+            if span.style.contains(InlineStyle::ITALIC) {
+                element = element.italic();
+            }
+            if span.style.contains(InlineStyle::STRIKETHROUGH) {
+                element = element.line_through();
+            }
+            if span.style.contains(InlineStyle::CODE) {
+                element = element.bg(theme.code_background);
+            }
+            if span.style.contains(InlineStyle::LINK) || span.style.contains(InlineStyle::IMAGE) {
+                element = element.underline().text_color(theme.link);
+            }
+            if let Some(dest) = span.link.as_deref() {
+                let target = dest.to_string();
+                if dest.starts_with("http://") || dest.starts_with("https://") {
+                    element = element.cursor_pointer().on_click(cx.listener(
+                        move |_this: &mut Self, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.open_url(&target);
+                        },
+                    ));
+                } else if followable_note_link_dest(dest) {
+                    element = element.cursor_pointer().on_click(cx.listener(
+                        move |this: &mut Self, _, _, cx| {
+                            cx.stop_propagation();
+                            this.follow_note_link(target.clone(), cx);
+                        },
+                    ));
+                }
+            }
+            row = row.child(element);
+        }
+        row.into_any_element()
     }
 }
 
@@ -3248,6 +3326,7 @@ fn note_line_element(
         spans: Vec::new(),
         task: line.task,
         table: line.table,
+        source_line: line.source_line,
     };
     let mut segments: Vec<AnyElement> = Vec::new();
     for span in line.spans {
@@ -3299,6 +3378,7 @@ fn flush_pending(pending: &mut MarkdownLine, segments: &mut Vec<AnyElement>, the
             spans: Vec::new(),
             task,
             table,
+            source_line: pending.source_line,
         },
     );
     segments.push(line_text_element(line, theme).into_any_element());
@@ -3433,6 +3513,7 @@ fn table_row_element(table: &MarkdownTableRow, theme: &Theme) -> Div {
             spans: table.cells.get(column).cloned().unwrap_or_default(),
             task: None,
             table: None,
+            source_line: 0,
         };
         let mut cell = div()
             .w(px((*width).max(1) as f32 * 8.0 + 32.0))
@@ -3613,9 +3694,10 @@ fn field_label(theme: &Theme, label: &'static str) -> impl IntoElement {
         .child(label)
 }
 
-/// The selected note's document in view mode: the body rendered as Markdown with clickable task
-/// checkboxes. Frontmatter stays in the editor buffer and is not part of the rendered page; the
-/// editing pane is [`SheetahApp::editor_pane`].
+/// The selected note's document as one live surface: the body pretty-rendered
+/// with clickable task checkboxes and links, except the cursor/selection
+/// lines, which show source (see `live_note_pane`). Frontmatter stays in the
+/// properties panel above it.
 impl SheetahApp {
     /// Frontmatter as editable property rows; clicking a row starts an inline edit.
     fn note_properties_panel(
@@ -3680,39 +3762,6 @@ impl SheetahApp {
         });
     }
 
-    fn note_body_element(
-        &self,
-        state: &NotesState,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let body = if state.body.trim().is_empty() {
-            div().child("Empty note").into_any_element()
-        } else {
-            self.note_document(state, theme, cx)
-        };
-        div().id("note-body").flex_1().min_h_0().child(body)
-    }
-
-    /// The note body line by line: task lines get a clickable checkbox, everything else goes
-    /// through the shared embed renderer.
-    fn note_document(
-        &self,
-        state: &NotesState,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let document = render_markdown_cached(&state.body);
-        let mut lines: Vec<AnyElement> = Vec::new();
-        for line in document.lines {
-            match line.task {
-                Some(task) => lines.push(self.task_line_element(line, task, theme, state, cx)),
-                None => lines.push(note_line_element(line, theme, Some(state), true)),
-            }
-        }
-        div().flex().flex_col().children(lines).into_any_element()
-    }
-
     /// One task line: a clickable checkbox plus the line text without its `[ ] ` marker or list
     /// bullet.
     fn task_line_element(
@@ -3764,6 +3813,15 @@ impl SheetahApp {
     }
 }
 
+/// Whether a pretty link destination is an internal note link a click should
+/// follow (external URLs and table references are not note follows).
+fn followable_note_link_dest(dest: &str) -> bool {
+    !dest.is_empty()
+        && !dest.starts_with("http://")
+        && !dest.starts_with("https://")
+        && !dest.starts_with("sheetah:table/")
+        && !dest.starts_with("table:")
+}
 /// Byte-indexed text highlights for one editor line: a background over the selection's slice of
 /// the line, plus an inverted block cursor on the character at the cursor column.
 fn editor_line_highlights(

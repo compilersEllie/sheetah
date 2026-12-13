@@ -83,8 +83,8 @@ pub use crate::theme::{ThemePalette, parse_hex_color};
 pub use crate::cursor::{Cursor, CursorMovement, byte_offset, selection_range};
 pub use crate::markdown::{
     ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow,
-    TaskMarker, looks_like_markdown, render_markdown, render_markdown_cached, strip_task_marker,
-    task_indent,
+    TaskMarker, looks_like_markdown, render_markdown, render_markdown_cached,
+    rendered_source_lines, strip_task_marker, task_indent,
 };
 pub use crate::note::{
     Frontmatter, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary, NoteUid,

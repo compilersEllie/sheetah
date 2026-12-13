@@ -1142,6 +1142,86 @@ async fn clicking_a_line_moves_the_cursor_and_clears_selection() {
 }
 
 #[tokio::test]
+async fn ensure_editing_preserves_cursor_and_enables_typing() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    // Live-preview entry: place the cursor without an edit session, then
+    // ensure editing keeps the position (start_edit would reset it to 0).
+    session.cursor_to_line(4);
+    session.ensure_editing();
+    let state = session.state();
+    assert!(state.editing);
+    assert_eq!(state.cursor.line, 4);
+    assert!(state.draft.starts_with("---\ntitle:"));
+
+    session.insert_text("!");
+    assert!(
+        session.state().draft.contains("!See [[Trip]]."),
+        "{}",
+        session.state().draft
+    );
+}
+
+#[tokio::test]
+async fn active_line_range_covers_cursor_and_selection() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.cursor_to_line(4);
+    assert_eq!(session.state().active_line_range(), 4..5);
+
+    session.start_edit();
+    session.cursor_to_line(1);
+    session.move_cursor(CursorMovement::Down, true);
+    session.move_cursor(CursorMovement::Down, true);
+    assert_eq!(session.state().active_line_range(), 1..4);
+
+    // Clamped to the draft's lines (Packing source has 5 lines + trailing).
+    session.cursor_to_line(999);
+    let range = session.state().active_line_range();
+    assert!(range.end <= session.state().draft.split('\n').count());
+}
+
+#[tokio::test]
+async fn draft_body_and_offset_skip_frontmatter() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    let state = session.state();
+    assert_eq!(state.body_line_offset(), 4);
+    assert_eq!(state.draft_body(), "See [[Trip]].\n");
+}
+
+#[tokio::test]
+async fn selecting_another_note_resets_the_cursor() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.cursor_to_line(3);
+    assert_eq!(session.state().cursor.line, 3);
+    let other = session
+        .state()
+        .notes
+        .iter()
+        .find(|note| note.id != session.state().selected.clone().expect("selected"))
+        .expect("second note")
+        .id
+        .clone();
+    session.select_note(other).await.expect("select other");
+    assert_eq!(session.state().cursor.line, 0);
+    assert_eq!(session.state().selection_anchor, None);
+}
+
+#[tokio::test]
 async fn pasting_multiline_text_lands_after_itself() {
     let store = store_with_trip_and_packing().await;
     let session = NotesSession::opened(Arc::clone(&store))

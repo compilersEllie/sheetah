@@ -19,8 +19,9 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 - [ ] Sort/filter chrome: header sort affordance, filter draft UI
       (palette entries exist; drafts have nowhere to be typed).
 - [ ] Tag filter UI: chips/draft (palette entry exists, no draft surface).
-- [ ] Notes: quick switcher, full-text search, backlinks panel, link
-      navigation in preview.
+- [ ] Notes: quick switcher, full-text search in Parallax (backlinks
+      panel and link following shipped, captured in
+      `notes-links-dark.png`).
 - [ ] CSV import/export via Android intents/share sheet
       (`open_external_*` scaffolds in `sheetah-parallax/src/lib.rs` are
       dead code pending intent routing).
@@ -34,20 +35,10 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 - [~] Session work runs on its own Tokio runtime (`handle.spawn`); converge
       onto `SessionWorker` like Parallax (serial, ordered completions).
       Also retires the second async pattern across shells.
-- [ ] Column-heading sort/filter clicks and view buttons still call the
-      session directly (no absolute-column command); see
-      [`commands.md`](commands.md) migration status.
 - [~] Column-editor pencil preselect stays synchronous by design
       (see PR #166); fold into `BeginColumnEditor` if it ever takes a column.
 
-### 1.3 TUI / CLI
-
-- [ ] TUI: new-note key in the notes list (`n`) — the only missing notes verb.
-- [ ] CLI: notes subcommands (`list`/`search`/`show`) if headless notes
-      parity is wanted; today `notes`/`search` do not exist in
-      `sheetah-tui/src/cli.rs`.
-
-### 1.4 Glyph/icon unification (all shells)
+### 1.3 Glyph/icon unification (all shells)
 
 - [ ] Replace text glyphs (`✕ ☰ ✎ ▤ ▦`) with the Lucide pack where the
       shell can render SVG (Parallax already can).
@@ -134,6 +125,29 @@ UUID note identity (step 1) has landed; the rest has not.
 
 ## Recently landed (prune next cycle)
 
+- [x] Absolute-column `CycleSortAt`/`BeginFilterAt` commands (model + GPUI
+      heading clicks; heading sorts now record undo history).
+- [x] Absolute table/view commands `SelectTable`/`SelectView`/`CreateView`/
+      `DeleteView`/`BeginViewRename` (model + GPUI sidebar, Parallax table
+      selection; view create/delete now record undo history).
+- [x] TUI notes-list new-note key (`n`); `next_note_name` moved to the model
+      and shared with GPUI.
+- [x] CLI `notes list/show/search` subcommands over the workspace vault
+      (`notes-search` matrix cell 🚧: no quick switcher headlessly).
+- [x] Absolute palette/step/kind commands `RunPaletteEntryAt`/
+      `RunCommandStepOptionAt`/`SelectColumnEditorKindAt` (model + GPUI
+      clicks + Parallax taps; select-and-run is atomic, no dispatch race).
+      GPUI interactive direct calls now reduce to the pencil preselect.
+- [x] CLI `notes links`/`notes backlinks` (completes the `notes-browse`
+      group for CLI; matrix ✅, `CliFrontend` claims it).
+- [x] Parallax note Links/Backlinks sections with tap-to-follow/open
+      (host tests + emulator capture `notes-links-dark.png`).
+- [x] Parallax live-preview notes surface (inline per-line field for the
+      cursor line, pretty lines elsewhere, tappable pretty links; GPUI/TUI
+      landed the same model; emulator-verified, `notes-links-dark.png`).
+- [x] Vim mode (`keybindings.vim_mode`): grid `hjkl`/`g`/`G` through the
+      command layer (all shells), TUI notes `j`/`k`/`gg`/`G`/`gf` sequences,
+      and `f` follow-first-link in the TUI notes list for non-vim mode.
 - [x] Parallax async startup; zero production `block_on` (#161).
 - [x] Parallax command-layer cleanup: navigation/cancel/kind cycling (#158).
 - [x] `Command::SelectCell` (model + Parallax + GPUI clicks) (#166).

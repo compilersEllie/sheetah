@@ -9,7 +9,9 @@
 
 use crate::note_search::fuzzy_score;
 use crate::session::SpreadsheetState;
+use crate::table::TableId;
 use crate::tree::TreeCommand;
+use crate::view::ViewId;
 
 /// A platform-neutral key press. Frontends translate their native event into this so the keymap
 /// never mentions crossterm or GPUI types.
@@ -75,8 +77,22 @@ pub enum Command {
     CycleColumnKind(i32),
     /// Switch to the next or previous table, wrapping.
     SelectAdjacentTable(i32),
+    /// Switch to a table by its persisted id (a sidebar/tree click); the
+    /// keyboard `SelectAdjacentTable` cycles instead.
+    SelectTable(TableId),
     /// Switch to the next or previous view of the active table, wrapping.
     SelectAdjacentView(i32),
+    /// Switch to a stored view of the active table by id (a view-list click).
+    SelectView(ViewId),
+    /// Create a named view on the active table and switch to it. The caller
+    /// supplies the name (GPUI picks the next free `ViewN`); empty or
+    /// duplicate names and deleting the last view are refused by the session
+    /// without recording history.
+    CreateView(String),
+    /// Delete a stored view of the active table by id.
+    DeleteView(ViewId),
+    /// Open a rename draft for the active view; `Commit` applies it.
+    BeginViewRename,
     /// Delete the selected row.
     DeleteRow,
     /// Insert a row at the selection.
@@ -90,7 +106,13 @@ pub enum Command {
     StartEdit,
     BeginColumnEditor,
     CycleSort,
+    /// Cycle this view's sort for an absolute column (a clicked column
+    /// heading), leaving the selection where it is. The keyboard `CycleSort`
+    /// acts on the selected column instead.
+    CycleSortAt(u32),
     BeginFilter,
+    /// Open a filter draft for an absolute column; see [`Command::CycleSortAt`].
+    BeginFilterAt(u32),
     BeginTagFilter,
     CreateTable,
     BeginRename,
@@ -105,12 +127,25 @@ pub enum Command {
     BeginCommandPalette,
     /// Move the palette highlight by a delta, wrapping.
     MovePaletteSelection(i32),
+    /// Run the palette entry at an absolute index (a clicked palette row):
+    /// highlight it and run it in the same dispatch, so no second
+    /// `Commit` dispatch can race the selection. Out-of-range taps and a
+    /// closed palette are no-ops.
+    RunPaletteEntryAt(usize),
     /// Start the multi-step command flow registered under this id (see
     /// [`multi_step_flow`]). Steps are answered with `Commit` until the flow
     /// finishes and runs its final action.
     BeginMultiStep(&'static str),
     /// Move the multi-step option highlight by a delta, wrapping.
     MoveCommandStepSelection(i32),
+    /// Answer the current multi-step flow with the option at an absolute
+    /// index (a tapped/clicked step row): select it and commit the step in
+    /// the same dispatch. Out-of-range taps are no-ops.
+    RunCommandStepOptionAt(usize),
+    /// Select a column-editor kind by absolute dropdown index (a clicked
+    /// dropdown row); the keyboard `CycleColumnKind` cycles by delta.
+    /// Out-of-range taps are ignored.
+    SelectColumnEditorKindAt(usize),
     /// Undo the last recorded spreadsheet mutation, restoring the table state
     /// captured before it ran. A no-op with a `nothing to undo` status when the
     /// session history is empty.
@@ -227,6 +262,12 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             id: "table.rename",
             label: "Rename table",
             command: Command::BeginRename,
+            context: ActiveTable,
+        },
+        PaletteEntry {
+            id: "view.rename",
+            label: "Rename view",
+            command: Command::BeginViewRename,
             context: ActiveTable,
         },
         PaletteEntry {

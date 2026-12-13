@@ -5,7 +5,7 @@
 //! window. Without a command, `main` opens the interactive TUI.
 
 use sheetah_model::frontend::{
-    self, Command, Settings, WORKSPACE_CONFIG_FILE, Workspace, WorkspaceConfig, csv,
+    self, Command, LinkKind, Settings, WORKSPACE_CONFIG_FILE, Workspace, WorkspaceConfig, csv,
     palette_entries,
 };
 #[cfg(test)]
@@ -39,6 +39,11 @@ Commands:
   export TABLE CSV      Export a table to a CSV file
   undo                  Undo the last spreadsheet change in this session
   redo                  Redo the last undone spreadsheet change in this session
+  notes [list]          List vault notes (slug, title, tags)
+  notes show NAME       Print a note's Markdown source
+  notes search QUERY    Full-text search notes (slug, line, snippet)
+  notes links NAME      List a note's outgoing links (target, kind, label)
+  notes backlinks NAME  List notes linking to NAME (slug, title, tags)
   completions SHELL     Print shell completion (bash, zsh, fish, powershell)
   help                  Show this help
 ";
@@ -65,6 +70,19 @@ pub enum CliCommand {
     },
     Undo,
     Redo,
+    NotesList,
+    NotesShow {
+        name: String,
+    },
+    NotesSearch {
+        query: String,
+    },
+    NotesLinks {
+        name: String,
+    },
+    NotesBacklinks {
+        name: String,
+    },
     Backends,
     BackendsAdd {
         kind: String,
@@ -148,6 +166,7 @@ pub fn parse(args: &[String]) -> Result<CliCommand, String> {
         },
         "undo" => no_args(rest, CliCommand::Undo),
         "redo" => no_args(rest, CliCommand::Redo),
+        "notes" => parse_notes(rest),
         "backends" => parse_backends(rest),
         "completions" => match rest {
             [shell] => CompletionShell::parse(shell)
@@ -158,6 +177,36 @@ pub fn parse(args: &[String]) -> Result<CliCommand, String> {
             _ => Err("completions takes exactly one shell".to_string()),
         },
         other => Err(format!("unknown command '{other}'")),
+    }
+}
+
+fn parse_notes(rest: &[String]) -> Result<CliCommand, String> {
+    let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+    match rest.as_slice() {
+        [] | ["list"] => Ok(CliCommand::NotesList),
+        ["show", name] => Ok(CliCommand::NotesShow {
+            name: name.to_string(),
+        }),
+        ["show", ..] => Err("notes show takes exactly one note name".to_string()),
+        ["links", name] => Ok(CliCommand::NotesLinks {
+            name: name.to_string(),
+        }),
+        ["links", ..] => Err("notes links takes exactly one note name".to_string()),
+        ["backlinks", name] => Ok(CliCommand::NotesBacklinks {
+            name: name.to_string(),
+        }),
+        ["backlinks", ..] => Err("notes backlinks takes exactly one note name".to_string()),
+        ["search", ..] => {
+            let query = rest[1..].join(" ");
+            if query.trim().is_empty() {
+                Err("notes search takes a query".to_string())
+            } else {
+                Ok(CliCommand::NotesSearch { query })
+            }
+        }
+        [other, ..] => Err(format!(
+            "unknown notes subcommand '{other}'; expected list, show, search, links, or backlinks"
+        )),
     }
 }
 
@@ -260,6 +309,16 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
     ) {
         return run_backends_in(command, workspace).await;
     }
+    if matches!(
+        command,
+        CliCommand::NotesList
+            | CliCommand::NotesShow { .. }
+            | CliCommand::NotesSearch { .. }
+            | CliCommand::NotesLinks { .. }
+            | CliCommand::NotesBacklinks { .. }
+    ) {
+        return run_notes_in(command, workspace).await;
+    }
     let mut settings = Settings::load().unwrap_or_else(|error| {
         eprintln!("sheetah: {error}; using default settings");
         Settings::default()
@@ -284,6 +343,13 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
         CliCommand::Backends
         | CliCommand::BackendsAdd { .. }
         | CliCommand::BackendsRemove { .. } => {
+            unreachable!("handled above")
+        }
+        CliCommand::NotesList
+        | CliCommand::NotesShow { .. }
+        | CliCommand::NotesSearch { .. }
+        | CliCommand::NotesLinks { .. }
+        | CliCommand::NotesBacklinks { .. } => {
             unreachable!("handled above")
         }
         CliCommand::Commands => {
@@ -333,6 +399,101 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
             session.dispatch(Command::Redo).await?;
             println!("{}", session.state().status);
         }
+    }
+    Ok(())
+}
+
+/// List, show, and search notes in the workspace vault (the settings
+/// `notes.vault_path`, layered global + workspace like the interactive
+/// shells). Notes commands never open the spreadsheet database.
+async fn run_notes_in(
+    command: CliCommand,
+    workspace: Option<PathBuf>,
+) -> Result<(), Box<dyn Error>> {
+    let mut settings = Settings::load().unwrap_or_else(|error| {
+        eprintln!("sheetah: {error}; using default settings");
+        Settings::default()
+    });
+    let chosen = workspace.or_else(|| settings.chosen_workspace());
+    if let Some(dir) = &chosen
+        && let Err(error) = settings.overlay_workspace_config(dir)
+    {
+        eprintln!("sheetah: {error}; ignoring workspace settings overlay");
+    }
+    if let Some(dir) = &chosen {
+        let _ = Settings::record_workspace_in_global(dir);
+    }
+    let vault = if settings.notes.vault_path.is_absolute() {
+        settings.notes.vault_path.clone()
+    } else {
+        let dir = chosen
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        dir.join(&settings.notes.vault_path)
+    };
+    let session = frontend::local_notes(vault);
+    session.open().await?;
+    match command {
+        CliCommand::NotesList => {
+            for note in &session.state().notes {
+                println!(
+                    "{}\t{}\t{}",
+                    note.id.as_str(),
+                    note.title,
+                    note.tags.join(",")
+                );
+            }
+        }
+        CliCommand::NotesShow { name } => {
+            session.select_note_by_name(&name).await?;
+            let state = session.state();
+            let id = state.selected.expect("show selected a note");
+            print!("{}", session.note_source(&id).await?);
+        }
+        CliCommand::NotesSearch { query } => {
+            session.begin_full_text_search();
+            session.set_search_query(&query);
+            session.run_search().await?;
+            for hit in &session.state().search_results {
+                println!(
+                    "{}\t{}\t{}",
+                    hit.id.as_str(),
+                    hit.line,
+                    hit.detail.replace('\n', " ")
+                );
+            }
+        }
+        CliCommand::NotesLinks { name } => {
+            session.select_note_by_name(&name).await?;
+            for link in &session.state().links {
+                let kind = match link.kind {
+                    LinkKind::Note => "note",
+                    LinkKind::Media => "media",
+                };
+                let kind = if link.embed {
+                    format!("{kind}/embed")
+                } else {
+                    kind.to_string()
+                };
+                println!(
+                    "{}\t{}\t{}",
+                    link.target,
+                    kind,
+                    link.label.clone().unwrap_or_else(|| link.target.clone())
+                );
+            }
+        }
+        CliCommand::NotesBacklinks { name } => {
+            session.select_note_by_name(&name).await?;
+            for backlink in &session.state().backlinks {
+                println!(
+                    "{}\t{}\t{}",
+                    backlink.id.as_str(),
+                    backlink.title,
+                    backlink.tags.join(",")
+                );
+            }
+        }
+        _ => unreachable!("run_notes only handles notes commands"),
     }
     Ok(())
 }
@@ -476,6 +637,42 @@ mod tests {
         assert_eq!(parse(&args(&["undo"])), Ok(CliCommand::Undo));
         assert_eq!(parse(&args(&["redo"])), Ok(CliCommand::Redo));
         assert!(parse(&args(&["undo", "extra"])).is_err());
+    }
+
+    #[test]
+    fn parses_notes_commands() {
+        assert_eq!(parse(&args(&["notes"])), Ok(CliCommand::NotesList));
+        assert_eq!(parse(&args(&["notes", "list"])), Ok(CliCommand::NotesList));
+        assert_eq!(
+            parse(&args(&["notes", "show", "Trip"])),
+            Ok(CliCommand::NotesShow {
+                name: "Trip".to_string()
+            })
+        );
+        assert_eq!(
+            parse(&args(&["notes", "search", "hello", "world"])),
+            Ok(CliCommand::NotesSearch {
+                query: "hello world".to_string()
+            })
+        );
+        assert_eq!(
+            parse(&args(&["notes", "links", "Trip"])),
+            Ok(CliCommand::NotesLinks {
+                name: "Trip".to_string()
+            })
+        );
+        assert_eq!(
+            parse(&args(&["notes", "backlinks", "Trip"])),
+            Ok(CliCommand::NotesBacklinks {
+                name: "Trip".to_string()
+            })
+        );
+        assert!(parse(&args(&["notes", "show"])).is_err());
+        assert!(parse(&args(&["notes", "show", "a", "b"])).is_err());
+        assert!(parse(&args(&["notes", "links"])).is_err());
+        assert!(parse(&args(&["notes", "backlinks", "a", "b"])).is_err());
+        assert!(parse(&args(&["notes", "search"])).is_err());
+        assert!(parse(&args(&["notes", "frobnicate"])).is_err());
     }
 
     #[test]
@@ -630,6 +827,7 @@ mod tests {
             assert!(script.contains("completions"), "{shell:?}");
             assert!(script.contains("export"), "{shell:?}");
             assert!(script.contains("import"), "{shell:?}");
+            assert!(script.contains("notes"), "{shell:?}");
         }
     }
 

@@ -79,7 +79,8 @@ are historical/future targets; the shipped thin slice is described in
   the terminal truecolor palette from the same shared model theme GPUI uses (selected by
   `AppearanceSettings`, embedded Catppuccin fallbacks), and `cli.rs` is the
   headless frontend (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`,
-  `completions`, `help`). `frontend.rs` holds the CLI's `Frontend`-trait capability declaration.
+  `notes list/show/search/links/backlinks`, `completions`, `help`). `frontend.rs` holds the CLI's
+  `Frontend`-trait capability declaration.
 - `sheetah-parallax`: the Parallax (GPUI) Android shell (`src/lib.rs`), built with
   `cargo parallax`. It renders `SpreadsheetSession` and `NotesSession`, dispatching
   `Command`s on a session worker (see [`commands.md`](commands.md)), with a shell-local vault
@@ -113,7 +114,7 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 700 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 721 `sheetah-model` tests (including schema inference/parsing, the session
 layer, spreadsheet undo/redo on both backends, native-column SQLite persistence, legacy-format
 rejection, typed SQLite conversion, tags, markdown rendering, view sorting/filtering,
 named-view management, structural row/column
@@ -124,8 +125,8 @@ resolution, note transclusion, task-checkbox toggling, frontmatter property edit
 quick-switch ranking, trigram full-text/regex search, layered settings with global/workspace
 overlays and key chords, shared theme-palette parsing/selection, contract-doc cross-checks,
 and defensive no-op/error paths), 37
-`sheetah-gpui` tests (one of them the env-gated golden-screenshot test CI sets explicitly), 72
-`sheetah-tui` tests, and 51 `sheetah-parallax` tests (session edit
+`sheetah-gpui` tests (one of them the env-gated golden-screenshot test CI sets explicitly), 76
+`sheetah-tui` tests, and 58 `sheetah-parallax` tests (session edit
 bridge, table rename/delete, column schema, navigation and absolute selection through the
 command layer, async startup seeding, note counts, note commit and the vault tree; host runs need
 `libxkbcommon-x11-dev`, which CI installs). Counts verified 2026-12-13 with
@@ -133,7 +134,7 @@ command layer, async startup seeding, note counts, note commit and the vault tre
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, icons, themes, and TUI rendering with `TestBackend`; GPUI
 window/render wiring remains covered by the opt-in screenshot harness.
-Coverage was regenerated 2026-12-13: tarpaulin prints 8417/9509 lines (88.52%) for
+Coverage was regenerated 2026-12-13: tarpaulin prints 8573/9702 lines (88.36%) for
 `sheetah-model` with the documented LLVM engine (including frontend/conformance lines the
 command pulls in), with the new shared theme module at 82/84; of the critical-core modules in
 `AGENTS.md`, value/optic/shape/table/editor are at 100% in this run and workspace.rs is at

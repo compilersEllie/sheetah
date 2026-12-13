@@ -556,10 +556,8 @@ pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16, palette: P
     };
     let lines = if state.search_mode.is_some() {
         note_search_lines(state, palette)
-    } else if state.editing {
-        note_editor_lines(state, palette)
     } else {
-        note_view_lines(state, palette)
+        note_live_lines(state, palette)
     };
     frame.render_widget(
         Paragraph::new(Text::from(lines))
@@ -590,7 +588,9 @@ pub fn notes_help_line(state: &NotesState) -> &'static str {
         NotesInputMode::TagFilter => "type #tag  Enter apply  Esc cancel",
         NotesInputMode::Search => "type to search  ↑↓ move  Enter open  Esc close",
         NotesInputMode::ConfirmDelete => "y confirm  n/Esc cancel",
-        _ => "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  d delete  Tab tables  q quit",
+        _ => {
+            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  f follow  d delete  Tab tables  q quit"
+        }
     }
 }
 
@@ -673,51 +673,100 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
     );
 }
 
-/// The selected note as terminal lines: frontmatter properties, then the rendered body.
-pub fn note_view_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static>> {
+/// The selected note as one live surface: frontmatter properties (raw draft
+/// lines while editing with the cursor in the frontmatter), then the body
+/// pretty-rendered except the cursor/selection lines, which show raw source
+/// with the block cursor. There is no separate display/edit rendering.
+pub fn note_live_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static>> {
+    let offset = state.body_line_offset();
+    let active = state.active_line_range();
     let mut lines = Vec::new();
-    for key in FrontmatterKey::ALL {
-        let saved_empty = key.display_value(&state.frontmatter).is_empty();
-        let value = frontmatter_panel_value(key, &state.frontmatter);
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{}: ", key.label()),
-                Style::default()
-                    .fg(palette.muted_foreground)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            if saved_empty {
-                Span::styled(value, Style::default().fg(palette.muted_foreground))
-            } else {
-                Span::raw(value)
-            },
-        ]));
+    if state.editing && active.start < offset {
+        for (line_index, line) in state.draft.split('\n').take(offset).enumerate() {
+            lines.push(editor_line_for(state, line_index, line, palette));
+        }
+    } else {
+        for key in FrontmatterKey::ALL {
+            let saved_empty = key.display_value(&state.frontmatter).is_empty();
+            let value = frontmatter_panel_value(key, &state.frontmatter);
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{}: ", key.label()),
+                    Style::default()
+                        .fg(palette.muted_foreground)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                if saved_empty {
+                    Span::styled(value, Style::default().fg(palette.muted_foreground))
+                } else {
+                    Span::raw(value)
+                },
+            ]));
+        }
+        lines.push(Line::default());
     }
-    lines.push(Line::default());
-    lines.extend(note_markdown_lines(&state.body, state, true, palette));
+
+    let draft_lines: Vec<&str> = state.draft.split('\n').collect();
+    let document = render_markdown_cached(state.draft_body());
+    for line in document.lines {
+        let draft_line = offset + line.source_line;
+        if active.contains(&draft_line) {
+            let raw = draft_lines.get(draft_line).copied().unwrap_or("");
+            lines.push(editor_line_for(state, draft_line, raw, palette));
+            continue;
+        }
+        if line.prefix.is_empty()
+            && line.spans.len() == 1
+            && let Some(target) = line.spans[0].image.as_deref()
+            && let Some(embedded) = state.transclusion_for_name(target)
+        {
+            lines.push(Line::from(Span::styled(
+                format!("↳ {}", embedded.title),
+                Style::default()
+                    .fg(palette.foreground)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            for mut embedded_line in note_markdown_lines(&embedded.body, state, false, palette) {
+                embedded_line.spans.insert(
+                    0,
+                    Span::styled("│ ", Style::default().fg(palette.muted_foreground)),
+                );
+                lines.push(embedded_line);
+            }
+            continue;
+        }
+        match &line.table {
+            Some(table) => lines.push(note_table_line(table, palette)),
+            None => lines.push(note_line(&line, palette)),
+        }
+    }
     lines
 }
 
-/// The editing buffer as terminal lines, with the selection highlighted and a block cursor.
-pub fn note_editor_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static>> {
+/// One raw draft line with the selection highlighted and a block cursor.
+fn editor_line_for(
+    state: &NotesState,
+    line_index: usize,
+    line: &str,
+    palette: Palette,
+) -> Line<'static> {
     let selection = state
         .selection_anchor
         .map(|anchor| selection_range(&state.draft, anchor, state.cursor));
-    let mut char_offset = 0usize;
-    let mut lines = Vec::new();
-    for (line_index, line) in state.draft.split('\n').enumerate() {
-        let line_start = char_offset;
-        let length = line.chars().count();
-        char_offset += length + 1;
-        let selected = selection.as_ref().and_then(|range| {
-            let start = range.start.max(line_start);
-            let end = range.end.min(line_start + length);
-            (start < end).then_some(start - line_start..end - line_start)
-        });
-        let cursor = (state.cursor.line == line_index).then_some(state.cursor.column.min(length));
-        lines.push(editor_line(line, selected, cursor, palette));
-    }
-    lines
+    let line_start: usize = state
+        .draft
+        .split('\n')
+        .take(line_index)
+        .map(|previous| previous.chars().count() + 1)
+        .sum();
+    let length = line.chars().count();
+    let selected = selection.and_then(|range| {
+        let start = range.start.max(line_start);
+        let end = range.end.min(line_start + length);
+        (start < end).then_some(start - line_start..end - line_start)
+    });
+    let cursor = (state.cursor.line == line_index).then_some(state.cursor.column.min(length));
+    editor_line(line, selected, cursor, palette)
 }
 
 fn editor_line(
@@ -1531,6 +1580,8 @@ mod tests {
                 aliases: Vec::new(),
             }],
             selected: Some(note_id("Trip")),
+            source: format!("---\ntitle: Trip\ntags: [travel]\n---\n\n{body}"),
+            draft: format!("---\ntitle: Trip\ntags: [travel]\n---\n\n{body}"),
             body: body.to_owned(),
             frontmatter: Frontmatter {
                 uid: Some(note_id("Trip").uid),
@@ -1557,7 +1608,7 @@ mod tests {
             },
         );
 
-        let lines = note_view_lines(&state, Palette::default());
+        let lines = note_live_lines(&state, Palette::default());
         let text: Vec<String> = lines
             .iter()
             .map(|line| {
@@ -1605,28 +1656,36 @@ mod tests {
     }
 
     #[test]
-    fn note_editor_lines_show_the_cursor_and_selection() {
+    fn note_live_lines_show_source_only_on_cursor_and_selection_lines() {
         let mut state = notes_state("");
         state.editing = true;
+        state.source = "hello\nworld".to_owned();
         state.draft = "hello\nworld".to_owned();
         state.cursor = Cursor { line: 1, column: 2 };
         state.selection_anchor = Some(Cursor { line: 0, column: 0 });
 
-        let lines = note_editor_lines(&state, Palette::default());
-        assert_eq!(lines.len(), 2);
-        let first: String = lines[0]
-            .spans
+        let lines = note_live_lines(&state, Palette::default());
+        let text_of = |line: &Line<'static>| -> String {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        };
+        let hello = lines
             .iter()
-            .map(|span| span.content.as_ref())
-            .collect();
-        assert_eq!(first, "hello");
+            .find(|line| text_of(line) == "hello")
+            .expect("raw hello line");
         assert!(
-            lines[0]
+            hello
                 .spans
                 .iter()
                 .all(|span| span.style.bg == Some(Palette::default().selected))
         );
-        assert!(lines[1].spans.iter().any(|span| {
+        let world = lines
+            .iter()
+            .find(|line| text_of(line).starts_with("world"))
+            .expect("raw world line");
+        assert!(world.spans.iter().any(|span| {
             span.content == "r" && span.style.bg == Some(Palette::default().foreground)
         }));
     }

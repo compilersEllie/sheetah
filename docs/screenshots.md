@@ -52,10 +52,12 @@ scripts/capture-screenshot.sh notes-view.png --state notes
 
 ![GPUI notes editor with a block cursor and selection](screenshots/notes-editing.png)
 
-Edit opens the source pane. Arrows, Home, and End move the cursor; Shift extends the
-selection; clicking a line jumps the cursor to it. The block cursor and selection background
-render inline, Enter inserts a newline, and Ctrl+S saves, Ctrl+V pastes, Ctrl+A selects all,
-Ctrl+Z/Y undo and redo. The status line marks unsaved drafts (`edited`). Seeded from the same
+There is one notes surface (live preview): the body stays pretty-rendered except the
+cursor/selection lines, which show raw source. Clicking any line puts the cursor there (that
+line flips to source); clicking a pretty link follows it. Arrows, Home, and End move the
+cursor; Shift extends the selection. The block cursor and selection background render inline,
+Enter inserts a newline, and Ctrl+S saves, Ctrl+V pastes, Ctrl+A selects all, Ctrl+Z/Y undo
+and redo. The status line marks unsaved drafts (`edited`). Seeded from the same
 temporary vault as the notes view; the seeded notes carry a fixed `uid:` frontmatter line so
 the capture is deterministic (the golden tests rely on it):
 
@@ -236,7 +238,9 @@ This is the UI from PR #19: one editable 4x4 grid with cell editing and window c
 ## Parallax Android screenshots
 
 `sheetah-parallax/docs/screenshots/` holds on-device captures of the Android shell
-(`dev.sheetah.parallax`): the notes editor and Markdown preview, the spreadsheet grid, the vault
+(`dev.sheetah.parallax`): the notes editor and Markdown preview (including
+`notes-links-dark.png`: tappable inline links plus Links/Backlinks sections, captured on the
+Pixel_7 emulator against vault notes seeded for the capture), the spreadsheet grid, the vault
 tree, table rename and the column editor. The app follows the OS light/dark setting, so the
 committed captures are in dark mode at 1080x2400 (Pixel 6 / Pixel_7 emulator), regenerated
 2026-12-12. The old delete-confirmation capture was removed: deletion is one-click with no
