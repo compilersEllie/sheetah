@@ -17,7 +17,7 @@ use sheetah_model::test_support::editor::{Index, Pos};
 use sheetah_model::test_support::formula::{FormulaCell, dependency_order, parse_formula};
 use sheetah_model::test_support::note_search::fuzzy_score;
 use sheetah_model::test_support::shape::FieldInfo;
-use sheetah_model::test_support::table::{Table, TableName};
+use sheetah_model::test_support::table::{Table, TableId, TableName};
 use sheetah_model::test_support::value::{ValueInfo, Values2D};
 use std::hint::black_box;
 
@@ -100,6 +100,81 @@ fn bench_table(name: &str, columns: u32, rows: u32) -> Table {
     table
 }
 
+/// Seed a SQLite bench database with `tables` sheets of `ROWS` rows and
+/// flush once, returning the backend and the first table's id.
+fn seed_flush_backend(path: &std::path::Path, tables: u32) -> (SqliteBackend, TableId) {
+    let _ = std::fs::remove_file(path);
+    let mut backend = SqliteBackend::new(BackendOptions {
+        name: "bench".to_string(),
+        version: "0".to_string(),
+        relative_path: path.to_path_buf(),
+    });
+    let first_id = futures::executor::block_on(async {
+        backend.setup().await.expect("bench backend setup");
+        let mut first = None;
+        for index in 0..tables {
+            let table = bench_table(&format!("Sheet{index}"), 4, ROWS);
+            let id = table.id();
+            backend.insert(id, table).await.expect("bench insert");
+            let values: Vec<_> = (0..4 * ROWS)
+                .map(|cell| Box::new(format!("row-{}-cell-{cell}", cell / 4)) as Box<_>)
+                .collect();
+            backend
+                .set_data(
+                    id,
+                    &Pos {
+                        column: Index::new(0),
+                        row: Index::new(0),
+                    },
+                    Values2D::new(Index::new(4), Index::new(ROWS), values).expect("seed grid"),
+                )
+                .await
+                .expect("seed data");
+            if first.is_none() {
+                first = Some(id);
+            }
+        }
+        backend.flush().await.expect("seed flush");
+        first.expect("seeded tables")
+    });
+    (backend, first_id)
+}
+
+/// Bench one-cell-touch + flush against a seeded backend. Comparing the
+/// 4-table and 1-table variants is the dirty-flush regression guard: the
+/// 4-table flush must stay within a small factor of the 1-table flush
+/// because only the touched table is rewritten either way.
+fn register_flush_bench(
+    c: &mut Criterion,
+    backend: &mut SqliteBackend,
+    first_id: TableId,
+    name: &'static str,
+) {
+    c.bench_function(name, |b| {
+        b.iter(|| {
+            futures::executor::block_on(async {
+                backend
+                    .set_data(
+                        first_id,
+                        &Pos {
+                            column: Index::new(0),
+                            row: Index::new(0),
+                        },
+                        Values2D::new(
+                            Index::new(1),
+                            Index::new(1),
+                            vec![Box::new("changed".to_string())],
+                        )
+                        .expect("one cell"),
+                    )
+                    .await
+                    .expect("bench set_data");
+                backend.flush().await.expect("bench flush");
+            });
+        });
+    });
+}
+
 fn hot_paths(c: &mut Criterion) {
     let cells = formula_cells();
     c.bench_function("dependency_order (1k chain)", |b| {
@@ -150,73 +225,32 @@ fn hot_paths(c: &mut Criterion) {
         b.iter(|| fuzzy_score(black_box("quickbrown"), black_box("The Quick Brown Fox")));
     });
 
-    // perf slice 3 measure: flush after touching one cell of one table in a
-    // four-table database. Whole-database rewrites scale with every table;
-    // dirty-tracked flush should only rewrite the touched one.
-    let path =
-        std::env::temp_dir().join(format!("sheetah-flush-bench-{}.sqlite", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    let mut backend = SqliteBackend::new(BackendOptions {
-        name: "bench".to_string(),
-        version: "0".to_string(),
-        relative_path: path.clone(),
-    });
-    let first_id = futures::executor::block_on(async {
-        backend.setup().await.expect("bench backend setup");
-        let mut first = None;
-        for index in 0..4 {
-            let table = bench_table(&format!("Sheet{index}"), 4, ROWS);
-            let id = table.id();
-            backend.insert(id, table).await.expect("bench insert");
-            let values: Vec<_> = (0..4 * ROWS)
-                .map(|cell| Box::new(format!("row-{}-cell-{cell}", cell / 4)) as Box<_>)
-                .collect();
-            backend
-                .set_data(
-                    id,
-                    &Pos {
-                        column: Index::new(0),
-                        row: Index::new(0),
-                    },
-                    Values2D::new(Index::new(4), Index::new(ROWS), values).expect("seed grid"),
-                )
-                .await
-                .expect("seed data");
-            if first.is_none() {
-                first = Some(id);
-            }
-        }
-        backend.flush().await.expect("seed flush");
-        first.expect("seeded tables")
-    });
-    c.bench_function(
+    // Perf slice 3 measure: flush after touching one cell of one table.
+    // Whole-database rewrites scale with every table; dirty-tracked flush
+    // should only rewrite the touched one, so the 4-table variant must stay
+    // within a small factor of the 1-table variant (see the regression
+    // script's ratio checks).
+    let dir = std::env::temp_dir();
+    let pid = std::process::id();
+    let (mut four, four_first) =
+        seed_flush_backend(&dir.join(format!("sheetah-flush-bench-4-{pid}.sqlite")), 4);
+    register_flush_bench(
+        c,
+        &mut four,
+        four_first,
         "sqlite flush after set_data one cell (4 tables x 1k rows)",
-        |b| {
-            b.iter(|| {
-                futures::executor::block_on(async {
-                    backend
-                        .set_data(
-                            first_id,
-                            &Pos {
-                                column: Index::new(0),
-                                row: Index::new(0),
-                            },
-                            Values2D::new(
-                                Index::new(1),
-                                Index::new(1),
-                                vec![Box::new("changed".to_string())],
-                            )
-                            .expect("one cell"),
-                        )
-                        .await
-                        .expect("bench set_data");
-                    backend.flush().await.expect("bench flush");
-                });
-            });
-        },
     );
-    let _ = futures::executor::block_on(backend.destroy());
-    let _ = std::fs::remove_file(&path);
+    let _ = futures::executor::block_on(four.destroy());
+
+    let (mut one, one_first) =
+        seed_flush_backend(&dir.join(format!("sheetah-flush-bench-1-{pid}.sqlite")), 1);
+    register_flush_bench(
+        c,
+        &mut one,
+        one_first,
+        "sqlite flush after set_data one cell (1 table x 1k rows)",
+    );
+    let _ = futures::executor::block_on(one.destroy());
 
     // Perf slice 4 measure: listing a 200-note vault after one own write.
     // Full rescans re-read and re-parse every file; updating the one cache
