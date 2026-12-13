@@ -63,9 +63,12 @@ are historical/future targets; the shipped thin slice is described in
   wide native typed columns and metadata in relational tables; legacy JSON-format databases are
   rejected instead of migrated. See [`auto_schema.md`](auto_schema.md).
 - `sheetah-gpui`: the GPUI desktop shell (`main.rs`, `fonts.rs`, `icons.rs`, `theme.rs`). It maps
-  input to `SpreadsheetSession` and `NotesSession`, renders the sidebar (including the shared
-  workspace tree), table grid, notes pane, quick switcher/find overlays, and titlebar, and hosts
-  the opt-in headless screenshot test.
+  input to `SpreadsheetSession` and `NotesSession`, and follows the Parallax shell layout: a
+  document tab strip (tables/notes/Settings), a toggleable Files drawer (including the shared
+  workspace tree), the table grid with its bottom control stack, the notes pane, bottom-sheet
+  command palette/steps and quick-switch/find sheets, a Settings tab (appearance, file picker,
+  storage), one shared bottom bar, and the titlebar. It hosts the opt-in headless screenshot
+  test.
 - `sheetah-tui`: the terminal shell (`main.rs`, `ui.rs`, `cli.rs`, `frontend.rs`) built with
   `ratatui` 0.30 and `crossterm` 0.29. It uses the same `SqliteBackend` and `SpreadsheetSession`,
   plus `NotesSession` over `FileNoteStore` for the notes tab; `main.rs` translates key presses
@@ -116,11 +119,11 @@ evaluation/recalculation, workspace-tree model/
 content sync/session, note parsing/store/session with `NoteUid` identity, media-embed path
 resolution, note transclusion, task-checkbox toggling, frontmatter property editing, fuzzy
 quick-switch ranking, trigram full-text/regex search, layered settings with global/workspace
-overlays and key chords, contract-doc cross-checks, and defensive no-op/error paths), 36
+overlays and key chords, contract-doc cross-checks, and defensive no-op/error paths), 39
 `sheetah-gpui` tests, 65 `sheetah-tui` tests, and 55 `sheetah-parallax` tests (session edit
 bridge, table rename/delete, column schema, navigation and absolute selection through the
 command layer, async startup seeding, note counts, note commit and the vault tree; host runs need
-`libxkbcommon-x11-dev`, which CI installs). Counts verified 2026-12-12 with
+`libxkbcommon-x11-dev`, which CI installs). Counts verified 2026-12-13 with
 `cargo test --locked -- --list` per crate. The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, icons, themes, and TUI rendering with `TestBackend`; GPUI

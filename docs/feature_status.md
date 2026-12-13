@@ -71,7 +71,7 @@ migration PR fills the column.
 | Command palette | ✅ | ✅ | ✅ | 🚧 | 🚧 | Partial | Context-gated entries and multi-step flows (`table.new-named`, `table.switch`, `table.export`) in the model; GPUI/TUI render palette + step panels, Parallax renders both for model flows (its file-manager flows stay shell-local). CLI `commands` lists the registry; it cannot run palette entries interactively. |
 | Cell search (index-backed) | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Palette **Search cells…** multi-step flow; literal via trigram index, `/regex/` supported; selects first hit, count in status. See [`search.md`](search.md). |
 | Add row / add column | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Keys and palette entries; Parallax `+ Row`/`+ Column` buttons. |
-| Structural edits (delete/insert/move rows and columns) | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | GPUI toolbar buttons; TUI `x`/`X`/`A`/`C`/`<`/`>`. Column deletion is confirmation-gated; field ids never rekey. See [`table_roadmap.md`](table_roadmap.md) slice 2. |
+| Structural edits (delete/insert/move rows and columns) | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | GPUI bottom-stack buttons; TUI `x`/`X`/`A`/`C`/`<`/`>`. Column deletion is confirmation-gated; field ids never rekey. See [`table_roadmap.md`](table_roadmap.md) slice 2. |
 | Save / flush persistence | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | Mutations flush; `s` saves explicitly. Parallax persists via SQLite (desktop workspace dir; Android app-private files dir). |
 | Path prompt | ✅ | ✅ | ✅ | ➖ | ➖ | Shipped | CLI receives paths as arguments instead. No file paths on the Android shell. |
 | Undo / redo | ✅ | ✅ | ✅ | ✅ | ✅ | Shipped | Per-session bounded history (100 entries) recorded by dispatch around mutating commands; `ctrl+z`/`ctrl+shift+z` defaults plus palette `Undo`/`Redo`; refused after a backend/workspace switch. Parallax: through the shared palette/dispatch (no keyboard chord on the touch shell). See [`commands.md`](commands.md#undo--redo). |
@@ -99,7 +99,7 @@ persistent builds).
 | Rich rendering: media, transclusion, task checkboxes, properties panel | 🚧 | 🚧 | ⏳ | ➖ | 🚧 | Planned | Slice D. |
 | Vault path config, last-note restore, external reload, TUI notes tab | 🚧 | 🚧 | 🚧 | ➖ | 🚧 | Partial | Slice E: external reload (incl. the GPUI/TUI vault watcher) and the TUI notes tab have shipped; vault-path config and last-note restore remain. Parallax persists notes on persistent builds. |
 | Graph view | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | Post-MVP. |
-| Vault file tree | ➖ | ✅ | ✅ | ➖ | 🚧 | Partial | GPUI sidebar notes list; TUI workspace tree pane. Parallax: shell-local tree over the persisted sessions (shared-model renderer pending, tree slice 7). |
+| Vault file tree | ➖ | ✅ | ✅ | ➖ | 🚧 | Partial | GPUI Files drawer notes list; TUI workspace tree pane. Parallax: shell-local tree over the persisted sessions (shared-model renderer pending, tree slice 7). |
 
 ## Storage and backup
 

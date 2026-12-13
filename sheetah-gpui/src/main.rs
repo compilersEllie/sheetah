@@ -29,8 +29,10 @@ use sheetah_model::frontend::{
     MarkdownTableRow, TaskMarker,
 };
 use sheetah_model::frontend::{selection_range, CursorMovement};
+use sheetah_model::frontend::{
+    spreadsheet_column_name, ColorMode, FilePickerMode, KeyModifiers, Keybindings, Settings,
+};
 use sheetah_model::frontend::{Command, CommandPalette, CommandStep, Key};
-use sheetah_model::frontend::{FilePickerMode, KeyModifiers, Keybindings, Settings};
 use sheetah_model::frontend::{NodeId, NodeKind, TreeView, WorkspaceTree};
 use sheetah_model::frontend::{
     NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState,
@@ -41,11 +43,80 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Which top-level view the window shows. Both views share the window chrome and focus handling.
+/// Which top-level view the window shows. All views share the window chrome and focus handling.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AppView {
     Tables,
     Notes,
+    Settings,
+}
+
+/// One open document (or the Settings page), mirroring the Parallax shell's tabs: tabs are
+/// documents, not modes — opening a note or table activates its tab instead of just switching
+/// the pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OpenTab {
+    Table(TableId),
+    Note(NoteId),
+    Settings,
+}
+
+/// Open `tab` as a tab, or activate its existing tab if it is already open. Returns the
+/// activated index.
+fn open_or_activate_tab(tabs: &mut Vec<OpenTab>, active: &mut usize, tab: OpenTab) -> usize {
+    if let Some(ix) = tabs.iter().position(|p| p == &tab) {
+        *active = ix;
+    } else {
+        tabs.push(tab);
+        *active = tabs.len() - 1;
+    }
+    *active
+}
+
+/// Close the tab at `ix`, keeping `active` pointing at a sensible tab.
+fn close_tab(tabs: &mut Vec<OpenTab>, active: &mut usize, ix: usize) {
+    if ix >= tabs.len() {
+        return;
+    }
+    tabs.remove(ix);
+    if tabs.is_empty() {
+        *active = 0;
+    } else if ix < *active {
+        *active -= 1;
+    } else if ix == *active {
+        *active = ix.min(tabs.len() - 1);
+    }
+}
+
+/// The tab-strip label for one tab: the table or note title, falling back to a generic name
+/// while the session has not loaded it yet.
+fn tab_title(
+    tab: &OpenTab,
+    tables: &[sheetah_model::frontend::TableSummary],
+    notes: &[NoteSummary],
+) -> String {
+    match tab {
+        OpenTab::Table(id) => tables
+            .iter()
+            .find(|t| t.id == *id)
+            .map(|t| t.name.clone())
+            .unwrap_or_else(|| "Sheet".to_string()),
+        OpenTab::Note(id) => notes
+            .iter()
+            .find(|note| &note.id == id)
+            .map(|note| note.title.clone())
+            .unwrap_or_else(|| id.as_str().to_owned()),
+        OpenTab::Settings => "Settings".to_string(),
+    }
+}
+
+/// Character and line counts for the notes status (not bytes), as shown in the bottom bar.
+fn note_count_line(text: &str) -> String {
+    format!(
+        "{} chars · {} lines",
+        text.chars().count(),
+        text.lines().count()
+    )
 }
 
 struct SheetahApp {
@@ -57,6 +128,13 @@ struct SheetahApp {
     tree_view: TreeView,
     settings: Settings,
     view: AppView,
+    /// Open document tabs (tables, notes, Settings) and the active index, mirroring the
+    /// Parallax shell. Seeded and pruned against the sessions in `sync_tabs`.
+    tabs: Vec<OpenTab>,
+    active_tab: usize,
+    /// Whether the Files drawer is shown beside the content (the bottom-bar ☰ toggles it,
+    /// as on Parallax).
+    show_files: bool,
     /// Workspace directory the notes session is currently rooted in, so a
     /// workspace switch in the spreadsheet session re-roots notes too.
     workspace_dir: Option<PathBuf>,
@@ -286,13 +364,15 @@ fn next_note_name(notes: &[NoteSummary]) -> String {
     }
 }
 
-fn notes_status_line(state: &NotesState) -> String {
-    let mut line = format!("{} — {}", state.title(), state.status);
+/// The notes status shown in the bottom bar (Parallax-style): character/line counts of the
+/// displayed source, plus the edited marker and active tag filter when present.
+fn notes_bottom_line(state: &NotesState) -> String {
+    let mut line = note_count_line(state.displayed_source());
     if state.is_dirty() {
-        line.push_str(" — edited");
+        line.push_str(" · edited");
     }
     if let Some(tag) = &state.tag_filter {
-        line.push_str(&format!(" — #{tag}"));
+        line.push_str(&format!(" · #{tag}"));
     }
     line
 }
@@ -339,6 +419,9 @@ impl SheetahApp {
             tree_view: TreeView::new(&WorkspaceTree::new()),
             settings,
             view: AppView::Tables,
+            tabs: Vec::new(),
+            active_tab: 0,
+            show_files: true,
             workspace_dir: None,
             vault_watcher: None,
             tokio: Arc::new(tokio::runtime::Runtime::new().expect("start tokio runtime")),
@@ -375,6 +458,129 @@ impl SheetahApp {
 
     fn state(&self) -> SpreadsheetState {
         self.session.state()
+    }
+
+    /// Activate the tab at `ix`, selecting its document in the matching session.
+    fn activate_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix).cloned() else {
+            return;
+        };
+        self.active_tab = ix;
+        match tab {
+            OpenTab::Table(id) => self.select_table(id, cx),
+            OpenTab::Note(id) => self.select_note(id, cx),
+            OpenTab::Settings => {
+                self.view = AppView::Settings;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Close the tab at `ix`; closing the active tab activates its neighbour (selecting that
+    /// document), as on Parallax.
+    fn close_tab_at(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() {
+            return;
+        }
+        let was_active = ix == self.active_tab;
+        close_tab(&mut self.tabs, &mut self.active_tab, ix);
+        if self.tabs.is_empty() {
+            // `sync_tabs` seeds a table tab again on the next render when one exists.
+            self.view = AppView::Tables;
+            cx.notify();
+        } else if was_active {
+            self.activate_tab(self.active_tab, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Close the tab for `tab` if it is open (used when its document is deleted).
+    fn close_tab_for(&mut self, tab: &OpenTab, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tabs.iter().position(|t| t == tab) {
+            self.close_tab_at(ix, cx);
+        }
+    }
+
+    /// Open the Settings page as a tab.
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.view = AppView::Settings;
+        open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Settings);
+        cx.notify();
+    }
+
+    /// Keep the tab list in step with the sessions: prune tabs whose document is gone, seed
+    /// the first table tab when the session opens, and follow view switches that did not come
+    /// from a tab click (keyboard navigation, palette flows). Only the tab *kind* is forced
+    /// to match the view, so an async selection started by a tab click is never fought.
+    fn sync_tabs(&mut self, spreadsheet: &SpreadsheetState, notes: &NotesState) {
+        let active_before = self.tabs.get(self.active_tab).cloned();
+        self.tabs.retain(|tab| match tab {
+            OpenTab::Table(id) => spreadsheet.tables.iter().any(|t| t.id == *id),
+            OpenTab::Note(id) => {
+                notes.notes.is_empty()
+                    || notes.notes.iter().any(|note| &note.id == id)
+                    || notes.selected.as_ref() == Some(id)
+            }
+            OpenTab::Settings => true,
+        });
+        match &active_before {
+            Some(tab) => {
+                if let Some(ix) = self.tabs.iter().position(|t| t == tab) {
+                    self.active_tab = ix;
+                } else {
+                    self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+                }
+            }
+            None => self.active_tab = 0,
+        }
+        // Ensure the active table has a tab: opened silently when the app starts on a note,
+        // activated by the kind-match below when the tables view is showing.
+        if let Some(id) = spreadsheet.table_id {
+            if !self.tabs.contains(&OpenTab::Table(id)) {
+                self.tabs.push(OpenTab::Table(id));
+            }
+        }
+        match self.view {
+            AppView::Tables => {
+                if !matches!(self.tabs.get(self.active_tab), Some(OpenTab::Table(_))) {
+                    if let Some(id) = spreadsheet.table_id {
+                        open_or_activate_tab(
+                            &mut self.tabs,
+                            &mut self.active_tab,
+                            OpenTab::Table(id),
+                        );
+                    }
+                }
+            }
+            AppView::Notes => {
+                if !matches!(self.tabs.get(self.active_tab), Some(OpenTab::Note(_))) {
+                    if let Some(id) = &notes.selected {
+                        open_or_activate_tab(
+                            &mut self.tabs,
+                            &mut self.active_tab,
+                            OpenTab::Note(id.clone()),
+                        );
+                    }
+                }
+            }
+            AppView::Settings => {
+                if !matches!(self.tabs.get(self.active_tab), Some(OpenTab::Settings)) {
+                    open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Settings);
+                }
+            }
+        }
+    }
+
+    /// After a spreadsheet command completes, follow the session's active table with a tab
+    /// (palette table switches, create/delete) — but only while the tables view is showing,
+    /// so background completions never yank the user off a note or Settings.
+    fn sync_table_tab(&mut self) {
+        if self.view == AppView::Tables {
+            if let Some(id) = self.state().table_id {
+                open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Table(id));
+            }
+        }
     }
 
     /// Run a notes session command on the Tokio runtime, then repaint once it completes.
@@ -442,6 +648,11 @@ impl SheetahApp {
         // after the selection so the refresh preserves the just-selected note by uid.
         let entering = self.view != AppView::Notes;
         self.view = AppView::Notes;
+        open_or_activate_tab(
+            &mut self.tabs,
+            &mut self.active_tab,
+            OpenTab::Note(id.clone()),
+        );
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes.select_note(id).await;
@@ -453,9 +664,24 @@ impl SheetahApp {
 
     fn move_note_selection(&mut self, direction: i32, cx: &mut Context<Self>) {
         let notes = self.notes.clone();
-        self.spawn_notes_work(cx, async move {
+        cx.spawn(async move |this, cx| {
             let _ = notes.select_adjacent_note(direction).await;
-        });
+            this.update(cx, |this, cx| {
+                // Keyboard navigation moves the selected note; follow it with a tab.
+                if this.view == AppView::Notes {
+                    if let Some(id) = this.notes.state().selected.clone() {
+                        open_or_activate_tab(
+                            &mut this.tabs,
+                            &mut this.active_tab,
+                            OpenTab::Note(id),
+                        );
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn follow_note_link(&mut self, target: String, cx: &mut Context<Self>) {
@@ -469,9 +695,19 @@ impl SheetahApp {
         let name = next_note_name(&self.notes.state().notes);
         let source = format!("---\ntitle: {name}\n---\n\n");
         let notes = self.notes.clone();
-        self.spawn_notes_work(cx, async move {
+        cx.spawn(async move |this, cx| {
             let _ = notes.create_note(&name, source).await;
-        });
+            this.update(cx, |this, cx| {
+                // The created note becomes the selected one; show it in its own tab.
+                this.view = AppView::Notes;
+                if let Some(id) = this.notes.state().selected.clone() {
+                    open_or_activate_tab(&mut this.tabs, &mut this.active_tab, OpenTab::Note(id));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn save_note(&mut self, cx: &mut Context<Self>) {
@@ -482,6 +718,10 @@ impl SheetahApp {
     }
 
     fn confirm_note_delete(&mut self, cx: &mut Context<Self>) {
+        // Close the doomed note's tab first so a neighbour activates immediately.
+        if let Some(id) = self.notes.state().selected.clone() {
+            self.close_tab_for(&OpenTab::Note(id), cx);
+        }
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes.confirm_delete().await;
@@ -528,6 +768,7 @@ impl SheetahApp {
 
     fn select_table(&mut self, id: TableId, cx: &mut Context<Self>) {
         self.view = AppView::Tables;
+        open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Table(id));
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             let _ = session.select_table(id).await;
@@ -608,6 +849,11 @@ impl SheetahApp {
     }
 
     fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+        // Close the doomed table's tab first; the replacement table the session seeds gets
+        // its own tab when the command completes (`sync_table_tab`).
+        if let Some(id) = self.state().pending_delete {
+            self.close_tab_for(&OpenTab::Table(id), cx);
+        }
         self.run_command(Command::ConfirmDelete, cx);
     }
 
@@ -618,7 +864,20 @@ impl SheetahApp {
         let blocked = modifiers.alt || modifiers.platform || modifiers.function;
         let key = event.keystroke.key.as_str();
         let key_char = event.keystroke.key_char.as_deref();
-        match self.view {
+        // The command palette/step is spreadsheet-session state rendered over any tab (the
+        // bottom-bar Rising Bars button opens it from notes and Settings too), so while one
+        // is open keys go to the tables keymap regardless of the active tab. The Settings
+        // page itself takes no keys.
+        let sheet_state = self.session.state();
+        let palette_open =
+            sheet_state.command_palette.is_some() || sheet_state.command_step.is_some();
+        let view = if palette_open {
+            AppView::Tables
+        } else {
+            self.view
+        };
+        match view {
+            AppView::Settings => return,
             AppView::Notes => {
                 // Notes owns its modifier policy: Ctrl runs shortcuts (S/V/A/Z/Y), Shift
                 // extends selections, and only Alt/Platform/Function stay blocked.
@@ -769,6 +1028,7 @@ impl SheetahApp {
             let _ = session.dispatch(command).await;
             this.update(cx, |this, cx| {
                 this.sync_notes_workspace(cx);
+                this.sync_table_tab();
                 this.open_path_prompt_dialog(prompt_before, cx);
                 this.open_step_path_dialog(step_before, cx);
                 cx.notify();
@@ -1102,6 +1362,11 @@ impl Render for SheetahApp {
             }
         }
 
+        self.sync_tabs(&spreadsheet, &notes);
+
+        // Shell chrome follows the Parallax layout: a document tab strip under the titlebar,
+        // the Files drawer beside the content (toggled from the bottom bar), and one shared
+        // bottom bar. Palette/step/search sheets overlay the content above that bar.
         let mut root = div()
             .id("sheetah")
             .key_context("Sheetah")
@@ -1109,24 +1374,263 @@ impl Render for SheetahApp {
             .on_key_down(cx.listener(Self::handle_key))
             .flex()
             .flex_col()
+            .relative()
             .size_full()
             .text_color(theme.foreground);
         if uses_custom_titlebar(window) {
             root = root.child(titlebar(window, cx));
         }
-        let sidebar = self.sidebar(&spreadsheet, &notes, &self.tree, &self.tree_view, cx);
         let main = match self.view {
             AppView::Tables => self.tables_main(&spreadsheet, cx),
             AppView::Notes => self.notes_main(&notes, cx),
+            AppView::Settings => self.settings_main(&spreadsheet, cx),
         };
+        let mut content_row = div().flex().flex_1().min_h_0();
+        if self.show_files {
+            content_row = content_row.child(self.sidebar(
+                &spreadsheet,
+                &notes,
+                &self.tree,
+                &self.tree_view,
+                cx,
+            ));
+        }
+        content_row = content_row.child(main);
+        root = root
+            .child(self.tab_strip(&spreadsheet, &notes, cx))
+            .child(content_row)
+            .child(self.bottom_bar(&spreadsheet, &notes, cx));
+        if let Some(palette) = &spreadsheet.command_palette {
+            root = root.child(
+                div()
+                    .id("palette-sheet")
+                    .absolute()
+                    .left(px(12.))
+                    .right(px(12.))
+                    .bottom(px(48.))
+                    .child(self.command_palette_panel(palette, &theme, cx)),
+            );
+        } else if let Some(step) = &spreadsheet.command_step {
+            root = root.child(
+                div()
+                    .id("step-sheet")
+                    .absolute()
+                    .left(px(12.))
+                    .right(px(12.))
+                    .bottom(px(48.))
+                    .child(self.command_step_panel(step, &theme, cx)),
+            );
+        }
+        if notes.search_mode.is_some() {
+            root = root.child(
+                div()
+                    .id("note-search-sheet")
+                    .absolute()
+                    .left(px(12.))
+                    .right(px(12.))
+                    .bottom(px(48.))
+                    .child(self.note_search_panel(&notes, &theme, cx)),
+            );
+        }
         root.bg(theme.background)
-            .child(div().flex().flex_1().child(sidebar).child(main))
     }
 }
 
 impl SheetahApp {
-    /// The file tree: the project backend on top, then every table and note as selectable
-    /// files, with the selected note's links and backlinks underneath.
+    /// Document tab strip: one chip per open note/table plus Settings. The title half
+    /// activates the tab; the ✕ close button shows on the current document only, and the
+    /// active chip is inverted (foreground pill) as on Parallax.
+    fn tab_strip(
+        &self,
+        spreadsheet: &SpreadsheetState,
+        notes: &NotesState,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme().clone();
+        let mut strip = div()
+            .id("tab-strip")
+            .flex()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border);
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            let active = ix == self.active_tab;
+            let icon_color = if active {
+                theme.background
+            } else {
+                theme.foreground
+            };
+            let icon_name = match tab {
+                OpenTab::Table(_) => IconName::Table,
+                OpenTab::Note(_) => IconName::Note,
+                OpenTab::Settings => IconName::Gear,
+            };
+            let mut chip = div()
+                .id(format!("tab-chip-{ix}"))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .child(
+                    div()
+                        .id(format!("tab-{ix}"))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.activate_tab(ix, cx);
+                        }))
+                        .child(icon(icon_name, icon_color, 14.0))
+                        .child(div().text_sm().child(tab_title(
+                            tab,
+                            &spreadsheet.tables,
+                            &notes.notes,
+                        ))),
+                );
+            if active {
+                chip = chip
+                    .bg(theme.foreground)
+                    .text_color(theme.background)
+                    .child(
+                        div()
+                            .id(format!("tab-close-{ix}"))
+                            .text_sm()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_tab_at(ix, cx);
+                            }))
+                            .child("✕"),
+                    );
+            }
+            strip = strip.child(chip);
+        }
+        strip
+    }
+
+    /// The one shared bottom line: Files-drawer toggle and the active document's status on
+    /// the left; new note, new table, and the commands (Rising Bars) button on the right.
+    fn bottom_bar(
+        &self,
+        spreadsheet: &SpreadsheetState,
+        notes: &NotesState,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme().clone();
+        let status_text = match self.view {
+            AppView::Tables => match &self.dialog_notice {
+                Some(notice) => format!("{} — {notice}", status_line(spreadsheet)),
+                None => status_line(spreadsheet),
+            },
+            AppView::Notes => notes_bottom_line(notes),
+            AppView::Settings => "Settings".to_string(),
+        };
+        let palette_open =
+            spreadsheet.command_palette.is_some() || spreadsheet.command_step.is_some();
+        let mut palette_button = div()
+            .id("bottom-palette")
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.surface_hover))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if palette_open {
+                    this.run_command(Command::Cancel, cx);
+                } else {
+                    this.run_command(Command::BeginCommandPalette, cx);
+                }
+            }));
+        palette_button = if palette_open {
+            palette_button.child("✕")
+        } else {
+            // The commands button carries the app logo (Rising Bars), not a ⌘ glyph.
+            palette_button.child(app_icon(18.0))
+        };
+        div()
+            .id("bottom-bar")
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id("toggle-files")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.surface_hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_files = !this.show_files;
+                                cx.notify();
+                            }))
+                            .child(if self.show_files { "✕" } else { "☰" }),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .overflow_hidden()
+                            .child(status_text),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_none()
+                    .child(
+                        div()
+                            .id("bottom-new-note")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(theme.surface)
+                            .hover(|style| style.bg(theme.surface_hover))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.create_note(cx)))
+                            .child(icon(IconName::FilePlus, theme.foreground, 16.0)),
+                    )
+                    .child(
+                        div()
+                            .id("bottom-new-table")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(theme.surface)
+                            .hover(|style| style.bg(theme.surface_hover))
+                            .cursor_pointer()
+                            .on_click(cx.listener(Self::create_table))
+                            .child(icon(IconName::Table, theme.foreground, 16.0)),
+                    )
+                    .child(palette_button),
+            )
+    }
+
+    /// The Files drawer (the Parallax side menu): the app header, then Tables and Notes as
+    /// flat selectable rows — the active table's views nested beneath it, the selected
+    /// note's links and backlinks underneath the notes — and a footer with CSV import/export
+    /// and the Settings gear. Selecting a row inverts it; the active table carries rename
+    /// (✎) and delete (✕) affordances like the Parallax tree's focused entry.
     fn sidebar(
         &self,
         state: &SpreadsheetState,
@@ -1136,7 +1640,7 @@ impl SheetahApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme().clone();
-        let mut tree = div()
+        let mut drawer = div()
             .id("file-tree")
             .w(px(self.settings.editor.sidebar_width))
             .flex_shrink_0()
@@ -1145,37 +1649,34 @@ impl SheetahApp {
             .gap_2()
             .p_3()
             .bg(theme.panel_background)
-            .child(div().text_sm().child("Project"))
+            .border_r_1()
+            .border_color(theme.border)
             .child(
                 div()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(theme.background)
-                    .child("Local"),
-            )
-            .children(state.backends.iter().map(|backend| {
-                let selected = state.selected_backend.as_deref() == Some(backend.name.as_str());
-                let mut item = div()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .child(format!("{} ({})", backend.name, backend.kind));
-                item = if selected {
-                    item.bg(theme.surface_hover)
-                } else {
-                    item.bg(theme.surface)
-                };
-                item
-            }))
-            .children(state.workspace_dir.as_ref().map(|dir| {
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(app_icon(28.0))
+                    .child(div().flex_1().text_sm().child("Files")),
+            );
+        if let Some(dir) = &state.workspace_dir {
+            let shown = dir.display().to_string();
+            let shown = if shown.chars().count() > 34 {
+                match dir.file_name() {
+                    Some(name) => format!("…/{}", name.to_string_lossy()),
+                    None => shown,
+                }
+            } else {
+                shown
+            };
+            drawer = drawer.child(
                 div()
-                    .px_2()
-                    .py_1()
                     .text_xs()
-                    .child(format!("Workspace: {}", dir.display()))
-            }))
-            .child(div().text_sm().child("Files"))
+                    .text_color(theme.muted_foreground)
+                    .child(format!("Workspace: {shown}")),
+            );
+        }
+        drawer = drawer
             .child(section_label(&theme, IconName::Table, "Tables"))
             .child(
                 div()
@@ -1183,17 +1684,16 @@ impl SheetahApp {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                        this.run_command(Command::BeginTagFilter, cx)
-                    }))
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .bg(if state.tag_filter_editing {
-                        theme.surface_hover
-                    } else {
-                        theme.surface
-                    })
+                    .border_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.surface_hover))
+                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                        this.run_command(Command::BeginTagFilter, cx)
+                    }))
                     .child(icon(IconName::Search, theme.muted_foreground, 12.0))
                     .child(if state.tag_filter_draft.is_empty() {
                         "Search table tags...".to_string()
@@ -1206,31 +1706,27 @@ impl SheetahApp {
                 let expanded = tree_view.is_expanded(&row.id);
                 let selected = tree_view.selected() == Some(&row.id);
                 let active = matches!(row.id, NodeId::Table(id) if Some(id) == state.table_id);
-                let glyph = match node.kind {
-                    NodeKind::Backend => "◈",
-                    NodeKind::Vault => "⌂",
-                    NodeKind::Directory => {
+                let marker = match node.kind {
+                    NodeKind::Backend | NodeKind::Vault | NodeKind::Directory => {
                         if expanded {
                             "▾"
                         } else {
                             "▸"
                         }
                     }
-                    NodeKind::Table => "▦",
-                    NodeKind::Note => "▤",
-                    NodeKind::File(_) => "▢",
+                    NodeKind::Table | NodeKind::Note | NodeKind::File(_) => "·",
                 };
                 let node_id = node.id.clone();
+                let node_id_for_buttons = node_id.clone();
                 let label = node.name.clone();
-                let mut item = div()
+                let main_area = div()
                     .id(format!("node-{node_id}"))
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
-                    .gap_1()
-                    .pl(px(8.0 + row.depth as f32 * 12.0))
-                    .pr_2()
-                    .py_1()
-                    .rounded_md()
+                    .gap_2()
+                    .cursor_pointer()
                     .on_click(
                         cx.listener(move |this: &mut Self, _, _, cx| match node_id.clone() {
                             NodeId::Table(id) => this.select_table(id, cx),
@@ -1240,202 +1736,256 @@ impl SheetahApp {
                             }
                         }),
                     )
-                    .child(glyph)
-                    .child(label);
+                    .child(div().text_sm().child(marker))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_sm()
+                            .child(label),
+                    );
+                let mut item = div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .pl(px(4.0 + row.depth as f32 * 16.0))
+                    .pr_1()
+                    .py_1()
+                    .child(main_area);
                 item = if selected {
-                    item.bg(theme.selected)
+                    item.bg(theme.foreground).text_color(theme.background)
                 } else if active {
                     item.bg(theme.surface_hover)
                 } else {
-                    item.bg(theme.surface)
-                        .hover(|style| style.bg(theme.surface_hover))
+                    item.hover(|style| style.bg(theme.surface_hover))
                 };
+                if active {
+                    item = item
+                        .child(
+                            div()
+                                .id(format!("node-rename-{node_id_for_buttons}"))
+                                .px_1()
+                                .text_sm()
+                                .cursor_pointer()
+                                .on_click(cx.listener(Self::begin_rename))
+                                .child("✎"),
+                        )
+                        .child(
+                            div()
+                                .id(format!("node-delete-{node_id_for_buttons}"))
+                                .px_1()
+                                .text_sm()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this: &mut Self, _, _, cx| {
+                                    this.request_delete(cx);
+                                }))
+                                .child("✕"),
+                        );
+                }
                 // The active table lists its views beneath it, in the same row style.
                 if active {
-                    let mut column = div().id("active-table-views").flex().flex_col().child(item);
+                    let mut column = div().flex().flex_col().child(item);
                     for view in &state.views {
                         let view_id = view.id;
                         let (row_id, label, is_active) = view_row(state, view);
                         let mut row = div()
                             .id(row_id)
-                            .pl(px(8.0 + (row.depth + 1) as f32 * 12.0))
-                            .pr_2()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .pl(px(4.0 + (row.depth + 1) as f32 * 16.0))
+                            .pr_1()
                             .py_1()
-                            .rounded_md()
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_view(view_id, cx);
                             }))
-                            .child(label);
+                            .child(div().text_sm().child("·"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_sm()
+                                    .child(label),
+                            );
                         row = if is_active {
-                            row.bg(theme.selected)
+                            row.bg(theme.foreground).text_color(theme.background)
                         } else {
-                            row.bg(theme.surface)
-                                .hover(|style| style.bg(theme.surface_hover))
+                            row.hover(|style| style.bg(theme.surface_hover))
                         };
                         column = column.child(row);
                     }
-                    return Some(column);
+                    column = column.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .pl(px(20.0 + row.depth as f32 * 16.0))
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                div()
+                                    .id("view-new")
+                                    .px_1()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(theme.surface_hover))
+                                    .on_click(cx.listener(Self::create_view))
+                                    .child("+ New view"),
+                            )
+                            .child(
+                                div()
+                                    .id("view-rename")
+                                    .px_1()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(theme.surface_hover))
+                                    .on_click(cx.listener(Self::begin_view_rename))
+                                    .child("Rename"),
+                            )
+                            .child(
+                                div()
+                                    .id("view-delete")
+                                    .px_1()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(theme.surface_hover))
+                                    .on_click(cx.listener(Self::delete_view))
+                                    .child("Delete"),
+                            ),
+                    );
+                    if state.renaming_view {
+                        column = column.child(
+                            div()
+                                .id("view-rename-draft")
+                                .mx_2()
+                                .my_1()
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(state.view_rename_draft.clone()),
+                        );
+                    }
+                    return Some(column.into_any_element());
                 }
-                Some(item)
+                Some(item.into_any_element())
             }))
             .children(
                 (!state.tag_results.is_empty() || state.tag_filter.is_some())
                     .then(|| div().text_sm().child("Tag results")),
-            )
-            .children(state.tag_results.iter().map(|table| {
-                let id = table.id;
+            );
+        for table in &state.tag_results {
+            let id = table.id;
+            drawer = drawer.child(
                 div()
                     .id(format!("tag-result-{}", id.raw()))
                     .px_2()
                     .py_1()
-                    .rounded_sm()
-                    .bg(theme.surface)
+                    .cursor_pointer()
                     .hover(|style| style.bg(theme.surface_hover))
                     .on_click(
                         cx.listener(move |this: &mut Self, _, _, cx| this.select_table(id, cx)),
                     )
-                    .child(format!("# {}", table.name))
-            }))
-            .child(button(&theme, "New table", cx.listener(Self::create_table)))
-            .child(button(&theme, "New view", cx.listener(Self::create_view)));
-        if state.table_id.is_some() {
-            tree = tree
-                .child(button(&theme, "Rename", cx.listener(Self::begin_rename)))
-                .child(button(
-                    &theme,
-                    "Import CSV",
-                    cx.listener(Self::begin_import_csv),
-                ))
-                .child(button(
-                    &theme,
-                    "Export CSV",
-                    cx.listener(Self::begin_export_csv),
-                ))
-                .child(button(
-                    &theme,
-                    "Delete",
-                    cx.listener(|this: &mut Self, _, _, cx| {
-                        this.request_delete(cx);
-                    }),
-                ))
-                .child(button(
-                    &theme,
-                    "Rename view",
-                    cx.listener(Self::begin_view_rename),
-                ))
-                .child(button(
-                    &theme,
-                    "Delete view",
-                    cx.listener(Self::delete_view),
-                ));
-        }
-        if state.renaming {
-            tree = tree.child(
-                div()
-                    .id("rename-draft")
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(theme.surface)
-                    .child(state.rename_draft.clone()),
-            );
-        }
-        if state.path_prompt.is_some() {
-            tree = tree.child(
-                div()
-                    .id("path-draft")
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(theme.surface)
-                    .child(path_prompt_label(state)),
-            );
-        }
-        if state.renaming_view {
-            tree = tree.child(
-                div()
-                    .id("view-rename-draft")
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(theme.surface)
-                    .child(state.view_rename_draft.clone()),
+                    .child(format!("# {}", table.name)),
             );
         }
 
-        tree =
-            tree.child(section_label(&theme, IconName::Note, "Notes"))
-                .child(
-                    div()
-                        .id("note-tag-filter")
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .on_click(cx.listener(move |this: &mut Self, _, _, _cx| {
-                            this.notes.begin_tag_filter()
-                        }))
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(if notes.tag_filter_editing {
-                            theme.surface_hover
-                        } else {
-                            theme.surface
-                        })
-                        .child(icon(IconName::Search, theme.muted_foreground, 12.0))
-                        .child(if notes.tag_filter_draft.is_empty() {
-                            "Search note tags...".to_string()
-                        } else {
-                            notes.tag_filter_draft.clone()
-                        }),
-                );
+        drawer = drawer
+            .child(section_label(&theme, IconName::Note, "Notes"))
+            .child(
+                div()
+                    .id("note-tag-filter")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.surface_hover))
+                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                        this.notes.begin_tag_filter();
+                        cx.notify();
+                    }))
+                    .child(icon(IconName::Search, theme.muted_foreground, 12.0))
+                    .child(if notes.tag_filter_draft.is_empty() {
+                        "Search note tags...".to_string()
+                    } else {
+                        notes.tag_filter_draft.clone()
+                    }),
+            );
         if notes.tag_filter.is_some() {
-            tree = tree.child(button(
-                &theme,
-                "Clear filter",
-                cx.listener(|this: &mut Self, _, _, cx| this.clear_note_tag_filter(cx)),
-            ));
+            drawer = drawer.child(
+                div()
+                    .id("note-clear-filter")
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.surface_hover))
+                    .on_click(
+                        cx.listener(|this: &mut Self, _, _, cx| this.clear_note_tag_filter(cx)),
+                    )
+                    .child("Clear filter"),
+            );
         }
         for note in notes.visible_notes() {
             let id = note.id.clone();
             let selected = notes.selected.as_ref() == Some(&note.id);
-            let mut item = div()
+            let main_area = div()
                 .id(format!("note-{}", note.id))
                 .flex()
+                .flex_1()
+                .min_w_0()
                 .items_center()
-                .gap_1()
-                .px_2()
-                .py_1()
-                .rounded_md()
+                .gap_2()
+                .pl_1()
+                .cursor_pointer()
                 .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                     this.select_note(id.clone(), cx);
                 }))
-                .child(icon(
-                    IconName::Note,
-                    if selected {
-                        theme.foreground
-                    } else {
-                        theme.muted_foreground
-                    },
-                    14.0,
-                ))
-                .child(note.title.clone());
+                .child(div().text_sm().child("·"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_sm()
+                        .child(note.title.clone()),
+                );
+            let mut item = div().flex().items_center().gap_1().py_1().child(main_area);
             item = if selected {
-                item.bg(theme.selected)
+                item.bg(theme.foreground).text_color(theme.background)
             } else {
-                item.bg(theme.surface)
-                    .hover(|style| style.bg(theme.surface_hover))
+                item.hover(|style| style.bg(theme.surface_hover))
             };
-            tree = tree.child(item);
+            if selected {
+                item = item.child(
+                    div()
+                        .id(format!("note-delete-{}", note.id))
+                        .px_1()
+                        .text_sm()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this: &mut Self, _, _, cx| {
+                            this.notes.request_delete();
+                            cx.notify();
+                        }))
+                        .child("✕"),
+                );
+            }
+            drawer = drawer.child(item);
         }
-        tree = tree.child(button(
-            &theme,
-            "New note",
-            cx.listener(|this: &mut Self, _, _, cx| this.create_note(cx)),
-        ));
 
         if !notes.links.is_empty() {
-            tree = tree.child(div().text_sm().child("Links"));
+            drawer = drawer.child(div().text_sm().child("Links"));
             for link in &notes.links {
                 let mut item = div()
                     .id(format!("note-link-{}", link.target))
@@ -1444,29 +1994,25 @@ impl SheetahApp {
                     .gap_1()
                     .px_2()
                     .py_1()
-                    .rounded_sm()
                     .child(icon(IconName::Link, theme.muted_foreground, 12.0))
-                    .child(note_link_label(link));
+                    .child(div().text_sm().child(note_link_label(link)));
                 if link.kind == LinkKind::Note {
                     let target = link.target.clone();
                     item = item
-                        .bg(theme.surface)
-                        .hover(|style| style.bg(theme.surface_hover))
                         .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_hover))
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                             this.follow_note_link(target.clone(), cx);
                         }));
-                } else {
-                    item = item.bg(theme.background);
                 }
-                tree = tree.child(item);
+                drawer = drawer.child(item);
             }
         }
         if !notes.backlinks.is_empty() {
-            tree = tree.child(div().text_sm().child("Backlinks"));
+            drawer = drawer.child(div().text_sm().child("Backlinks"));
             for backlink in &notes.backlinks {
                 let id = backlink.id.clone();
-                tree = tree.child(
+                drawer = drawer.child(
                     div()
                         .id(format!("note-backlink-{}", backlink.id))
                         .flex()
@@ -1474,66 +2020,289 @@ impl SheetahApp {
                         .gap_1()
                         .px_2()
                         .py_1()
-                        .rounded_sm()
-                        .bg(theme.surface)
-                        .hover(|style| style.bg(theme.surface_hover))
                         .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_hover))
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                             this.select_note(id.clone(), cx);
                         }))
                         .child(icon(IconName::Backlink, theme.muted_foreground, 12.0))
-                        .child(backlink.title.clone()),
+                        .child(div().text_sm().child(backlink.title.clone())),
                 );
             }
         }
-        tree
+
+        drawer = drawer.child(div().h(px(1.)).bg(theme.border));
+        let mut footer = div().flex().gap_2();
+        if state.table_id.is_some() {
+            footer = footer
+                .child(
+                    div()
+                        .id("drawer-import-csv")
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(theme.surface)
+                        .hover(|style| style.bg(theme.surface_hover))
+                        .cursor_pointer()
+                        .on_click(cx.listener(Self::begin_import_csv))
+                        .child("↓"),
+                )
+                .child(
+                    div()
+                        .id("drawer-export-csv")
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(theme.surface)
+                        .hover(|style| style.bg(theme.surface_hover))
+                        .cursor_pointer()
+                        .on_click(cx.listener(Self::begin_export_csv))
+                        .child("↑"),
+                );
+        }
+        footer = footer.child(
+            div()
+                .id("drawer-settings")
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(theme.surface)
+                .hover(|style| style.bg(theme.surface_hover))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
+                .child(icon(IconName::Gear, theme.foreground, 16.0)),
+        );
+        drawer.child(footer)
+    }
+
+    /// The Settings page, reached from the drawer footer's gear button: appearance and
+    /// file-picker choices (applied immediately and persisted to the global settings file),
+    /// then where this workspace's data lives.
+    fn settings_main(&self, state: &SpreadsheetState, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme().clone();
+
+        let mut appearance_row = div()
+            .id("appearance-mode")
+            .flex()
+            .gap_1()
+            .p_1()
+            .rounded_md()
+            .bg(theme.surface);
+        for (ix, mode) in [ColorMode::Auto, ColorMode::Light, ColorMode::Dark]
+            .into_iter()
+            .enumerate()
+        {
+            let label = match mode {
+                ColorMode::Auto => "Auto",
+                ColorMode::Light => "Light",
+                ColorMode::Dark => "Dark",
+            };
+            let selected = self.settings.appearance.color_mode == mode;
+            let mut segment = div()
+                .id(format!("appearance-mode-{ix}"))
+                .flex_1()
+                .text_center()
+                .text_sm()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_appearance_mode(mode, cx);
+                }))
+                .child(label);
+            segment = if selected {
+                segment
+                    .bg(theme.editor_background)
+                    .text_color(theme.foreground)
+            } else {
+                segment
+                    .text_color(theme.muted_foreground)
+                    .hover(|style| style.bg(theme.surface_hover))
+            };
+            appearance_row = appearance_row.child(segment);
+        }
+
+        let mut picker_row = div()
+            .id("file-picker-mode")
+            .flex()
+            .gap_1()
+            .p_1()
+            .rounded_md()
+            .bg(theme.surface);
+        for (ix, mode) in FilePickerMode::ALL.into_iter().enumerate() {
+            let selected = self.settings.files.file_picker == mode;
+            let mut segment = div()
+                .id(format!("file-picker-mode-{ix}"))
+                .flex_1()
+                .text_center()
+                .text_sm()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_file_picker_mode(mode, cx);
+                }))
+                .child(mode.label());
+            segment = if selected {
+                segment
+                    .bg(theme.editor_background)
+                    .text_color(theme.foreground)
+            } else {
+                segment
+                    .text_color(theme.muted_foreground)
+                    .hover(|style| style.bg(theme.surface_hover))
+            };
+            picker_row = picker_row.child(segment);
+        }
+
+        let database_path = self
+            .settings
+            .resolve_in_workspace(&self.settings.database.path);
+        let vault_path = self
+            .settings
+            .resolve_in_workspace(&self.settings.notes.vault_path);
+        let backend_summary = state
+            .backends
+            .iter()
+            .map(|backend| format!("{} ({})", backend.name, backend.kind))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let database_line = if backend_summary.is_empty() {
+            format!("Database: {}", database_path.display())
+        } else {
+            format!("Database: {} ({backend_summary})", database_path.display())
+        };
+        let mut storage = div().flex().flex_col().gap_1().text_sm();
+        for line in [
+            database_line,
+            format!("Notes vault: {}", vault_path.display()),
+        ] {
+            storage = storage.child(div().text_color(theme.muted_foreground).child(line));
+        }
+
+        div()
+            .id("settings-main")
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(app_icon(44.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_xl().child("Sheetah"))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .child("A fast, local-first sheet for notes and data."),
+                            ),
+                    ),
+            )
+            .child(div().text_xl().child("Settings"))
+            .child(div().text_sm().child("Appearance"))
+            .child(appearance_row)
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                    "Palettes come from assets/themes (active: {}); Auto uses the dark palette.",
+                    theme.name
+                )),
+            )
+            .child(div().text_sm().child("File picker"))
+            .child(picker_row)
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("System uses the OS document picker; In-app keeps the typed prompt."),
+            )
+            .child(div().h(px(1.)).bg(theme.border))
+            .child(div().text_sm().child("Storage"))
+            .child(storage)
+    }
+
+    /// Apply an appearance mode: swap the active palette now and persist the choice to the
+    /// global settings file (a workspace overlay still wins on the next load).
+    fn set_appearance_mode(&mut self, mode: ColorMode, cx: &mut Context<Self>) {
+        self.settings.appearance.color_mode = mode;
+        crate::theme::init(cx, &self.settings.appearance);
+        persist_global_settings(|settings| settings.appearance.color_mode = mode);
+        cx.notify();
+    }
+
+    /// Apply a file-picker mode for this session and persist it globally.
+    fn set_file_picker_mode(&mut self, mode: FilePickerMode, cx: &mut Context<Self>) {
+        self.settings.files.file_picker = mode;
+        persist_global_settings(|settings| settings.files.file_picker = mode);
+        cx.notify();
     }
 
     fn tables_main(&self, state: &SpreadsheetState, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
-        let column_count = state.cells.first().map_or(0, Vec::len);
         let column_widths = state.desired_column_widths();
-        let mut columns: Vec<Stateful<Div>> = Vec::new();
-        for column in 0..column_count {
-            let column = column as u32;
-            let width =
-                px(column_widths[column as usize] as f32
-                    * self.settings.editor.column_width_per_char);
-            // The heading's name cycles the sort; the `⊂` chip beside it opens a filter draft
-            // for the column. Sibling targets, so one click cannot trigger both.
-            let mut header = div()
+        let editor_column = state.column_editor.as_ref().map(|editor| editor.column);
+
+        // Header row: a gutter corner over the row numbers, then centred plain headings. The
+        // heading's name cycles the sort; the `⊂` chip beside it opens a filter draft for the
+        // column. Sibling targets, so one click cannot trigger both. The edit pencil shows
+        // only on the selected column; the column being edited is inverted.
+        let mut header = div()
+            .id("grid-header")
+            .flex()
+            .child(div().w(px(32.)).flex_shrink_0());
+        for (column, width_chars) in column_widths.iter().enumerate() {
+            let column_u32 = column as u32;
+            let width = px(*width_chars as f32 * self.settings.editor.column_width_per_char);
+            let editing = editor_column == Some(column_u32);
+            let chip_color = if editing {
+                theme.background
+            } else {
+                theme.muted_foreground
+            };
+            let mut header_cell = div()
                 .id(format!("column-{column}"))
                 .w(width)
+                .flex_shrink_0()
                 .px_2()
                 .py_1()
-                .rounded_sm()
-                .bg(theme.surface_hover)
                 .flex()
                 .items_center()
+                .justify_center()
                 .gap_1()
                 .child(
                     div()
                         .id(format!("column-name-{column}"))
-                        .flex_1()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                            this.cycle_sort(column, cx);
+                            this.cycle_sort(column_u32, cx);
                         }))
-                        .child(div().text_sm().child(state.column_heading(column))),
+                        .child(div().text_sm().child(state.column_heading(column_u32))),
                 )
                 .child(
                     div()
                         .id(format!("column-filter-{column}"))
                         .text_xs()
+                        .text_color(chip_color)
                         .cursor_pointer()
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                            this.begin_filter(column, cx);
+                            this.begin_filter(column_u32, cx);
                         }))
                         .child("⊂"),
                 );
-            if state.selected_column() == column {
+            if state.selected_column() == column_u32 {
                 // The edit pencil shows only on the selected column.
-                header = header.bg(theme.selected).child(
+                header_cell = header_cell.child(
                     div()
                         .id(format!("column-edit-{column}"))
                         .cursor_pointer()
@@ -1542,143 +2311,90 @@ impl SheetahApp {
                             // SelectCell then BeginColumnEditor separately could
                             // let the editor open on the previous column.
                             let row = this.session.state().selected_row();
-                            this.session.select_cell(column, row);
+                            this.session.select_cell(column_u32, row);
                             this.run_command(Command::BeginColumnEditor, cx);
                         }))
-                        .child(icon(IconName::Pencil, theme.foreground, 14.0)),
+                        .child(icon(
+                            IconName::Pencil,
+                            if editing {
+                                theme.background
+                            } else {
+                                theme.foreground
+                            },
+                            14.0,
+                        )),
                 );
             }
-
-            let mut column_element = div()
-                .id(format!("grid-column-{column}"))
-                .w(width)
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(header);
-            // `row_order` is the list of visible rows after sorts and filters; `displayed_cell`
-            // maps each display row back to its stored row.
-            for row in 0..state.row_order.len() {
-                let row = row as u32;
-                let selected = state.is_selected(column, row);
-                let text = state.displayed_cell(column, row);
-                let listener = cx.listener(move |this: &mut Self, _, _, cx| {
-                    this.run_command(Command::SelectCell { column, row }, cx);
-                });
-
-                let mut cell = div()
-                    .id(format!("cell-{column}-{row}"))
-                    .on_click(listener)
-                    .w(width)
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(theme.surface)
-                    .child(markdown_cell_text(state, column, text, &theme));
-                if selected {
-                    cell = cell.bg(theme.selected);
-                }
-                column_element = column_element.child(cell);
+            if editing {
+                header_cell = header_cell
+                    .bg(theme.foreground)
+                    .text_color(theme.background);
             }
-            columns.push(column_element);
+            header = header.child(header_cell);
         }
 
-        let palette_panel = state
-            .command_palette
-            .clone()
-            .map(|palette| self.command_palette_panel(&palette, &theme, cx));
-        let step_panel = state
-            .command_step
-            .clone()
-            .map(|step| self.command_step_panel(&step, &theme, cx));
-
-        let mut main = div()
-            .id("tables-main")
-            .flex_1()
-            .flex()
-            .flex_col()
-            .child(
+        // Body rows: a centred row-number gutter, then bordered cells with centred text; the
+        // selected cell is inverted. `row_order` is the visible row list after sorts and
+        // filters; `displayed_cell` maps each display row back to its stored row.
+        let mut rows = div().id("grid-rows").flex().flex_col();
+        for row in 0..state.row_order.len() {
+            let row_u32 = row as u32;
+            let mut row_element = div().flex().child(
                 div()
+                    .w(px(32.))
+                    .flex_shrink_0()
                     .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .p_4()
-                    .pb_0()
-                    .child(button(&theme, "Add row", cx.listener(Self::add_row)))
-                    .child(button(&theme, "Add column", cx.listener(Self::add_column)))
-                    .child(button(
-                        &theme,
-                        "Insert row",
-                        cx.listener(|this: &mut Self, _, _, cx| this.insert_row_at(cx)),
-                    ))
-                    .child(button(
-                        &theme,
-                        "Insert column",
-                        cx.listener(|this: &mut Self, _, _, cx| this.insert_column_at(cx)),
-                    ))
-                    .child(button(
-                        &theme,
-                        "Delete row",
-                        cx.listener(|this: &mut Self, _, _, cx| this.delete_row(cx)),
-                    ))
-                    .child(button(
-                        &theme,
-                        "Delete column",
-                        cx.listener(|this: &mut Self, _, _, cx| this.request_delete_column(cx)),
-                    ))
-                    .child(button(
-                        &theme,
-                        "Col ◀",
-                        cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(-1, cx)),
-                    ))
-                    .child(button(
-                        &theme,
-                        "Col ▶",
-                        cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(1, cx)),
-                    ))
-                    .child(button(&theme, "Save", cx.listener(Self::save)))
-                    .child(commands_button(
-                        &theme,
-                        cx.listener(|this: &mut Self, _, _, cx| {
-                            this.run_command(Command::BeginCommandPalette, cx);
-                        }),
-                    )),
-            )
-            .child(
-                div()
-                    .px_4()
-                    .py_1()
+                    .items_center()
+                    .justify_center()
                     .text_sm()
-                    .child(match &self.dialog_notice {
-                        Some(notice) => format!("{} — {notice}", status_line(state)),
-                        None => status_line(state),
-                    }),
-            )
-            .children(
-                filter_draft_line(state).map(|line| div().px_4().py_1().text_sm().child(line)),
-            )
-            .children(palette_panel)
-            .children(step_panel)
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .gap_2()
-                    .px_4()
-                    .pb_4()
-                    .children(columns),
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{}", row + 1)),
             );
-        if let Some(editor) = state.column_editor.clone() {
+            for (column, width_chars) in column_widths.iter().enumerate() {
+                let column_u32 = column as u32;
+                let width = px(*width_chars as f32 * self.settings.editor.column_width_per_char);
+                let selected = state.is_selected(column_u32, row_u32);
+                let text = state.displayed_cell(column_u32, row_u32);
+                let mut cell = div()
+                    .id(format!("cell-{column}-{row}"))
+                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                        this.run_command(
+                            Command::SelectCell {
+                                column: column_u32,
+                                row: row_u32,
+                            },
+                            cx,
+                        );
+                    }))
+                    .w(width)
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_1()
+                    .border_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .child(markdown_cell_text(state, column_u32, text, &theme));
+                if selected {
+                    cell = cell.bg(theme.foreground).text_color(theme.background);
+                }
+                row_element = row_element.child(cell);
+            }
+            rows = rows.child(row_element);
+        }
+
+        // The column editor sits directly under the header, as on Parallax: heading, name
+        // field, type dropdown, Save/Cancel.
+        let editor_panel = state.column_editor.clone().map(|editor| {
             let dropdown_label = column_type_dropdown_label(&editor, self.column_dropdown_open);
             let mut panel = div()
-                .mx_4()
-                .mb_2()
-                .p_3()
-                .w(px(360.))
                 .relative()
                 .flex()
                 .flex_col()
                 .gap_2()
+                .p_3()
                 .rounded_md()
                 .border_1()
                 .border_color(theme.border)
@@ -1699,7 +2415,7 @@ impl SheetahApp {
                                 .rounded_sm()
                                 .bg(theme.surface)
                                 .border_1()
-                                .border_color(theme.selected)
+                                .border_color(theme.border)
                                 .child(editor.name.clone()),
                         ),
                 )
@@ -1718,7 +2434,7 @@ impl SheetahApp {
                                 .rounded_sm()
                                 .bg(theme.surface)
                                 .border_1()
-                                .border_color(theme.selected)
+                                .border_color(theme.border)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this: &mut Self, _, _, cx| {
                                     this.column_dropdown_open = !this.column_dropdown_open;
@@ -1726,38 +2442,17 @@ impl SheetahApp {
                                 }))
                                 .child(dropdown_label),
                         ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(button(
-                            &theme,
-                            "Save",
-                            cx.listener(|this: &mut Self, _, _, cx| this.commit_column_editor(cx)),
-                        ))
-                        .child(button(
-                            &theme,
-                            "Cancel",
-                            cx.listener(|this: &mut Self, _, _, cx| {
-                                this.cancel_column_editor(cx);
-                            }),
-                        )),
                 );
             if self.column_dropdown_open {
                 panel = panel.child(
                     div()
-                        .absolute()
-                        .left(px(76.))
-                        .top(px(-230.))
-                        .w(px(244.))
+                        .ml(px(56.))
                         .flex()
                         .flex_col()
                         .p_1()
                         .rounded_md()
                         .border_1()
-                        .border_color(theme.selected)
+                        .border_color(theme.border)
                         .bg(theme.surface)
                         .children(ColumnKind::OPTIONS.iter().copied().enumerate().map(
                             |(index, kind)| {
@@ -1782,7 +2477,8 @@ impl SheetahApp {
                                         kind.label()
                                     });
                                 if selected {
-                                    option = option.bg(theme.selected);
+                                    option =
+                                        option.bg(theme.foreground).text_color(theme.background);
                                 } else {
                                     option = option.hover(|style| style.bg(theme.surface_hover));
                                 }
@@ -1791,14 +2487,103 @@ impl SheetahApp {
                         )),
                 );
             }
-            main = main.child(panel);
+            panel = panel.child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(button(
+                        &theme,
+                        "Save",
+                        cx.listener(|this: &mut Self, _, _, cx| this.commit_column_editor(cx)),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Cancel",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.cancel_column_editor(cx);
+                        }),
+                    )),
+            );
+            panel
+        });
+
+        // Bottom stack, Parallax-style: transient lines and confirmations, the primary
+        // structure commands, the quieter structural edits they do not cover, then the
+        // selection address with its navigation pad.
+        let mut stack = div().flex().flex_col().gap_2();
+        if let Some(line) = filter_draft_line(state) {
+            stack = stack.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(line),
+            );
+        }
+        if state.renaming {
+            stack = stack.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("rename-draft")
+                            .flex_1()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(format!("{}▏", state.rename_draft)),
+                    )
+                    .child(ghost_button(
+                        &theme,
+                        "rename-save",
+                        "Save",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(Command::Commit, cx);
+                        }),
+                    ))
+                    .child(ghost_button(
+                        &theme,
+                        "rename-cancel",
+                        "Cancel",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(Command::Cancel, cx);
+                        }),
+                    )),
+            );
+        }
+        if state.path_prompt.is_some() {
+            stack = stack.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("path-draft")
+                            .flex_1()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(path_prompt_label(state)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Enter confirm · Esc cancel"),
+                    ),
+            );
         }
         if state.pending_delete.is_some() {
             let name = pending_delete_name(state);
-            main = main.child(
+            stack = stack.child(
                 div()
-                    .mx_4()
-                    .mb_2()
                     .flex()
                     .gap_2()
                     .items_center()
@@ -1816,10 +2601,8 @@ impl SheetahApp {
         }
         if state.pending_column_delete.is_some() {
             let name = pending_column_delete_name(state);
-            main = main.child(
+            stack = stack.child(
                 div()
-                    .mx_4()
-                    .mb_2()
                     .flex()
                     .gap_2()
                     .items_center()
@@ -1839,46 +2622,156 @@ impl SheetahApp {
                     )),
             );
         }
+        stack = stack
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(button(&theme, "+ Row", cx.listener(Self::add_row)))
+                    .child(button(&theme, "+ Column", cx.listener(Self::add_column)))
+                    .child(button(&theme, "Save", cx.listener(Self::save))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(ghost_button(
+                        &theme,
+                        "insert-row",
+                        "Insert row",
+                        cx.listener(|this: &mut Self, _, _, cx| this.insert_row_at(cx)),
+                    ))
+                    .child(ghost_button(
+                        &theme,
+                        "insert-column",
+                        "Insert column",
+                        cx.listener(|this: &mut Self, _, _, cx| this.insert_column_at(cx)),
+                    ))
+                    .child(ghost_button(
+                        &theme,
+                        "delete-row",
+                        "Delete row",
+                        cx.listener(|this: &mut Self, _, _, cx| this.delete_row(cx)),
+                    ))
+                    .child(ghost_button(
+                        &theme,
+                        "delete-column",
+                        "Delete column",
+                        cx.listener(|this: &mut Self, _, _, cx| this.request_delete_column(cx)),
+                    ))
+                    .child(ghost_button(
+                        &theme,
+                        "move-column-left",
+                        "Col ◀",
+                        cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(-1, cx)),
+                    ))
+                    .child(ghost_button(
+                        &theme,
+                        "move-column-right",
+                        "Col ▶",
+                        cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(1, cx)),
+                    ))
+                    .child(ghost_button(
+                        &theme,
+                        "import-csv",
+                        "Import CSV",
+                        cx.listener(Self::begin_import_csv),
+                    ))
+                    .child(ghost_button(
+                        &theme,
+                        "export-csv",
+                        "Export CSV",
+                        cx.listener(Self::begin_export_csv),
+                    )),
+            );
+        let address = format!(
+            "{}{}",
+            spreadsheet_column_name(state.selected_column() as usize),
+            state.selected_row() + 1
+        );
+        let nav_button = |label: &'static str,
+                          id: &'static str,
+                          columns: i32,
+                          rows_delta: i32,
+                          cx: &mut Context<Self>|
+         -> Stateful<Div> {
+            ghost_button(
+                &theme,
+                id,
+                label,
+                cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.run_command(
+                        Command::MoveSelection {
+                            columns,
+                            rows: rows_delta,
+                        },
+                        cx,
+                    );
+                }),
+            )
+        };
+        stack = stack.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .id("cell-address")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(theme.surface)
+                        .text_sm()
+                        .child(address),
+                )
+                .child(nav_button("◀", "nav-left", -1, 0, cx))
+                .child(nav_button("▲", "nav-up", 0, -1, cx))
+                .child(nav_button("▼", "nav-down", 0, 1, cx))
+                .child(nav_button("▶", "nav-right", 1, 0, cx)),
+        );
 
-        main
+        div()
+            .id("tables-main")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .child(header)
+            .children(editor_panel)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(rows),
+            )
+            .child(stack)
     }
 
-    /// The command palette: a query line and the ranked commands, with the highlighted row
-    /// runnable by click as well as by Enter.
+    /// The command palette sheet: ranked entries first (scrolling), the query field below
+    /// them, Parallax-style. The highlighted row is inverted and runnable by click as well
+    /// as by Enter.
     fn command_palette_panel(
         &self,
         palette: &CommandPalette,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let mut panel = div()
-            .id("command-palette")
-            .mx_4()
-            .mb_2()
-            .p_3()
-            .w(px(420.))
-            .flex()
-            .flex_col()
-            .gap_1()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.selected)
-            .bg(theme.editor_background)
-            .child(
-                div()
-                    .id("command-palette-query")
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(theme.surface)
-                    .child(format!("> {}", palette.query)),
-            );
+        let mut rows: Vec<AnyElement> = Vec::new();
         if palette.entries.is_empty() {
-            panel = panel.child(
+            rows.push(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No matching commands"),
+                    .child("No matching commands")
+                    .into_any_element(),
             );
         } else {
             for (index, entry) in palette.entries.iter().enumerate() {
@@ -1894,65 +2787,71 @@ impl SheetahApp {
                     }))
                     .child(entry.label);
                 row = if index == palette.selected {
-                    row.bg(theme.selected)
+                    row.bg(theme.foreground).text_color(theme.background)
                 } else {
-                    row.bg(theme.surface)
-                        .hover(|style| style.bg(theme.surface_hover))
+                    row.hover(|style| style.bg(theme.surface_hover))
                 };
-                panel = panel.child(row);
+                rows.push(row.into_any_element());
             }
         }
-        panel.child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("Type to filter · ↑↓ choose · Enter run · Esc close"),
-        )
+        div()
+            .id("command-palette")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.editor_background)
+            .max_h(px(320.))
+            .child(
+                div()
+                    .id("command-palette-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .id("command-palette-query")
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(format!("> {}", palette.query)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Type to filter · ↑↓ choose · Enter run · Esc close"),
+            )
     }
 
-    /// One step of a multi-step command: the prompt, the typed draft (or the
-    /// filtered choices, clickable as well as Enter-runnable), and the keys.
+    /// One step of a multi-step command as a sheet: the prompt, the filtered choices
+    /// (clickable as well as Enter-runnable), and the typed draft field at the bottom.
     fn command_step_panel(
         &self,
         step: &CommandStep,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let mut panel = div()
-            .id("command-step")
-            .mx_4()
-            .mb_2()
-            .p_3()
-            .w(px(420.))
-            .flex()
-            .flex_col()
-            .gap_1()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.selected)
-            .bg(theme.editor_background)
-            .child(
-                div()
-                    .text_sm()
-                    .child(format!("{}: {}", step.title, step.prompt)),
-            )
-            .child(
-                div()
-                    .id("command-step-draft")
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(theme.surface)
-                    .child(format!("> {}", step.draft)),
-            );
+        let mut rows: Vec<AnyElement> = Vec::new();
         if !step.free_text {
             let options = step.filtered_options();
             if options.is_empty() {
-                panel = panel.child(
+                rows.push(
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("No matching choices"),
+                        .child("No matching choices")
+                        .into_any_element(),
                 );
             } else {
                 for (index, option) in options.iter().enumerate() {
@@ -1968,21 +2867,59 @@ impl SheetahApp {
                         }))
                         .child(option.label.clone());
                     row = if index == step.selected {
-                        row.bg(theme.selected)
+                        row.bg(theme.foreground).text_color(theme.background)
                     } else {
-                        row.bg(theme.surface)
-                            .hover(|style| style.bg(theme.surface_hover))
+                        row.hover(|style| style.bg(theme.surface_hover))
                     };
-                    panel = panel.child(row);
+                    rows.push(row.into_any_element());
                 }
             }
         }
-        panel.child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("Type to answer/filter · ↑↓ choose · Enter next · Esc cancel"),
-        )
+        div()
+            .id("command-step")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.editor_background)
+            .max_h(px(320.))
+            .child(
+                div()
+                    .text_sm()
+                    .px_2()
+                    .py_1()
+                    .child(format!("{}: {}", step.title, step.prompt)),
+            )
+            .child(
+                div()
+                    .id("command-step-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .id("command-step-draft")
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(format!("> {}", step.draft)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Type to answer/filter · ↑↓ choose · Enter next · Esc cancel"),
+            )
     }
 
     fn notes_main(&self, state: &NotesState, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1990,19 +2927,27 @@ impl SheetahApp {
         let mut main = div()
             .id("notes-main")
             .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
+            .gap_2()
+            .p_4()
+            .child(if state.editing {
+                self.editor_pane(state, &theme, cx).into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.note_properties_panel(state, &theme, cx))
+                    .child(self.note_body_element(state, &theme, cx))
+                    .into_any_element()
+            })
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .p_4()
-                    .pb_0()
-                    .child(button(
-                        &theme,
-                        "New note",
-                        cx.listener(|this: &mut Self, _, _, cx| this.create_note(cx)),
-                    ))
                     .child(button(
                         &theme,
                         "Edit",
@@ -2034,33 +2979,11 @@ impl SheetahApp {
                         "Find",
                         cx.listener(|this: &mut Self, _, _, cx| this.begin_full_text_search(cx)),
                     )),
-            )
-            .child(
-                div()
-                    .px_4()
-                    .py_1()
-                    .text_sm()
-                    .child(notes_status_line(state)),
-            )
-            .child(if state.search_mode.is_some() {
-                self.note_search_panel(state, &theme, cx).into_any_element()
-            } else if state.editing {
-                self.editor_pane(state, &theme, cx).into_any_element()
-            } else {
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .child(self.note_properties_panel(state, &theme, cx))
-                    .child(self.note_body_element(state, &theme, cx))
-                    .into_any_element()
-            });
+            );
         if state.pending_delete.is_some() {
             main = main.child(
                 div()
                     .id("note-delete-confirm")
-                    .mx_4()
-                    .mb_2()
                     .flex()
                     .gap_2()
                     .items_center()
@@ -2086,7 +3009,8 @@ impl SheetahApp {
         main
     }
 
-    /// The quick switcher / full-text find overlay: a query field and ranked results.
+    /// The quick switcher / full-text find sheet: ranked results first, the query field at
+    /// the bottom (Parallax palette style), rendered over the notes view.
     fn note_search_panel(
         &self,
         state: &NotesState,
@@ -2098,51 +3022,22 @@ impl SheetahApp {
             Some(NotesSearchMode::FullText) => "Search note bodies…",
             None => "",
         };
-        let mut panel = div()
-            .id("note-search")
-            .flex_1()
-            .mx_4()
-            .mb_4()
-            .p_3()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.panel_background)
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .id("note-search-query")
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(theme.surface)
-                    .child(icon(IconName::Search, theme.muted_foreground, 12.0))
-                    .child(if state.search_query.is_empty() {
-                        placeholder.to_string()
-                    } else {
-                        state.search_query.clone()
-                    }),
-            );
+        let mut rows = Vec::new();
         if state.search_results.is_empty() {
             let message = if state.search_query.trim().is_empty() {
-                if state.search_mode == Some(NotesSearchMode::FullText) {
-                    "Type to search note bodies"
-                } else {
-                    "Type to filter notes"
+                match state.search_mode {
+                    Some(NotesSearchMode::FullText) => "Type to search note bodies",
+                    _ => "Type to filter notes",
                 }
             } else {
                 "No matches"
             };
-            panel = panel.child(
+            rows.push(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(message),
+                    .child(message)
+                    .into_any_element(),
             );
         } else {
             for (index, hit) in state.search_results.iter().enumerate() {
@@ -2160,6 +3055,7 @@ impl SheetahApp {
                     .px_2()
                     .py_1()
                     .rounded_sm()
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                         this.notes.cancel_search();
                         this.select_note(id.clone(), cx);
@@ -2169,25 +3065,68 @@ impl SheetahApp {
                     row = row.child(
                         div()
                             .text_sm()
-                            .text_color(theme.muted_foreground)
+                            .text_color(if selected {
+                                theme.background
+                            } else {
+                                theme.muted_foreground
+                            })
                             .child(detail),
                     );
                 }
                 row = if selected {
-                    row.bg(theme.selected)
+                    row.bg(theme.foreground).text_color(theme.background)
                 } else {
-                    row.bg(theme.surface)
-                        .hover(|style| style.bg(theme.surface_hover))
+                    row.hover(|style| style.bg(theme.surface_hover))
                 };
-                panel = panel.child(row);
+                rows.push(row.into_any_element());
             }
         }
-        panel.child(
-            div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child("Enter open · ↑↓ move · Esc close"),
-        )
+        div()
+            .id("note-search")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.editor_background)
+            .max_h(px(320.))
+            .child(
+                div()
+                    .id("note-search-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .id("note-search-query")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(icon(IconName::Search, theme.muted_foreground, 12.0))
+                    .child(if state.search_query.is_empty() {
+                        placeholder.to_string()
+                    } else {
+                        state.search_query.clone()
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Enter open · ↑↓ move · Esc close"),
+            )
     }
 
     /// The editing pane: one clickable line per draft row, with the selection highlighted and a
@@ -2232,13 +3171,7 @@ impl SheetahApp {
         div()
             .id("note-editor")
             .flex_1()
-            .mx_4()
-            .mb_4()
-            .p_3()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.editor_background)
+            .min_h_0()
             .flex()
             .flex_col()
             .children(lines)
@@ -2645,6 +3578,7 @@ enum ScreenshotState {
     Formula,
     CsvPathPrompt,
     CommandPalette,
+    SettingsPage,
 }
 
 #[cfg(test)]
@@ -2661,6 +3595,7 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "formula" => ScreenshotState::Formula,
         "csv-path-prompt" => ScreenshotState::CsvPathPrompt,
         "command-palette" => ScreenshotState::CommandPalette,
+        "settings" => ScreenshotState::SettingsPage,
         _ => ScreenshotState::Default,
     }
 }
@@ -2704,6 +3639,18 @@ fn app_window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
     }
 }
 
+/// Persist one global-settings change (the Settings tab's segmented choices): load only the
+/// global layer, mutate it, and write it back — the same best-effort pattern as
+/// `Settings::record_workspace_in_global`, so workspace-overlay values are never baked in.
+fn persist_global_settings(update: impl FnOnce(&mut Settings)) {
+    let Some(path) = Settings::global_path() else {
+        return;
+    };
+    let mut settings = Settings::load_from(Some(&path), None).unwrap_or_default();
+    update(&mut settings);
+    let _ = settings.write_to(&path);
+}
+
 fn button(
     theme: &Theme,
     label: impl Into<String>,
@@ -2722,25 +3669,24 @@ fn button(
         .child(label)
 }
 
-/// The commands launcher: the Sheetah logo (Rising Bars) is the command icon.
-fn commands_button(
+/// A quiet text button for the sheet's secondary structural row: no fill until hovered.
+fn ghost_button(
     theme: &Theme,
+    id: &'static str,
+    label: impl Into<String>,
     listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     div()
-        .id("open-commands")
-        .px_3()
+        .id(id)
+        .px_2()
         .py_1()
-        .rounded_md()
-        .bg(theme.surface)
-        .hover(|style| style.bg(theme.surface_hover))
+        .rounded_sm()
+        .text_sm()
+        .text_color(theme.muted_foreground)
+        .hover(|style| style.bg(theme.surface_hover).text_color(theme.foreground))
         .cursor_pointer()
-        .flex()
-        .items_center()
-        .gap_2()
         .on_click(listener)
-        .child(app_icon(16.0))
-        .child("Commands")
+        .child(label.into())
 }
 
 fn field_label(theme: &Theme, label: &'static str) -> impl IntoElement {
@@ -2762,17 +3708,7 @@ impl SheetahApp {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let mut panel = div()
-            .id("note-properties")
-            .mx_4()
-            .mb_2()
-            .p_2()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
-            .flex()
-            .flex_col()
-            .gap_1();
+        let mut panel = div().id("note-properties").flex().flex_col().gap_1();
         for key in FrontmatterKey::ALL {
             let saved = key.display_value(&state.frontmatter);
             let editing = state.property_edit.as_ref().filter(|edit| edit.key == key);
@@ -2837,17 +3773,7 @@ impl SheetahApp {
         } else {
             self.note_document(state, theme, cx)
         };
-        div()
-            .id("note-body")
-            .flex_1()
-            .mx_4()
-            .mb_4()
-            .p_3()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.editor_background)
-            .child(body)
+        div().id("note-body").flex_1().min_h_0().child(body)
     }
 
     /// The note body line by line: task lines get a clickable checkbox, everything else goes
@@ -3585,6 +4511,82 @@ mod tests {
     }
 
     #[test]
+    fn document_tabs_open_activate_and_close_like_parallax() {
+        let mut tabs: Vec<OpenTab> = Vec::new();
+        let mut active = 0;
+        assert_eq!(
+            open_or_activate_tab(&mut tabs, &mut active, OpenTab::Table(TableId::new(1))),
+            0
+        );
+        assert_eq!(
+            open_or_activate_tab(&mut tabs, &mut active, OpenTab::Note(note_id("Trip"))),
+            1
+        );
+        // Reopening an open document activates its tab instead of duplicating it.
+        assert_eq!(
+            open_or_activate_tab(&mut tabs, &mut active, OpenTab::Table(TableId::new(1))),
+            0
+        );
+        assert_eq!(tabs.len(), 2);
+
+        // Closing a tab before the active one shifts the active index left.
+        let mut tabs = vec![
+            OpenTab::Table(TableId::new(1)),
+            OpenTab::Settings,
+            OpenTab::Note(note_id("Trip")),
+        ];
+        let mut active = 2;
+        close_tab(&mut tabs, &mut active, 0);
+        assert_eq!(active, 1);
+        assert_eq!(tabs[active], OpenTab::Note(note_id("Trip")));
+
+        // Closing the active tab clamps to the tab that takes its place.
+        close_tab(&mut tabs, &mut active, 1);
+        assert_eq!(active, 0);
+        assert_eq!(tabs[active], OpenTab::Settings);
+
+        // Closing out of range is a no-op; closing the last tab empties the list.
+        close_tab(&mut tabs, &mut active, 9);
+        assert_eq!(tabs.len(), 1);
+        close_tab(&mut tabs, &mut active, 0);
+        assert!(tabs.is_empty());
+        assert_eq!(active, 0);
+    }
+
+    #[test]
+    fn tab_titles_fall_back_until_documents_load() {
+        let tables = vec![TableSummary {
+            id: TableId::new(1),
+            name: "Sheet1".to_string(),
+        }];
+        let notes = vec![NoteSummary {
+            id: note_id("Trip"),
+            title: "Trip".to_string(),
+            tags: Vec::new(),
+            aliases: Vec::new(),
+        }];
+        assert_eq!(
+            tab_title(&OpenTab::Table(TableId::new(1)), &tables, &notes),
+            "Sheet1"
+        );
+        assert_eq!(
+            tab_title(&OpenTab::Table(TableId::new(9)), &tables, &notes),
+            "Sheet"
+        );
+        assert_eq!(
+            tab_title(&OpenTab::Note(note_id("Trip")), &tables, &notes),
+            "Trip"
+        );
+        assert_eq!(tab_title(&OpenTab::Settings, &tables, &notes), "Settings");
+    }
+
+    #[test]
+    fn note_count_line_counts_chars_not_bytes() {
+        assert_eq!(note_count_line("héllo\nwörld"), "11 chars · 2 lines");
+        assert_eq!(note_count_line(""), "0 chars · 0 lines");
+    }
+
+    #[test]
     fn sidebar_lists_the_active_tables_views_with_the_active_one_marked() {
         let mut state = state();
         state.views = vec![
@@ -3622,6 +4624,7 @@ mod tests {
     #[test]
     fn screenshot_state_selects_each_prepared_view() {
         assert_eq!(screenshot_state("editor"), ScreenshotState::Editor);
+        assert_eq!(screenshot_state("settings"), ScreenshotState::SettingsPage);
         assert_eq!(screenshot_state("notes"), ScreenshotState::Notes);
         assert_eq!(
             screenshot_state("notes-editing"),
@@ -3910,11 +4913,41 @@ mod tests {
                     this.view = AppView::Notes;
                     let notes = this.notes.clone();
                     this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note(note_id("Spring Trip")).await;
+                        let _ = notes.select_note_by_name("Spring Trip").await;
                     });
                     cx.notify();
                 });
                 cx.run_until_parked();
+                // A late-completing notes `open()` can reset the selection to the first
+                // note, and `run_until_parked` does not wait for Tokio wall-time; poll
+                // (with brief sleeps) until Spring Trip is actually selected.
+                for _attempt in 0..50 {
+                    let app = window.entity(&cx).expect("screenshot entity");
+                    let mut settled = false;
+                    app.update(&mut cx, |this, cx| {
+                        let spring_trip = this
+                            .notes
+                            .state()
+                            .notes
+                            .iter()
+                            .find(|note| note.title == "Spring Trip")
+                            .map(|note| note.id.clone());
+                        settled = spring_trip
+                            .as_ref()
+                            .map(|id| this.notes.state().selected.as_ref() == Some(id))
+                            .unwrap_or(false);
+                        if !settled {
+                            if let Some(id) = spring_trip {
+                                this.select_note(id, cx);
+                            }
+                        }
+                    });
+                    cx.run_until_parked();
+                    if settled {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
             }
             ScreenshotState::NotesEditing => {
                 let app = window.entity(&cx).expect("screenshot entity");
@@ -3922,11 +4955,41 @@ mod tests {
                     this.view = AppView::Notes;
                     let notes = this.notes.clone();
                     this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note(note_id("Spring Trip")).await;
+                        let _ = notes.select_note_by_name("Spring Trip").await;
                     });
                     cx.notify();
                 });
                 cx.run_until_parked();
+                // A late-completing notes `open()` can reset the selection to the first
+                // note, and `run_until_parked` does not wait for Tokio wall-time; poll
+                // (with brief sleeps) until Spring Trip is actually selected.
+                for _attempt in 0..50 {
+                    let app = window.entity(&cx).expect("screenshot entity");
+                    let mut settled = false;
+                    app.update(&mut cx, |this, cx| {
+                        let spring_trip = this
+                            .notes
+                            .state()
+                            .notes
+                            .iter()
+                            .find(|note| note.title == "Spring Trip")
+                            .map(|note| note.id.clone());
+                        settled = spring_trip
+                            .as_ref()
+                            .map(|id| this.notes.state().selected.as_ref() == Some(id))
+                            .unwrap_or(false);
+                        if !settled {
+                            if let Some(id) = spring_trip {
+                                this.select_note(id, cx);
+                            }
+                        }
+                    });
+                    cx.run_until_parked();
+                    if settled {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
                 // Open the editor, type a sentence, and select its last word so the capture
                 // shows the block cursor, the selection background, and the "edited" status.
                 let app = window.entity(&cx).expect("screenshot entity");
@@ -3947,11 +5010,41 @@ mod tests {
                     this.view = AppView::Notes;
                     let notes = this.notes.clone();
                     this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note(note_id("Spring Trip")).await;
+                        let _ = notes.select_note_by_name("Spring Trip").await;
                     });
                     cx.notify();
                 });
                 cx.run_until_parked();
+                // A late-completing notes `open()` can reset the selection to the first
+                // note, and `run_until_parked` does not wait for Tokio wall-time; poll
+                // (with brief sleeps) until Spring Trip is actually selected.
+                for _attempt in 0..50 {
+                    let app = window.entity(&cx).expect("screenshot entity");
+                    let mut settled = false;
+                    app.update(&mut cx, |this, cx| {
+                        let spring_trip = this
+                            .notes
+                            .state()
+                            .notes
+                            .iter()
+                            .find(|note| note.title == "Spring Trip")
+                            .map(|note| note.id.clone());
+                        settled = spring_trip
+                            .as_ref()
+                            .map(|id| this.notes.state().selected.as_ref() == Some(id))
+                            .unwrap_or(false);
+                        if !settled {
+                            if let Some(id) = spring_trip {
+                                this.select_note(id, cx);
+                            }
+                        }
+                    });
+                    cx.run_until_parked();
+                    if settled {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
                     this.notes.begin_quick_switch();
@@ -3970,11 +5063,41 @@ mod tests {
                     this.view = AppView::Notes;
                     let notes = this.notes.clone();
                     this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note(note_id("Spring Trip")).await;
+                        let _ = notes.select_note_by_name("Spring Trip").await;
                     });
                     cx.notify();
                 });
                 cx.run_until_parked();
+                // A late-completing notes `open()` can reset the selection to the first
+                // note, and `run_until_parked` does not wait for Tokio wall-time; poll
+                // (with brief sleeps) until Spring Trip is actually selected.
+                for _attempt in 0..50 {
+                    let app = window.entity(&cx).expect("screenshot entity");
+                    let mut settled = false;
+                    app.update(&mut cx, |this, cx| {
+                        let spring_trip = this
+                            .notes
+                            .state()
+                            .notes
+                            .iter()
+                            .find(|note| note.title == "Spring Trip")
+                            .map(|note| note.id.clone());
+                        settled = spring_trip
+                            .as_ref()
+                            .map(|id| this.notes.state().selected.as_ref() == Some(id))
+                            .unwrap_or(false);
+                        if !settled {
+                            if let Some(id) = spring_trip {
+                                this.select_note(id, cx);
+                            }
+                        }
+                    });
+                    cx.run_until_parked();
+                    if settled {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
                     this.notes.begin_full_text_search();
@@ -3995,52 +5118,120 @@ mod tests {
                 let spreadsheet = window.entity(&cx).expect("screenshot entity");
                 let session = spreadsheet.update(&mut cx, |this, _| this.session.clone());
                 let weak = spreadsheet.downgrade();
+                // Wait for the startup attach/open to settle first: demo commits made
+                // against the pre-attach in-memory backend would be lost when `open()`
+                // reloads state from the workspace backend.
+                for _attempt in 0..50 {
+                    cx.run_until_parked();
+                    let open = spreadsheet.update(&mut cx, |this, _| {
+                        let state = this.session.state();
+                        state.table_id.is_some()
+                            && !state.backends.is_empty()
+                            && state.workspace_dir.is_some()
+                    });
+                    if open {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                // Run the demo sequence on the app's Tokio runtime: `cycle_sort` persists
+                // the view through the workspace backend, which needs a Tokio reactor
+                // (GPUI's executor would pend forever).
+                let tokio_handle =
+                    spreadsheet.update(&mut cx, |this, _| this.tokio.handle().clone());
                 cx.update(|app| {
                     app.spawn(async move |cx| {
-                        session.begin_column_editor(0);
-                        session.set_column_editor_name("Item");
-                        session.select_column_editor_kind(0);
-                        session
-                            .commit_column_editor()
-                            .await
-                            .expect("set demo column schema");
-                        for (row, text) in ["item10", "item2", "10", "2"].into_iter().enumerate() {
-                            session.select_cell(0, row as u32);
-                            session.start_edit();
-                            session.pop_edit_char();
-                            for character in text.chars() {
-                                session.push_edit_char(character);
-                            }
-                            session
-                                .commit_edit()
-                                .await
-                                .expect("commit demo cell for screenshot");
-                        }
-                        for _ in 0..cycles {
-                            session.cycle_sort(0).await;
-                        }
-                        session.select_cell(0, 0);
+                        let _ = tokio_handle
+                            .spawn(async move {
+                                session.begin_column_editor(0);
+                                session.set_column_editor_name("Item");
+                                session.select_column_editor_kind(0);
+                                session
+                                    .commit_column_editor()
+                                    .await
+                                    .expect("set demo column schema");
+                                for (row, text) in
+                                    ["item10", "item2", "10", "2"].into_iter().enumerate()
+                                {
+                                    session.select_cell(0, row as u32);
+                                    session.start_edit();
+                                    session.pop_edit_char();
+                                    for character in text.chars() {
+                                        session.push_edit_char(character);
+                                    }
+                                    session
+                                        .commit_edit()
+                                        .await
+                                        .expect("commit demo cell for screenshot");
+                                }
+                                for _ in 0..cycles {
+                                    session.cycle_sort(0).await;
+                                }
+                                session.select_cell(0, 0);
+                            })
+                            .await;
                         weak.update(cx, |_, cx| cx.notify()).ok();
                     })
                     .detach();
                 });
-                cx.run_until_parked();
+                // Session commits run on backend IO that `run_until_parked` does not wait
+                // out; poll until the sorted values are visible.
+                let first_row_value = if cycles == 2 { "item10" } else { "2" };
+                for _attempt in 0..300 {
+                    cx.run_until_parked();
+                    let done = spreadsheet.update(&mut cx, |this, _| {
+                        this.session.state().displayed_cell(0, 0) == first_row_value
+                    });
+                    if done {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
             }
             ScreenshotState::FilterDraft => {
                 let app = window.entity(&cx).expect("screenshot entity");
-                app.update(&mut cx, |this, cx| {
-                    this.session.begin_filter(0);
-                    for character in "=0".chars() {
-                        this.session.push_filter_char(character);
+                // Poll until the draft sticks (a late startup `open()` can reset it).
+                for _attempt in 0..50 {
+                    let mut settled = false;
+                    app.update(&mut cx, |this, cx| {
+                        let draft = this.session.state().filter_draft.clone();
+                        settled = draft
+                            .as_ref()
+                            .map(|draft| draft.text == "=0")
+                            .unwrap_or(false);
+                        if !settled && draft.is_none() {
+                            this.session.begin_filter(0);
+                            for character in "=0".chars() {
+                                this.session.push_filter_char(character);
+                            }
+                            cx.notify();
+                        }
+                    });
+                    cx.run_until_parked();
+                    if settled {
+                        break;
                     }
-                    cx.notify();
-                });
-                cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
             }
             ScreenshotState::Formula => {
                 let spreadsheet = window.entity(&cx).expect("screenshot entity");
                 let session = spreadsheet.update(&mut cx, |this, _| this.session.clone());
                 let weak = spreadsheet.downgrade();
+                // Wait for startup attach/open to settle (see the sort arm).
+                for _attempt in 0..50 {
+                    cx.run_until_parked();
+                    let open = spreadsheet.update(&mut cx, |this, _| {
+                        let state = this.session.state();
+                        state.table_id.is_some()
+                            && !state.backends.is_empty()
+                            && state.workspace_dir.is_some()
+                    });
+                    if open {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
                 cx.update(|app| {
                     app.spawn(async move |cx| {
                         for (row, text) in ["10", "20", "30", "40"].into_iter().enumerate() {
@@ -4072,18 +5263,41 @@ mod tests {
                     })
                     .detach();
                 });
-                cx.run_until_parked();
+                // Poll until the formula results are visible (see the sort arm).
+                for _attempt in 0..50 {
+                    cx.run_until_parked();
+                    let done = spreadsheet.update(&mut cx, |this, _| {
+                        let state = this.session.state();
+                        state.displayed_cell(1, 0) == "100" && state.displayed_cell(1, 1) == "25"
+                    });
+                    if done {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
             }
             ScreenshotState::CsvPathPrompt => {
                 let app = window.entity(&cx).expect("screenshot entity");
-                app.update(&mut cx, |this, cx| {
-                    this.session.begin_import_csv();
-                    for character in "leads.csv".chars() {
-                        this.session.push_path_char(character);
+                // Poll until the prompt sticks (a late startup `open()` can reset it).
+                for _attempt in 0..50 {
+                    let mut settled = false;
+                    app.update(&mut cx, |this, cx| {
+                        let state = this.session.state();
+                        settled = state.path_prompt.is_some() && state.path_draft == "leads.csv";
+                        if !settled && state.path_prompt.is_none() {
+                            this.session.begin_import_csv();
+                            for character in "leads.csv".chars() {
+                                this.session.push_path_char(character);
+                            }
+                            cx.notify();
+                        }
+                    });
+                    cx.run_until_parked();
+                    if settled {
+                        break;
                     }
-                    cx.notify();
-                });
-                cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
             }
             ScreenshotState::CommandPalette => {
                 let app = window.entity(&cx).expect("screenshot entity");
@@ -4093,6 +5307,26 @@ mod tests {
                         this.session.push_palette_char(character);
                     }
                     cx.notify();
+                });
+                cx.run_until_parked();
+                // A late-completing startup `open()` can reset the session state (and with
+                // it the just-opened palette) during the park above; reopen if so.
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    if this.session.state().command_palette.is_none() {
+                        this.session.begin_command_palette();
+                        for character in "csv".chars() {
+                            this.session.push_palette_char(character);
+                        }
+                        cx.notify();
+                    }
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::SettingsPage => {
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.open_settings(cx);
                 });
                 cx.run_until_parked();
             }
@@ -4390,18 +5624,18 @@ mod tests {
     #[test]
     fn notes_presentation_helpers_render_the_shared_state() {
         let state = notes_state();
-        assert_eq!(notes_status_line(&state), "Trip — ready");
+        assert_eq!(notes_bottom_line(&state), "27 chars · 5 lines");
 
         let mut dirty = notes_state();
         dirty.editing = true;
         dirty.draft = "changed".to_string();
         assert!(dirty.is_dirty());
-        assert_eq!(notes_status_line(&dirty), "Trip — ready — edited");
+        assert_eq!(notes_bottom_line(&dirty), "7 chars · 1 lines · edited");
 
         let mut filtered = notes_state();
         filtered.tag_filter = Some("travel".to_string());
         filtered.status = "saved".to_string();
-        assert_eq!(notes_status_line(&filtered), "Trip — saved — #travel");
+        assert_eq!(notes_bottom_line(&filtered), "27 chars · 5 lines · #travel");
 
         let link = NoteLink {
             kind: LinkKind::Note,
