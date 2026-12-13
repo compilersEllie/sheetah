@@ -797,10 +797,6 @@ impl SqliteBackend {
         }
     }
 
-    pub fn table_ids(&self) -> Vec<TableId> {
-        self.memory.tables().keys().copied().collect()
-    }
-
     pub async fn snapshot(&self, table_id: &TableId) -> Result<Vec<Vec<String>>> {
         let data = self
             .memory
@@ -1712,7 +1708,13 @@ mod tests {
 
         let mut reloaded = SqliteBackend::new(options(&path));
         reloaded.setup().await?;
-        assert!(reloaded.table_ids().contains(&id));
+        assert!(
+            reloaded
+                .list_tables()
+                .await?
+                .iter()
+                .any(|table| table.id == id)
+        );
 
         let snapshot = reloaded.snapshot(&id).await?;
         assert_eq!(snapshot.len(), 3);

@@ -1,12 +1,10 @@
 use crate::error::Result;
 use crate::shape::Shape;
 use crate::table::TableId;
-use crate::workspace::Workspace;
 use stable_hash::impl_stable_hash;
 use std::{
     fmt::Display,
     ops::{Add, Mul},
-    path::PathBuf,
 };
 
 // Small index type for realworld use.
@@ -72,35 +70,6 @@ impl Display for Index {
         write!(f, "{}", self.raw())
     }
 }
-// TODO(feat): An editor module with loro documents and hash trees etc. #1
-
-#[derive(Default)]
-pub struct Editor {
-    pub workspace: Workspace,
-    /// Directory where the workspace is stored.
-    pub workspace_dir: Option<PathBuf>,
-
-    pub active_tab: Index,
-    pub tabs: Vec<Tab>,
-}
-
-impl Editor {
-    pub async fn new(workspace_dir: PathBuf) -> Result<Self> {
-        let workspace = Workspace::read(&workspace_dir).await?;
-        Ok(Self {
-            workspace,
-            workspace_dir: Some(workspace_dir),
-            ..Self::default()
-        })
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Tab {
-    pub active_pane: Index,
-    pub panes: Vec<View>,
-}
-
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Pos {
     // TODO(mem): Check the num size is large enough and as small as possible. #4
