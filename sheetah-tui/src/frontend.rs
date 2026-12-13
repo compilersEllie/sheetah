@@ -23,6 +23,40 @@ impl Frontend for CliFrontend {
     }
 }
 
+/// Declaration for the interactive terminal shell.
+#[allow(dead_code)] // consumed by tests now and the Phase 2 probe harness
+pub struct TuiFrontend;
+
+/// The TUI's ✅ cells in the frontend capability matrix, in matrix order.
+/// Partial (🚧) and not-applicable (➖) cells are not supported.
+#[allow(dead_code)] // consumed through TuiFrontend by tests and the probe harness
+const TUI_FEATURES: &[FrontendFeature] = &[
+    FrontendFeature::Grid,
+    FrontendFeature::CellEditing,
+    FrontendFeature::TableManagement,
+    FrontendFeature::ColumnSchema,
+    FrontendFeature::ColumnEditor,
+    FrontendFeature::Views,
+    FrontendFeature::TableTags,
+    FrontendFeature::Csv,
+    FrontendFeature::CommandPalette,
+    FrontendFeature::NotesBrowse,
+    FrontendFeature::NotesEdit,
+    FrontendFeature::NotesSearch,
+    FrontendFeature::Quit,
+    FrontendFeature::WorkspaceTree,
+];
+
+impl Frontend for TuiFrontend {
+    fn name(&self) -> &'static str {
+        "tui"
+    }
+
+    fn supported_features(&self) -> &'static [FrontendFeature] {
+        TUI_FEATURES
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,5 +88,49 @@ mod tests {
     #[test]
     fn cli_declaration_passes_conformance_check() {
         sheetah_conformance::check_frontend(&CliFrontend);
+    }
+
+    #[test]
+    fn tui_declares_exactly_its_matrix_capabilities() {
+        let frontend = TuiFrontend;
+        let ids: Vec<&str> = frontend
+            .supported_features()
+            .iter()
+            .map(|feature| feature.id())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "grid",
+                "cell-editing",
+                "table-management",
+                "column-schema",
+                "column-editor",
+                "views",
+                "table-tags",
+                "csv",
+                "command-palette",
+                "notes-browse",
+                "notes-edit",
+                "notes-search",
+                "quit",
+                "workspace-tree",
+            ]
+        );
+        assert!(frontend.supports(FrontendFeature::Grid));
+        assert!(frontend.supports(FrontendFeature::WorkspaceTree));
+        assert!(!frontend.supports(FrontendFeature::Clipboard));
+        assert!(!frontend.supports(FrontendFeature::NodeLinks));
+    }
+
+    #[test]
+    #[should_panic(expected = "feat: clipboard not implemented for tui")]
+    fn tui_require_panics_for_unlisted_feature() {
+        TuiFrontend.require(FrontendFeature::Clipboard);
+    }
+
+    #[test]
+    fn tui_declaration_passes_conformance_check() {
+        sheetah_conformance::check_frontend(&TuiFrontend);
     }
 }
