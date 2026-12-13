@@ -740,7 +740,7 @@ pub fn note_live_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static
         }
         match &line.table {
             Some(table) => lines.push(note_table_line(table, palette)),
-            None => lines.push(note_line(&line, palette)),
+            None => lines.push(note_line(line, palette)),
         }
     }
     lines
@@ -922,7 +922,7 @@ fn note_markdown_lines(
         }
         match &line.table {
             Some(table) => lines.push(note_table_line(table, palette)),
-            None => lines.push(note_line(&line, palette)),
+            None => lines.push(note_line(line, palette)),
         }
     }
     lines
