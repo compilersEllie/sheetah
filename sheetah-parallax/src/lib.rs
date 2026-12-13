@@ -3312,23 +3312,30 @@ impl Demo {
                     el = el.underline().text_color(colors.primary);
                 }
                 if let Some(dest) = span.link.as_deref() {
-                    // Vertical padding: glyph-only bounds are a ~15dp touch
-                    // target; taps landing on the row place the cursor
-                    // instead of activating the link.
+                    // Chip-style padding + tint: glyph-only bounds are a
+                    // ~15dp touch target and taps landing on the row place
+                    // the cursor instead of activating the link. The tint
+                    // also makes the tappable spans visible as such.
                     if dest.starts_with("http://") || dest.starts_with("https://") {
                         let url = dest.to_string();
                         el = el
-                            .py(px(10.))
+                            .bg(colors.muted)
+                            .px(px(6.))
+                            .py(px(12.))
                             .on_click(cx.listener(move |_this, _, window, cx| {
                                 cx.stop_propagation();
                                 open_external_url(window, cx, &url);
                             }));
                     } else if followable_note_link_dest(dest) {
                         let target = dest.to_string();
-                        el = el.py(px(10.)).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.follow_note_link(target.clone(), cx);
-                        }));
+                        el = el
+                            .bg(colors.muted)
+                            .px(px(6.))
+                            .py(px(12.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.follow_note_link(target.clone(), cx);
+                            }));
                     }
                 }
                 row = row.child(el);
@@ -3367,9 +3374,20 @@ impl Demo {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if cursor_line == Some(ix) {
+            // Tinted field row with an accent edge: the borderless field is
+            // otherwise indistinguishable from a pretty line, so source
+            // mode was invisible (and link taps landing here just edit).
+            let colors = cx.theme().colors;
             return div()
                 .id(ElementId::named_usize("note-line", ix))
                 .min_h(px(line_row_height(line)))
+                .flex()
+                .items_center()
+                .bg(colors.muted)
+                .border_l_2()
+                .border_color(colors.primary)
+                .px_2()
+                .py_1()
                 .child(self.line_field.clone())
                 .into_any_element();
         }
@@ -3503,9 +3521,17 @@ impl Demo {
         }
         if source.is_empty() {
             if cursor_line == Some(0) {
+                let colors = cx.theme().colors;
                 rows.push(
                     div()
                         .min_h(px(line_row_height("")))
+                        .flex()
+                        .items_center()
+                        .bg(colors.muted)
+                        .border_l_2()
+                        .border_color(colors.primary)
+                        .px_2()
+                        .py_1()
                         .child(self.line_field.clone())
                         .into_any_element(),
                 );
