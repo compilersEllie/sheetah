@@ -1,0 +1,76 @@
+name: "CodeQL"
+
+# Advanced-setup CodeQL scanning for Rust.
+#
+# Rust was previously covered only by code scanning's managed "Default
+# setup" (no workflow file in this repo). Its Rust analysis runs as a
+# dynamic workflow and takes ~12 minutes, so while it is still pending on
+# a pull request GitHub warns that it "cannot determine the alerts
+# introduced by this pull request" because the Default-setup
+# /language:rust configuration present on main has no matching analysis
+# for the PR head yet. Defining the scan here makes the Rust
+# configuration explicit, reproducible, and identical on main and on
+# every PR branch.
+#
+# The other languages default setup scans (actions, python, ruby) are
+# deliberately not duplicated here; they keep their default-setup scans.
+# Once this workflow is on main, remove "rust" from the default-setup
+# languages so Rust is scanned only by this workflow (see the PR that
+# introduced this file).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly, matching the cadence default setup used.
+    - cron: '42 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Same rationale as rust.yml: CI never consumes debug info.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  analyze:
+    name: Analyze (rust)
+    runs-on: ubuntu-latest
+    permissions:
+      # Required for private repositories / container registries in the
+      # standard CodeQL workflow template; harmless on this public repo.
+      actions: read
+      contents: read
+      security-events: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      # Rust only supports the `none` build mode in CodeQL (the extractor
+      # runs its own build-free extraction; `manual`/`autobuild` are
+      # rejected at init). This is the same mode default setup uses, but
+      # now declared in-repo instead of by the managed dynamic workflow.
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: rust
+          build-mode: none
+
+      # Same system packages rust.yml installs before building: fontconfig
+      # and wayland-client (probed by build scripts), xkbcommon-x11 for
+      # the Parallax shell, and the Vulkan loader. The Mesa/fonts
+      # packages in rust.yml are only needed to *run* the
+      # golden-screenshot tests, not to extract/build.
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libvulkan1
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@v4
