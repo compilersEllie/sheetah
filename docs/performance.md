@@ -72,12 +72,30 @@ unchanged under `SHEETAH_GOLDEN_SCREENSHOTS=1`.
 them 3–8× per keypress/frame (worst in Parallax, which also clones on every
 worker submission for pending snapshots). Two steps:
 
-- [ ] 2a: small read accessors (`tables()`, `input_mode()`, selected note uid,
+- [x] 2a: small read accessors (`tables()`, `input_mode()`, selected note uid,
   workspace dir, keymap context) so key handling and sync checks never clone.
+  Landed 2026-12-13: `with_state` scoped borrows plus named accessors on
+  both sessions (`tables`, `table_id`, `input_mode`, `workspace_dir`,
+  `palette_or_step_open`, `path_prompt`, `column_editor`, `next_view_name`,
+  `dimensions`, `cells`, `active_table_name`; notes: `selected_uid`,
+  `selected_note`, `body_line_offset`, `visible_note_count`,
+  `visible_note_id_at`, `note_summaries`, `next_note_name`,
+  `first_note_link_target`, `draft_line`), with agreement tests against the
+  `state()` snapshot in both session test modules. All non-render production
+  clone sites migrated: TUI loop/key handling (sync, last-opened check,
+  workspace sync, follow-link, vim jumps, keymap resolution), GPUI
+  `handle_key`/`run_command`/dialog openers/workspace sync, and Parallax
+  worker-submit snapshots, IME autosave paths, palette/event handlers, and
+  tree loading. Remaining `.state()` clones are the render paths (2b) and
+  tests. Gate: workspace tests pass (model 724, gpui 37, parallax 58,
+  tui 76), clippy clean, GPUI goldens unchanged.
 - [ ] 2b: `Arc<State>` copy-on-write snapshots or a `state_version` counter
   with shell-side snapshot caching, re-cloning only on version change.
+  This is what makes the render-path clones (one per GPUI render, ~6 per
+  Parallax render, TUI draw clones) cheap; `state clone` bench in
+  `hot_paths` (367µs at 1k×8) is its regression measure.
 
-Gate: all shell test suites + GPUI goldens; bench `state clone` in
+Gate (2b): all shell test suites + GPUI goldens; bench `state clone` in
 `hot_paths`; conformance crate still compiles against the new seam.
 
 ## Slice 3 — Incremental SQLite persistence (high risk/effort)

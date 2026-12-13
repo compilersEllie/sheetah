@@ -1184,6 +1184,81 @@ impl SpreadsheetSession {
         self.state.lock().expect("session state lock").clone()
     }
 
+    /// Borrow the state briefly without cloning it. The closure runs under
+    /// the state lock: it must return small owned values (or a decision),
+    /// must not call back into the session (the lock is not re-entrant),
+    /// and must not be held across an `await`.
+    pub fn with_state<R>(&self, read: impl FnOnce(&SpreadsheetState) -> R) -> R {
+        read(&self.state.lock().expect("session state lock"))
+    }
+
+    /// Table summaries only — the cheap slice of [`Self::state`] that tree
+    /// sync and tab strips need on every keypress/frame.
+    pub fn tables(&self) -> Vec<TableSummary> {
+        self.with_state(|state| state.tables.clone())
+    }
+
+    /// The active table, if any.
+    pub fn table_id(&self) -> Option<TableId> {
+        self.with_state(|state| state.table_id)
+    }
+
+    /// Display name of the active table (`"Untitled"` when none).
+    pub fn active_table_name(&self) -> String {
+        self.with_state(|state| state.active_table_name().to_string())
+    }
+
+    /// The current input mode (see [`SpreadsheetState::input_mode`]).
+    pub fn input_mode(&self) -> InputMode {
+        self.with_state(SpreadsheetState::input_mode)
+    }
+
+    /// Workspace directory the session is rooted at, if any.
+    pub fn workspace_dir(&self) -> Option<PathBuf> {
+        self.with_state(|state| state.workspace_dir.clone())
+    }
+
+    /// Whether the command palette is open.
+    pub fn has_command_palette(&self) -> bool {
+        self.with_state(|state| state.command_palette.is_some())
+    }
+
+    /// Whether a multi-step command flow is open.
+    pub fn has_command_step(&self) -> bool {
+        self.with_state(|state| state.command_step.is_some())
+    }
+
+    /// Whether either the command palette or a command step is open.
+    pub fn palette_or_step_open(&self) -> bool {
+        self.with_state(|state| state.command_palette.is_some() || state.command_step.is_some())
+    }
+
+    /// Open CSV path prompt kind, if any.
+    pub fn path_prompt(&self) -> Option<PathPrompt> {
+        self.with_state(|state| state.path_prompt)
+    }
+
+    /// The open column editor, if any (a small value clone).
+    pub fn column_editor(&self) -> Option<ColumnEditor> {
+        self.with_state(|state| state.column_editor.clone())
+    }
+
+    /// The next free `ViewN` name for the active table's views.
+    pub fn next_view_name(&self) -> String {
+        self.with_state(|state| next_view_name(&state.views))
+    }
+
+    /// `(columns, rows)` of the display grid.
+    pub fn dimensions(&self) -> (usize, usize) {
+        self.with_state(|state| (state.cells.first().map_or(0, Vec::len), state.cells.len()))
+    }
+
+    /// The display cells only (clone of the grid, without the rest of the
+    /// state snapshot).
+    pub fn cells(&self) -> Vec<Vec<String>> {
+        self.with_state(|state| state.cells.clone())
+    }
+
     /// Set a status message directly. Only session commands call this; async completions use the
     /// epoch-guarded paths below.
     fn set_status(&self, status: impl Into<String>) {
@@ -5563,6 +5638,38 @@ mod tests {
         let empty = SpreadsheetSession::new(backend());
         empty.select_adjacent_table(1).await?;
         assert!(empty.state().tables.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cheap_accessors_agree_with_the_state_snapshot() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        let state = session.state();
+
+        assert_eq!(session.tables(), state.tables);
+        assert_eq!(session.table_id(), state.table_id);
+        assert_eq!(session.active_table_name(), state.active_table_name());
+        assert_eq!(session.input_mode(), state.input_mode());
+        assert_eq!(session.workspace_dir(), state.workspace_dir);
+        assert_eq!(
+            session.has_command_palette(),
+            state.command_palette.is_some()
+        );
+        assert_eq!(session.has_command_step(), state.command_step.is_some());
+        assert!(!session.palette_or_step_open());
+        assert_eq!(session.path_prompt(), state.path_prompt);
+        assert_eq!(session.column_editor(), state.column_editor);
+        assert_eq!(session.next_view_name(), next_view_name(&state.views));
+        assert_eq!(
+            session.dimensions(),
+            (state.cells.first().map_or(0, Vec::len), state.cells.len())
+        );
+        assert_eq!(session.cells(), state.cells);
+        // with_state can read several fields under one brief lock.
+        assert_eq!(
+            session.with_state(|s| (s.table_id, s.input_mode())),
+            (state.table_id, state.input_mode())
+        );
         Ok(())
     }
 

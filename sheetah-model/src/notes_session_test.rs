@@ -75,6 +75,42 @@ async fn opens_list_and_loads_first_note() {
 }
 
 #[tokio::test]
+async fn cheap_accessors_agree_with_the_state_snapshot() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    let state = session.state();
+
+    assert_eq!(
+        session.selected_uid(),
+        state.selected.as_ref().map(|id| id.uid)
+    );
+    assert_eq!(session.selected_note(), state.selected);
+    assert_eq!(session.input_mode(), state.input_mode());
+    assert_eq!(session.body_line_offset(), state.body_line_offset());
+    assert_eq!(session.visible_note_count(), state.visible_notes().len());
+    assert_eq!(
+        session.visible_note_id_at(0),
+        state.visible_notes().first().map(|note| note.id.clone())
+    );
+    assert_eq!(session.visible_note_id_at(99), None);
+    assert_eq!(session.note_summaries(), state.notes);
+    assert_eq!(
+        session.next_note_name(),
+        crate::presentation::next_note_name(&state.notes)
+    );
+    // Packing (selected) links to [[Trip]]; targets are stored as slugs.
+    assert_eq!(session.first_note_link_target().as_deref(), Some("trip"));
+    assert_eq!(session.with_state(|s| s.selected.clone()), state.selected);
+    assert_eq!(
+        session.draft_line(0),
+        state.draft.split('\n').next().unwrap_or("")
+    );
+    assert_eq!(session.draft_line(99), "");
+}
+
+#[tokio::test]
 async fn note_source_loads_a_note_without_changing_the_selection() {
     let store = store_with_trip_and_packing().await;
     let session = NotesSession::opened(Arc::clone(&store))
