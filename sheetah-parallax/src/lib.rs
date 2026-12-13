@@ -16,9 +16,9 @@ use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent, TextFieldPart};
 use parallax::widgets::{ControlSize, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
-    self, ColorMode, Command, FilePickerMode, InlineStyle, InputMode, MarkdownLineKind,
-    NotesSession, PathPrompt, SessionWorker, SpreadsheetSession, TableId, TableSummary, ViewId,
-    close_tab, column_editor_heading, command_step_signature, csv_file_name_for_table,
+    self, ColorMode, Command, FilePickerMode, InlineStyle, InputMode, LinkKind, MarkdownLineKind,
+    NoteId, NotesSession, PathPrompt, SessionWorker, SpreadsheetSession, TableId, TableSummary,
+    ViewId, close_tab, column_editor_heading, command_step_signature, csv_file_name_for_table,
     filtered_options, looks_like_markdown, next_note_name, next_view_name, note_counts,
     open_or_activate_tab, ordered_entry_indexes, record_recent, render_markdown_cached,
     selected_cell_address, spreadsheet_column_name, table_title, toggle_pin,
@@ -571,6 +571,27 @@ async fn rename_note_to<S: sheetah_model::frontend::NoteStore>(
         return None;
     }
     notes.state().selected.map(|id| id.as_str().to_string())
+}
+
+/// Follow a note link from the Links list at the foot of a note (the
+/// session creates an unresolved target note, like GPUI's drawer).
+async fn follow_link_to<S: sheetah_model::frontend::NoteStore>(
+    notes: &NotesSession<S>,
+    target: &str,
+) {
+    if let Err(error) = notes.follow_link(target).await {
+        log::error!("follow note link {target} failed: {error}");
+    }
+}
+
+/// Open a note by id (a tap on a Backlinks row).
+async fn open_note_by_id<S: sheetah_model::frontend::NoteStore>(
+    notes: &NotesSession<S>,
+    id: &NoteId,
+) {
+    if let Err(error) = notes.select_note(id.clone()).await {
+        log::error!("open note failed: {error}");
+    }
 }
 
 /// Rename a table (identity preserved) through the session rename form API.
@@ -2231,6 +2252,26 @@ impl Demo {
         cx.notify();
     }
 
+    /// Follow a Links-row tap on the session worker (see `follow_link_to`).
+    fn follow_note_link(&mut self, target: String, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.run_on_worker(
+            cx,
+            async move { follow_link_to(&notes, &target).await },
+            |_, cx, ()| cx.notify(),
+        );
+    }
+
+    /// Open a Backlinks-row tap on the session worker (see `open_note_by_id`).
+    fn open_note(&mut self, id: NoteId, cx: &mut Context<Self>) {
+        let notes = self.notes.clone();
+        self.run_on_worker(
+            cx,
+            async move { open_note_by_id(&notes, &id).await },
+            |_, cx, ()| cx.notify(),
+        );
+    }
+
     fn open_tab(&mut self, pane: Pane, cx: &mut Context<Self>) {
         let ix = open_or_activate_tab(&mut self.tabs, &mut self.active_tab, pane);
         self.activate_tab(ix, cx);
@@ -3142,6 +3183,67 @@ impl Demo {
                         .into_any_element(),
                 );
                 ix += 1;
+            }
+            // Links and backlinks at the foot of the note (mirrors the
+            // GPUI drawer): tapping a note link follows it (creating an
+            // unresolved target), tapping a backlink opens that note.
+            let colors = cx.theme().colors;
+            if !state.links.is_empty() {
+                rows.push(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .child("Links")
+                        .into_any_element(),
+                );
+                for (link_ix, link) in state.links.iter().enumerate() {
+                    let label = link.label.clone().unwrap_or_else(|| link.target.clone());
+                    let marker = if link.embed { "!" } else { "→" };
+                    let text_color = if link.kind == LinkKind::Note {
+                        colors.primary
+                    } else {
+                        colors.muted_foreground
+                    };
+                    let mut row = div()
+                        .id(ElementId::named_usize("note-link", link_ix))
+                        .px_2()
+                        .py_1()
+                        .child(
+                            div()
+                                .text_color(text_color)
+                                .child(format!("{marker} {label}")),
+                        );
+                    if link.kind == LinkKind::Note {
+                        let target = link.target.clone();
+                        row = row.on_click(cx.listener(move |this, _, _, cx| {
+                            this.follow_note_link(target.clone(), cx);
+                        }));
+                    }
+                    rows.push(row.into_any_element());
+                }
+            }
+            if !state.backlinks.is_empty() {
+                rows.push(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .child("Backlinks")
+                        .into_any_element(),
+                );
+                for (backlink_ix, backlink) in state.backlinks.iter().enumerate() {
+                    let id = backlink.id.clone();
+                    rows.push(
+                        div()
+                            .id(ElementId::named_usize("note-backlink", backlink_ix))
+                            .px_2()
+                            .py_1()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_note(id.clone(), cx);
+                            }))
+                            .child(div().child(backlink.title.clone()))
+                            .into_any_element(),
+                    );
+                }
             }
             if source.is_empty() {
                 rows.push(
@@ -5704,6 +5806,41 @@ mod tests {
         let state = notes.state();
         assert_eq!(state.selected.expect("still selected").uid, uid_before);
         assert!(state.notes.iter().any(|n| n.id.as_str() == "groceries"));
+    }
+
+    #[test]
+    fn following_a_link_and_opening_a_backlink_moves_the_selection() {
+        let notes = frontend::memory_notes();
+        pollster::block_on(notes.open()).expect("open the notes session");
+        pollster::block_on(notes.create_note("n1", "# One")).expect("create n1");
+        pollster::block_on(notes.create_note("inbox", "# Inbox\n\nSee [[n1]]."))
+            .expect("create inbox");
+        pollster::block_on(notes.select_note_by_name("inbox")).expect("select inbox");
+
+        pollster::block_on(follow_link_to(&notes, "n1"));
+        let state = notes.state();
+        assert_eq!(state.selected.expect("selected").as_str(), "n1");
+        assert!(
+            state
+                .backlinks
+                .iter()
+                .any(|backlink| backlink.id.as_str() == "inbox"),
+            "inbox links to n1, so it is n1's backlink"
+        );
+        let inbox_id = state
+            .notes
+            .iter()
+            .find(|summary| summary.id.as_str() == "inbox")
+            .expect("inbox summary")
+            .id
+            .clone();
+
+        pollster::block_on(open_note_by_id(&notes, &inbox_id));
+        assert_eq!(notes.state().selected.expect("selected").as_str(), "inbox");
+
+        // Following an unresolved link creates the target note.
+        pollster::block_on(follow_link_to(&notes, "Fresh"));
+        assert_eq!(notes.state().selected.expect("selected").as_str(), "fresh");
     }
 
     #[test]
