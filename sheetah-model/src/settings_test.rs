@@ -645,3 +645,17 @@ fn key_chord_edge_cases_are_defensive() {
         None
     );
 }
+
+#[test]
+fn color_modes_list_every_mode_with_its_label() {
+    assert_eq!(
+        ColorMode::ALL,
+        [ColorMode::Auto, ColorMode::Light, ColorMode::Dark]
+    );
+    assert_eq!(ColorMode::Auto.label(), "Auto");
+    assert_eq!(ColorMode::Light.label(), "Light");
+    assert_eq!(ColorMode::Dark.label(), "Dark");
+    for (ix, mode) in ColorMode::ALL.iter().enumerate() {
+        assert_eq!(ColorMode::ALL[ix], *mode);
+    }
+}

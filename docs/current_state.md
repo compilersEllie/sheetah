@@ -113,7 +113,7 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 680 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 688 `sheetah-model` tests (including schema inference/parsing, the session
 layer, spreadsheet undo/redo on both backends, native-column SQLite persistence, legacy-format
 rejection, typed SQLite conversion, tags, markdown rendering, view sorting/filtering,
 named-view management, structural row/column
@@ -123,8 +123,9 @@ content sync/session, note parsing/store/session with `NoteUid` identity, media-
 resolution, note transclusion, task-checkbox toggling, frontmatter property editing, fuzzy
 quick-switch ranking, trigram full-text/regex search, layered settings with global/workspace
 overlays and key chords, shared theme-palette parsing/selection, contract-doc cross-checks,
-and defensive no-op/error paths), 39
-`sheetah-gpui` tests, 71 `sheetah-tui` tests, and 56 `sheetah-parallax` tests (session edit
+and defensive no-op/error paths), 38
+`sheetah-gpui` tests (one of them the ignored golden-screenshot test CI runs explicitly), 71
+`sheetah-tui` tests, and 50 `sheetah-parallax` tests (session edit
 bridge, table rename/delete, column schema, navigation and absolute selection through the
 command layer, async startup seeding, note counts, note commit and the vault tree; host runs need
 `libxkbcommon-x11-dev`, which CI installs). Counts verified 2026-12-13 with

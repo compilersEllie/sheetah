@@ -17,8 +17,10 @@ use parallax::widgets::text_field::{TextField, TextFieldEvent, TextFieldPart};
 use parallax::widgets::{ControlSize, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
     self, ColorMode, Command, FilePickerMode, InlineStyle, InputMode, MarkdownLineKind,
-    NotesSession, PaletteEntry, PathPrompt, SessionWorker, SpreadsheetSession, TableId,
-    TableSummary, looks_like_markdown, render_markdown_cached, spreadsheet_column_name,
+    NotesSession, PathPrompt, SessionWorker, SpreadsheetSession, TableId, TableSummary, close_tab,
+    filtered_options, looks_like_markdown, note_counts, open_or_activate_tab,
+    ordered_entry_indexes, record_recent, render_markdown_cached, spreadsheet_column_name,
+    table_title, toggle_pin,
 };
 #[cfg(feature = "backend-sqlite")]
 use sheetah_model::frontend::{BackendConfig, Settings};
@@ -158,46 +160,6 @@ fn ime_configuration(kind: FieldKind) -> TextInputConfiguration {
     }
 }
 
-/// Maximum remembered recently-run palette commands (the LRU cache size).
-const RECENT_LIMIT: usize = 5;
-
-/// Record a palette entry id as most-recently used, evicting beyond the cap.
-fn record_recent(recent: &mut Vec<&'static str>, id: &'static str) {
-    recent.retain(|existing| *existing != id);
-    recent.insert(0, id);
-    recent.truncate(RECENT_LIMIT);
-}
-
-/// Pin or unpin a palette entry id (pinned order is first-pinned first).
-fn toggle_pin(pinned: &mut Vec<&'static str>, id: &'static str) {
-    if let Some(ix) = pinned.iter().position(|existing| *existing == id) {
-        pinned.remove(ix);
-    } else {
-        pinned.push(id);
-    }
-}
-
-/// Order palette entries for display with an empty query: pinned first (in
-/// pin order), then recent (MRU first), then the rest in session order.
-fn ordered_entry_indexes(entries: &[PaletteEntry], pinned: &[&str], recent: &[&str]) -> Vec<usize> {
-    let mut out: Vec<usize> = Vec::new();
-    let mut seen = vec![false; entries.len()];
-    for id in pinned.iter().chain(recent.iter()) {
-        if let Some(ix) = entries.iter().position(|entry| entry.id == *id)
-            && !seen[ix]
-        {
-            seen[ix] = true;
-            out.push(ix);
-        }
-    }
-    for (ix, is_seen) in seen.iter().enumerate() {
-        if !is_seen {
-            out.push(ix);
-        }
-    }
-    out
-}
-
 /// Cycle the open column editor's type through the command layer.
 async fn cycle_column_kind(session: &SpreadsheetSession, delta: i32) {
     dispatch(session, Command::CycleColumnKind(delta)).await;
@@ -284,33 +246,6 @@ async fn run_palette_entry(session: &SpreadsheetSession, ix: usize) {
 /// `docs/workspace_backends_plan.md`.)
 const DEFAULT_APPEARANCE_MODE: ColorMode = ColorMode::Auto;
 
-fn appearance_label(mode: ColorMode) -> &'static str {
-    match mode {
-        ColorMode::Auto => "Auto",
-        ColorMode::Light => "Light",
-        ColorMode::Dark => "Dark",
-    }
-}
-
-fn appearance_index(mode: ColorMode) -> usize {
-    match mode {
-        ColorMode::Auto => 0,
-        ColorMode::Light => 1,
-        ColorMode::Dark => 2,
-    }
-}
-
-fn appearance_mode_at(ix: usize) -> ColorMode {
-    match ix {
-        0 => ColorMode::Auto,
-        1 => ColorMode::Light,
-        _ => ColorMode::Dark,
-    }
-}
-
-/// Collapse a field's selection to a caret at byte offset `caret`. (The
-/// `Selection` type itself lives in `parallax_ext` and is not re-exported
-/// at the gpui root, so mutate a copy of the field's current selection.)
 fn set_caret(
     field: &mut TextField,
     caret: usize,
@@ -378,11 +313,6 @@ fn line_row_height(line: &str) -> f32 {
     } else {
         36.0
     }
-}
-
-/// Character and line counts for the notes footer (not bytes).
-fn note_counts(text: &str) -> (usize, usize) {
-    (text.chars().count(), text.lines().count())
 }
 
 /// One entry handed to the tree builder by a loader: a workspace-relative
@@ -594,22 +524,6 @@ fn collect_all_names(nodes: &[FileNode], names: &mut Vec<String>, out: &mut Vec<
         collect_all_names(&node.children, names, out);
         names.pop();
     }
-}
-
-/// Filter `options` by `query` (case-insensitive substring on label);
-/// reset selection.
-fn filtered_options(options: &[PaletteOption], query: &str) -> Vec<PaletteOption> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return options.to_vec();
-    }
-    options
-        .iter()
-        .filter(|option| {
-            option.label.to_lowercase().contains(&q) || option.value.to_lowercase().contains(&q)
-        })
-        .cloned()
-        .collect()
 }
 
 /// One in-flight column type conversion with invalid cells.
@@ -930,11 +844,7 @@ enum Pane {
 fn pane_title(pane: &Pane, tables: &[TableSummary]) -> String {
     match pane {
         Pane::Note(name) => name.clone(),
-        Pane::Sheet(id) => tables
-            .iter()
-            .find(|t| t.id == *id)
-            .map(|t| t.name.clone())
-            .unwrap_or_else(|| "Sheet".to_string()),
+        Pane::Sheet(id) => table_title(tables, *id),
         Pane::File(_) => "File".to_string(),
         Pane::Settings => "Settings".to_string(),
     }
@@ -951,33 +861,6 @@ fn pane_icon(pane: &Pane) -> &'static str {
         Pane::Sheet(_) => "table",
         Pane::File(_) => "▥",
         Pane::Settings => "settings",
-    }
-}
-
-/// Open `pane` as a tab, or activate its existing tab if it is already open.
-/// Returns the activated index.
-fn open_or_activate_tab(tabs: &mut Vec<Pane>, active: &mut usize, pane: Pane) -> usize {
-    if let Some(ix) = tabs.iter().position(|p| p == &pane) {
-        *active = ix;
-    } else {
-        tabs.push(pane);
-        *active = tabs.len() - 1;
-    }
-    *active
-}
-
-/// Close the tab at `ix`, keeping `active` pointing at a sensible tab.
-fn close_tab(tabs: &mut Vec<Pane>, active: &mut usize, ix: usize) {
-    if ix >= tabs.len() {
-        return;
-    }
-    tabs.remove(ix);
-    if tabs.is_empty() {
-        *active = 0;
-    } else if ix < *active {
-        *active -= 1;
-    } else if ix == *active {
-        *active = ix.min(tabs.len() - 1);
     }
 }
 
@@ -2778,7 +2661,12 @@ impl Demo {
         let Some(flow_snapshot) = self.palette_flow.clone() else {
             return;
         };
-        let filtered = filtered_options(&flow_snapshot.options, &flow_snapshot.query);
+        let filtered = filtered_options(
+            &flow_snapshot.options,
+            &flow_snapshot.query,
+            |o| &o.label,
+            |o| &o.value,
+        );
         let chosen = if let Some(option) =
             filtered.get(flow_snapshot.selected.min(filtered.len().saturating_sub(1)))
         {
@@ -2840,7 +2728,7 @@ impl Demo {
         };
         let primary = cx.theme().colors.primary;
         let primary_foreground = cx.theme().colors.primary_foreground;
-        let filtered = filtered_options(&flow.options, &flow.query);
+        let filtered = filtered_options(&flow.options, &flow.query, |o| &o.label, |o| &o.value);
         let mut rows: Vec<AnyElement> = Vec::new();
         if filtered.is_empty() {
             rows.push(
@@ -4191,16 +4079,18 @@ impl Demo {
             .child(div().text_sm().child("Appearance"))
             .child(
                 SegmentedControl::new("appearance-mode")
-                    .segments(
-                        [ColorMode::Auto, ColorMode::Light, ColorMode::Dark]
-                            .map(|mode| SegmentItem::new(appearance_label(mode))),
+                    .segments(ColorMode::ALL.map(|mode| SegmentItem::new(mode.label())))
+                    .selected(
+                        ColorMode::ALL
+                            .iter()
+                            .position(|mode| *mode == self.appearance_mode)
+                            .unwrap_or(0),
                     )
-                    .selected(appearance_index(self.appearance_mode))
                     .on_change({
                         let demo = cx.entity().downgrade();
                         move |ix, window, cx| {
                             demo.update(cx, |this, cx| {
-                                this.set_appearance_mode(appearance_mode_at(ix), window, cx)
+                                this.set_appearance_mode(ColorMode::ALL[ix], window, cx)
                             })
                             .ok();
                         }
@@ -5065,37 +4955,6 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_document_twice_activates_its_existing_tab() {
-        let mut tabs = vec![Pane::Note("inbox".to_string())];
-        let mut active = 0;
-        assert_eq!(
-            open_or_activate_tab(&mut tabs, &mut active, Pane::Settings),
-            1
-        );
-        assert_eq!(
-            open_or_activate_tab(&mut tabs, &mut active, Pane::Note("inbox".to_string())),
-            0
-        );
-        assert_eq!(tabs.len(), 2, "no duplicate tab for an open document");
-        assert_eq!(active, 0);
-    }
-
-    #[test]
-    fn closing_the_active_tab_activates_its_neighbour() {
-        let mut tabs = vec![
-            Pane::Note("inbox".to_string()),
-            Pane::Settings,
-            Pane::Note("ideas".to_string()),
-        ];
-        let mut active = 1;
-        close_tab(&mut tabs, &mut active, 1);
-        assert_eq!(tabs.len(), 2);
-        assert_eq!(active, 1, "the next tab slides into the active slot");
-        close_tab(&mut tabs, &mut active, 0);
-        assert_eq!(active, 0);
-    }
-
-    #[test]
     fn rising_bars_match_the_brand_icon_geometry() {
         assert_eq!(RISING_BAR_COLORS.len(), RISING_BAR_HEIGHTS.len());
         assert!(
@@ -5151,13 +5010,6 @@ mod tests {
         replace_draft(&session, "héllo 🌍");
         pollster::block_on(session.commit_edit()).expect("commit unicode");
         assert_eq!(session.state().displayed_cell(0, 0), "héllo 🌍");
-    }
-
-    #[test]
-    fn note_counts_counts_chars_and_lines() {
-        // "héllo\nworld" is 12 bytes but 11 chars, on 2 lines.
-        assert_eq!(note_counts("héllo\nworld"), (11, 2));
-        assert_eq!(note_counts(""), (0, 0));
     }
 
     #[test]
@@ -5334,64 +5186,6 @@ mod tests {
             ime_configuration(FieldKind::Note).autocapitalize,
             Autocapitalize::Sentences
         );
-    }
-
-    #[test]
-    fn palette_ordering_puts_pinned_then_recent_first() {
-        let entries = vec![
-            PaletteEntry {
-                id: "table.new",
-                label: "New table",
-                command: Command::CreateTable,
-                context: frontend::CommandContext::Always,
-            },
-            PaletteEntry {
-                id: "row.add",
-                label: "Add row",
-                command: Command::AddRow,
-                context: frontend::CommandContext::Always,
-            },
-            PaletteEntry {
-                id: "table.save",
-                label: "Save",
-                command: Command::Save,
-                context: frontend::CommandContext::Always,
-            },
-            PaletteEntry {
-                id: "table.rename",
-                label: "Rename table",
-                command: Command::BeginRename,
-                context: frontend::CommandContext::Always,
-            },
-        ];
-        let ordered = ordered_entry_indexes(&entries, &["table.save"], &["row.add", "table.new"]);
-        assert_eq!(
-            ordered,
-            [2, 1, 0, 3],
-            "pinned, then recent MRU, then the rest"
-        );
-    }
-
-    #[test]
-    fn recent_commands_are_lru_capped_and_pinning_toggles() {
-        let mut recent: Vec<&'static str> = Vec::new();
-        for id in ["a", "b", "c", "d", "e", "f"] {
-            record_recent(&mut recent, id);
-        }
-        assert_eq!(
-            recent,
-            ["f", "e", "d", "c", "b"],
-            "oldest evicted at the cap"
-        );
-        record_recent(&mut recent, "c");
-        assert_eq!(recent.first(), Some(&"c"), "reused command moves to front");
-
-        let mut pinned: Vec<&'static str> = Vec::new();
-        toggle_pin(&mut pinned, "row.add");
-        toggle_pin(&mut pinned, "table.new");
-        assert_eq!(pinned, ["row.add", "table.new"]);
-        toggle_pin(&mut pinned, "row.add");
-        assert_eq!(pinned, ["table.new"], "toggling a pinned command unpins it");
     }
 
     #[test]
@@ -5750,9 +5544,15 @@ line",
                 value: "archive".to_string(),
             },
         ];
-        assert_eq!(filtered_options(&options, "SUB").len(), 1);
-        assert_eq!(filtered_options(&options, "").len(), 2);
-        assert!(filtered_options(&options, "zzz").is_empty());
+        assert_eq!(
+            filtered_options(&options, "SUB", |o| &o.label, |o| &o.value).len(),
+            1
+        );
+        assert_eq!(
+            filtered_options(&options, "", |o| &o.label, |o| &o.value).len(),
+            2
+        );
+        assert!(filtered_options(&options, "zzz", |o| &o.label, |o| &o.value).is_empty());
     }
 
     #[test]
@@ -5760,16 +5560,6 @@ line",
         assert_eq!(DEFAULT_APPEARANCE_MODE, ColorMode::Auto);
         assert_eq!(DEFAULT_APPEARANCE_MODE.resolved(true), ColorMode::Dark);
         assert_eq!(DEFAULT_APPEARANCE_MODE.resolved(false), ColorMode::Light);
-    }
-
-    #[test]
-    fn appearance_mode_cycles_auto_light_dark() {
-        for mode in [ColorMode::Auto, ColorMode::Light, ColorMode::Dark] {
-            assert_eq!(appearance_mode_at(appearance_index(mode)), mode);
-        }
-        assert_eq!(appearance_label(ColorMode::Auto), "Auto");
-        assert_eq!(appearance_label(ColorMode::Light), "Light");
-        assert_eq!(appearance_label(ColorMode::Dark), "Dark");
     }
 
     #[test]
