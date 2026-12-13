@@ -53,8 +53,11 @@ The plan's Phase 2 line item ("Implement search") and Obsidian's most-used surfa
 
 ## Slice E — Vault and polish (`feat/notes-vault-polish`)
 
-- [ ] Vault path configurable (CLI arg and/or config file) instead of hardcoded `notes/`.
-- [ ] The last-opened note is restored on launch.
+- [x] Vault path configurable (CLI arg and/or config file) instead of hardcoded `notes/`.
+      (Config file `notes.vault_path` in all shells; `--vault` flag in the TUI; GPUI
+      Settings → Storage → Choose vault… picker with live re-root.)
+- [x] The last-opened note is restored on launch. (Shells record the selected note's uid in
+      `notes.last_opened` on change and restore it by uid when it still exists.)
 - [x] External edits to vault files reload into the open session. (Pull-based: frontends call
       `NotesSession::refresh()` when entering the notes surface — by uid, preserving edits in
       progress; no file watcher. See `cross_surface_notes_tables.md` §5.1 "Refresh".)

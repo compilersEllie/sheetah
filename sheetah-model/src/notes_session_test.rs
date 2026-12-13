@@ -91,6 +91,89 @@ async fn note_source_loads_a_note_without_changing_the_selection() {
 }
 
 #[tokio::test]
+async fn restore_by_uid_selects_the_persisted_note() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    // open() selects the first note (Packing); restoring Trip's uid wins.
+    assert_eq!(session.state().selected, Some(note_id("Packing")));
+
+    let restored = session
+        .restore_by_uid(&note_id("Trip").uid.to_string())
+        .await
+        .expect("restore runs");
+    assert!(restored);
+    assert_eq!(session.state().selected, Some(note_id("Trip")));
+    assert_eq!(session.state().source, TRIP);
+
+    // Unknown and unparseable uids leave the selection untouched.
+    assert!(
+        !session
+            .restore_by_uid(&NoteUid::new().to_string())
+            .await
+            .expect("unknown uid restores nothing")
+    );
+    assert!(
+        !session
+            .restore_by_uid("not-a-uid")
+            .await
+            .expect("invalid uid restores nothing")
+    );
+    assert_eq!(session.state().selected, Some(note_id("Trip")));
+}
+
+#[tokio::test]
+async fn restore_then_select_adjacent_with_file_store() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "sheetah-notes-restore-{}-{nanos}",
+        std::process::id()
+    ));
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    tokio::fs::write(
+        root.join("inbox.md"),
+        "---\nuid: 11111111-1111-1111-1111-111111111111\ntitle: Inbox\n---\n\n# Inbox\n",
+    )
+    .await
+    .unwrap();
+    tokio::fs::write(
+        root.join("guide.md"),
+        "---\nuid: 22222222-2222-2222-2222-222222222222\ntitle: Guide\n---\n\n# Guide\n",
+    )
+    .await
+    .unwrap();
+
+    let store = Arc::new(RwLock::new(FileNoteStore::new(root.clone())));
+    let session = NotesSession::opened(store).await.expect("session opens");
+    assert!(
+        session
+            .restore_by_uid("22222222-2222-2222-2222-222222222222")
+            .await
+            .expect("restore runs")
+    );
+    assert_eq!(
+        session.state().selected.as_ref().map(|id| id.as_str()),
+        Some("guide")
+    );
+
+    session
+        .select_adjacent_note(1)
+        .await
+        .expect("adjacent select runs");
+    let state = session.state();
+    assert_eq!(state.notes.len(), 2, "both notes remain listed");
+    assert_eq!(state.selected.as_ref().map(|id| id.as_str()), Some("inbox"));
+
+    tokio::fs::remove_dir_all(root)
+        .await
+        .expect("temp directory should clean up");
+}
+
+#[tokio::test]
 async fn selects_note_and_refreshes_backlinks() {
     let store = store_with_trip_and_packing().await;
     let session = NotesSession::opened(Arc::clone(&store))

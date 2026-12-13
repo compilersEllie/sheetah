@@ -18,6 +18,9 @@ Without a command, opens the interactive spreadsheet TUI.
 Global options (before the command):
   --workspace DIR       Workspace directory (default: the settings choice or
                         the current directory; SHEETAH_WORKSPACE_DIR also works)
+  --vault DIR           Notes vault directory for the interactive TUI
+                        (default: notes.vault_path from settings, resolved
+                        in the workspace)
 
 Commands:
   commands              List the commands shared by the palette and the CLI
@@ -215,6 +218,22 @@ pub fn split_workspace_flag(args: &[String]) -> (Option<PathBuf>, Vec<String>) {
             .strip_prefix("--workspace=")
             .filter(|dir| !dir.is_empty())
         {
+            return (Some(PathBuf::from(dir)), args[1..].to_vec());
+        }
+    }
+    (None, args.to_vec())
+}
+
+/// Split a leading `--vault DIR` / `--vault=DIR` global flag from the
+/// argument list, mirroring [`split_workspace_flag`]. Only a flag before
+/// the subcommand is recognized.
+pub fn split_vault_flag(args: &[String]) -> (Option<PathBuf>, Vec<String>) {
+    if let Some(first) = args.first() {
+        if first == "--vault" {
+            if let Some(dir) = args.get(1) {
+                return (Some(PathBuf::from(dir)), args[2..].to_vec());
+            }
+        } else if let Some(dir) = first.strip_prefix("--vault=").filter(|dir| !dir.is_empty()) {
             return (Some(PathBuf::from(dir)), args[1..].to_vec());
         }
     }
@@ -499,6 +518,27 @@ mod tests {
         assert_eq!(
             split_workspace_flag(&args(&["--workspace"])),
             (None, args(&["--workspace"]))
+        );
+    }
+
+    #[test]
+    fn splits_leading_vault_flag() {
+        assert_eq!(
+            split_vault_flag(&args(&["--vault", "/tmp/vault"])),
+            (Some(PathBuf::from("/tmp/vault")), args(&[]))
+        );
+        assert_eq!(
+            split_vault_flag(&args(&["--vault=/tmp/vault", "tables"])),
+            (Some(PathBuf::from("/tmp/vault")), args(&["tables"]))
+        );
+        assert_eq!(
+            split_vault_flag(&args(&["tables"])),
+            (None, args(&["tables"]))
+        );
+        // A missing value falls through to parse, which rejects it.
+        assert_eq!(
+            split_vault_flag(&args(&["--vault"])),
+            (None, args(&["--vault"]))
         );
     }
 

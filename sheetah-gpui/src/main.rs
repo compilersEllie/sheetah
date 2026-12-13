@@ -121,6 +121,9 @@ struct SheetahApp {
     /// model presentation helpers (pinned first, then MRU, for an empty query).
     pinned_commands: Vec<&'static str>,
     recent_commands: Vec<&'static str>,
+    /// Uid of the selected note as last recorded in the global settings
+    /// (`notes.last_opened`); render-time diffs record changes when they differ.
+    last_recorded_note: Option<String>,
     focus_handle: FocusHandle,
 }
 
@@ -385,6 +388,7 @@ impl SheetahApp {
         let database_path = settings.resolve_in_workspace(&settings.database.path);
         let workspace_dir = settings.workspace_dir();
         let vault_root = notes_root.clone();
+        let last_recorded_note = settings.notes.last_opened.clone();
         let mut this = Self {
             session: sheetah_model::frontend::local_at(database_path.clone()),
             notes: sheetah_model::frontend::local_notes(notes_root),
@@ -403,6 +407,7 @@ impl SheetahApp {
             dialog_notice: None,
             pinned_commands: Vec::new(),
             recent_commands: Vec::new(),
+            last_recorded_note,
             focus_handle: cx.focus_handle(),
         };
         let session = this.session.clone();
@@ -424,8 +429,12 @@ impl SheetahApp {
         })
         .detach();
         let notes = this.notes.clone();
+        let last_opened = this.settings.notes.last_opened.clone();
         this.spawn_notes_work(cx, async move {
             let _ = notes.open().await;
+            if let Some(uid) = last_opened {
+                let _ = notes.restore_by_uid(&uid).await;
+            }
         });
         this.watch_vault(vault_root, cx);
         this
@@ -1237,10 +1246,29 @@ impl SheetahApp {
         if let Some(vault) = state.notes_vault_path.clone() {
             self.notes = sheetah_model::frontend::local_notes(vault.clone());
             let notes = self.notes.clone();
+            let last_opened = self.settings.notes.last_opened.clone();
             self.spawn_notes_work(cx, async move {
                 let _ = notes.open().await;
+                if let Some(uid) = last_opened {
+                    let _ = notes.restore_by_uid(&uid).await;
+                }
             });
             self.watch_vault(vault, cx);
+        }
+    }
+
+    /// Persist selection changes as the last-opened note (restored on the
+    /// next launch); called from render so every selection path is covered,
+    /// with the diff keeping it to one global-settings write per change.
+    fn record_last_opened_note(&mut self, notes: &NotesState) {
+        let selected = notes.selected.as_ref().map(|id| id.uid.to_string());
+        if selected != self.last_recorded_note {
+            if let Some(uid) = &selected {
+                persist_global_settings(|settings| {
+                    settings.notes.last_opened = Some(uid.clone());
+                });
+            }
+            self.last_recorded_note = selected;
         }
     }
 
@@ -1348,6 +1376,7 @@ impl Render for SheetahApp {
             }
         }
 
+        self.record_last_opened_note(&notes);
         self.sync_tabs(&spreadsheet, &notes);
 
         // Shell chrome follows the Parallax layout: a document tab strip under the titlebar,
@@ -2209,6 +2238,11 @@ impl SheetahApp {
             .child(div().h(px(1.)).bg(theme.border))
             .child(div().text_sm().child("Storage"))
             .child(storage)
+            .child(button(
+                &theme,
+                "Choose vault…",
+                cx.listener(Self::choose_vault),
+            ))
     }
 
     /// Apply an appearance mode: swap the active palette now and persist the choice to the
@@ -2218,6 +2252,42 @@ impl SheetahApp {
         crate::theme::init(cx, &self.settings.appearance);
         persist_global_settings(|settings| settings.appearance.color_mode = mode);
         cx.notify();
+    }
+
+    /// Pick a new notes vault directory (Settings → Storage): the pick is
+    /// persisted to the global settings and the notes session is re-rooted
+    /// at it live, restoring the last-opened note by uid when present there.
+    fn choose_vault(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("Choose notes vault")
+                .pick_folder()
+                .await
+                .map(|file| file.path().to_path_buf());
+            if let Some(dir) = picked {
+                this.update(cx, |this, cx| {
+                    this.apply_vault(dir, cx);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn apply_vault(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        self.settings.notes.vault_path = dir.clone();
+        persist_global_settings(|settings| settings.notes.vault_path = dir.clone());
+        self.notes = sheetah_model::frontend::local_notes(dir.clone());
+        let notes = self.notes.clone();
+        let last_opened = self.settings.notes.last_opened.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.open().await;
+            if let Some(uid) = last_opened {
+                let _ = notes.restore_by_uid(&uid).await;
+            }
+        });
+        self.watch_vault(dir, cx);
     }
 
     /// Apply a file-picker mode for this session and persist it globally.

@@ -203,6 +203,25 @@ impl Settings {
         settings.record_workspace(dir);
         settings.write_to(&path)
     }
+
+    /// Remember `uid` as the last-opened note (restored on the next launch
+    /// when it still exists in the vault).
+    pub fn record_last_opened(&mut self, uid: &str) {
+        self.notes.last_opened = Some(uid.to_owned());
+    }
+
+    /// Record `uid` as the last-opened note in the global settings file
+    /// (best-effort persistence for shells, mirroring
+    /// [`Self::record_workspace_in_global`]): loads only the global layer,
+    /// records the note, writes it back.
+    pub fn record_last_opened_in_global(uid: &str) -> Result<()> {
+        let Some(path) = Self::global_path() else {
+            return Ok(());
+        };
+        let mut settings = Self::load_from(Some(&path), None)?;
+        settings.record_last_opened(uid);
+        settings.write_to(&path)
+    }
 }
 
 fn write_pretty_json<T: Serialize>(value: &T, path: &Path) -> Result<()> {
@@ -339,18 +358,22 @@ impl Default for DatabaseSettings {
     }
 }
 
-/// Notes vault location.
+/// Notes vault location and the last-opened note within it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotesSettings {
     /// Markdown vault directory, relative to the working directory unless absolute.
     pub vault_path: PathBuf,
+    /// Uid (hyphenated UUID string) of the last selected note, restored on
+    /// launch when it still exists in the vault. `None` until a note is opened.
+    pub last_opened: Option<String>,
 }
 
 impl Default for NotesSettings {
     fn default() -> Self {
         Self {
             vault_path: PathBuf::from(DEFAULT_NOTES_ROOT),
+            last_opened: None,
         }
     }
 }
