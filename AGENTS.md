@@ -84,8 +84,9 @@ backends land (see `sheetah-parallax/README.md` Status). From another machine ov
   - Settings: `settings.rs` (typed layered configuration, global + workspace JSON overlays, key chords).
   - Colocated unit tests: `*_test.rs` files.
 - `sheetah-gpui/`
-  - Desktop shell: `main.rs` (the GPUI app: sidebar, spreadsheet grid, notes pane, overlays and
-    titlebar) and `fonts.rs`.
+  - Desktop shell: `main.rs` (the GPUI app, following the Parallax layout: tab strip, Files
+    drawer, spreadsheet grid, notes pane, bottom bar/sheets, Settings tab and titlebar) and
+    `fonts.rs`.
 - `sheetah-tui/`
   - Terminal shell: `main.rs` (event loop and tab switching), `ui.rs` (pure rendering helpers) and
     `cli.rs` (the headless commands).

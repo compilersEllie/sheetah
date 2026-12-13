@@ -9,12 +9,18 @@ from its ANSI pane capture.
 
 ![Multi-table spreadsheet with the file-tree sidebar](screenshots/multi-table.png)
 
-The sidebar is one file tree: the project backend on top, then every table and note as
-selectable files with icons, with the active table's views (`default` here) listed beneath it.
-The toolbar carries the structural edits (insert/delete row and column, column move) next to
-Add row/Add column. The grid shows the active table, and the title bar uses the
-client-side decoration layout. Colors come from the active theme
-(`assets/themes/catppuccin-mocha.json` by default).
+The GPUI layout follows the Parallax shell: a document tab strip under the title bar (the
+active tab is an inverted pill with a close button), a toggleable Files drawer on the left
+(app icon header, then every table and note as flat selectable rows — the active table's
+views (`default` here) nested beneath it, the active table carrying ✎/✕ rename/delete
+affordances — and a footer with CSV import/export and the Settings gear), and one shared
+bottom bar (☰ drawer toggle and status on the left; new note, new table, and the Rising
+Bars commands button on the right). The grid shows bordered cells with centred text, a
+row-number gutter, and an inverted selection; structural commands sit in a bottom stack
+(+ Row/+ Column/Save first, then the quieter insert/delete/column-move/CSV row, then the
+selection address with its navigation pad). The title bar uses the client-side decoration
+layout. Colors come from the active theme (`assets/themes/catppuccin-mocha.json` by
+default).
 
 ## Notes view
 
@@ -28,13 +34,15 @@ blocks go monospace on a tinted background, strikethrough is drawn, wiki links
 `![alt](path)`) render the actual bitmap when the vault holds the file, keeping their alt
 text as a distinct asset reference otherwise. Note embeds (`![[Other Note]]`) render the
 target note's body inline, one level deep, and task-list checkboxes are clickable and write the
-toggled marker back to the note file. Frontmatter renders as a properties panel above the body
+toggled marker back to the note file. Frontmatter renders as flat property rows above the body
 (Title, Tags, Aliases); clicking a row edits it inline, Enter saves, and Esc cancels. The
-frontmatter stays in the editor buffer when editing raw source. The tree also carries the note
-`#tag` filter, the selected note's outgoing links and embeds, and its backlinks; clicking a
-link or backlink selects that note. Edit switches the pane to the raw source, Delete asks for
-confirmation before removing the file, and Quick switch / Find open the navigation overlays
-documented below. This image is seeded from a temporary notes directory, never the runtime vault:
+frontmatter stays in the editor buffer when editing raw source. The drawer also carries the
+note `#tag` filter, the selected note's outgoing links and embeds, and its backlinks; clicking
+a link or backlink selects that note. The note actions (Edit, Save, Delete, Quick switch,
+Find) sit in a bottom row under the document, and the bottom bar shows the character/line
+count. Edit switches the pane to the raw source, Delete asks for confirmation before removing
+the file, and Quick switch / Find open the navigation sheets documented below. This image is
+seeded from a temporary notes directory, never the runtime vault:
 
 ```bash
 scripts/capture-screenshot.sh notes-view.png --state notes
@@ -84,9 +92,24 @@ TUI grid. This image uses a temporary database seeded with two manual overrides 
 
 ![GPUI column editor with type dropdown](screenshots/gpui-column-editor.png)
 
-Clicking a heading opens the shared editor. It shows a compact name field and a single dropdown
-control: clicking the selected type opens a popup list of every supported kind, and Save/Cancel
-commit or discard the change.
+Clicking a heading opens the shared editor directly under the header row. It shows a compact
+name field and a single type control: clicking the selected type expands the in-flow list of
+every supported kind, and Save/Cancel commit or discard the change.
+
+## GPUI settings tab
+
+![GPUI settings tab with appearance, file picker, and storage](screenshots/gpui-settings.png)
+
+The gear button in the Files drawer footer (or the ⚙ tab) opens the Settings page, mirroring
+the Parallax settings tab: app header, Appearance (Auto/Light/Dark segmented control; palettes
+come from `assets/themes/`), the shared `files.file_picker` System/In-app choice, and the
+Storage paths (database, notes vault, backends). Segmented changes apply immediately and
+persist to the global settings file; a workspace overlay still wins on the next load (see
+[`settings.md`](settings.md)):
+
+```bash
+scripts/capture-screenshot.sh gpui-settings.png --state settings
+```
 
 ## GPUI view sorting
 
@@ -130,10 +153,11 @@ scripts/capture-screenshot.sh formulas.png --state formula
 
 ![GPUI command palette filtered to the CSV commands](screenshots/gpui-command-palette.png)
 
-`:` in the grid opens the shared command palette. Typing fuzzy-filters the registry by command
-label (here `csv` leaves Import CSV and Export CSV), Up/Down moves the highlight, Enter runs the
-selected command, and Esc closes it. The palette is the same `Command` registry the TUI and the
-CLI use; every row is also clickable.
+`:` in the grid (or the Rising Bars button in the bottom bar, from any tab) opens the shared
+command palette as a bottom sheet over the content: ranked rows first, the query field at the
+bottom. Typing fuzzy-filters the registry by command label (here `csv` leaves Import CSV and
+Export CSV), Up/Down moves the highlight, Enter runs the selected command, and Esc closes it.
+The palette is the same `Command` registry the TUI and the CLI use; every row is also clickable.
 
 ![TUI command palette over the spreadsheet](screenshots/tui-command-palette.png)
 
@@ -191,9 +215,11 @@ Pressing `o` again sorts descending. Blanks stay last in both directions.
 ![GPUI CSV import path prompt](screenshots/csv-path-prompt.png)
 
 `i` / Import CSV opens an import path prompt; `w` / Export CSV opens an export prompt. The screenshot
-shows an import for `leads.csv`. Type the path, press Enter to run it, or Esc to cancel. CSV import
-creates a new table named after the file stem; export writes the active table as RFC 4180 CSV. Both
-frontends expose the same shared path prompt; no file picker is added.
+shows an import for `leads.csv` in the sheet's bottom stack. Type the path, press Enter to run it, or
+Esc to cancel. With the default `files.file_picker = "system"` setting the OS file dialog opens
+instead and this typed prompt is the fallback; with `"in-app"` the typed prompt is the surface
+(GPUI has no filesystem browser of its own — see `docs/settings.md`). CSV import creates a new
+table named after the file stem; export writes the active table as RFC 4180 CSV.
 
 ```bash
 scripts/capture-screenshot.sh csv-path-prompt.png --state csv-path-prompt
@@ -240,8 +266,8 @@ That writes `docs/screenshots/multi-table.png`. With no arguments it writes
 `--keep-db` to preserve an existing database and `--state` to render a prepared UI state:
 `editor` opens the column editor, `notes` switches to the notes view with a seeded temporary
 vault, `notes-editing` opens the notes editor with a cursor and selection, and
-`notes-quick-switch` / `notes-search` open the find overlays, and `formula` seeds input cells
-plus `=SUM(A1:A4)` / `=A1*2+5` formula cells:
+`notes-quick-switch` / `notes-search` open the find overlays, `settings` opens the Settings
+tab, and `formula` seeds input cells plus `=SUM(A1:A4)` / `=A1*2+5` formula cells:
 
 ```bash
 scripts/capture-screenshot.sh custom.png /tmp/screenshots --keep-db --state editor

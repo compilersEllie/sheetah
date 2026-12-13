@@ -30,11 +30,15 @@ pub enum IconName {
     Trash,
     /// The app icon: rising bars (also the packaging/launcher icon).
     RisingBars,
+    /// New-note actions (a document with a plus).
+    FilePlus,
+    /// The Settings tab and drawer button (a gear).
+    Gear,
 }
 
 impl IconName {
     /// Every variant, in tree order. Tests use this to keep the pack honest.
-    pub const ALL: [IconName; 10] = [
+    pub const ALL: [IconName; 12] = [
         IconName::Table,
         IconName::Note,
         IconName::Search,
@@ -45,6 +49,8 @@ impl IconName {
         IconName::Pencil,
         IconName::Trash,
         IconName::RisingBars,
+        IconName::FilePlus,
+        IconName::Gear,
     ];
 
     /// Asset path resolved through the application's [`AssetSource`].
@@ -60,6 +66,8 @@ impl IconName {
             IconName::Pencil => "icons/pencil.svg",
             IconName::Trash => "icons/trash.svg",
             IconName::RisingBars => "icons/rising-bars.svg",
+            IconName::FilePlus => "icons/file-plus.svg",
+            IconName::Gear => "icons/settings.svg",
         }
     }
 }
@@ -102,6 +110,8 @@ impl AssetSource for Assets {
             "icons/pencil.svg" => &include_bytes!("../assets/icons/pencil.svg")[..],
             "icons/trash.svg" => &include_bytes!("../assets/icons/trash.svg")[..],
             "icons/rising-bars.svg" => &include_bytes!("../assets/icons/rising-bars.svg")[..],
+            "icons/file-plus.svg" => &include_bytes!("../assets/icons/file-plus.svg")[..],
+            "icons/settings.svg" => &include_bytes!("../assets/icons/settings.svg")[..],
             "icons/sheetah-app.png" => &include_bytes!("../assets/icons/sheetah-app.png")[..],
             _ => return Ok(None),
         };
