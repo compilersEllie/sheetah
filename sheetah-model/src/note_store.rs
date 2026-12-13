@@ -12,7 +12,7 @@ use crate::note::{
     frontmatter_uid_status, normalize_note_id, parse_note,
 };
 use async_trait::async_trait;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -86,7 +86,7 @@ fn sort_summaries(summaries: &mut [NoteSummary]) {
     });
 }
 
-fn resolve_in_notes(notes: &[ParsedNote], target: &str) -> Option<NoteId> {
+fn resolve_in_arcs(notes: &[Arc<ParsedNote>], target: &str) -> Option<NoteId> {
     if let Ok(uid) = NoteUid::parse(target)
         && let Some(note) = notes.iter().find(|note| note.id.uid == uid)
     {
@@ -110,10 +110,12 @@ struct MemoryNote {
 }
 
 /// Volatile note store used by tests and previews. Uids live in the map keys; sources are kept
-/// verbatim (no `uid:` line is injected), so parsed notes are bound to their key uid on read.
+/// verbatim (no `uid:` line is injected), so parsed notes are bound to their key uid on write
+/// and cached: reads never re-parse a note whose source has not been replaced.
 #[derive(Debug, Default)]
 pub struct InMemoryNoteStore {
     notes: BTreeMap<NoteUid, MemoryNote>,
+    parsed: BTreeMap<NoteUid, Arc<ParsedNote>>,
 }
 
 impl InMemoryNoteStore {
@@ -121,31 +123,22 @@ impl InMemoryNoteStore {
         Self::default()
     }
 
-    fn parse_bound(uid: &NoteUid, record: &MemoryNote) -> Result<ParsedNote> {
-        let mut note = parse_note(&record.name, &record.source)?;
-        note.bind_uid(*uid);
-        Ok(note)
-    }
-
-    fn all_notes(&self) -> Result<Vec<ParsedNote>> {
-        self.notes
-            .iter()
-            .map(|(uid, record)| Self::parse_bound(uid, record))
-            .collect()
+    fn all_notes(&self) -> Vec<Arc<ParsedNote>> {
+        self.parsed.values().cloned().collect()
     }
 }
 
 #[async_trait]
 impl NoteStore for InMemoryNoteStore {
     async fn list_notes(&self) -> Result<Vec<NoteSummary>> {
-        let mut summaries: Vec<_> = self.all_notes()?.iter().map(ParsedNote::summary).collect();
+        let mut summaries: Vec<_> = self.all_notes().iter().map(|note| note.summary()).collect();
         sort_summaries(&mut summaries);
         Ok(summaries)
     }
 
     async fn get_note(&self, uid: &NoteUid) -> Result<ParsedNote> {
-        match self.notes.get(uid) {
-            Some(record) => Self::parse_bound(uid, record),
+        match self.parsed.get(uid) {
+            Some(note) => Ok(note.as_ref().clone()),
             None => Err(SheetahError::NoteNotFound(*uid)),
         }
     }
@@ -162,7 +155,9 @@ impl NoteStore for InMemoryNoteStore {
             .map(|(uid, _)| *uid)
         {
             self.notes.remove(&old_uid);
+            self.parsed.remove(&old_uid);
         }
+        self.parsed.insert(id.uid, Arc::new(parsed.clone()));
         self.notes.insert(
             id.uid,
             MemoryNote {
@@ -174,6 +169,7 @@ impl NoteStore for InMemoryNoteStore {
     }
 
     async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
+        self.parsed.remove(uid);
         self.notes
             .remove(uid)
             .map(|_| ())
@@ -181,23 +177,23 @@ impl NoteStore for InMemoryNoteStore {
     }
 
     async fn backlinks(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
-        let all = self.all_notes()?;
+        let all = self.all_notes();
         let names = all
             .iter()
             .find(|note| note.id.uid == *uid)
-            .map(note_names)
+            .map(|note| note_names(note))
             .unwrap_or_default();
         let mut backlinks: Vec<_> = all
             .iter()
             .filter(|note| is_backlink(note, &names))
-            .map(ParsedNote::summary)
+            .map(|note| note.summary())
             .collect();
         sort_summaries(&mut backlinks);
         Ok(backlinks)
     }
 
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
-        Ok(resolve_in_notes(&self.all_notes()?, target))
+        Ok(resolve_in_arcs(&self.all_notes(), target))
     }
 }
 
@@ -211,11 +207,89 @@ struct FileStamp {
     created: Option<SystemTime>,
 }
 
+/// Immutable indexed view of the vault at one stamp set. Built once per
+/// rebuild (or per own-write cache update) so `list_notes` serves cached
+/// summaries, `get_note` hits `by_uid`, `resolve_link` hits `by_name`, and
+/// `backlinks` hits `links_by_target` — no re-parse and no whole-vault
+/// clone on any of those paths.
+#[derive(Debug)]
+struct VaultSnapshot {
+    /// Parsed notes in path order.
+    notes: Vec<Arc<ParsedNote>>,
+    /// Summaries in display order (name, then uid).
+    summaries: Vec<NoteSummary>,
+    paths: BTreeMap<NoteUid, PathBuf>,
+    by_uid: HashMap<NoteUid, usize>,
+    /// Normalized name/alias slug → uid (first note in path order wins,
+    /// matching the old linear `resolve_in_notes` scan).
+    by_name: HashMap<String, NoteUid>,
+    /// Link target slug → indices of notes with a note-kind link to it.
+    links_by_target: HashMap<String, Vec<usize>>,
+}
+
+impl VaultSnapshot {
+    fn build(by_path: &BTreeMap<PathBuf, Arc<ParsedNote>>) -> Self {
+        let mut notes: Vec<Arc<ParsedNote>> = Vec::with_capacity(by_path.len());
+        let mut paths: BTreeMap<NoteUid, PathBuf> = BTreeMap::new();
+        let mut by_uid: HashMap<NoteUid, usize> = HashMap::with_capacity(by_path.len());
+        let mut by_name: HashMap<String, NoteUid> = HashMap::new();
+        let mut links_by_target: HashMap<String, Vec<usize>> = HashMap::new();
+        for (path, note) in by_path {
+            let index = notes.len();
+            by_uid.entry(note.id.uid).or_insert(index);
+            paths.insert(note.id.uid, path.clone());
+            for name in note_names(note) {
+                by_name.entry(name).or_insert(note.id.uid);
+            }
+            for link in &note.links {
+                if link.kind == LinkKind::Note {
+                    links_by_target
+                        .entry(link.target.clone())
+                        .or_default()
+                        .push(index);
+                }
+            }
+            notes.push(note.clone());
+        }
+        let mut summaries: Vec<NoteSummary> = notes.iter().map(|note| note.summary()).collect();
+        sort_summaries(&mut summaries);
+        Self {
+            notes,
+            summaries,
+            paths,
+            by_uid,
+            by_name,
+            links_by_target,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct CachedNotes {
     files: BTreeMap<PathBuf, FileStamp>,
-    notes: Vec<ParsedNote>,
-    paths: BTreeMap<NoteUid, PathBuf>,
+    /// Parsed note per file, reused across rebuilds while stamps match.
+    by_path: BTreeMap<PathBuf, Arc<ParsedNote>>,
+    snapshot: Arc<VaultSnapshot>,
+}
+
+impl CachedNotes {
+    fn new(
+        files: BTreeMap<PathBuf, FileStamp>,
+        by_path: BTreeMap<PathBuf, Arc<ParsedNote>>,
+    ) -> Self {
+        let snapshot = Arc::new(VaultSnapshot::build(&by_path));
+        Self {
+            files,
+            by_path,
+            snapshot,
+        }
+    }
+
+    /// Rebuild the indexed snapshot from the current `by_path` (own-write
+    /// cache updates).
+    fn refresh_snapshot(&mut self) {
+        self.snapshot = Arc::new(VaultSnapshot::build(&self.by_path));
+    }
 }
 
 /// Markdown files in a directory. The files remain the source of truth; the store only applies the
@@ -242,10 +316,6 @@ impl FileNoteStore {
         }
     }
 
-    fn invalidate_cache(&self) {
-        *self.cache.lock().expect("note cache lock") = None;
-    }
-
     fn push_report(&self, line: String) {
         let mut report = self.report.lock().expect("note report lock");
         if !report.contains(&line) {
@@ -266,7 +336,7 @@ impl FileNoteStore {
             Err(error) => return Err(store_error(error)),
         };
 
-        let mut files = BTreeMap::new();
+        let mut dir_entries = Vec::new();
         while let Some(entry) = entries.next_entry().await.map_err(store_error)? {
             let path = entry.path();
             let is_markdown = path
@@ -282,9 +352,17 @@ impl FileNoteStore {
             if normalize_note_id(stem).is_none() {
                 continue;
             }
-            let metadata = entry.metadata().await.map_err(store_error)?;
+            dir_entries.push(entry);
+        }
+        // Metadata stats are independent; issue them concurrently instead
+        // of one round-trip per file on this per-call hot path.
+        let metadatas =
+            futures::future::join_all(dir_entries.iter().map(|entry| entry.metadata())).await;
+        let mut files = BTreeMap::new();
+        for (entry, metadata) in dir_entries.into_iter().zip(metadatas) {
+            let metadata = metadata.map_err(store_error)?;
             files.insert(
-                path,
+                entry.path(),
                 FileStamp {
                     len: metadata.len(),
                     modified: metadata.modified().ok(),
@@ -295,44 +373,78 @@ impl FileNoteStore {
         Ok(files)
     }
 
-    /// Read and parse every scanned file, adopting uids where needed and writing repairs back.
-    /// Returns the notes with their paths and the (possibly refreshed) file stamps.
-    async fn read_all_notes(
+    /// Rebuild the cache from a fresh stamp scan, reusing parsed notes for
+    /// files whose stamps are unchanged and reading only changed/new
+    /// files. Identity repair (adopt missing uids, reassign duplicates so
+    /// the earliest-created file keeps the uid) runs over the combined
+    /// reused + freshly-read set, exactly as the old read-everything scan
+    /// did; a reused note whose assigned uid changes (only possible when a
+    /// new earlier-created duplicate appears) falls back to a re-read and
+    /// repair write of its own file.
+    async fn rebuild_notes(
         &self,
-        files: &mut BTreeMap<PathBuf, FileStamp>,
-    ) -> Result<Vec<(PathBuf, ParsedNote)>> {
+        mut files: BTreeMap<PathBuf, FileStamp>,
+        old: &Option<CachedNotes>,
+    ) -> Result<CachedNotes> {
         struct Raw {
             path: PathBuf,
-            created: Option<SystemTime>,
             source: String,
             name: String,
             status: UidStatus,
         }
+        enum EntryKind {
+            Reused(Arc<ParsedNote>),
+            Fresh(Raw),
+        }
+        struct Entry {
+            path: PathBuf,
+            created: Option<SystemTime>,
+            kind: EntryKind,
+        }
+        impl Entry {
+            fn current_uid(&self) -> Option<NoteUid> {
+                match &self.kind {
+                    EntryKind::Reused(note) => Some(note.id.uid),
+                    EntryKind::Fresh(raw) => match &raw.status {
+                        UidStatus::Present(uid) => Some(*uid),
+                        _ => None,
+                    },
+                }
+            }
+        }
 
-        let mut raws = Vec::new();
+        let mut entries: Vec<Entry> = Vec::with_capacity(files.len());
         for (path, stamp) in files.iter() {
-            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
+            let reused = old.as_ref().and_then(|cached| {
+                (cached.files.get(path) == Some(stamp))
+                    .then(|| cached.by_path.get(path).cloned())
+                    .flatten()
+            });
+            let kind = match reused {
+                Some(note) => EntryKind::Reused(note),
+                None => {
+                    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                        continue;
+                    };
+                    let source = tokio::fs::read_to_string(path).await.map_err(store_error)?;
+                    let status = frontmatter_uid_status(&source);
+                    EntryKind::Fresh(Raw {
+                        path: path.clone(),
+                        source,
+                        name: stem.to_owned(),
+                        status,
+                    })
+                }
             };
-            let source = tokio::fs::read_to_string(path).await.map_err(store_error)?;
-            let status = frontmatter_uid_status(&source);
-            raws.push(Raw {
+            entries.push(Entry {
                 path: path.clone(),
                 created: stamp.created,
-                source,
-                name: stem.to_owned(),
-                status,
+                kind,
             });
         }
 
         // Decide the uid each file ends up with, then persist any changes.
-        let mut assigned: Vec<Option<NoteUid>> = raws
-            .iter()
-            .map(|raw| match &raw.status {
-                UidStatus::Present(uid) => Some(*uid),
-                _ => None,
-            })
-            .collect();
+        let mut assigned: Vec<Option<NoteUid>> = entries.iter().map(Entry::current_uid).collect();
 
         let mut by_uid: BTreeMap<NoteUid, Vec<usize>> = BTreeMap::new();
         for (index, uid) in assigned.iter().enumerate() {
@@ -347,89 +459,202 @@ impl FileNoteStore {
             // The earliest-created file is the original; later copies are the duplicates.
             let mut ordered = indices.clone();
             ordered.sort_by(|&left, &right| {
-                created_key(raws[left].created)
-                    .cmp(&created_key(raws[right].created))
-                    .then_with(|| raws[left].path.cmp(&raws[right].path))
+                created_key(entries[left].created)
+                    .cmp(&created_key(entries[right].created))
+                    .then_with(|| entries[left].path.cmp(&entries[right].path))
             });
             let keeper = ordered[0];
             for &copy in &ordered[1..] {
                 let fresh = NoteUid::new();
-                let keeper_name = slug_of(&raws[keeper].path);
-                let copy_name = slug_of(&raws[copy].path);
+                let keeper_name = slug_of(&entries[keeper].path);
+                let copy_name = slug_of(&entries[copy].path);
                 self.push_report(format!(
                     "duplicate uid {uid} in '{copy_name}' reassigned to {fresh}; '{keeper_name}' keeps {uid}"
                 ));
                 assigned[copy] = Some(fresh);
             }
         }
-        for (index, raw) in raws.iter().enumerate() {
-            match &raw.status {
-                UidStatus::Present(_) if assigned[index].is_some() => {}
-                _ => {
-                    let fresh = assigned[index].unwrap_or_default();
-                    if let UidStatus::Invalid(value) = &raw.status {
-                        self.push_report(format!(
-                            "invalid uid '{value}' in '{}' replaced with {fresh}",
-                            slug_of(&raw.path)
-                        ));
+        for (index, entry) in entries.iter().enumerate() {
+            if let EntryKind::Fresh(raw) = &entry.kind {
+                match &raw.status {
+                    UidStatus::Present(_) if assigned[index].is_some() => {}
+                    _ => {
+                        let fresh = assigned[index].unwrap_or_default();
+                        if let UidStatus::Invalid(value) = &raw.status {
+                            self.push_report(format!(
+                                "invalid uid '{value}' in '{}' replaced with {fresh}",
+                                slug_of(&raw.path)
+                            ));
+                        }
+                        assigned[index] = Some(fresh);
                     }
-                    assigned[index] = Some(fresh);
                 }
             }
         }
 
-        let mut notes = Vec::new();
-        for (index, raw) in raws.into_iter().enumerate() {
+        let mut by_path: BTreeMap<PathBuf, Arc<ParsedNote>> = BTreeMap::new();
+        for (index, entry) in entries.into_iter().enumerate() {
             let uid = assigned[index].expect("every scanned note gets a uid");
-            let source = if frontmatter_uid_status(&raw.source) == UidStatus::Present(uid) {
-                raw.source
-            } else {
-                let repaired = ensure_note_uid(&raw.source, &uid);
-                tokio::fs::write(&raw.path, &repaired)
-                    .await
-                    .map_err(store_error)?;
-                if let Ok(metadata) = tokio::fs::metadata(&raw.path).await
-                    && let Some(stamp) = files.get_mut(&raw.path)
-                {
-                    stamp.len = metadata.len();
-                    stamp.modified = metadata.modified().ok();
+            let note: Arc<ParsedNote> = match &entry.kind {
+                EntryKind::Reused(note) if note.id.uid == uid => note.clone(),
+                _ => {
+                    let raw = match entry.kind {
+                        EntryKind::Fresh(raw) => raw,
+                        EntryKind::Reused(_) => {
+                            let source = tokio::fs::read_to_string(&entry.path)
+                                .await
+                                .map_err(store_error)?;
+                            let status = frontmatter_uid_status(&source);
+                            let stem = entry
+                                .path
+                                .file_stem()
+                                .and_then(|stem| stem.to_str())
+                                .unwrap_or_default()
+                                .to_owned();
+                            Raw {
+                                path: entry.path.clone(),
+                                source,
+                                name: stem,
+                                status,
+                            }
+                        }
+                    };
+                    // The status was computed from this exact source when
+                    // it was read, so repair is needed iff it does not
+                    // already declare the assigned uid (one frontmatter
+                    // parse saved vs recomputing here).
+                    let needs_repair = match &raw.status {
+                        UidStatus::Present(existing) => *existing != uid,
+                        _ => true,
+                    };
+                    let source = if !needs_repair {
+                        raw.source
+                    } else {
+                        let repaired = ensure_note_uid(&raw.source, &uid);
+                        tokio::fs::write(&raw.path, &repaired)
+                            .await
+                            .map_err(store_error)?;
+                        if let Ok(metadata) = tokio::fs::metadata(&raw.path).await
+                            && let Some(stamp) = files.get_mut(&raw.path)
+                        {
+                            stamp.len = metadata.len();
+                            stamp.modified = metadata.modified().ok();
+                        }
+                        repaired
+                    };
+                    let mut parsed = parse_note(&raw.name, &source)?;
+                    parsed.bind_uid(uid);
+                    Arc::new(parsed)
                 }
-                repaired
             };
-            let mut parsed = parse_note(&raw.name, &source)?;
-            parsed.bind_uid(uid);
-            notes.push((raw.path, parsed));
+            by_path.insert(entry.path, note);
         }
-        Ok(notes)
+        Ok(CachedNotes::new(files, by_path))
     }
 
-    async fn all_notes(&self) -> Result<Vec<ParsedNote>> {
-        let mut current_files = self.scan_note_files().await?;
-        if let Some(cached) = self.cache.lock().expect("note cache lock").as_ref()
-            && cached.files == current_files
+    /// The indexed vault snapshot, rebuilding only when stamps changed
+    /// (reusing unchanged files' parsed notes).
+    async fn snapshot(&self) -> Result<Arc<VaultSnapshot>> {
+        let current_files = self.scan_note_files().await?;
         {
-            return Ok(cached.notes.clone());
+            let cache = self.cache.lock().expect("note cache lock");
+            if let Some(cached) = cache.as_ref()
+                && cached.files == current_files
+            {
+                return Ok(Arc::clone(&cached.snapshot));
+            }
         }
+        let old = self.cache.lock().expect("note cache lock").take();
+        match self.rebuild_notes(current_files, &old).await {
+            Ok(fresh) => {
+                let snapshot = Arc::clone(&fresh.snapshot);
+                *self.cache.lock().expect("note cache lock") = Some(fresh);
+                Ok(snapshot)
+            }
+            Err(error) => {
+                *self.cache.lock().expect("note cache lock") = old;
+                Err(error)
+            }
+        }
+    }
 
-        let located = self.read_all_notes(&mut current_files).await?;
-        let paths = located
-            .iter()
-            .map(|(path, note)| (note.id.uid, path.clone()))
-            .collect();
-        let notes: Vec<ParsedNote> = located.into_iter().map(|(_, note)| note).collect();
-        *self.cache.lock().expect("note cache lock") = Some(CachedNotes {
-            files: current_files,
-            notes: notes.clone(),
-            paths,
-        });
-        Ok(notes)
+    /// Tolerant single-note load used only when a full snapshot rebuild
+    /// fails (e.g. an unreadable neighbour file): a broken unrelated file
+    /// must not block loading this note.
+    async fn get_note_tolerant(&self, uid: &NoteUid) -> Result<ParsedNote> {
+        let mut located = Vec::new();
+        for (path, _) in self.scan_uid_locations().await? {
+            let Ok(source) = tokio::fs::read_to_string(&path).await else {
+                continue;
+            };
+            if frontmatter_uid_status(&source) != UidStatus::Present(*uid) {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            if let Ok(mut note) = parse_note(stem, &source) {
+                note.bind_uid(*uid);
+                located.push(note);
+            }
+        }
+        // scan_uid_locations is earliest-created first, so duplicates resolve to the original.
+        located
+            .into_iter()
+            .next()
+            .ok_or(SheetahError::NoteNotFound(*uid))
+    }
+
+    /// Reflect one written file in the cache (instead of invalidating the
+    /// whole vault): swap its parsed note and stamp, drop the previous
+    /// path on a rename, and rebuild the snapshot indexes. Stamp checks
+    /// in `snapshot()` still guard against external changes elsewhere.
+    fn update_cache_put(&self, target: &Path, previous: Option<&Path>, note: Arc<ParsedNote>) {
+        let mut guard = self.cache.lock().expect("note cache lock");
+        let Some(cached) = guard.as_mut() else {
+            return;
+        };
+        if let Some(previous) = previous
+            && previous != target
+        {
+            cached.by_path.remove(previous);
+            cached.files.remove(previous);
+        }
+        cached.by_path.insert(target.to_path_buf(), note);
+        match std::fs::metadata(target) {
+            Ok(metadata) => {
+                cached.files.insert(
+                    target.to_path_buf(),
+                    FileStamp {
+                        len: metadata.len(),
+                        modified: metadata.modified().ok(),
+                        created: metadata.created().ok(),
+                    },
+                );
+            }
+            Err(_) => {
+                cached.files.remove(target);
+            }
+        }
+        cached.refresh_snapshot();
+    }
+
+    /// Reflect one removed file in the cache (see `update_cache_put`).
+    fn update_cache_remove(&self, path: &Path) {
+        let mut guard = self.cache.lock().expect("note cache lock");
+        let Some(cached) = guard.as_mut() else {
+            return;
+        };
+        cached.by_path.remove(path);
+        cached.files.remove(path);
+        cached.refresh_snapshot();
     }
 
     /// Find the vault file currently holding `uid`, tolerating unrelated broken files. Used by
     /// the single-note paths, which must not fail because a neighbour does not parse.
     async fn find_path_for_uid(&self, uid: &NoteUid) -> Result<Option<PathBuf>> {
         if let Some(cached) = self.cache.lock().expect("note cache lock").as_ref()
-            && let Some(path) = cached.paths.get(uid)
+            && let Some(path) = cached.snapshot.paths.get(uid)
             && path.is_file()
         {
             return Ok(Some(path.clone()));
@@ -471,51 +696,21 @@ impl FileNoteStore {
 #[async_trait]
 impl NoteStore for FileNoteStore {
     async fn list_notes(&self) -> Result<Vec<NoteSummary>> {
-        let mut summaries: Vec<_> = self
-            .all_notes()
-            .await?
-            .iter()
-            .map(ParsedNote::summary)
-            .collect();
-        sort_summaries(&mut summaries);
-        Ok(summaries)
+        Ok(self.snapshot().await?.summaries.clone())
     }
 
     async fn get_note(&self, uid: &NoteUid) -> Result<ParsedNote> {
-        // Cached fast path when the vault stamps still match the scan.
-        let current_files = self.scan_note_files().await?;
-        {
-            let cache = self.cache.lock().expect("note cache lock");
-            if let Some(cached) = cache.as_ref()
-                && cached.files == current_files
-                && let Some(note) = cached.notes.iter().find(|note| note.id.uid == *uid)
-            {
-                return Ok(note.clone());
-            }
+        // Snapshot path reuses unchanged files (and populates the cache);
+        // only a rebuild failure (e.g. an unreadable neighbour) falls back
+        // to the tolerant per-file scan below.
+        match self.snapshot().await {
+            Ok(snapshot) => snapshot
+                .by_uid
+                .get(uid)
+                .map(|&index| snapshot.notes[index].as_ref().clone())
+                .ok_or(SheetahError::NoteNotFound(*uid)),
+            Err(_) => self.get_note_tolerant(uid).await,
         }
-
-        // Scan tolerantly: a broken unrelated file must not block loading this note.
-        let mut located = Vec::new();
-        for (path, _) in self.scan_uid_locations().await? {
-            let Ok(source) = tokio::fs::read_to_string(&path).await else {
-                continue;
-            };
-            if frontmatter_uid_status(&source) != UidStatus::Present(*uid) {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
-            };
-            if let Ok(mut note) = parse_note(stem, &source) {
-                note.bind_uid(*uid);
-                located.push(note);
-            }
-        }
-        // scan_uid_locations is earliest-created first, so duplicates resolve to the original.
-        located
-            .into_iter()
-            .next()
-            .ok_or(SheetahError::NoteNotFound(*uid))
     }
 
     async fn put_note(&mut self, id: &NoteId, source: String) -> Result<ParsedNote> {
@@ -531,16 +726,16 @@ impl NoteStore for FileNoteStore {
         tokio::fs::write(&target, ensured)
             .await
             .map_err(store_error)?;
-        if let Some(previous) = previous
-            && previous != target
+        if let Some(previous) = previous.as_ref()
+            && previous != &target
         {
-            match tokio::fs::remove_file(&previous).await {
+            match tokio::fs::remove_file(previous).await {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(store_error(error)),
             }
         }
-        self.invalidate_cache();
+        self.update_cache_put(&target, previous.as_deref(), Arc::new(parsed.clone()));
         Ok(parsed)
     }
 
@@ -550,7 +745,7 @@ impl NoteStore for FileNoteStore {
         };
         match tokio::fs::remove_file(&path).await {
             Ok(()) => {
-                self.invalidate_cache();
+                self.update_cache_remove(&path);
                 Ok(())
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -561,23 +756,45 @@ impl NoteStore for FileNoteStore {
     }
 
     async fn backlinks(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
-        let all = self.all_notes().await?;
-        let names = all
-            .iter()
-            .find(|note| note.id.uid == *uid)
-            .map(note_names)
-            .unwrap_or_default();
-        let mut backlinks: Vec<_> = all
-            .iter()
-            .filter(|note| is_backlink(note, &names))
-            .map(ParsedNote::summary)
+        let snapshot = self.snapshot().await?;
+        let Some(&target_index) = snapshot.by_uid.get(uid) else {
+            return Ok(Vec::new());
+        };
+        let names = note_names(&snapshot.notes[target_index]);
+        // Candidate sources come from the link index; the `is_backlink`
+        // predicate re-check keeps the result identical to a full scan.
+        let mut candidates: Vec<usize> = Vec::new();
+        for name in &names {
+            if let Some(indices) = snapshot.links_by_target.get(name) {
+                candidates.extend(indices.iter().copied());
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut backlinks: Vec<_> = candidates
+            .into_iter()
+            .filter(|&index| is_backlink(&snapshot.notes[index], &names))
+            .map(|index| snapshot.notes[index].summary())
             .collect();
         sort_summaries(&mut backlinks);
         Ok(backlinks)
     }
 
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
-        Ok(resolve_in_notes(&self.all_notes().await?, target))
+        let snapshot = self.snapshot().await?;
+        if let Ok(uid) = NoteUid::parse(target)
+            && let Some(&index) = snapshot.by_uid.get(&uid)
+        {
+            return Ok(Some(snapshot.notes[index].id.clone()));
+        }
+        let Some(slug) = normalize_note_id(target) else {
+            return Ok(None);
+        };
+        Ok(snapshot
+            .by_name
+            .get(&slug)
+            .and_then(|uid| snapshot.by_uid.get(uid))
+            .map(|&index| snapshot.notes[index].id.clone()))
     }
 
     fn identity_report(&self) -> Vec<String> {

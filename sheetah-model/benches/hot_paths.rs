@@ -12,7 +12,8 @@ use criterion::{Criterion, criterion_group, criterion_main};
 #[cfg(feature = "backend-sqlite")]
 use sheetah_model::frontend::local_at;
 use sheetah_model::frontend::{
-    Command, SpreadsheetState, TextSearchIndex, memory, parse_search_query, render_markdown_cached,
+    Command, FileNoteStore, NoteStore, NoteUid, SpreadsheetState, TextSearchIndex, memory,
+    parse_search_query, render_markdown_cached,
 };
 use sheetah_model::test_support::formula::{FormulaCell, dependency_order, parse_formula};
 use sheetah_model::test_support::note_search::fuzzy_score;
@@ -117,6 +118,57 @@ fn hot_paths(c: &mut Criterion) {
     c.bench_function("fuzzy_score (title match)", |b| {
         b.iter(|| fuzzy_score(black_box("quickbrown"), black_box("The Quick Brown Fox")));
     });
+
+    // Slice 4 measures: a 100-note file vault where every note links to
+    // the hub. The save flow (put + list + backlinks) is the path that
+    // used to re-read and re-parse the whole vault per save.
+    {
+        let vault =
+            std::env::temp_dir().join(format!("sheetah-vault-bench-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vault);
+        std::fs::create_dir_all(&vault).expect("vault dir");
+        let hub = NoteUid::new();
+        let mut hub_id = None;
+        for i in 0..100 {
+            let (name, uid, body) = if i == 0 {
+                ("hub".to_string(), hub, "The hub note.".to_string())
+            } else {
+                (
+                    format!("note-{i}"),
+                    NoteUid::new(),
+                    "See [[hub]].".to_string(),
+                )
+            };
+            if i == 0 {
+                hub_id = Some(sheetah_model::frontend::NoteId::new(uid, &name).expect("hub id"));
+            }
+            let source = format!("---\ntitle: {name}\nuid: {uid}\n---\n\n{body}\n");
+            std::fs::write(vault.join(format!("{name}.md")), source).expect("seed note");
+        }
+        let store = FileNoteStore::new(&vault);
+        let hub_id = hub_id.expect("hub seeded");
+        // tokio::fs needs a reactor; FuturesExecutor has none.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        runtime
+            .block_on(store.list_notes())
+            .expect("warm vault cache");
+        c.bench_function("vault save flow (put+list+backlinks, 100 notes)", |b| {
+            b.iter(|| {
+                runtime.block_on(async {
+                    let source =
+                        format!("---\ntitle: hub\nuid: {}\n---\n\nEdited body.", hub_id.uid);
+                    let mut store = store.clone();
+                    store.put_note(&hub_id, source).await.expect("put hub");
+                    store.list_notes().await.expect("list");
+                    store.backlinks(&hub_id.uid).await.expect("backlinks");
+                });
+            });
+        });
+        let _ = std::fs::remove_dir_all(&vault);
+    }
 
     // Slice 3 measures: full-database flush on Save, and a plain cell
     // commit (set_cell + recalc) on a 4-table SQLite database whose first
