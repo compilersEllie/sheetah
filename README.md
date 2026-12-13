@@ -6,7 +6,7 @@
 
 **A local-first workspace for spreadsheets, notes, and data.**
 
-[![Live site](https://img.shields.io/badge/Live%20site-blog.mimir.systems%2Fsheetah-2ea043)](https://blog.mimir.systems/sheetah/)
+[![Live site](https://img.shields.io/badge/Live%20site-mimir.systems-2ea043)](https://mimir.systems/)
 [![Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/sRyBUerCc6)
 [![rust CI](https://github.com/compilersEllie/sheetah/actions/workflows/rust.yml/badge.svg)](https://github.com/compilersEllie/sheetah/actions/workflows/rust.yml)
 [![release](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases)](https://github.com/compilersEllie/sheetah/releases)
@@ -112,7 +112,7 @@ backup/restore. See [`docs/feature_status.md`](docs/feature_status.md) and the
 - [`docs/commands.md`](docs/commands.md) - the shared command layer
 - [`docs/settings.md`](docs/settings.md) - settings files and keybindings
 - [`docs/gallery.md`](docs/gallery.md) - every interface in one place: desktop goldens, terminal, and Android (or open [`docs/gallery.html`](docs/gallery.html) in a browser)
-- [`docs/screenshots.md`](docs/screenshots.md) - screenshot captions in depth and regeneration commands; the [live site](https://blog.mimir.systems/sheetah/) renders this documentation and the gallery
+- [`docs/screenshots.md`](docs/screenshots.md) - screenshot captions in depth and regeneration commands; the [live site](https://mimir.systems/) renders this documentation and the gallery
 - [`docs/release.md`](docs/release.md) - release pipeline
 - [`docs/implementation_plan_v1.0.md`](docs/implementation_plan_v1.0.md) and
   [`docs/ui_plan_v1.0.md`](docs/ui_plan_v1.0.md) - v1 plans and UI specification

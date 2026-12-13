@@ -1183,7 +1183,7 @@ mod tests {
         let screen = render_text(&state, 80, 24);
         assert!(screen.contains("shown note"));
         assert!(!screen.contains("secret"));
-        assert!(state.column_heading(0).contains("⊂"));
+        assert!(state.column_heading(0).contains("▽"));
     }
 
     #[test]

@@ -4,7 +4,7 @@ name: GitHub Pages
 # integrated gallery, and the curated user docs) built by
 # scripts/build-site.py. Pull requests only build and verify the site;
 # pushes to main deploy it. Pages is served at
-# https://blog.mimir.systems/sheetah/
+# https://mimir.systems/
 
 on:
   push:
