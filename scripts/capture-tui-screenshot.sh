@@ -82,19 +82,40 @@ cleanup() {
 }
 trap cleanup EXIT
 
-tmux new-session -d -s "$session" -x 90 -y 28 -c "$work" "$binary"
+# Isolate the global settings file too: an active_workspace recorded there
+# would point the app at the developer's real workspace (and its tables)
+# instead of this script's fresh temporary one.
+tmux new-session -d -s "$session" -x 90 -y 28 -c "$work" "XDG_CONFIG_HOME=$work/config SHEETAH_WORKSPACE_DIR=$work \"$binary\""
 sleep 1
 
 # Build a small demo state: a second table renamed "Budget", then two edited cells on Sheet1.
+# Keys are paced one batch at a time: the rename commit is async, and firing the
+# whole sequence as one burst can outrun it and corrupt the demo state.
 tmux send-keys -t "$session" n
 sleep 1
-tmux send-keys -t "$session" r BSpace BSpace BSpace BSpace BSpace BSpace B u d g e t Enter
+tmux send-keys -t "$session" r
+sleep 1
+tmux send-keys -t "$session" BSpace BSpace BSpace BSpace BSpace BSpace
+sleep 1
+tmux send-keys -t "$session" B u d g e t
+sleep 1
+tmux send-keys -t "$session" Enter
 sleep 1
 tmux send-keys -t "$session" '['
 sleep 1
 tmux send-keys -t "$session" Enter BSpace 4 2 Enter
 sleep 1
-tmux send-keys -t "$session" Right Enter BSpace h e l l o Enter
+tmux send-keys -t "$session" Right
+sleep 1
+# Column B starts as i32, which rejects "hello": set it to text via the column
+# editor (Up cycles the type dropdown; I32 is four steps above Text).
+tmux send-keys -t "$session" e
+sleep 1
+tmux send-keys -t "$session" Up Up Up Up
+sleep 1
+tmux send-keys -t "$session" Enter
+sleep 1
+tmux send-keys -t "$session" Enter BSpace h e l l o Enter
 sleep 1
 
 if [[ "$state" == "commands" ]]; then

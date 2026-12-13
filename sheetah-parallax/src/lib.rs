@@ -1057,6 +1057,12 @@ struct PersistentRoot {
     settings: Settings,
 }
 
+/// Normalize a screenshot-state name from env/file text (trimmed, non-empty).
+fn screenshot_state_name(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
 impl PersistentRoot {
     /// The last-opened note uid from the overlaid settings (`None` on
     /// builds without persistent settings, where nothing survives a launch).
@@ -1069,6 +1075,26 @@ impl PersistentRoot {
         {
             None
         }
+    }
+
+    /// Screenshot state for the capture harness (`scripts/capture-parallax-
+    /// screenshot.sh`): the `SHEETAH_SCREENSHOT_STATE` env var wins, else a
+    /// one-shot `screenshot-state` file in the workspace dir (consumed on
+    /// read, so a killed capture cannot strobe later launches).
+    fn screenshot_state(&self) -> Option<String> {
+        if let Ok(state) = std::env::var("SHEETAH_SCREENSHOT_STATE")
+            && let Some(state) = screenshot_state_name(&state)
+        {
+            return Some(state);
+        }
+        #[cfg(feature = "backend-sqlite")]
+        if let Ok(text) = std::fs::read_to_string(self.dir.join("screenshot-state")) {
+            let _ = std::fs::remove_file(self.dir.join("screenshot-state"));
+            if let Some(state) = screenshot_state_name(&text) {
+                return Some(state);
+            }
+        }
+        None
     }
 
     /// The file-picker preference from the overlaid settings (system picker
@@ -1958,6 +1984,7 @@ impl Demo {
     fn start_startup(&mut self, cx: &mut Context<Self>, root: PersistentRoot) {
         let notes = self.notes.clone();
         let session = self.session.clone();
+        let screenshot_state = root.screenshot_state();
         self.run_on_worker(
             cx,
             async move { startup(notes, session, root).await },
@@ -1972,9 +1999,99 @@ impl Demo {
                 this.active_tab = 0;
                 this.starting = false;
                 this.pending_cell_sync = true;
+                if let Some(state) = screenshot_state {
+                    this.apply_screenshot_state(&state, cx);
+                }
                 cx.notify();
             },
         );
+    }
+
+    /// Apply a capture-harness state (`scripts/capture-parallax-screenshot.sh`)
+    /// once startup has filled the default tabs: activate the sheet, open
+    /// the drawer/palette/settings, or set up the rename shots. Session
+    /// work runs on the worker; the script's settle sleep covers it.
+    fn apply_screenshot_state(&mut self, state: &str, cx: &mut Context<Self>) {
+        let sheet_ix = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab, Pane::Sheet(_)));
+        match state {
+            "sheet" => {
+                if let Some(ix) = sheet_ix {
+                    self.activate_tab(ix, cx);
+                }
+            }
+            "files" => self.show_menu = true,
+            "settings" => self.open_tab(Pane::Settings, cx),
+            "palette" => {
+                if let Some(ix) = sheet_ix {
+                    self.activate_tab(ix, cx);
+                }
+                let session = self.session.clone();
+                self.run_on_worker(
+                    cx,
+                    async move { open_palette(&session).await },
+                    |_, cx, ()| cx.notify(),
+                );
+            }
+            "column-editor" => {
+                if let Some(ix) = sheet_ix {
+                    self.activate_tab(ix, cx);
+                }
+                open_column_editor(&self.session, 1);
+                self.seed_column_field = true;
+                cx.notify();
+            }
+            "notes-guide" | "renamed" => {
+                let renamed_active = state == "renamed";
+                let session = self.session.clone();
+                let notes = self.notes.clone();
+                self.run_on_worker(
+                    cx,
+                    async move {
+                        session.set_rename_draft("Budget");
+                        let _ = session.commit_rename().await;
+                        let _ = notes.select_note_by_name("guide").await;
+                    },
+                    move |this, cx, ()| {
+                        let sheet = this.tabs.iter().find_map(|tab| match tab {
+                            Pane::Sheet(id) => Some(*id),
+                            _ => None,
+                        });
+                        if let Some(sheet) = sheet {
+                            this.tabs = vec![Pane::Note("guide".to_owned()), Pane::Sheet(sheet)];
+                            this.active_tab = usize::from(renamed_active);
+                        }
+                        cx.notify();
+                    },
+                );
+            }
+            "rename" => {
+                let session = self.session.clone();
+                let notes = self.notes.clone();
+                self.run_on_worker(
+                    cx,
+                    async move {
+                        let _ = notes.select_note_by_name("guide").await;
+                    },
+                    move |this, cx, ()| {
+                        let sheet = this.tabs.iter().find_map(|tab| match tab {
+                            Pane::Sheet(id) => Some(*id),
+                            _ => None,
+                        });
+                        if let Some(sheet) = sheet {
+                            this.tabs = vec![Pane::Note("guide".to_owned()), Pane::Sheet(sheet)];
+                            this.active_tab = 1;
+                        }
+                        session.begin_rename();
+                        this.seed_rename_field = true;
+                        cx.notify();
+                    },
+                );
+            }
+            _ => {}
+        }
     }
 
     /// First frame(s) while the startup worker opens the sessions.
@@ -4893,6 +5010,13 @@ mod tests {
             "final bar is cheetah orange"
         );
         let _ = rising_bars(48.);
+    }
+
+    #[test]
+    fn screenshot_state_names_trim_and_reject_empty() {
+        assert_eq!(screenshot_state_name("notes\n").as_deref(), Some("notes"));
+        assert_eq!(screenshot_state_name(""), None);
+        assert_eq!(screenshot_state_name("  \n"), None);
     }
 
     #[test]

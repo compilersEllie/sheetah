@@ -242,12 +242,21 @@ committed captures are in dark mode at 1080x2400 (Pixel 6 / Pixel_7 emulator), r
 2026-12-12. The old delete-confirmation capture was removed: deletion is one-click with no
 confirmation panel.
 
-There is no capture script yet. Build with `cargo parallax build android`, install the APK
-(`adb install -r <path>`), then capture the screen:
+Regenerate every shot with the capture script (builds the APK, installs it on an
+emulator — `$ANDROID_SERIAL`, default `emulator-5554`, starting Pixel_7 headless via the
+`android` CLI when none answers — then captures each state):
 
 ```bash
-adb exec-out screencap -p > sheetah-parallax/docs/screenshots/<name>.png
+scripts/capture-parallax-screenshot.sh                      # all shots
+scripts/capture-parallax-screenshot.sh <out-dir> sheet palette   # subset
 ```
+
+Each state wipes app data first (fresh seed: inbox/ideas/guide + Sheet1), writes a
+one-shot `screenshot-state` file into the app's workspace dir, launches, and screencaps;
+the app applies the state at startup (see `apply_screenshot_state` in
+`sheetah-parallax/src/lib.rs`) and consumes the file, so normal launches are unaffected.
+States: `notes`, `notes-guide`, `sheet`, `files`, `palette`, `settings`, `column-editor`,
+`rename`, `renamed`.
 
 ## Golden tests (CI)
 
@@ -363,8 +372,12 @@ the demo state shown above, captures the pane with ANSI colors, and renders it w
 `scripts/render-tui-pane.py` (which understands truecolor `38;2`/`48;2` sequences, so the
 TUI's shared-palette colours render as-is). It uses a temporary working directory, so it never
 touches the runtime `sheetah.sqlite`; an optional second argument changes the output directory.
-Note the scripted keys predate the current tree/key handling and capture a drifted state
-(error status, partial rename) as of 2026-12-13; updating the keystrokes is separate work.
+The script isolates global settings (`XDG_CONFIG_HOME`) and pins the workspace
+(`SHEETAH_WORKSPACE_DIR`) to its temp dir: without that, an `active_workspace` recorded in
+the developer's global settings silently points the app at their real workspace and tables
+leak into the demo state. Keys are paced one batch at a time (the rename commit is async),
+and column B is set to text via the column editor before typing `hello`, since the default
+i32 type now rejects non-numeric drafts.
 
 The error and schema images are regenerated with:
 
