@@ -58,7 +58,8 @@ Settings, from the side menu's Settings button:
   `< ^ v >` pad moves the selection, the field above the grid autosaves the
   selected cell as you type, and the toolbar adds rows/columns and switches
   tables through session commands. Tap a column header to rename the column
-  and cycle its kind.
+  and cycle its kind. A chip strip above the grid switches named views
+  (`+ View` creates the next one; the active chip's ✎/✕ rename/delete it).
 - **Rename**: via Commands → Rename table (or the sheet's Rename button),
   which opens the seeded rename form.
 - **Appearance**: Auto by default (follows the OS light/dark setting);

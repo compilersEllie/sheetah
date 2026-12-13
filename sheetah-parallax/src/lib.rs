@@ -17,11 +17,11 @@ use parallax::widgets::text_field::{TextField, TextFieldEvent, TextFieldPart};
 use parallax::widgets::{ControlSize, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
     self, ColorMode, Command, FilePickerMode, InlineStyle, InputMode, MarkdownLineKind,
-    NotesSession, PathPrompt, SessionWorker, SpreadsheetSession, TableId, TableSummary, close_tab,
-    column_editor_heading, command_step_signature, csv_file_name_for_table, filtered_options,
-    looks_like_markdown, next_note_name, note_counts, open_or_activate_tab, ordered_entry_indexes,
-    record_recent, render_markdown_cached, selected_cell_address, spreadsheet_column_name,
-    table_title, toggle_pin,
+    NotesSession, PathPrompt, SessionWorker, SpreadsheetSession, TableId, TableSummary, ViewId,
+    close_tab, column_editor_heading, command_step_signature, csv_file_name_for_table,
+    filtered_options, looks_like_markdown, next_note_name, next_view_name, note_counts,
+    open_or_activate_tab, ordered_entry_indexes, record_recent, render_markdown_cached,
+    selected_cell_address, spreadsheet_column_name, table_title, toggle_pin,
 };
 #[cfg(feature = "backend-sqlite")]
 use sheetah_model::frontend::{BackendConfig, Settings};
@@ -105,6 +105,34 @@ fn ime_configuration(kind: FieldKind) -> TextInputConfiguration {
         keyboard_type: parallax::gpui::KeyboardType::Text,
         secure: false,
         autofill: None,
+    }
+}
+
+/// Create the next free `ViewN` on the active table and switch to it.
+async fn create_next_view(session: &SpreadsheetSession) {
+    let name = next_view_name(&session.state().views);
+    if let Err(error) = session.create_view(&name).await {
+        log::error!("create view failed: {error}");
+    }
+}
+
+/// Switch the active table to `id`'s view.
+async fn select_view_by_id(session: &SpreadsheetSession, id: ViewId) {
+    session.select_view(id).await;
+}
+
+/// Delete a view of the active table (the session refuses the last view).
+async fn delete_view_by_id(session: &SpreadsheetSession, id: ViewId) {
+    if let Err(error) = session.delete_view(id).await {
+        log::error!("delete view failed: {error}");
+    }
+}
+
+/// Write `text` into the view rename draft and commit it through the session.
+async fn commit_view_rename_text(session: &SpreadsheetSession, text: &str) {
+    session.set_view_rename_draft(text);
+    if let Err(error) = session.commit_view_rename().await {
+        log::error!("view rename failed: {error}");
     }
 }
 
@@ -2493,6 +2521,60 @@ impl Demo {
         );
     }
 
+    /// Create the next free `ViewN` on the active table and switch to it.
+    fn create_view(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { create_next_view(&session).await },
+            |this, cx, ()| this.after_table_command(cx),
+        );
+    }
+
+    /// Switch the active table to the named view `id`.
+    fn select_view(&mut self, id: ViewId, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { select_view_by_id(&session, id).await },
+            |this, cx, ()| this.after_table_command(cx),
+        );
+    }
+
+    /// Delete the named view (the session refuses the last remaining view).
+    fn delete_view(&mut self, id: ViewId, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { delete_view_by_id(&session, id).await },
+            |this, cx, ()| this.after_table_command(cx),
+        );
+    }
+
+    /// Start renaming the active view and seed the rename field with its name.
+    fn begin_view_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.session.begin_view_rename();
+        let draft = self.session.state().view_rename_draft.clone();
+        self.rename_field
+            .update(cx, |field, cx| field.set_text(&draft, window, cx));
+        cx.notify();
+    }
+
+    /// Push the rename field's text into the view rename draft, then commit it.
+    fn commit_view_rename(&mut self, cx: &mut Context<Self>) {
+        let text = self.rename_field.read(cx).text().to_string();
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { commit_view_rename_text(&session, &text).await },
+            |_, cx, ()| cx.notify(),
+        );
+    }
+
+    fn cancel_view_rename(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_command(Command::Cancel, cx, |_, cx| cx.notify());
+    }
+
     fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
         self.dispatch_command(Command::Cancel, cx, |_, cx| cx.notify());
     }
@@ -4154,6 +4236,79 @@ impl Demo {
         let columns = state.column_names.len();
         let conversion_invalid = self.conversion_invalid_cells();
 
+        // Named views: a horizontally scrollable chip strip above the grid.
+        // Tapping a chip switches to that view; the active chip also carries
+        // rename (✎) and delete (✕) affordances, and `+ View` creates the
+        // next `ViewN`.
+        let mut view_chips: Vec<AnyElement> = state
+            .views
+            .iter()
+            .enumerate()
+            .map(|(ix, view)| {
+                let view_id = view.id;
+                let active = view.id == state.active_view;
+                let mut chip = div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .when(active, |chip| {
+                        chip.bg(primary).text_color(primary_foreground)
+                    })
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(view.name.clone())
+                            .id(ElementId::named_usize("view", ix))
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.select_view(view_id, cx)
+                            })),
+                    );
+                if active {
+                    chip = chip
+                        .child(
+                            div()
+                                .text_sm()
+                                .px_1()
+                                .child(glyph("✎"))
+                                .id(ElementId::named_usize("view-rename", ix))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.begin_view_rename(window, cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .px_1()
+                                .child(glyph("✕"))
+                                .id(ElementId::named_usize("view-delete", ix))
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    cx.stop_propagation();
+                                    this.delete_view(view_id, cx)
+                                })),
+                        );
+                }
+                chip.into_any_element()
+            })
+            .collect();
+        view_chips.push(
+            Button::new("view-new")
+                .child("+ View")
+                .on_click(cx.listener(|this, _, _window, cx| this.create_view(cx)))
+                .into_any_element(),
+        );
+        let views_row = div()
+            .id("views-strip")
+            .w_full()
+            .overflow_x_scroll()
+            .flex()
+            .gap_1()
+            .children(view_chips);
+
         let editor_column = state.column_editor.as_ref().map(|editor| editor.column);
         let header = div()
             .flex()
@@ -4333,6 +4488,27 @@ impl Demo {
             div()
         };
 
+        let view_rename_row = if state.renaming_view {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().child(self.rename_field.clone()))
+                .child(
+                    Button::new("view-rename-save")
+                        .variant(ButtonVariant::Primary)
+                        .child("Save")
+                        .on_click(cx.listener(|this, _, _window, cx| this.commit_view_rename(cx))),
+                )
+                .child(
+                    Button::new("view-rename-cancel")
+                        .child("Cancel")
+                        .on_click(cx.listener(|this, _, _window, cx| this.cancel_view_rename(cx))),
+                )
+        } else {
+            div()
+        };
+
         // Reachability: the grid fills the screen; every control sits in a
         // bottom stack (rename/delete form, structure commands, selection
         // pad, cell field, status) so thumbs never travel to the top.
@@ -4342,6 +4518,7 @@ impl Demo {
             .flex_col()
             .gap_2()
             .p_4()
+            .child(views_row)
             .child(header)
             .children(editor_row)
             .child(
@@ -4363,6 +4540,7 @@ impl Demo {
             )
             // Table identity and its actions.
             .child(rename_row)
+            .child(view_rename_row)
             // Table structure commands, dispatched through the session.
             .child(
                 div()
@@ -5077,6 +5255,38 @@ mod tests {
         let before = session.state().column_names.len();
         pollster::block_on(dispatch_add_column(&session));
         assert_eq!(session.state().column_names.len(), before + 1);
+    }
+
+    #[test]
+    fn shell_create_next_view_switches_to_it() {
+        let session = session();
+        pollster::block_on(create_next_view(&session));
+        let state = session.state();
+        assert_eq!(state.views.len(), 2);
+        assert_eq!(state.active_view_name(), "View1");
+    }
+
+    #[test]
+    fn shell_delete_view_refuses_the_last_view_and_falls_back() {
+        let session = session();
+        let only = session.state().active_view;
+        pollster::block_on(delete_view_by_id(&session, only));
+        assert_eq!(session.state().views.len(), 1, "last view refused");
+        pollster::block_on(create_next_view(&session));
+        let created = session.state().active_view;
+        assert_ne!(created, only);
+        pollster::block_on(delete_view_by_id(&session, created));
+        let state = session.state();
+        assert_eq!(state.views.len(), 1);
+        assert_eq!(state.active_view, only, "falls back to the remaining view");
+    }
+
+    #[test]
+    fn shell_commit_view_rename_text_renames_the_active_view() {
+        let session = session();
+        session.begin_view_rename();
+        pollster::block_on(commit_view_rename_text(&session, "Mine"));
+        assert_eq!(session.state().active_view_name(), "Mine");
     }
 
     #[test]

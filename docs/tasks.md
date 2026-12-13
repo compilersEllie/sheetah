@@ -14,8 +14,6 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 
 ### 1.1 Parallax (Android) gaps vs GPUI/TUI
 
-- [ ] Named views: create/rename/delete/switch UI
-      (model + GPUI/TUI done; see [`feature_status.md`](feature_status.md)).
 - [ ] Structural edits: delete/insert/move rows and columns, column delete
       confirmation.
 - [ ] Sort/filter chrome: header sort affordance, filter draft UI

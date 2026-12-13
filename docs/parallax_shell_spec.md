@@ -203,6 +203,15 @@ for preview only.
   Seams: `dispatch_add_row`, `dispatch_add_column`.
   Tests: `shell_add_row_dispatch_grows_the_grid`,
   `shell_add_column_dispatch_grows_the_columns`.
+- Named views switch from a chip strip above the grid: tapping a chip
+  selects that view, the active chip's ✎ renames it (seeded rename form,
+  Save/Cancel in the bottom stack) and ✕ deletes it (the session refuses
+  the last view), and `+ View` creates the next `ViewN` and switches.
+  Seams: `create_next_view`, `select_view_by_id`, `delete_view_by_id`,
+  `commit_view_rename_text`.
+  Tests: `shell_create_next_view_switches_to_it`,
+  `shell_delete_view_refuses_the_last_view_and_falls_back`,
+  `shell_commit_view_rename_text_renames_the_active_view`.
 - **Previous/next table buttons are dropped** - document tabs already
   switch between sheets; the session still honours
   `Command::SelectAdjacentTable` (test:
