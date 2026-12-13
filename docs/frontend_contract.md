@@ -57,10 +57,11 @@ The facade is a deliberate re-export wall, grouped by concern:
 - **Presentation helpers**: `TableSummary`, `csv`, and the Markdown document
   (`InlineStyle`, `MarkdownLineKind`, `looks_like_markdown`,
   `render_markdown`, `render_markdown_cached`), plus the shared shell
-  presentation helpers (`note_counts`, `open_or_activate_tab`, `close_tab`,
-  `table_title`, `record_recent`, `toggle_pin`, `ordered_entry_indexes`,
-  `filtered_options`) that keep the GPUI and Parallax shells' tabs and palette
-  ordering from drifting into separate implementations.
+  presentation helpers (tab operations, `table_title`/`note_title`,
+  `note_counts`, palette ordering/pinning/recents, `filtered_options`,
+  status lines, search-panel vocabulary, delete-confirmation names,
+  `next_note_name`, `resolve_table_id`, and the like) that keep the shells'
+  tabs, palette, and status chrome from drifting into separate implementations.
 
 Adding an import to the facade is a contract change: justify it here, in
 the same commit, and cover new constructor or state behaviour in

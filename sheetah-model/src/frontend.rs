@@ -17,10 +17,14 @@ use std::path::PathBuf;
 
 // State and presentation helpers ------------------------------------------------------------
 
-pub use crate::backend::{TableSummary, backend_kind_by_id_or_name};
+pub use crate::backend::{TableSummary, backend_kind_by_id_or_name, default_backend_path};
 pub use crate::presentation::{
-    close_tab, filtered_options, note_counts, open_or_activate_tab, ordered_entry_indexes,
-    record_recent, table_title, toggle_pin,
+    close_tab, column_editor_heading, column_type_dropdown_label, command_step_signature,
+    csv_file_name_for_table, filter_draft_line, filtered_options, frontmatter_panel_value,
+    next_note_name, note_counts, note_link_label, note_title, notes_status_line,
+    open_or_activate_tab, ordered_entry_indexes, record_recent, resolve_table_id,
+    search_empty_message, search_hit_detail, search_placeholder, selected_cell_address,
+    spreadsheet_status_line, table_title, toggle_pin,
 };
 pub mod csv {
     //! CSV codec re-exported for frontends.
@@ -76,17 +80,18 @@ pub use crate::theme::{ThemePalette, parse_hex_color};
 
 // Notes -------------------------------------------------------------------------------------
 
-pub use crate::cursor::{Cursor, CursorMovement, selection_range};
+pub use crate::cursor::{Cursor, CursorMovement, byte_offset, selection_range};
 pub use crate::markdown::{
     ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow,
-    TaskMarker, looks_like_markdown, render_markdown, render_markdown_cached,
+    TaskMarker, looks_like_markdown, render_markdown, render_markdown_cached, strip_task_marker,
+    task_indent,
 };
 pub use crate::note::{
     Frontmatter, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary, NoteUid,
     normalize_note_id,
 };
 pub use crate::note_search::SearchHit;
-pub use crate::note_store::{FileNoteStore, InMemoryNoteStore, NoteStore};
+pub use crate::note_store::{FileNoteStore, InMemoryNoteStore, NoteStore, is_markdown_path};
 pub use crate::notes_session::{
     NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState, PropertyEdit,
 };

@@ -11,6 +11,7 @@ use crossterm::{
 use ratatui::{Terminal, backend::CrosstermBackend};
 use sheetah_model::{
     frontend::CursorMovement,
+    frontend::is_markdown_path,
     frontend::{CommandOutcome, FileNoteStore, Key},
     frontend::{InputMode, SpreadsheetSession},
     frontend::{KeyModifiers as ChordModifiers, Settings},
@@ -241,10 +242,7 @@ fn spawn_vault_watcher(
             }
             match notify_rx.recv_timeout(std::time::Duration::from_millis(50)) {
                 Ok(Ok(event)) => {
-                    let markdown = event.paths.iter().any(|path| {
-                        path.extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-                    });
+                    let markdown = event.paths.iter().any(|path| is_markdown_path(path));
                     if !markdown {
                         continue;
                     }

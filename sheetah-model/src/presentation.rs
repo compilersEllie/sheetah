@@ -9,7 +9,12 @@
 
 use crate::backend::TableSummary;
 use crate::command::PaletteEntry;
+use crate::note::{Frontmatter, FrontmatterKey, NoteId, NoteLink, NoteSummary, normalize_note_id};
+use crate::note_search::SearchHit;
+use crate::notes_session::{NotesSearchMode, NotesState};
+use crate::session::{ColumnEditor, SpreadsheetState, spreadsheet_column_name};
 use crate::table::TableId;
+use std::collections::BTreeSet;
 
 /// Maximum remembered recently-run palette commands (the LRU cache size).
 const RECENT_LIMIT: usize = 5;
@@ -117,4 +122,188 @@ pub fn filtered_options<T: Clone>(
         })
         .cloned()
         .collect()
+}
+
+/// Identity of the active command step (flow, answers so far, prompt), used by
+/// shells to notice when a dispatch advances a flow into a new step.
+pub fn command_step_signature(state: &SpreadsheetState) -> Option<(String, usize, String)> {
+    state.command_step.as_ref().map(|step| {
+        (
+            step.flow_id.to_string(),
+            step.answers.len(),
+            step.prompt.clone(),
+        )
+    })
+}
+
+/// Heading for the column editor panel.
+pub fn column_editor_heading(state: &SpreadsheetState, editor: &ColumnEditor) -> String {
+    format!("Edit column {}", state.column_name(editor.column))
+}
+
+/// Label for the column-type dropdown control: the selected kind plus the
+/// open/closed caret.
+pub fn column_type_dropdown_label(editor: &ColumnEditor, open: bool) -> String {
+    let caret = if open { "▴" } else { "▾" };
+    format!("{}  {caret}", editor.kind().label())
+}
+
+/// The selected cell's address (`A1` style) shown beside the navigation pad.
+pub fn selected_cell_address(state: &SpreadsheetState) -> String {
+    format!(
+        "{}{}",
+        spreadsheet_column_name(state.selected_column() as usize),
+        state.selected_row() + 1
+    )
+}
+
+/// Suggested CSV file name for exporting a table: the table name (path
+/// separators flattened) plus the `.csv` suffix.
+pub fn csv_file_name_for_table(name: &str) -> String {
+    format!("{}.csv", name.replace('/', "-"))
+}
+
+/// The spreadsheet status line: table name and session status, plus the tag
+/// filter when active and an optional caller-supplied notice (e.g. a file
+/// dialog outcome) joined after an em dash.
+pub fn spreadsheet_status_line(state: &SpreadsheetState, notice: Option<&str>) -> String {
+    let mut line = format!("{} — {}", state.active_table_name(), state.status);
+    if let Some(tag) = &state.tag_filter {
+        line.push_str(&format!(" — #{tag}"));
+    }
+    if let Some(notice) = notice {
+        line.push_str(&format!(" — {notice}"));
+    }
+    line
+}
+
+/// The notes status shown in the bottom bar: character/line counts of the
+/// displayed source, plus the edited marker and active tag filter when present.
+pub fn notes_status_line(state: &NotesState) -> String {
+    let (chars, lines) = note_counts(state.displayed_source());
+    let mut line = format!("{chars} chars · {lines} lines");
+    if state.is_dirty() {
+        line.push_str(" · edited");
+    }
+    if let Some(tag) = &state.tag_filter {
+        line.push_str(&format!(" · #{tag}"));
+    }
+    line
+}
+
+/// The one-line filter draft prompt, shown while a column filter is being
+/// typed. `None` when no draft is open.
+pub fn filter_draft_line(state: &SpreadsheetState) -> Option<String> {
+    let draft = state.filter_draft.as_ref()?;
+    Some(format!(
+        "Filter {} — {} (Enter apply, Esc cancel, empty clears)",
+        state.column_name(draft.column),
+        draft.text
+    ))
+}
+
+/// The tab-strip title for a note tab: the note's title, falling back to its
+/// id slug while the session has not loaded it.
+pub fn note_title(notes: &[NoteSummary], id: &NoteId) -> String {
+    notes
+        .iter()
+        .find(|note| &note.id == id)
+        .map(|note| note.title.clone())
+        .unwrap_or_else(|| id.as_str().to_owned())
+}
+
+/// Sidebar text for one parsed link: the label when present, otherwise the
+/// target, with `!` marking embeds.
+pub fn note_link_label(link: &NoteLink) -> String {
+    let text = link.display_text();
+    if link.embed {
+        format!("! {text}")
+    } else {
+        text
+    }
+}
+
+/// Frontmatter display value for a properties panel row: the stored value, or
+/// the literal `"empty"` when unset. (The underlying `display_value` keeps its
+/// empty-string semantics, which parse/remove logic depends on.)
+pub fn frontmatter_panel_value(key: FrontmatterKey, frontmatter: &Frontmatter) -> String {
+    let value = key.display_value(frontmatter);
+    if value.is_empty() {
+        "empty".to_string()
+    } else {
+        value
+    }
+}
+
+/// Placeholder text for the notes search field (quick switch / full-text find).
+pub fn search_placeholder(state: &NotesState) -> &'static str {
+    match state.search_mode {
+        Some(NotesSearchMode::QuickSwitch) => "Quick switch to a note…",
+        Some(NotesSearchMode::FullText) => "Search note bodies…",
+        None => "",
+    }
+}
+
+/// One search hit's detail line: the line number prefix for body matches.
+pub fn search_hit_detail(hit: &SearchHit) -> String {
+    if hit.line > 0 {
+        format!("L{} · {}", hit.line, hit.detail)
+    } else {
+        hit.detail.clone()
+    }
+}
+
+/// The message shown when a notes search has no results to list.
+pub fn search_empty_message(state: &NotesState) -> &'static str {
+    if state.search_query.trim().is_empty() {
+        match state.search_mode {
+            Some(NotesSearchMode::FullText) => "Type to search note bodies",
+            _ => "Type to filter notes",
+        }
+    } else {
+        "No matches"
+    }
+}
+
+/// Name for the next note created from a shell, avoiding ids that already
+/// exist (`"Note"`, then `"Note 2"`, …).
+pub fn next_note_name(notes: &[NoteSummary]) -> String {
+    let taken: BTreeSet<String> = notes
+        .iter()
+        .map(|note| note.id.as_str().to_owned())
+        .collect();
+    let mut index = 1u32;
+    loop {
+        let name = if index == 1 {
+            "Note".to_string()
+        } else {
+            format!("Note {index}")
+        };
+        if let Some(slug) = normalize_note_id(&name)
+            && !taken.contains(&slug)
+        {
+            return name;
+        }
+        index += 1;
+    }
+}
+
+/// Resolve a user-supplied table needle (CLI argument) to a table: numeric id
+/// first, then exact display name.
+pub fn resolve_table_id(tables: &[TableSummary], needle: &str) -> Option<TableId> {
+    needle
+        .parse::<u128>()
+        .ok()
+        .and_then(|id| {
+            tables
+                .iter()
+                .find(|table| table.id.raw() == id)
+                .map(|table| table.id)
+        })
+        .or_else(|| {
+            tables
+                .iter()
+                .find(|table| table.name == needle)
+                .map(|table| table.id)
+        })
 }

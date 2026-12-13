@@ -18,6 +18,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+/// Whether `path` names a Markdown note file (case-insensitive `.md`), the
+/// predicate vault watchers use to decide whether a filesystem event matters.
+pub fn is_markdown_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+}
+
 #[async_trait]
 pub trait NoteStore: Debug + Send + Sync {
     async fn list_notes(&self) -> Result<Vec<NoteSummary>>;

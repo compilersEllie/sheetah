@@ -5,9 +5,11 @@
 //! window. Without a command, `main` opens the interactive TUI.
 
 use sheetah_model::frontend::{
-    self, Command, Settings, TableId, TableSummary, WORKSPACE_CONFIG_FILE, Workspace,
-    WorkspaceConfig, csv, palette_entries,
+    self, Command, Settings, WORKSPACE_CONFIG_FILE, Workspace, WorkspaceConfig, csv,
+    palette_entries,
 };
+#[cfg(test)]
+use sheetah_model::frontend::{TableId, TableSummary};
 use std::{error::Error, io, path::PathBuf};
 
 pub const HELP: &str = "\
@@ -375,15 +377,10 @@ async fn run_backends_in(
             }
         }
         CliCommand::BackendsAdd { kind, name, path } => {
-            let path = path.clone().map(PathBuf::from).unwrap_or_else(|| {
-                if frontend::backend_kind_by_id_or_name(kind)
-                    .is_some_and(|registered| registered.id == "sqlite")
-                {
-                    PathBuf::from(format!("{name}.sqlite"))
-                } else {
-                    PathBuf::from(name)
-                }
-            });
+            let path = path
+                .clone()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| frontend::default_backend_path(kind, name));
             workspace.add_backend(kind, name, path).await?;
             persist_backend_configs(&mut config, &workspace, &dir);
             config.write_to(&config_path)?;
@@ -438,7 +435,7 @@ async fn select(
     let Some(needle) = needle else {
         return Ok(());
     };
-    let id = resolve_table(&session.state().tables, needle).ok_or_else(|| {
+    let id = frontend::resolve_table_id(&session.state().tables, needle).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             format!("no table named or numbered '{needle}'"),
@@ -446,25 +443,6 @@ async fn select(
     })?;
     session.select_table(id).await?;
     Ok(())
-}
-
-/// Match a table by numeric id first, then by display name.
-fn resolve_table(tables: &[TableSummary], needle: &str) -> Option<TableId> {
-    needle
-        .parse::<u128>()
-        .ok()
-        .and_then(|id| {
-            tables
-                .iter()
-                .find(|table| table.id.raw() == id)
-                .map(|table| table.id)
-        })
-        .or_else(|| {
-            tables
-                .iter()
-                .find(|table| table.name == needle)
-                .map(|table| table.id)
-        })
 }
 
 #[cfg(test)]
@@ -667,11 +645,17 @@ mod tests {
                 name: "Leads".to_string(),
             },
         ];
-        assert_eq!(resolve_table(&tables, "Leads"), Some(TableId::new(2)));
-        assert_eq!(resolve_table(&tables, "1"), Some(TableId::new(1)));
-        assert_eq!(resolve_table(&tables, "99"), None);
-        assert_eq!(resolve_table(&tables, "Missing"), None);
-        assert_eq!(resolve_table(&[], "1"), None);
+        assert_eq!(
+            frontend::resolve_table_id(&tables, "Leads"),
+            Some(TableId::new(2))
+        );
+        assert_eq!(
+            frontend::resolve_table_id(&tables, "1"),
+            Some(TableId::new(1))
+        );
+        assert_eq!(frontend::resolve_table_id(&tables, "99"), None);
+        assert_eq!(frontend::resolve_table_id(&tables, "Missing"), None);
+        assert_eq!(frontend::resolve_table_id(&[], "1"), None);
     }
 
     #[test]
