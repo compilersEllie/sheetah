@@ -1215,7 +1215,7 @@ impl SheetahApp {
             self.last_recorded_note = selected.clone();
             if let Some(uid) = selected {
                 self.tokio.handle().spawn(async move {
-                    persist_global_settings(|settings| {
+                    Settings::update_global(|settings| {
                         settings.notes.last_opened = Some(uid);
                     });
                 });
@@ -2225,7 +2225,7 @@ impl SheetahApp {
 
     fn apply_vault(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         self.settings.notes.vault_path = dir.clone();
-        persist_global_settings(|settings| settings.notes.vault_path = dir.clone());
+        Settings::update_global(|settings| settings.notes.vault_path = dir.clone());
         self.notes = sheetah_model::frontend::local_notes(dir.clone());
         let notes = self.notes.clone();
         let last_opened = self.settings.notes.last_opened.clone();
