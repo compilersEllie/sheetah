@@ -142,6 +142,9 @@ UUID note identity (step 1) has landed; the rest has not.
       group for CLI; matrix ✅, `CliFrontend` claims it).
 - [x] Parallax note Links/Backlinks sections with tap-to-follow/open
       (host tests; on-device screenshot still owed, cells 🚧).
+- [x] Parallax live-preview notes surface (inline per-line field for the
+      cursor line, pretty lines elsewhere, tappable pretty links; GPUI/TUI
+      landed the same model). On-device screenshot still owed.
 - [x] Vim mode (`keybindings.vim_mode`): grid `hjkl`/`g`/`G` through the
       command layer (all shells), TUI notes `j`/`k`/`gg`/`G`/`gf` sequences,
       and `f` follow-first-link in the TUI notes list for non-vim mode.

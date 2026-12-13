@@ -16,12 +16,13 @@ use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent, TextFieldPart};
 use parallax::widgets::{ControlSize, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
-    self, ColorMode, Command, FilePickerMode, InlineStyle, InputMode, LinkKind, MarkdownLineKind,
-    NoteId, NotesSession, PathPrompt, SessionWorker, SpreadsheetSession, TableId, TableSummary,
-    ViewId, close_tab, column_editor_heading, command_step_signature, csv_file_name_for_table,
-    filtered_options, looks_like_markdown, next_note_name, next_view_name, note_counts,
-    open_or_activate_tab, ordered_entry_indexes, record_recent, render_markdown_cached,
-    selected_cell_address, spreadsheet_column_name, table_title, toggle_pin,
+    self, ColorMode, Command, CursorMovement, FilePickerMode, InlineStyle, InputMode, LinkKind,
+    MarkdownLineKind, NoteId, NotesSession, PathPrompt, SessionWorker, SpreadsheetSession, TableId,
+    TableSummary, ViewId, close_tab, column_editor_heading, command_step_signature,
+    csv_file_name_for_table, filtered_options, looks_like_markdown, next_note_name, next_view_name,
+    note_counts, open_or_activate_tab, ordered_entry_indexes, record_recent,
+    render_markdown_cached, selected_cell_address, spreadsheet_column_name, table_title,
+    toggle_pin,
 };
 #[cfg(feature = "backend-sqlite")]
 use sheetah_model::frontend::{BackendConfig, Settings};
@@ -173,8 +174,50 @@ async fn autosave_cell(session: &SpreadsheetSession, text: &str) {
     }
 }
 
+/// Whether a pretty link destination is an internal note link a tap should
+/// follow (external URLs and table references are not note follows).
+fn followable_note_link_dest(dest: &str) -> bool {
+    !dest.is_empty()
+        && !dest.starts_with("http://")
+        && !dest.starts_with("https://")
+        && !dest.starts_with("sheetah:table/")
+        && !dest.starts_with("table:")
+}
+
+/// Autosave one inline line-field change onto draft line `line_index`:
+/// re-anchor the cursor to that line, replace its contents with the field
+/// text, and commit. Re-anchoring per change makes the splice idempotent no
+/// matter where the model cursor drifted. Echoes of the current line are
+/// skipped.
+async fn autosave_note_line<S: sheetah_model::frontend::NoteStore>(
+    notes: &NotesSession<S>,
+    line_index: usize,
+    text: &str,
+) {
+    notes.ensure_editing();
+    let current = notes
+        .state()
+        .draft
+        .split('\n')
+        .nth(line_index)
+        .unwrap_or("")
+        .to_string();
+    if current == text {
+        return;
+    }
+    notes.cursor_to_line(line_index);
+    notes.move_cursor(CursorMovement::LineStart, false);
+    notes.move_cursor(CursorMovement::LineEnd, true);
+    notes.insert_text(text);
+    if let Err(error) = notes.commit_edit().await {
+        log::error!("note line autosave failed: {error}");
+    }
+}
+
 /// Autosave one note-field change: start editing if needed, replace the
 /// draft, and commit it. Echoes of the displayed source are skipped.
+/// (Superseded in the shell by `autosave_note_line`; kept for its test.)
+#[cfg(test)]
 async fn autosave_note<S: sheetah_model::frontend::NoteStore>(notes: &NotesSession<S>, text: &str) {
     let state = notes.state();
     if text == state.displayed_source() {
@@ -1849,7 +1892,6 @@ impl Demo {
         let line_field = cx.new(|cx| {
             TextField::new("note-line", cx)
                 .configuration(ime_configuration(FieldKind::Note))
-                .multi_line(1, None, None)
                 // Lose the input box border/fill/padding for in-place editing.
                 .part(TextFieldPart::Field, |s| {
                     s.border_0()
@@ -1934,12 +1976,14 @@ impl Demo {
         let note_sub = cx.subscribe(
             &demo.line_field,
             |this, field, event: &TextFieldEvent, cx| {
-                if matches!(event, TextFieldEvent::Change) {
+                if matches!(event, TextFieldEvent::Change)
+                    && let Some(line_index) = this.editing_line
+                {
                     let text = field.read(cx).text().to_string();
                     let notes = this.notes.clone();
                     this.run_on_worker(
                         cx,
-                        async move { autosave_note(&notes, &text).await },
+                        async move { autosave_note_line(&notes, line_index, &text).await },
                         |_, cx, ()| cx.notify(),
                     );
                 }
@@ -2252,13 +2296,18 @@ impl Demo {
         cx.notify();
     }
 
-    /// Follow a Links-row tap on the session worker (see `follow_link_to`).
+    /// Follow a Links-row/link-span tap on the session worker (see
+    /// `follow_link_to`). The target note loads fresh, so any inline cursor
+    /// line from the previous note is dropped.
     fn follow_note_link(&mut self, target: String, cx: &mut Context<Self>) {
         let notes = self.notes.clone();
         self.run_on_worker(
             cx,
             async move { follow_link_to(&notes, &target).await },
-            |_, cx, ()| cx.notify(),
+            |this, cx, ()| {
+                this.editing_line = None;
+                cx.notify();
+            },
         );
     }
 
@@ -2268,7 +2317,10 @@ impl Demo {
         self.run_on_worker(
             cx,
             async move { open_note_by_id(&notes, &id).await },
-            |_, cx, ()| cx.notify(),
+            |this, cx, ()| {
+                this.editing_line = None;
+                cx.notify();
+            },
         );
     }
 
@@ -3049,12 +3101,14 @@ impl Demo {
         cx.notify();
     }
 
-    /// Renders the selected note with sheetah-model's Markdown document./// Renders the selected note with sheetah-model's Markdown document.
-    /// Renders `source` with sheetah-model's Markdown document.
+    /// Renders `source` with sheetah-model's Markdown document. Note-link
+    /// spans are tappable (following the link); the surrounding line tap
+    /// (placed by `notes_tab`) still places the cursor.
     fn markdown_view(&self, source: &str, cx: &mut Context<Self>) -> Div {
         let colors = cx.theme().colors;
         let document = render_markdown_cached(source);
-        let lines = document.lines.into_iter().map(move |line| {
+        let mut rendered_lines: Vec<Div> = Vec::new();
+        for (line_index, line) in document.lines.into_iter().enumerate() {
             let mut row = div().flex().flex_wrap();
             if !line.prefix.is_empty() {
                 let color = match line.kind {
@@ -3063,7 +3117,7 @@ impl Demo {
                 };
                 row = row.child(div().text_color(color).child(line.prefix));
             }
-            for span in line.spans {
+            for (span_index, span) in line.spans.into_iter().enumerate() {
                 // Images render as pictures when the span carries a destination.
                 if let Some(image) = span.image.clone() {
                     let source: std::path::PathBuf = std::path::PathBuf::from(&image);
@@ -3078,7 +3132,12 @@ impl Demo {
                     row = row.child(el);
                     continue;
                 }
-                let mut el = div().child(span.text);
+                let mut el = div()
+                    .id(ElementId::named_usize(
+                        "note-span",
+                        line_index * 1024 + span_index,
+                    ))
+                    .child(span.text.clone());
                 if span.style.contains(InlineStyle::BOLD) {
                     el = el.font_weight(FontWeight::BOLD);
                 }
@@ -3095,9 +3154,20 @@ impl Demo {
                 {
                     el = el.underline().text_color(colors.primary);
                 }
+                if let Some(dest) = span
+                    .link
+                    .as_deref()
+                    .filter(|dest| followable_note_link_dest(dest))
+                {
+                    let target = dest.to_string();
+                    el = el.on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.follow_note_link(target.clone(), cx);
+                    }));
+                }
                 row = row.child(el);
             }
-            match line.kind {
+            let row = match line.kind {
                 MarkdownLineKind::Heading(level) => {
                     let row = row.font_weight(FontWeight::BOLD);
                     match level {
@@ -3115,145 +3185,170 @@ impl Demo {
                     .pl_2()
                     .text_color(colors.muted_foreground),
                 _ => row,
-            }
-        });
-        div().flex().flex_col().gap_1().children(lines)
+            };
+            rendered_lines.push(row);
+        }
+        div().flex().flex_col().gap_1().children(rendered_lines)
+    }
+
+    /// One notes line in the live surface: the inline field on the cursor
+    /// line, pretty Markdown (tap to place the cursor) everywhere else.
+    fn note_line_row(
+        &self,
+        ix: usize,
+        line: &str,
+        cursor_line: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if cursor_line == Some(ix) {
+            return div()
+                .id(ElementId::named_usize("note-line", ix))
+                .min_h(px(line_row_height(line)))
+                .child(self.line_field.clone())
+                .into_any_element();
+        }
+        div()
+            .min_h(px(line_row_height(line)))
+            .flex()
+            .items_center()
+            .child(self.markdown_view(line, cx))
+            .id(ElementId::named_usize("note-line", ix))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.place_note_cursor(ix, window, cx)),
+            )
+            .into_any_element()
     }
 
     fn notes_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.notes.state();
         let source = state.displayed_source().to_string();
-        // No separate edit/preview modes: rendered per-line view when idle;
-        // tapping a line switches the pane to one multi-line raw-Markdown
-        // field for the whole note. Enter inserts newlines and Backspace at
-        // column 0 joins with the previous line natively, and a selection
-        // can span lines. The field's `Field` part is restyled borderless
+        // One live surface: pretty-rendered lines everywhere except the
+        // cursor line, which renders as an inline single-line field seeded
+        // with that line's source (changes splice back into the draft and
+        // autosave). Tapping a line places the cursor there; tapping a link
+        // span follows it. The field's `Field` part is restyled borderless
         // and unfilled; no offset hack is needed.
-        let editing = self.editing_line;
+        let cursor_line = self.editing_line;
         let mut rows: Vec<AnyElement> = Vec::new();
-        if editing.is_some() {
-            rows.push(
-                div()
-                    .w_full()
-                    .min_h(px(line_row_height("")))
-                    .child(self.line_field.clone())
-                    .into_any_element(),
-            );
-        } else {
-            let source_lines: Vec<&str> = source.lines().collect();
-            let mut ix = 0;
-            while ix < source_lines.len() {
-                let line = source_lines[ix];
-                // GFM table: header + divider + body rows; render as a real
-                // table grid. Tap anywhere to edit the whole note.
-                if ix + 1 < source_lines.len()
-                    && line.contains('|')
-                    && is_table_divider(source_lines[ix + 1])
+        let source_lines: Vec<&str> = source.lines().collect();
+        let mut ix = 0;
+        while ix < source_lines.len() {
+            let line = source_lines[ix];
+            // GFM table: header + divider + body rows; render as a real
+            // table grid unless the cursor is inside it (then raw lines,
+            // cursor line as the inline field). Tap places the cursor.
+            if ix + 1 < source_lines.len()
+                && line.contains('|')
+                && is_table_divider(source_lines[ix + 1])
+            {
+                let mut end = ix + 2;
+                while end < source_lines.len()
+                    && source_lines[end].contains('|')
+                    && !source_lines[end].trim().is_empty()
                 {
-                    let mut end = ix + 2;
-                    while end < source_lines.len()
-                        && source_lines[end].contains('|')
-                        && !source_lines[end].trim().is_empty()
+                    end += 1;
+                }
+                if cursor_line.is_some_and(|cursor| (ix..end).contains(&cursor)) {
+                    for (table_ix, table_line) in source_lines.iter().enumerate().take(end).skip(ix)
                     {
-                        end += 1;
+                        rows.push(self.note_line_row(table_ix, table_line, cursor_line, cx));
                     }
+                } else {
                     let block = source_lines[ix..end].join("\n");
                     rows.push(
                         render_markdown_table(&block, ix, cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.begin_line_edit(ix, "", window, cx)
+                                this.place_note_cursor(ix, window, cx)
                             }))
                             .into_any_element(),
                     );
-                    ix = end;
-                    continue;
                 }
-                let height = px(line_row_height(line));
-                let raw = line.to_string();
-                rows.push(
-                    div()
-                        .min_h(height)
-                        .flex()
-                        .items_center()
-                        .child(self.markdown_view(line, cx))
-                        .id(ElementId::named_usize("note-line", ix))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.begin_line_edit(ix, &raw, window, cx)
-                        }))
-                        .into_any_element(),
-                );
-                ix += 1;
+                ix = end;
+                continue;
             }
-            // Links and backlinks at the foot of the note (mirrors the
-            // GPUI drawer): tapping a note link follows it (creating an
-            // unresolved target), tapping a backlink opens that note.
-            let colors = cx.theme().colors;
-            if !state.links.is_empty() {
+            rows.push(self.note_line_row(ix, line, cursor_line, cx));
+            ix += 1;
+        }
+        // Links and backlinks at the foot of the note (mirrors the
+        // GPUI drawer): tapping a note link follows it (creating an
+        // unresolved target), tapping a backlink opens that note.
+        let colors = cx.theme().colors;
+        if !state.links.is_empty() {
+            rows.push(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Links")
+                    .into_any_element(),
+            );
+            for (link_ix, link) in state.links.iter().enumerate() {
+                let label = link.label.clone().unwrap_or_else(|| link.target.clone());
+                let marker = if link.embed { "!" } else { "→" };
+                let text_color = if link.kind == LinkKind::Note {
+                    colors.primary
+                } else {
+                    colors.muted_foreground
+                };
+                let mut row = div()
+                    .id(ElementId::named_usize("note-link", link_ix))
+                    .px_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .text_color(text_color)
+                            .child(format!("{marker} {label}")),
+                    );
+                if link.kind == LinkKind::Note {
+                    let target = link.target.clone();
+                    row = row.on_click(cx.listener(move |this, _, _, cx| {
+                        this.follow_note_link(target.clone(), cx);
+                    }));
+                }
+                rows.push(row.into_any_element());
+            }
+        }
+        if !state.backlinks.is_empty() {
+            rows.push(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Backlinks")
+                    .into_any_element(),
+            );
+            for (backlink_ix, backlink) in state.backlinks.iter().enumerate() {
+                let id = backlink.id.clone();
                 rows.push(
                     div()
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD)
-                        .child("Links")
-                        .into_any_element(),
-                );
-                for (link_ix, link) in state.links.iter().enumerate() {
-                    let label = link.label.clone().unwrap_or_else(|| link.target.clone());
-                    let marker = if link.embed { "!" } else { "→" };
-                    let text_color = if link.kind == LinkKind::Note {
-                        colors.primary
-                    } else {
-                        colors.muted_foreground
-                    };
-                    let mut row = div()
-                        .id(ElementId::named_usize("note-link", link_ix))
+                        .id(ElementId::named_usize("note-backlink", backlink_ix))
                         .px_2()
                         .py_1()
-                        .child(
-                            div()
-                                .text_color(text_color)
-                                .child(format!("{marker} {label}")),
-                        );
-                    if link.kind == LinkKind::Note {
-                        let target = link.target.clone();
-                        row = row.on_click(cx.listener(move |this, _, _, cx| {
-                            this.follow_note_link(target.clone(), cx);
-                        }));
-                    }
-                    rows.push(row.into_any_element());
-                }
-            }
-            if !state.backlinks.is_empty() {
-                rows.push(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD)
-                        .child("Backlinks")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_note(id.clone(), cx);
+                        }))
+                        .child(div().child(backlink.title.clone()))
                         .into_any_element(),
                 );
-                for (backlink_ix, backlink) in state.backlinks.iter().enumerate() {
-                    let id = backlink.id.clone();
-                    rows.push(
-                        div()
-                            .id(ElementId::named_usize("note-backlink", backlink_ix))
-                            .px_2()
-                            .py_1()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_note(id.clone(), cx);
-                            }))
-                            .child(div().child(backlink.title.clone()))
-                            .into_any_element(),
-                    );
-                }
             }
-            if source.is_empty() {
+        }
+        if source.is_empty() {
+            if cursor_line == Some(0) {
+                rows.push(
+                    div()
+                        .min_h(px(line_row_height("")))
+                        .child(self.line_field.clone())
+                        .into_any_element(),
+                );
+            } else {
                 rows.push(
                     div()
                         .min_h(px(line_row_height("")))
                         .child(div().text_sm().child("Tap to start writing."))
                         .id(ElementId::named_usize("note-line", 0))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.begin_line_edit(0, "", window, cx)
-                        }))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.place_note_cursor(0, window, cx)
+                            }),
+                        )
                         .into_any_element(),
                 );
             }
@@ -3274,21 +3369,24 @@ impl Demo {
             .into_any_element()
     }
 
-    /// Start editing the whole note as raw Markdown (tap a rendered
-    /// line); `ix` records which line was tapped.
-    fn begin_line_edit(
-        &mut self,
-        ix: usize,
-        _line: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Seed the multi-line field with the full note source.
+    /// Place the cursor on source line `ix` (tap a rendered line): the line
+    /// becomes the inline field, seeded with its current source text and
+    /// caret at its end. Changes splice back via `autosave_note_line`.
+    fn place_note_cursor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.editing_line = Some(ix);
-        let source = self.notes.state().displayed_source().to_string();
+        self.notes.ensure_editing();
+        self.notes.cursor_to_line(ix);
+        let text = self
+            .notes
+            .state()
+            .draft
+            .split('\n')
+            .nth(ix)
+            .unwrap_or("")
+            .to_string();
         self.line_field.update(cx, |field, cx| {
-            field.set_text(&source, window, cx);
-            set_caret(field, 0, window, cx);
+            field.set_text(&text, window, cx);
+            set_caret(field, text.len(), window, cx);
             field.focus(window, cx);
         });
         cx.notify();
@@ -5521,6 +5619,22 @@ mod tests {
         pollster::block_on(notes.select_note_by_name("n1")).expect("select");
         pollster::block_on(autosave_note(&notes, "hello world"));
         assert_eq!(notes.state().source, "hello world");
+    }
+
+    #[test]
+    fn autosaving_a_note_line_replaces_only_that_line() {
+        let notes = frontend::memory_notes();
+        pollster::block_on(notes.open()).expect("open the notes session");
+        pollster::block_on(notes.create_note("n1", "one\ntwo\nthree")).expect("create");
+        pollster::block_on(notes.select_note_by_name("n1")).expect("select");
+
+        pollster::block_on(autosave_note_line(&notes, 1, "TWO"));
+        assert_eq!(notes.state().source, "one\nTWO\nthree");
+        assert!(notes.state().draft.contains("TWO"));
+
+        // Echo guard: splicing the current text again changes nothing.
+        pollster::block_on(autosave_note_line(&notes, 1, "TWO"));
+        assert_eq!(notes.state().source, "one\nTWO\nthree");
     }
 
     #[test]
