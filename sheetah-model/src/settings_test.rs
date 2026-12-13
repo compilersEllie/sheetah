@@ -679,3 +679,21 @@ fn color_modes_list_every_mode_with_its_label() {
         assert_eq!(ColorMode::ALL[ix], *mode);
     }
 }
+
+#[test]
+fn workspace_config_update_at_persists_settings_changes() {
+    let dir = TempDir::new("update-at");
+    WorkspaceConfig::update_at(dir.path(), |settings| {
+        settings.notes.last_opened = Some("abc".to_string());
+    })
+    .expect("update workspace config");
+    let config =
+        WorkspaceConfig::load_from(&dir.path().join(WORKSPACE_CONFIG_FILE)).expect("reload config");
+    assert_eq!(config.settings.notes.last_opened.as_deref(), Some("abc"));
+    // The overlay applies the recorded value over defaults at startup.
+    let mut settings = Settings::default();
+    settings
+        .overlay_workspace_config(dir.path())
+        .expect("overlay workspace config");
+    assert_eq!(settings.notes.last_opened.as_deref(), Some("abc"));
+}
