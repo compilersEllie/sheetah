@@ -69,6 +69,9 @@ the same commands with the same semantics.
   - `sheetah-tui import CSV` / `sheetah-tui export TABLE CSV` round-trip CSV.
   - `sheetah-tui undo` / `redo` dispatch `Undo`/`Redo`; spreadsheet history is per-session, so
     a fresh CLI process has nothing to undo or redo and prints that status.
+  - `sheetah-tui notes [list]` / `notes show NAME` / `notes search QUERY` read the
+    workspace vault (settings `notes.vault_path`) through the shared `NotesSession`
+    without opening the spreadsheet database.
 
 ## Migration status
 

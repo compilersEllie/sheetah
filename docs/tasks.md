@@ -37,13 +37,7 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 - [~] Column-editor pencil preselect stays synchronous by design
       (see PR #166); fold into `BeginColumnEditor` if it ever takes a column.
 
-### 1.3 TUI / CLI
-
-- [ ] CLI: notes subcommands (`list`/`search`/`show`) if headless notes
-      parity is wanted; today `notes`/`search` do not exist in
-      `sheetah-tui/src/cli.rs`.
-
-### 1.4 Glyph/icon unification (all shells)
+### 1.3 Glyph/icon unification (all shells)
 
 - [ ] Replace text glyphs (`✕ ☰ ✎ ▤ ▦`) with the Lucide pack where the
       shell can render SVG (Parallax already can).
@@ -137,6 +131,8 @@ UUID note identity (step 1) has landed; the rest has not.
       selection; view create/delete now record undo history).
 - [x] TUI notes-list new-note key (`n`); `next_note_name` moved to the model
       and shared with GPUI.
+- [x] CLI `notes list/show/search` subcommands over the workspace vault
+      (matrix cells 🚧: no links/backlinks or quick switcher headlessly).
 - [x] Parallax async startup; zero production `block_on` (#161).
 - [x] Parallax command-layer cleanup: navigation/cancel/kind cycling (#158).
 - [x] `Command::SelectCell` (model + Parallax + GPUI clicks) (#166).

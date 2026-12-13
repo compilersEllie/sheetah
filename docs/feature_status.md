@@ -42,9 +42,9 @@ migration PR fills the column.
 | Table tag filter `table-tags` | ⏳ | ✅ | ➖ | ⏳ |
 | CSV import/export `csv` | ⏳ | ✅ | ➖ | ⏳ |
 | Command palette `command-palette` | ⏳ | ✅ | 🚧 | ⏳ |
-| Notes browsing, links and backlinks `notes-browse` | ⏳ | ✅ | ➖ | ⏳ |
+| Notes browsing, links and backlinks `notes-browse` | ⏳ | ✅ | 🚧 | ⏳ |
 | Notes editing and Markdown rendering `notes-edit` | ⏳ | ✅ | ➖ | ⏳ |
-| Notes quick switch and full-text search `notes-search` | ⏳ | ✅ | ➖ | ⏳ |
+| Notes quick switch and full-text search `notes-search` | ⏳ | ✅ | 🚧 | ⏳ |
 | Clipboard `clipboard` | ⏳ | ➖ | ➖ | ⏳ |
 | Native file dialog `file-dialog` | ⏳ | ➖ | ➖ | ⏳ |
 | Async task spawning `task-spawn` | ⏳ | ➖ | ➖ | ⏳ |
@@ -94,7 +94,7 @@ persistent builds).
 | Backlinks | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
 | Notes tag filtering | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
 | Quick switcher | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Fuzzy title/alias/tag matching in the one unified search overlay (shared with full-text below; both chords open it). Parallax has tabs and a tree, not the quick switcher. |
-| Full-text note search | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Snippets and click-to-open in GPUI/TUI via the unified search overlay, backed by a session-cached trigram `TextSearchIndex` (built once, invalidated on mutation); `/regex/` queries narrow by required literal (see [`search.md`](search.md)). |
+| Full-text note search | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | Snippets and click-to-open in GPUI/TUI via the unified search overlay; CLI `notes search` prints slug/line/snippet. Backed by a session-cached trigram `TextSearchIndex` (built once, invalidated on mutation); `/regex/` queries narrow by required literal (see [`search.md`](search.md)). |
 | Editor cursor, selection, paste, undo/redo | ✅ | ✅ | ⏳ | ➖ | 🚧 | Partial | Shared editor slice is done in the model. Parallax uses the widget text field cursor/selection. |
 | Rich rendering: media, transclusion, task checkboxes, properties panel | 🚧 | 🚧 | ⏳ | ➖ | 🚧 | Planned | Slice D. |
 | Vault path config, last-note restore, external reload, TUI notes tab | ✅ | ✅ | ✅ | ➖ | 🚧 | Partial | Slice E shipped: external reload (incl. the GPUI/TUI vault watcher), the TUI notes tab, vault-path config (config file everywhere; `--vault` in the TUI; GPUI Settings picker) and last-note restore (all shells). Parallax has no vault picker yet (config file / workspace attach only) and persists notes on persistent builds; its last-opened note records into the workspace config (the global settings file does not exist in the Android sandbox). |
@@ -137,7 +137,7 @@ Mirrors `BackendFeature` from [`frontend_backend_traits.md`](frontend_backend_tr
 | --- | --- | --- |
 | GPUI desktop shell | ✅ | Window, titlebar, tables view, notes view. |
 | TUI shell | ✅ | Tables, grid, overlays, notes tab. |
-| Headless CLI | ✅ | `commands`, `tables`, `show`, `new`, `delete`, `import`, `export`. |
+| Headless CLI | ✅ | `commands`, `tables`, `show`, `new`, `delete`, `import`, `export`, `notes list/show/search`. |
 | Parallax Android shell | ✅ | Android shell on `parallax`, in the main workspace. See [`sheetah-parallax/README.md`](../sheetah-parallax/README.md). |
 
 ## How to update this file
