@@ -535,10 +535,12 @@ impl SheetahApp {
             None => self.active_tab = 0,
         }
         // Ensure the active table has a tab: opened silently when the app starts on a note,
-        // activated by the kind-match below when the tables view is showing.
+        // activated by the kind-match below when the tables view is showing. The seeded
+        // table goes first so tab order does not depend on whether Settings/a note opened
+        // before the session finished starting up.
         if let Some(id) = spreadsheet.table_id {
             if !self.tabs.contains(&OpenTab::Table(id)) {
-                self.tabs.push(OpenTab::Table(id));
+                self.tabs.insert(0, OpenTab::Table(id));
             }
         }
         match self.view {
@@ -3610,12 +3612,12 @@ fn seed_notes_screenshot_dir() -> PathBuf {
     std::fs::create_dir_all(&root).expect("create notes screenshot directory");
     std::fs::write(
         root.join("spring-trip.md"),
-        "---\ntitle: Spring Trip\ntags: [travel, photo]\naliases: [Falls]\n---\n\n# Spring Trip\n\nPacking for the falls. See [[Packing|the full list]]; the ~~old plan~~ is cancelled.\n\n## Checklist\n\n- [ ] Tent and sleeping bag\n- [x] Camera *and* a spare battery\n\n## Gear\n\n| Item | Qty |\n| :--- | --: |\n| Tent | 2 |\n| Stove | 10 |\n\nPacked ![[map.png]] for the trail.\n\n## Embedded\n\n![[Packing]]\n\n```text\nroute: falls -> basecamp\n```\n",
+        "---\ntitle: Spring Trip\ntags: [travel, photo]\naliases: [Falls]\nuid: 11111111-1111-4111-8111-111111111111\n---\n\n# Spring Trip\n\nPacking for the falls. See [[Packing|the full list]]; the ~~old plan~~ is cancelled.\n\n## Checklist\n\n- [ ] Tent and sleeping bag\n- [x] Camera *and* a spare battery\n\n## Gear\n\n| Item | Qty |\n| :--- | --: |\n| Tent | 2 |\n| Stove | 10 |\n\nPacked ![[map.png]] for the trail.\n\n## Embedded\n\n![[Packing]]\n\n```text\nroute: falls -> basecamp\n```\n",
     )
     .expect("seed spring trip note");
     std::fs::write(
         root.join("packing.md"),
-        "---\ntitle: Packing\ntags: [travel]\n---\n\nSee [[Spring Trip]] for the itinerary.\n",
+        "---\ntitle: Packing\ntags: [travel]\nuid: 22222222-2222-4222-8222-222222222222\n---\n\nSee [[Spring Trip]] for the itinerary.\n",
     )
     .expect("seed packing note");
     let map = image::RgbImage::from_fn(240, 135, |x, y| {
@@ -4847,17 +4849,9 @@ mod tests {
         assert!(cx.update(|app| fonts::load_fonts(app)));
     }
 
-    /// Opt-in visual capture used to produce PR screenshots.
-    #[test]
-    fn capture_screenshot_when_requested() {
-        let Ok(directory) = std::env::var("SHEETAH_SCREENSHOT_DIR") else {
-            return;
-        };
-        let name =
-            std::env::var("SHEETAH_SCREENSHOT_NAME").unwrap_or_else(|_| "sheetah.png".to_string());
-        let state =
-            std::env::var("SHEETAH_SCREENSHOT_STATE").unwrap_or_else(|_| "default".to_string());
-        let prepared = screenshot_state(&state);
+    /// Render one prepared screenshot state in a fresh headless window (900x560) and return
+    /// the capture. Shared by the opt-in capture test below and the golden tests.
+    fn render_screenshot_state(prepared: ScreenshotState) -> image::RgbaImage {
         let notes_root = matches!(
             prepared,
             ScreenshotState::Notes
@@ -5056,6 +5050,17 @@ mod tests {
                     cx.notify();
                 });
                 cx.run_until_parked();
+                // Poll until the Tokio search lands (parked does not wait for it).
+                for _attempt in 0..50 {
+                    let done = app.update(&mut cx, |this, _| {
+                        !this.notes.state().search_results.is_empty()
+                    });
+                    if done {
+                        break;
+                    }
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
             }
             ScreenshotState::NotesSearch => {
                 let app = window.entity(&cx).expect("screenshot entity");
@@ -5109,9 +5114,20 @@ mod tests {
                     cx.notify();
                 });
                 cx.run_until_parked();
+                // Poll until the Tokio search lands (parked does not wait for it).
+                for _attempt in 0..50 {
+                    let done = app.update(&mut cx, |this, _| {
+                        !this.notes.state().search_results.is_empty()
+                    });
+                    if done {
+                        break;
+                    }
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
             }
             ScreenshotState::SortAscending | ScreenshotState::SortDescending => {
-                let cycles = match screenshot_state(&state) {
+                let cycles = match prepared {
                     ScreenshotState::SortDescending => 2,
                     _ => 1,
                 };
@@ -5338,13 +5354,171 @@ mod tests {
         let screenshot = cx
             .capture_screenshot(window.into())
             .expect("render screenshot");
-        screenshot
-            .save(std::path::Path::new(&directory).join(name))
-            .expect("save screenshot");
 
         if let Some(root) = notes_root {
             let _ = std::fs::remove_dir_all(root);
         }
+        screenshot
+    }
+
+    /// Opt-in visual capture used to produce PR screenshots.
+    #[test]
+    fn capture_screenshot_when_requested() {
+        let Ok(directory) = std::env::var("SHEETAH_SCREENSHOT_DIR") else {
+            return;
+        };
+        let name =
+            std::env::var("SHEETAH_SCREENSHOT_NAME").unwrap_or_else(|_| "sheetah.png".to_string());
+        let state =
+            std::env::var("SHEETAH_SCREENSHOT_STATE").unwrap_or_else(|_| "default".to_string());
+        render_screenshot_state(screenshot_state(&state))
+            .save(std::path::Path::new(&directory).join(name))
+            .expect("save screenshot");
+    }
+
+    /// Remove the test database so the next render seeds a fresh Sheet1, matching what
+    /// `scripts/capture-screenshot.sh` does between captures.
+    fn reset_screenshot_db() {
+        let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sheetah.sqlite");
+        let _ = std::fs::remove_file(db);
+    }
+
+    /// Compare one rendered golden against its committed PNG. In update mode the render
+    /// overwrites the golden instead. Comparison allows small antialiasing differences
+    /// between machines (headless renderer/font versions): at most 0.5% of pixels may
+    /// differ by more than 8 per channel. A moved button or relaid-out panel differs
+    /// by far more than that.
+    fn check_golden(screenshot: &image::RgbaImage, committed: &std::path::Path, update: bool) {
+        if std::env::var_os("SHEETAH_GOLDEN_DEBUG").is_some() {
+            let name = committed
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "golden.png".to_string());
+            let _ =
+                screenshot.save(std::env::temp_dir().join(format!("sheetah-golden-dbg-{name}")));
+        }
+        if update {
+            screenshot.save(committed).unwrap_or_else(|error| {
+                panic!("overwrite golden {}: {error}", committed.display())
+            });
+            eprintln!("updated golden {}", committed.display());
+            return;
+        }
+        let expected = image::open(committed)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "golden {} is missing or unreadable ({error}); regenerate with SHEETAH_UPDATE_GOLDENS=1",
+                    committed.display()
+                )
+            })
+            .to_rgba8();
+        let actual = screenshot;
+        assert_eq!(
+            actual.dimensions(),
+            expected.dimensions(),
+            "golden {} changed size; regenerate with SHEETAH_UPDATE_GOLDENS=1",
+            committed.display()
+        );
+        let mut differing = 0u64;
+        let mut max_diff = 0u8;
+        for (p, q) in actual.pixels().zip(expected.pixels()) {
+            let diff =
+                p.0.iter()
+                    .zip(q.0.iter())
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max()
+                    .unwrap_or(0);
+            if diff > 8 {
+                differing += 1;
+            }
+            max_diff = max_diff.max(diff);
+        }
+        let total = u64::from(actual.width()) * u64::from(actual.height());
+        assert!(
+            differing * 200 <= total,
+            "golden {} drifted: {differing}/{total} pixels differ beyond tolerance (max channel diff {max_diff}); if intentional, regenerate with SHEETAH_UPDATE_GOLDENS=1 and commit the PNG",
+            committed.display()
+        );
+    }
+
+    /// Seed the manual column-schema overrides the column screenshot pair needs, mirroring
+    /// `scripts/capture-gpui-column-shots.sh` (the bootstrap render must have created the
+    /// test database first).
+    fn seed_column_shots_db() {
+        let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sheetah.sqlite");
+        let sql = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); \
+            c.execute(\"UPDATE sheetah_fields SET name='Amount', source='manual', column_kind='text', number_kind=NULL WHERE field_id=1\"); \
+            c.execute(\"UPDATE sheetah_fields SET name='Active', source='manual', column_kind='bool', number_kind=NULL WHERE field_id=2\"); \
+            c.commit(); c.close()";
+        let status = std::process::Command::new("python3")
+            .args(["-c", sql, &db.to_string_lossy()])
+            .status()
+            .expect("run python3 to seed the column-shot DB");
+        assert!(
+            status.success(),
+            "python3 seeding of the column-shot DB failed"
+        );
+    }
+
+    /// Golden screenshot tests: every documented GPUI state is re-rendered headlessly and
+    /// compared against the committed PNG in `docs/screenshots/`, so a layout change
+    /// without regenerated goldens fails. Ignored by default (CI runs them explicitly);
+    /// regenerate with `SHEETAH_UPDATE_GOLDENS=1 cargo test -p sheetah-gpui
+    /// golden_screenshots_match_committed -- --ignored` and commit the PNGs.
+    #[test]
+    #[ignore]
+    fn golden_screenshots_match_committed() {
+        let update = std::env::var_os("SHEETAH_UPDATE_GOLDENS").is_some();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/screenshots");
+        let cases: &[(ScreenshotState, &[&str])] = &[
+            (
+                ScreenshotState::Default,
+                &["multi-table.png", "backend-tree-tags-gpui.png"],
+            ),
+            (ScreenshotState::Notes, &["notes-view.png"]),
+            (ScreenshotState::NotesEditing, &["notes-editing.png"]),
+            (
+                ScreenshotState::NotesQuickSwitch,
+                &["notes-quick-switch.png"],
+            ),
+            (ScreenshotState::NotesSearch, &["notes-search.png"]),
+            (ScreenshotState::SortAscending, &["gpui-sort-ascending.png"]),
+            (
+                ScreenshotState::SortDescending,
+                &["gpui-sort-descending.png"],
+            ),
+            (ScreenshotState::FilterDraft, &["filter-draft.png"]),
+            (ScreenshotState::Formula, &["formulas.png"]),
+            (ScreenshotState::CsvPathPrompt, &["csv-path-prompt.png"]),
+            (
+                ScreenshotState::CommandPalette,
+                &["gpui-command-palette.png"],
+            ),
+            (ScreenshotState::SettingsPage, &["gpui-settings.png"]),
+        ];
+        for (state, files) in cases {
+            reset_screenshot_db();
+            let screenshot = render_screenshot_state(*state);
+            for file in *files {
+                check_golden(&screenshot, &dir.join(file), update);
+            }
+        }
+        // The column pair needs the seeded manual-schema DB: bootstrap a fresh database,
+        // apply the overrides, then render both states against it (no reset between).
+        reset_screenshot_db();
+        let _ = render_screenshot_state(ScreenshotState::Default);
+        seed_column_shots_db();
+        check_golden(
+            &render_screenshot_state(ScreenshotState::Default),
+            &dir.join("gpui-column-headings.png"),
+            update,
+        );
+        check_golden(
+            &render_screenshot_state(ScreenshotState::Editor),
+            &dir.join("gpui-column-editor.png"),
+            update,
+        );
+        reset_screenshot_db();
     }
     fn notes_state() -> NotesState {
         NotesState {

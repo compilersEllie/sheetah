@@ -56,8 +56,8 @@ Edit opens the source pane. Arrows, Home, and End move the cursor; Shift extends
 selection; clicking a line jumps the cursor to it. The block cursor and selection background
 render inline, Enter inserts a newline, and Ctrl+S saves, Ctrl+V pastes, Ctrl+A selects all,
 Ctrl+Z/Y undo and redo. The status line marks unsaved drafts (`edited`). Seeded from the same
-temporary vault as the notes view, so the seeded notes carry their adopted `uid:` frontmatter
-line:
+temporary vault as the notes view; the seeded notes carry a fixed `uid:` frontmatter line so
+the capture is deterministic (the golden tests rely on it):
 
 ```bash
 scripts/capture-screenshot.sh notes-editing.png --state notes-editing
@@ -246,6 +246,37 @@ There is no capture script yet. Build with `cargo parallax build android`, insta
 ```bash
 adb exec-out screencap -p > sheetah-parallax/docs/screenshots/<name>.png
 ```
+
+## Golden tests (CI)
+
+The committed GPUI PNGs in this directory are goldens. The ignored-by-default test
+`golden_screenshots_match_committed` in `sheetah-gpui/src/main.rs` re-renders every
+documented state headlessly (the same `render_screenshot_state` helper the capture script
+uses) and compares each render against its committed PNG — at most 0.5% of pixels may
+differ by more than 8 per channel, which absorbs antialiasing variation between machines
+while still catching real layout changes. CI runs it explicitly (the `Golden screenshots`
+step in `.github/workflows/rust.yml`), so a UI change whose screenshots were not
+regenerated fails the build.
+
+To check locally:
+
+```bash
+cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --ignored --nocapture
+rm -f sheetah-gpui/sheetah.sqlite
+```
+
+To regenerate the goldens after an intentional UI change, run the same command with
+`SHEETAH_UPDATE_GOLDENS=1` and commit the rewritten PNGs in the same change:
+
+```bash
+SHEETAH_UPDATE_GOLDENS=1 cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --ignored --nocapture
+rm -f sheetah-gpui/sheetah.sqlite
+```
+
+The golden set covers every state above plus the column pair (seeded exactly like
+`capture-gpui-column-shots.sh`). Parallax captures are not golden-tested: they are manual
+emulator screenshots (see below), so the Android side is kept honest by review and by the
+shell spec's seam tests in `docs/parallax_shell_spec.md`.
 
 ## Regenerating a screenshot
 
