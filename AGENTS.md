@@ -113,6 +113,8 @@ backends land (see `sheetah-parallax/README.md` Status). From another machine ov
 - `docs/notes_pkm_roadmap.md` — Notes MVP → PKM slices A–E, each slice one stacked branch + PR.
 - `docs/commands.md` — the shared command layer and how each frontend dispatches it.
 - `docs/settings.md` — where settings files live, their precedence, and every setting.
+- `docs/workspace_backends_plan.md` — workspace/filesystem backends epic (phased plan; Phase A shipped).
+- `docs/parallax_followups.md` — Parallax follow-up investigations (verified findings vs. model work needed).
 - `docs/screenshots.md` — the screenshot harnesses and how to regenerate images.
 
 ## Current state

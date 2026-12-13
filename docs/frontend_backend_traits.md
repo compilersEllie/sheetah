@@ -1,6 +1,8 @@
 # Frontend and backend trait contract
 
-Status: **proposed** (planning only; no code changes in this document's PR).
+Status: **implemented** — the `sheetah_model::frontend` facade shipped
+(see [`frontend_contract.md`](frontend_contract.md) for the short contract);
+this document is the design rationale the implementation followed.
 
 Related: [`feature_status.md`](feature_status.md),
 [`cross_surface_notes_tables.md`](cross_surface_notes_tables.md),
