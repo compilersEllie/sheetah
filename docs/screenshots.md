@@ -254,9 +254,13 @@ adb exec-out screencap -p > sheetah-parallax/docs/screenshots/<name>.png
 The committed GPUI PNGs in this directory are goldens. The test
 `golden_screenshots_match_committed` in `sheetah-gpui/src/main.rs` re-renders every
 documented state headlessly (the same `render_screenshot_state` helper the capture script
-uses) and compares each render against its committed PNG — at most 0.5% of pixels may
-differ by more than 8 per channel, which absorbs antialiasing variation between machines
-while still catching real layout changes. The test is env-gated (`SHEETAH_GOLDEN_SCREENSHOTS=1`,
+uses) and compares each render against its committed PNG. The comparison tolerates
+cross-machine font/antialiasing variance (a few percent of pixels differing slightly,
+spread over every text run — font versions differ between machines) but fails on
+concentrated drift: over 6% of pixels differing by more than 8 per channel overall, or
+a tile of an 8×6 grid where many pixels changed a lot (over 15% differing with mean
+channel diff over 32), which is the signature of a moved control or relayout. The test
+is env-gated (`SHEETAH_GOLDEN_SCREENSHOTS=1`,
 like the capture harness, because rendering needs a headless GPU adapter); CI sets it in the
 `Golden screenshots` step in `.github/workflows/rust.yml` (with Mesa's lavapipe software
 Vulkan driver installed for GPU-less runners), so a UI change whose screenshots were not
