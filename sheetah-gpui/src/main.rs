@@ -2957,18 +2957,23 @@ impl SheetahApp {
             if span.style.contains(InlineStyle::LINK) || span.style.contains(InlineStyle::IMAGE) {
                 element = element.underline().text_color(theme.link);
             }
-            if let Some(dest) = span
-                .link
-                .as_deref()
-                .filter(|dest| followable_note_link_dest(dest))
-            {
+            if let Some(dest) = span.link.as_deref() {
                 let target = dest.to_string();
-                element = element.cursor_pointer().on_click(cx.listener(
-                    move |this: &mut Self, _, _, cx| {
-                        cx.stop_propagation();
-                        this.follow_note_link(target.clone(), cx);
-                    },
-                ));
+                if dest.starts_with("http://") || dest.starts_with("https://") {
+                    element = element.cursor_pointer().on_click(cx.listener(
+                        move |_this: &mut Self, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.open_url(&target);
+                        },
+                    ));
+                } else if followable_note_link_dest(dest) {
+                    element = element.cursor_pointer().on_click(cx.listener(
+                        move |this: &mut Self, _, _, cx| {
+                            cx.stop_propagation();
+                            this.follow_note_link(target.clone(), cx);
+                        },
+                    ));
+                }
             }
             row = row.child(element);
         }
