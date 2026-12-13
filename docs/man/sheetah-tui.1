@@ -79,6 +79,23 @@ Full-text search note bodies; print
 .IR slug<TAB>line<TAB>snippet
 per hit.
 .TP
+.BI "notes links " NAME
+List the selected note's outgoing links as
+.IR target<TAB>kind<TAB>label ;
+kind is
+.B note
+or
+.BR media ,
+with an
+.B /embed
+suffix for embeds.
+.TP
+.BI "notes backlinks " NAME
+List notes linking to
+.IR NAME
+as
+.IR slug<TAB>title<TAB>tags .
+.TP
 .B completions
 .I SHELL
 Print shell completion for
