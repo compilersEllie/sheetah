@@ -1,8 +1,13 @@
 use crate::backend::TableSummary;
 use crate::command::{Command, CommandContext, PaletteEntry};
+use crate::note::{NoteId, NoteSummary};
 use crate::presentation::{
-    close_tab, filtered_options, note_counts, open_or_activate_tab, ordered_entry_indexes,
-    record_recent, table_title, toggle_pin,
+    close_tab, column_editor_heading, column_type_dropdown_label, command_step_signature,
+    csv_file_name_for_table, filter_draft_line, filtered_options, frontmatter_panel_value,
+    next_note_name, note_counts, note_link_label, note_title, notes_status_line,
+    open_or_activate_tab, ordered_entry_indexes, record_recent, resolve_table_id,
+    search_empty_message, search_hit_detail, search_placeholder, selected_cell_address,
+    spreadsheet_status_line, table_title, toggle_pin,
 };
 use crate::table::TableId;
 
@@ -140,4 +145,269 @@ fn filtered_options_matches_label_or_value_case_insensitively() {
         1
     );
     assert!(filtered_options(&options, "zzz", labels, values).is_empty());
+}
+
+#[test]
+fn status_lines_join_table_status_tag_and_notice() {
+    use crate::session::{PathPrompt, SpreadsheetState};
+
+    let mut state = SpreadsheetState {
+        tables: vec![TableSummary {
+            id: TableId::new(1),
+            name: "Sheet1".to_string(),
+        }],
+        table_id: Some(TableId::new(1)),
+        column_names: vec!["Amount".to_string(), "Note".to_string()],
+        status: "ready".to_string(),
+        ..SpreadsheetState::default()
+    };
+    assert_eq!(spreadsheet_status_line(&state, None), "Sheet1 — ready");
+    assert_eq!(
+        spreadsheet_status_line(&state, Some("Imported leads.csv")),
+        "Sheet1 — ready — Imported leads.csv"
+    );
+    state.tag_filter = Some("work".to_string());
+    assert_eq!(
+        spreadsheet_status_line(&state, None),
+        "Sheet1 — ready — #work"
+    );
+
+    // Pending-delete names and the path-prompt label are state methods.
+    assert_eq!(state.pending_delete_name(), None);
+    state.pending_delete = Some(TableId::new(1));
+    assert_eq!(state.pending_delete_name().as_deref(), Some("Sheet1"));
+    state.pending_delete = Some(TableId::new(999));
+    assert_eq!(state.pending_delete_name().as_deref(), Some("this table"));
+
+    state.column_field_ids = vec![2, 3];
+    assert_eq!(state.pending_column_delete_name(), None);
+    state.pending_column_delete = Some(2);
+    assert_eq!(
+        state.pending_column_delete_name().as_deref(),
+        Some("Amount")
+    );
+    state.pending_column_delete = Some(99);
+    assert_eq!(
+        state.pending_column_delete_name().as_deref(),
+        Some("this column")
+    );
+
+    assert_eq!(state.path_prompt_label(), None);
+    state.path_prompt = Some(PathPrompt::ImportCsv);
+    state.path_draft = "leads.csv".to_string();
+    assert_eq!(
+        state.path_prompt_label().as_deref(),
+        Some("Import CSV from: leads.csv")
+    );
+    state.path_prompt = Some(PathPrompt::ExportCsv);
+    assert_eq!(
+        state.path_prompt_label().as_deref(),
+        Some("Export CSV to: leads.csv")
+    );
+}
+
+#[test]
+fn notes_status_line_counts_and_marks_dirty_and_tag() {
+    use crate::notes_session::NotesState;
+
+    let mut state = NotesState {
+        source: "---\ntitle: Trip\n---\n\nBody.\n".to_string(),
+        ..NotesState::default()
+    };
+    assert_eq!(notes_status_line(&state), "27 chars · 5 lines");
+    state.editing = true;
+    state.draft = "changed".to_string();
+    assert_eq!(notes_status_line(&state), "7 chars · 1 lines · edited");
+    state.tag_filter = Some("travel".to_string());
+    assert_eq!(
+        notes_status_line(&state),
+        "7 chars · 1 lines · edited · #travel"
+    );
+}
+
+#[test]
+fn shell_chrome_strings_are_shared() {
+    use crate::command::CommandStep;
+    use crate::note::{Frontmatter, FrontmatterKey, NoteLink, NoteUid};
+    use crate::notes_session::NotesState;
+    use crate::session::{ColumnEditor, SpreadsheetState};
+
+    // Command-step signature + column editor wording.
+    let mut state = SpreadsheetState {
+        column_names: vec!["Amount".to_string(), "Note".to_string()],
+        ..SpreadsheetState::default()
+    };
+    assert_eq!(command_step_signature(&state), None);
+    state.command_step = Some(CommandStep {
+        flow_id: "table.export",
+        title: "Export",
+        prompt: "Path".to_string(),
+        draft: String::new(),
+        answers: vec!["Sheet1".to_string()],
+        options: Vec::new(),
+        selected: 0,
+        free_text: true,
+        allow_blank: false,
+    });
+    assert_eq!(
+        command_step_signature(&state),
+        Some(("table.export".to_string(), 1, "Path".to_string()))
+    );
+    let editor = ColumnEditor {
+        column: 1,
+        name: "Note".to_string(),
+        kind_index: 0,
+    };
+    assert_eq!(column_editor_heading(&state, &editor), "Edit column Note");
+    assert!(column_type_dropdown_label(&editor, false).ends_with("▾"));
+    assert!(column_type_dropdown_label(&editor, true).ends_with("▴"));
+
+    // Selected-cell address + CSV file name + filter draft line.
+    let fresh = SpreadsheetState::default();
+    assert_eq!(selected_cell_address(&fresh), "A1");
+    assert_eq!(csv_file_name_for_table("a/b"), "a-b.csv");
+    assert_eq!(csv_file_name_for_table("Sheet1"), "Sheet1.csv");
+    assert_eq!(filter_draft_line(&state), None);
+    state.filter_draft = Some(crate::session::ColumnFilterDraft {
+        column: 1,
+        text: "ell".to_string(),
+    });
+    assert_eq!(
+        filter_draft_line(&state).as_deref(),
+        Some("Filter Note — ell (Enter apply, Esc cancel, empty clears)")
+    );
+
+    // Note titles, link labels, frontmatter panel values, next-note naming.
+    let trip_id = NoteId::new(NoteUid::from_u128(1), "Trip").expect("valid note id");
+    let notes = vec![NoteSummary {
+        id: trip_id.clone(),
+        title: "Trip".to_string(),
+        tags: Vec::new(),
+        aliases: Vec::new(),
+    }];
+    assert_eq!(note_title(&notes, &trip_id), "Trip");
+    let missing = NoteId::new(NoteUid::from_u128(9), "Missing").expect("valid note id");
+    assert_eq!(note_title(&notes, &missing), "missing");
+    assert_eq!(next_note_name(&[]), "Note");
+    let taken = vec![NoteSummary {
+        id: NoteId::new(NoteUid::from_u128(3), "Note").expect("valid note id"),
+        title: "Note".to_string(),
+        tags: Vec::new(),
+        aliases: Vec::new(),
+    }];
+    assert_eq!(next_note_name(&taken), "Note 2");
+    let taken2 = vec![
+        taken[0].clone(),
+        NoteSummary {
+            id: NoteId::new(NoteUid::from_u128(4), "Note 2").expect("valid note id"),
+            title: "Note 2".to_string(),
+            tags: Vec::new(),
+            aliases: Vec::new(),
+        },
+    ];
+    assert_eq!(next_note_name(&taken2), "Note 3");
+
+    let link = NoteLink {
+        kind: crate::note::LinkKind::Note,
+        target: "trip".to_string(),
+        label: Some("the trip".to_string()),
+        embed: false,
+        raw: "[[Trip|the trip]]".to_string(),
+    };
+    assert_eq!(link.display_text(), "the trip");
+    assert_eq!(note_link_label(&link), "the trip");
+    let embed = NoteLink {
+        embed: true,
+        ..link.clone()
+    };
+    assert_eq!(note_link_label(&embed), "! the trip");
+
+    let frontmatter = Frontmatter::default();
+    assert_eq!(
+        frontmatter_panel_value(FrontmatterKey::Title, &frontmatter),
+        "empty"
+    );
+    let frontmatter = Frontmatter {
+        title: Some("Trip".to_string()),
+        ..Frontmatter::default()
+    };
+    assert_eq!(
+        frontmatter_panel_value(FrontmatterKey::Title, &frontmatter),
+        "Trip"
+    );
+
+    // Search placeholder/detail/empty-message vocabulary.
+    let mut notes_state = NotesState::default();
+    assert_eq!(search_placeholder(&notes_state), "");
+    assert_eq!(search_empty_message(&notes_state), "Type to filter notes");
+    notes_state.search_mode = Some(crate::notes_session::NotesSearchMode::QuickSwitch);
+    assert_eq!(search_placeholder(&notes_state), "Quick switch to a note…");
+    notes_state.search_mode = Some(crate::notes_session::NotesSearchMode::FullText);
+    assert_eq!(search_placeholder(&notes_state), "Search note bodies…");
+    assert_eq!(
+        search_empty_message(&notes_state),
+        "Type to search note bodies"
+    );
+    notes_state.search_query = "tent".to_string();
+    assert_eq!(search_empty_message(&notes_state), "No matches");
+    let hit = crate::note_search::SearchHit {
+        id: trip_id,
+        title: "Trip".to_string(),
+        detail: "the tent is packed".to_string(),
+        line: 7,
+    };
+    assert_eq!(search_hit_detail(&hit), "L7 · the tent is packed");
+    let hit0 = crate::note_search::SearchHit {
+        line: 0,
+        ..hit.clone()
+    };
+    assert_eq!(search_hit_detail(&hit0), "the tent is packed");
+}
+
+#[test]
+fn resolve_table_id_prefers_numeric_id_then_name() {
+    let tables = vec![
+        TableSummary {
+            id: TableId::new(1),
+            name: "Sheet1".to_string(),
+        },
+        TableSummary {
+            id: TableId::new(2),
+            name: "Budget".to_string(),
+        },
+    ];
+    assert_eq!(resolve_table_id(&tables, "1"), Some(TableId::new(1)));
+    assert_eq!(resolve_table_id(&tables, "Budget"), Some(TableId::new(2)));
+    assert_eq!(resolve_table_id(&tables, "9"), None);
+    assert_eq!(resolve_table_id(&tables, "nope"), None);
+}
+
+#[test]
+fn task_line_transforms_preserve_indent_and_strip_markers() {
+    use crate::markdown::{
+        MarkdownLine, MarkdownLineKind, MarkdownSpan, strip_task_marker, task_indent,
+    };
+
+    assert_eq!(task_indent("  "), "  ");
+    assert_eq!(task_indent("- [ ] "), "");
+    for (raw, expected) in [
+        ("[ ] Tent", "Tent"),
+        ("[x] Camera", "Camera"),
+        ("[X] Camera", "Camera"),
+        ("[ ]", ""),
+        ("plain", "plain"),
+    ] {
+        let mut line = MarkdownLine {
+            kind: MarkdownLineKind::Paragraph,
+            prefix: String::new(),
+            spans: vec![MarkdownSpan::plain(raw)],
+            task: None,
+            table: None,
+        };
+        strip_task_marker(&mut line);
+        assert_eq!(line.spans[0].text, expected, "raw: {raw}");
+    }
+    // No spans: no panic.
+    let mut empty = MarkdownLine::default();
+    strip_task_marker(&mut empty);
 }

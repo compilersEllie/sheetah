@@ -222,6 +222,19 @@ impl Settings {
         settings.record_last_opened(uid);
         settings.write_to(&path)
     }
+
+    /// Apply one change to the global settings layer and write it back
+    /// (best-effort, like `record_workspace_in_global`): loads only the global
+    /// layer, mutates it, and writes it back, so workspace-overlay values are
+    /// never baked into the global file. A missing config directory is a no-op.
+    pub fn update_global(update: impl FnOnce(&mut Settings)) {
+        let Some(path) = Self::global_path() else {
+            return;
+        };
+        let mut settings = Self::load_from(Some(&path), None).unwrap_or_default();
+        update(&mut settings);
+        let _ = settings.write_to(&path);
+    }
 }
 
 fn write_pretty_json<T: Serialize>(value: &T, path: &Path) -> Result<()> {
@@ -339,6 +352,15 @@ impl WorkspaceConfig {
     /// Write this config as pretty JSON to `path`, creating parent directories.
     pub fn write_to(&self, path: &Path) -> Result<()> {
         write_pretty_json(self, path)
+    }
+
+    /// Load the workspace config at `dir`'s standard path (or the default for
+    /// a brand-new workspace), apply one settings change, and write it back.
+    pub fn update_at(dir: &Path, update: impl FnOnce(&mut Settings)) -> Result<()> {
+        let path = dir.join(WORKSPACE_CONFIG_FILE);
+        let mut config = Self::load_or_default(&path)?;
+        update(&mut config.settings);
+        config.write_to(&path)
     }
 }
 

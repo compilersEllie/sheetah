@@ -270,6 +270,42 @@ impl SpreadsheetState {
         )
     }
 
+    /// Display name of the table pending deletion, or `None` when no deletion
+    /// is pending. Shared by every shell's confirmation prompt.
+    pub fn pending_delete_name(&self) -> Option<String> {
+        let id = self.pending_delete?;
+        Some(
+            self.tables
+                .iter()
+                .find(|table| table.id == id)
+                .map_or_else(|| "this table".to_string(), |table| table.name.clone()),
+        )
+    }
+
+    /// Display name of the column pending deletion, resolved from its stored
+    /// field id so the prompt follows the column even if the selection moved
+    /// since the request. `None` when no deletion is pending.
+    pub fn pending_column_delete_name(&self) -> Option<String> {
+        let field_id = self.pending_column_delete?;
+        Some(
+            self.column_field_ids
+                .iter()
+                .position(|existing| *existing == field_id)
+                .map(|column| self.column_name(column as u32).into_owned())
+                .unwrap_or_else(|| "this column".to_string()),
+        )
+    }
+
+    /// The label shown while a CSV path prompt is open: the operation and the
+    /// typed draft. `None` when no path prompt is open.
+    pub fn path_prompt_label(&self) -> Option<String> {
+        match self.path_prompt {
+            Some(PathPrompt::ImportCsv) => Some(format!("Import CSV from: {}", self.path_draft)),
+            Some(PathPrompt::ExportCsv) => Some(format!("Export CSV to: {}", self.path_draft)),
+            None => None,
+        }
+    }
+
     /// Effective type metadata for a displayed column.
     pub fn column_schema(&self, column: u32) -> Option<ColumnSchema> {
         self.column_schemas.get(column as usize).copied()
@@ -1895,6 +1931,29 @@ impl SpreadsheetSession {
         }
     }
 
+    /// Replace the cell edit draft wholesale. For shells whose native text
+    /// field syncs whole strings (IME-backed fields) instead of driving the
+    /// char-level edit API keystroke by keystroke; call `start_edit` first
+    /// when the editor should open on the selected cell.
+    pub fn set_edit_draft(&self, text: impl Into<String>) {
+        self.state.lock().expect("session state lock").draft = text.into();
+    }
+
+    /// Replace the table rename draft wholesale (whole-string field sync, as
+    /// with `set_edit_draft`); call `begin_rename` first.
+    pub fn set_rename_draft(&self, text: impl Into<String>) {
+        self.state.lock().expect("session state lock").rename_draft = text.into();
+    }
+
+    /// Replace the view rename draft wholesale (whole-string field sync); call
+    /// `begin_view_rename` first.
+    pub fn set_view_rename_draft(&self, text: impl Into<String>) {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .view_rename_draft = text.into();
+    }
+
     pub fn push_column_editor_char(&self, character: char) {
         if let Some(editor) = self
             .state
@@ -3047,6 +3106,17 @@ impl SpreadsheetSession {
         refresh_command_palette(&mut state);
     }
 
+    /// Replace the palette query wholesale (whole-string field sync for
+    /// IME-backed palette fields) and re-rank the entries.
+    pub fn set_palette_query(&self, text: impl Into<String>) {
+        let text = text.into();
+        let mut state = self.state.lock().expect("session state lock");
+        if let Some(palette) = state.command_palette.as_mut() {
+            palette.query = text;
+        }
+        refresh_command_palette(&mut state);
+    }
+
     pub fn move_palette_selection(&self, delta: i32) {
         if let Some(palette) = self
             .state
@@ -3216,15 +3286,7 @@ impl SpreadsheetSession {
                     .get(2)
                     .filter(|path| !path.trim().is_empty())
                     .map(PathBuf::from)
-                    .unwrap_or_else(|| {
-                        if crate::backend::backend_kind_by_id_or_name(&kind)
-                            .is_some_and(|registered| registered.id == "sqlite")
-                        {
-                            PathBuf::from(format!("{name}.sqlite"))
-                        } else {
-                            PathBuf::from(&name)
-                        }
-                    });
+                    .unwrap_or_else(|| crate::backend::default_backend_path(&kind, &name));
                 match self.add_backend(&kind, &name, path).await {
                     Ok(()) => self.switch_backend(&name).await,
                     Err(error) => Err(error),
@@ -4065,25 +4127,12 @@ fn refresh_command_palette(state: &mut SpreadsheetState) {
     }
 }
 
-/// Wholesale draft setters used only by model tests. Frontends drive drafts through the public
-/// `push_*_char` / `pop_*` commands so they cannot bypass input-mode handling.
+/// Wholesale draft setter used only by model tests (the rename/edit setters
+/// above are public for whole-string field sync). Frontends otherwise drive
+/// drafts through the public `push_*_char` / `pop_*` commands so they cannot
+/// bypass input-mode handling.
 #[cfg(test)]
 impl SpreadsheetSession {
-    fn set_rename_draft(&self, text: impl Into<String>) {
-        self.state.lock().expect("session state lock").rename_draft = text.into();
-    }
-
-    fn set_view_rename_draft(&self, text: impl Into<String>) {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .view_rename_draft = text.into();
-    }
-
-    fn set_edit_draft(&self, text: impl Into<String>) {
-        self.state.lock().expect("session state lock").draft = text.into();
-    }
-
     fn set_filter_draft(&self, column: u32, text: impl Into<String>) {
         let mut state = self.state.lock().expect("session state lock");
         state.filter_draft = Some(ColumnFilterDraft {
