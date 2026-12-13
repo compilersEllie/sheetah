@@ -48,6 +48,14 @@ jobs:
     - name: Check Markdown links
       run: python3 scripts/check_links.py
 
+    # The gallery (docs/gallery.md + gallery.html) is generated from the
+    # manifest in scripts/build-gallery.py. --check fails if a committed
+    # screenshot PNG is not in the manifest, if the GPUI golden test
+    # checks a file the manifest does not flag golden, or if the
+    # generated files are stale — so a new golden cannot miss the gallery.
+    - name: Check screenshot gallery
+      run: python3 scripts/build-gallery.py --check
+
     # Docs-only changes still run this job, so the required "rust CI" check is
     # reported, but they stop here with success instead of installing packages
     # and compiling. Every later step is guarded by this step's output.
@@ -73,7 +81,7 @@ jobs:
         changed=$(git diff --name-only "$base" "$head")
         echo "Changed files:"
         echo "$changed" | sed '/^$/d' | head -30
-        if echo "$changed" | grep -qvE '^(.*/)?docs/|\.md$|\.png$|^dist-workspace\.toml$|^\.github/workflows/(release|release-publish|publish)\.yml$'; then
+        if echo "$changed" | grep -qvE '^(.*/)?docs/|\.md$|\.png$|^dist-workspace\.toml$|^scripts/build-(gallery|site)\.py$|^\.github/workflows/(release|release-publish|publish|pages)\.yml$'; then
           echo "code=true" >> "$GITHUB_OUTPUT"
         else
           echo "code=false" >> "$GITHUB_OUTPUT"
