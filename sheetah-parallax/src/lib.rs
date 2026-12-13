@@ -4773,13 +4773,15 @@ impl Demo {
                     .flex_1()
                     .text_center()
                     .text_sm()
+                    .when(c as u32 == selected_col, |cell| cell.bg(muted))
                     .when(editor_column == Some(c as u32), |cell| {
                         cell.bg(primary).text_color(primary_foreground)
                     })
                     .flex()
                     .items_center()
+                    .justify_center()
                     .gap_1()
-                    .child(state.column_names[c].clone())
+                    .child(state.column_heading(c as u32))
                     // The edit pencil shows only on the selected column; the
                     // header itself stays tappable for every column.
                     .when(c as u32 == selected_col, |cell| {
@@ -4856,29 +4858,46 @@ impl Demo {
                         div()
                             .w_8()
                             .text_sm()
+                            .text_color(muted_foreground)
                             .flex()
                             .items_center()
                             .justify_center()
+                            .when(r as u32 == state.selected_row(), |gutter| {
+                                gutter.text_color(primary)
+                            })
                             .child(format!("{}", r + 1)),
                     )
                     .children((0..columns).map(|c| {
                         let text = state.displayed_cell(c as u32, r as u32).to_owned();
-                        div()
+                        let mut cell = div()
                             .flex_1()
                             .h_10()
+                            .px_2()
                             .border_1()
                             .border_color(border)
                             .flex()
                             .items_center()
-                            .justify_center()
                             .when(state.is_selected(c as u32, r as u32), |cell| {
                                 cell.bg(primary).text_color(primary_foreground)
                             })
                             .when(conversion_invalid.contains(&(r, c)), |cell| {
                                 cell.border_color(danger)
                             })
-                            .child(text)
-                            .id(ElementId::named_usize("cell", r * columns + c))
+                            .child(text);
+                        // Align by column kind, as on GPUI: numbers/dates right,
+                        // booleans centred, everything else left. Flex justification
+                        // (not text alignment) moves the cell's text item.
+                        cell = match state.column_schema(c as u32).map(|schema| schema.kind) {
+                            Some(
+                                sheetah_model::frontend::ColumnKind::Number(_)
+                                | sheetah_model::frontend::ColumnKind::Date,
+                            ) => cell.justify_end(),
+                            Some(sheetah_model::frontend::ColumnKind::Bool) => {
+                                cell.justify_center()
+                            }
+                            _ => cell.justify_start(),
+                        };
+                        cell.id(ElementId::named_usize("cell", r * columns + c))
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 this.dispatch_command(
                                     Command::SelectCell {

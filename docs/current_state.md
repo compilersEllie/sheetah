@@ -65,7 +65,8 @@ are historical/future targets; the shipped thin slice is described in
 - `sheetah-gpui`: the GPUI desktop shell (`main.rs`, `fonts.rs`, `icons.rs`, `theme.rs`). It maps
   input to `SpreadsheetSession` and `NotesSession`, and follows the Parallax shell layout: a
   document tab strip (tables/notes/Settings), a toggleable Files drawer (including the shared
-  workspace tree), the table grid with its bottom control stack, the notes pane, bottom-sheet
+  workspace tree), the table grid with its toolbar panel above it (columns fill the width and
+  align by kind), the notes pane, bottom-sheet
   command palette/steps and quick-switch/find sheets, a Settings tab (appearance, file picker,
   storage), one shared bottom bar, and the titlebar. Its `theme.rs` maps the shared model
   palette (`ThemePalette`, themes in `assets/themes/`) onto GPUI colors. It hosts the opt-in
