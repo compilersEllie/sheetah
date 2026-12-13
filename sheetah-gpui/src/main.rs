@@ -1215,21 +1215,6 @@ impl SheetahApp {
         }
     }
 
-    fn cycle_sort(&mut self, column: u32, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            session.cycle_sort(column).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
-    }
-
-    /// Open a filter draft for `column` (the `⊂` affordance on the heading and the `/` key).
-    fn begin_filter(&mut self, column: u32, cx: &mut Context<Self>) {
-        self.session.begin_filter(column);
-        cx.notify();
-    }
-
     fn cancel_column_editor(&mut self, cx: &mut Context<Self>) {
         self.column_dropdown_open = false;
         self.run_command(Command::Cancel, cx);
@@ -2274,7 +2259,7 @@ impl SheetahApp {
                         .id(format!("column-name-{column}"))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                            this.cycle_sort(column_u32, cx);
+                            this.run_command(Command::CycleSortAt(column_u32), cx);
                         }))
                         .child(div().text_sm().child(state.column_heading(column_u32))),
                 )
@@ -2285,7 +2270,7 @@ impl SheetahApp {
                         .text_color(chip_color)
                         .cursor_pointer()
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                            this.begin_filter(column_u32, cx);
+                            this.run_command(Command::BeginFilterAt(column_u32), cx);
                         }))
                         .child("⊂"),
                 );

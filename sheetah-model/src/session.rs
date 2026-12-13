@@ -4075,6 +4075,7 @@ impl SpreadsheetSession {
                     .selected_column();
                 self.cycle_sort(column).await;
             }
+            Command::CycleSortAt(column) => self.cycle_sort(column).await,
             Command::BeginFilter => {
                 let column = self
                     .state
@@ -4083,6 +4084,7 @@ impl SpreadsheetSession {
                     .selected_column();
                 self.begin_filter(column);
             }
+            Command::BeginFilterAt(column) => self.begin_filter(column),
             Command::BeginTagFilter => self.begin_tag_filter(),
             Command::CreateTable => self.create_table().await?,
             Command::BeginRename => self.begin_rename(),
@@ -4267,6 +4269,9 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
             Guard::Data,
             0,
         ),
+        Command::CycleSortAt(column) => {
+            existing(ReplayAction::CycleSort { column: *column }, Guard::Data, 0)
+        }
         Command::Commit => match state.input_mode() {
             InputMode::Editing => existing(
                 ReplayAction::CommitEdit {

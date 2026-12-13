@@ -90,7 +90,13 @@ pub enum Command {
     StartEdit,
     BeginColumnEditor,
     CycleSort,
+    /// Cycle this view's sort for an absolute column (a clicked column
+    /// heading), leaving the selection where it is. The keyboard `CycleSort`
+    /// acts on the selected column instead.
+    CycleSortAt(u32),
     BeginFilter,
+    /// Open a filter draft for an absolute column; see [`Command::CycleSortAt`].
+    BeginFilterAt(u32),
     BeginTagFilter,
     CreateTable,
     BeginRename,
