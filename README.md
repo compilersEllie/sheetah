@@ -6,12 +6,12 @@
 
 **A local-first workspace for spreadsheets, notes, and data.**
 
+[![Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/sRyBUerCc6)
 [![rust CI](https://github.com/compilersEllie/sheetah/actions/workflows/rust.yml/badge.svg)](https://github.com/compilersEllie/sheetah/actions/workflows/rust.yml)
 [![release](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases)](https://github.com/compilersEllie/sheetah/releases)
 [![crates.io](https://img.shields.io/crates/v/sheetah-model?label=crates.io)](https://crates.io/crates/sheetah-model)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[![Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/sRyBUerCc6)
 [![GitHub Sponsors](https://img.shields.io/badge/GitHub%20Sponsors-Support-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/compilersEllie)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buymeacoffee&logoColor=black)](https://www.buymeacoffee.com/compilersEllie)
 
