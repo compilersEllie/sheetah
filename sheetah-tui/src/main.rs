@@ -12,12 +12,11 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use sheetah_model::{
     frontend::CursorMovement,
     frontend::is_markdown_path,
-    frontend::next_note_name,
     frontend::{CommandOutcome, FileNoteStore, Key},
     frontend::{InputMode, SpreadsheetSession},
     frontend::{KeyModifiers as ChordModifiers, Settings},
-    frontend::{LinkKind, NotesInputMode, NotesSession},
     frontend::{NodeId, TreeView, WorkspaceTree},
+    frontend::{NotesInputMode, NotesSession},
 };
 use std::{error::Error, io, path::PathBuf};
 
@@ -148,12 +147,12 @@ async fn run_tui(
         let _ = notes.restore_by_uid(uid).await;
     }
     let mut tree = WorkspaceTree::new();
-    tree.sync_tables("local", &spreadsheet.state().tables)?;
+    tree.sync_tables("local", &spreadsheet.tables())?;
     let mut tree_view = TreeView::new(&tree);
-    if let Some(id) = spreadsheet.state().table_id {
+    if let Some(id) = spreadsheet.table_id() {
         tree_view.select(&NodeId::Table(id));
     }
-    let last_recorded_note = notes.state().selected.as_ref().map(|id| id.uid.to_string());
+    let last_recorded_note = notes.selected_uid().map(|uid| uid.to_string());
     let mut app = App {
         view: View::Tables,
         pane: Pane::Grid,
@@ -275,18 +274,11 @@ async fn run_loop(
     receiver: std::sync::mpsc::Receiver<AppEvent>,
 ) -> Result<(), Box<dyn Error>> {
     loop {
-        let delta = app
-            .tree
-            .sync_tables("local", &app.spreadsheet.state().tables)?;
+        let delta = app.tree.sync_tables("local", &app.spreadsheet.tables())?;
         app.tree_view.apply(&app.tree, &delta);
         // Persist selection changes as the last-opened note (restored on
         // the next launch); the diff keeps this to one write per change.
-        let selected_uid = app
-            .notes
-            .state()
-            .selected
-            .as_ref()
-            .map(|id| id.uid.to_string());
+        let selected_uid = app.notes.selected_uid().map(|uid| uid.to_string());
         if selected_uid != app.last_recorded_note {
             if let Some(uid) = &selected_uid {
                 let _ = Settings::record_last_opened_in_global(uid);
@@ -329,11 +321,11 @@ async fn handle_app_key(
 ) -> Result<bool, Box<dyn Error>> {
     if key.code == KeyCode::Tab {
         match app.view {
-            View::Tables if app.spreadsheet.state().input_mode() == InputMode::Grid => {
+            View::Tables if app.spreadsheet.input_mode() == InputMode::Grid => {
                 match app.pane {
                     Pane::Grid => {
                         app.pane = Pane::Tree;
-                        if let Some(id) = app.spreadsheet.state().table_id {
+                        if let Some(id) = app.spreadsheet.table_id() {
                             app.tree_view.select(&NodeId::Table(id));
                         }
                     }
@@ -346,10 +338,10 @@ async fn handle_app_key(
                     }
                 }
             }
-            View::Notes if app.notes.state().input_mode() == NotesInputMode::List => {
+            View::Notes if app.notes.input_mode() == NotesInputMode::List => {
                 app.view = View::Tables;
                 app.pane = Pane::Tree;
-                if let Some(id) = app.spreadsheet.state().table_id {
+                if let Some(id) = app.spreadsheet.table_id() {
                     app.tree_view.select(&NodeId::Table(id));
                 }
             }
@@ -372,15 +364,26 @@ async fn handle_app_key(
 /// notes session at the new workspace's vault, resync the tree, and record
 /// the switch in global recents.
 async fn sync_workspace_notes(app: &mut App) {
-    let state = app.spreadsheet.state();
-    if state.workspace_dir == app.workspace_dir {
+    // One brief borrow for the fields this sync needs, instead of cloning
+    // the whole spreadsheet state on every keypress.
+    let (workspace_dir, notes_vault_path, selected_backend, tables, table_id) =
+        app.spreadsheet.with_state(|state| {
+            (
+                state.workspace_dir.clone(),
+                state.notes_vault_path.clone(),
+                state.selected_backend.clone(),
+                state.tables.clone(),
+                state.table_id,
+            )
+        });
+    if workspace_dir == app.workspace_dir {
         return;
     }
-    app.workspace_dir = state.workspace_dir.clone();
-    if let Some(dir) = &state.workspace_dir {
+    app.workspace_dir = workspace_dir.clone();
+    if let Some(dir) = &workspace_dir {
         let _ = Settings::record_workspace_in_global(dir);
     }
-    if let Some(vault) = state.notes_vault_path.clone() {
+    if let Some(vault) = notes_vault_path.clone() {
         app.notes = sheetah_model::frontend::local_notes(vault.clone());
         let _ = app.notes.open().await;
         if let Some(tx) = &app.vault_watch {
@@ -388,15 +391,12 @@ async fn sync_workspace_notes(app: &mut App) {
         }
     }
     app.tree = WorkspaceTree::new();
-    let backend = state
-        .selected_backend
-        .clone()
-        .unwrap_or_else(|| "local".to_string());
-    if let Err(error) = app.tree.sync_tables(&backend, &state.tables) {
+    let backend = selected_backend.unwrap_or_else(|| "local".to_string());
+    if let Err(error) = app.tree.sync_tables(&backend, &tables) {
         eprintln!("sheetah: workspace tree resync failed: {error}");
     }
     app.tree_view = TreeView::new(&app.tree);
-    if let Some(id) = state.table_id {
+    if let Some(id) = table_id {
         app.tree_view.select(&NodeId::Table(id));
     }
     app.notes_scroll = 0;
@@ -447,14 +447,7 @@ async fn handle_tree_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn E
 /// vim-mode `gf` sequence). Media links are not followable; with no note
 /// link this is a no-op. Contextual: only called from list mode.
 async fn follow_first_link(app: &mut App) -> Result<(), Box<dyn Error>> {
-    let target = app
-        .notes
-        .state()
-        .links
-        .iter()
-        .find(|link| link.kind == LinkKind::Note)
-        .map(|link| link.target.clone());
-    if let Some(target) = target {
+    if let Some(target) = app.notes.first_note_link_target() {
         app.notes.follow_link(&target).await?;
     }
     Ok(())
@@ -462,13 +455,7 @@ async fn follow_first_link(app: &mut App) -> Result<(), Box<dyn Error>> {
 
 /// Select the `index`th visible note (vim-mode `gg`/`G` jumps).
 async fn select_visible_note_at(app: &mut App, index: usize) -> Result<(), Box<dyn Error>> {
-    let id = app
-        .notes
-        .state()
-        .visible_notes()
-        .get(index)
-        .map(|summary| summary.id.clone());
-    if let Some(id) = id {
+    if let Some(id) = app.notes.visible_note_id_at(index) {
         app.notes.select_note(id).await?;
     }
     Ok(())
@@ -480,7 +467,7 @@ async fn handle_notes_key(
     key: KeyEvent,
     vim_mode: bool,
 ) -> Result<bool, Box<dyn Error>> {
-    let mode = app.notes.state().input_mode();
+    let mode = app.notes.input_mode();
     if mode != NotesInputMode::List {
         app.notes_pending_g = false;
     }
@@ -584,7 +571,7 @@ async fn handle_notes_key(
                 // Live preview: enter the document at its first body line
                 // instead of resetting to the top of the draft.
                 app.notes.ensure_editing();
-                let line = app.notes.state().body_line_offset();
+                let line = app.notes.body_line_offset();
                 app.notes.cursor_to_line(line);
             }
             KeyCode::Up => app.notes.select_adjacent_note(-1).await?,
@@ -600,11 +587,11 @@ async fn handle_notes_key(
             KeyCode::Char('k') if vim_mode => app.notes.select_adjacent_note(-1).await?,
             KeyCode::Char('g') if vim_mode => app.notes_pending_g = true,
             KeyCode::Char('G') if vim_mode => {
-                let last = app.notes.state().visible_notes().len().saturating_sub(1);
+                let last = app.notes.visible_note_count().saturating_sub(1);
                 select_visible_note_at(app, last).await?;
             }
             KeyCode::Char('n') => {
-                let name = next_note_name(&app.notes.state().notes);
+                let name = app.notes.next_note_name();
                 let source = format!("---\ntitle: {name}\n---\n\n");
                 app.notes.create_note(&name, source).await?;
             }
@@ -641,9 +628,9 @@ async fn handle_key(
     let Some(key) = translate_key(key) else {
         return Ok(false);
     };
-    let Some(command) = settings
-        .keybindings
-        .command_for(&session.state(), &key, modifiers)
+    // Resolve under one brief borrow; dispatch happens after the lock drops.
+    let Some(command) =
+        session.with_state(|state| settings.keybindings.command_for(state, &key, modifiers))
     else {
         return Ok(false);
     };
