@@ -809,15 +809,21 @@ mod tests {
 
         // '/' opens a filter draft for the selected column.
         assert!(!handle_key(&session, key(KeyCode::Char('/'))).await?);
-        let draft = session.state().filter_draft.expect("filter draft");
+        let draft = session.state().filter_draft.clone().expect("filter draft");
         assert_eq!(draft.column, session.state().selected_column());
         assert_eq!(draft.text, "");
 
         // Typed characters and backspace edit the draft.
         assert!(!handle_key(&session, key(KeyCode::Char('9'))).await?);
-        assert_eq!(session.state().filter_draft.expect("draft").text, "9");
+        assert_eq!(
+            session.state().filter_draft.clone().expect("draft").text,
+            "9"
+        );
         assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
-        assert_eq!(session.state().filter_draft.expect("draft").text, "");
+        assert_eq!(
+            session.state().filter_draft.clone().expect("draft").text,
+            ""
+        );
 
         // Enter applies: every seeded cell is "0", so "9" hides every row.
         assert!(!handle_key(&session, key(KeyCode::Char('9'))).await?);
@@ -829,7 +835,10 @@ mod tests {
 
         // '/' again seeds the draft with the current filter; emptying it and applying clears.
         assert!(!handle_key(&session, key(KeyCode::Char('/'))).await?);
-        assert_eq!(session.state().filter_draft.expect("draft").text, "9");
+        assert_eq!(
+            session.state().filter_draft.clone().expect("draft").text,
+            "9"
+        );
         assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
         assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
         let state = session.state();
@@ -997,27 +1006,42 @@ mod tests {
         let (session, _db) = opened_session().await?;
 
         session.begin_column_editor(0);
-        let original = session.state().column_editor.expect("editor").name;
+        let original = session.state().column_editor.clone().expect("editor").name;
         assert!(!handle_key(&session, key(KeyCode::Char('!'))).await?);
         assert_eq!(
-            session.state().column_editor.expect("editor").name,
+            session.state().column_editor.clone().expect("editor").name,
             format!("{original}!")
         );
         assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
         assert_eq!(
-            session.state().column_editor.expect("editor").name,
+            session.state().column_editor.clone().expect("editor").name,
             original
         );
 
-        let kind_index = session.state().column_editor.expect("editor").kind_index;
+        let kind_index = session
+            .state()
+            .column_editor
+            .clone()
+            .expect("editor")
+            .kind_index;
         assert!(!handle_key(&session, key(KeyCode::Up)).await?);
         assert_ne!(
-            session.state().column_editor.expect("editor").kind_index,
+            session
+                .state()
+                .column_editor
+                .clone()
+                .expect("editor")
+                .kind_index,
             kind_index
         );
         assert!(!handle_key(&session, key(KeyCode::Down)).await?);
         assert_eq!(
-            session.state().column_editor.expect("editor").kind_index,
+            session
+                .state()
+                .column_editor
+                .clone()
+                .expect("editor")
+                .kind_index,
             kind_index
         );
 
@@ -1140,15 +1164,30 @@ mod tests {
         assert_eq!(session.state().input_mode(), InputMode::CommandPalette);
 
         // Down/Up move the highlight while the full registry is listed.
-        let selected = session.state().command_palette.expect("palette").selected;
+        let selected = session
+            .state()
+            .command_palette
+            .clone()
+            .expect("palette")
+            .selected;
         assert!(!handle_key(&session, key(KeyCode::Down)).await?);
         assert_ne!(
-            session.state().command_palette.expect("palette").selected,
+            session
+                .state()
+                .command_palette
+                .clone()
+                .expect("palette")
+                .selected,
             selected
         );
         assert!(!handle_key(&session, key(KeyCode::Up)).await?);
         assert_eq!(
-            session.state().command_palette.expect("palette").selected,
+            session
+                .state()
+                .command_palette
+                .clone()
+                .expect("palette")
+                .selected,
             selected
         );
 
@@ -1156,14 +1195,24 @@ mod tests {
             assert!(!handle_key(&session, key(KeyCode::Char(character))).await?);
         }
         assert_eq!(
-            session.state().command_palette.expect("palette").query,
+            session
+                .state()
+                .command_palette
+                .clone()
+                .expect("palette")
+                .query,
             "add row"
         );
 
         // Backspace edits the query.
         assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
         assert_eq!(
-            session.state().command_palette.expect("palette").query,
+            session
+                .state()
+                .command_palette
+                .clone()
+                .expect("palette")
+                .query,
             "add ro"
         );
 
@@ -1356,7 +1405,13 @@ mod tests {
             palette: crate::theme::Palette::default(),
             last_recorded_note: None,
         };
-        let alpha_uid = app.notes.state().selected.expect("alpha selected").uid;
+        let alpha_uid = app
+            .notes
+            .state()
+            .selected
+            .clone()
+            .expect("alpha selected")
+            .uid;
 
         // Rename the note behind the session's back, then enter the notes tab.
         let alpha_id = note_id("Alpha");
@@ -1470,7 +1525,7 @@ mod tests {
         // Non-vim follow binding: `f` in the list (Enter still edits).
         handle_app_key(&mut app, key(KeyCode::Char('f'))).await?;
         assert_eq!(
-            app.notes.state().selected.map(|id| id.as_str().to_string()),
+            app.notes.selected_note().map(|id| id.as_str().to_string()),
             Some("beta".to_string())
         );
         Ok(())
@@ -1498,7 +1553,7 @@ mod tests {
         ) -> Result<bool, Box<dyn Error>> {
             super::handle_app_key(app, key(code), vim).await
         }
-        let selected = |app: &App| app.notes.state().selected.map(|id| id.as_str().to_string());
+        let selected = |app: &App| app.notes.selected_note().map(|id| id.as_str().to_string());
 
         press(&mut app, KeyCode::Char('j'), &vim).await?;
         assert_eq!(selected(&app).as_deref(), Some("beta"));

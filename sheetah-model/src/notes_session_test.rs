@@ -103,6 +103,14 @@ async fn cheap_accessors_agree_with_the_state_snapshot() {
     // Packing (selected) links to [[Trip]]; targets are stored as slugs.
     assert_eq!(session.first_note_link_target().as_deref(), Some("trip"));
     assert_eq!(session.with_state(|s| s.selected.clone()), state.selected);
+    // Snapshots are stable under later mutation (copy-on-write).
+    let snapshot = session.state();
+    session
+        .select_note(note_id("Trip"))
+        .await
+        .expect("trip selects");
+    assert_eq!(snapshot.selected, Some(note_id("Packing")));
+    assert_eq!(session.selected_note(), Some(note_id("Trip")));
     assert_eq!(
         session.draft_line(0),
         state.draft.split('\n').next().unwrap_or("")
@@ -116,7 +124,7 @@ async fn note_source_loads_a_note_without_changing_the_selection() {
     let session = NotesSession::opened(Arc::clone(&store))
         .await
         .expect("session opens");
-    let selected_before = session.state().selected;
+    let selected_before = session.state().selected.clone();
 
     let source = session
         .note_source(&note_id("Trip"))
@@ -1525,7 +1533,11 @@ async fn edits_a_frontmatter_property_from_the_panel() {
         .expect("session opens");
 
     session.begin_property_edit(FrontmatterKey::Title);
-    let edit = session.state().property_edit.expect("property edit starts");
+    let edit = session
+        .state()
+        .property_edit
+        .clone()
+        .expect("property edit starts");
     assert_eq!(edit.key, FrontmatterKey::Title);
     assert_eq!(edit.draft, "Trip");
     assert_eq!(session.state().input_mode(), NotesInputMode::Property);
@@ -1687,7 +1699,7 @@ async fn backspace_at_the_start_of_an_empty_note_is_a_no_op() {
 async fn selecting_a_missing_note_reports_an_error_and_keeps_the_selection() {
     let store = store_with_trip_and_packing().await;
     let session = NotesSession::opened(store).await.expect("session opens");
-    let before = session.state().selected;
+    let before = session.state().selected.clone();
 
     assert!(session.select_note(note_id("Missing")).await.is_err());
     let state = session.state();
@@ -1729,12 +1741,12 @@ async fn rename_keeps_the_uid_and_the_old_name_stops_resolving() {
         .select_note(note_id("Trip"))
         .await
         .expect("selects trip");
-    let uid_before = session.state().selected.expect("trip selected").uid;
+    let uid_before = session.state().selected.clone().expect("trip selected").uid;
 
     session.rename_note("Journey").await.expect("rename");
 
     let state = session.state();
-    let selected = state.selected.expect("renamed note stays selected");
+    let selected = state.selected.clone().expect("renamed note stays selected");
     assert_eq!(selected.uid, uid_before);
     assert_eq!(selected.as_str(), "journey");
     // The store still loads the note by its original uid, under the new name.
@@ -1781,7 +1793,7 @@ async fn external_rename_refreshes_the_cached_label_on_refresh() {
     session.refresh().await.expect("refresh reloads");
 
     let state = session.state();
-    let selected = state.selected.expect("selection survives by uid");
+    let selected = state.selected.clone().expect("selection survives by uid");
     assert_eq!(selected.uid, uid);
     assert_eq!(selected.as_str(), "journey", "label lazily refreshed");
     assert!(state.notes.iter().any(|note| note.id.as_str() == "journey"));
@@ -1822,7 +1834,10 @@ async fn refresh_preserves_a_property_edit_and_only_updates_labels() {
     session.refresh().await.expect("refresh");
 
     let state = session.state();
-    let edit = state.property_edit.expect("property edit survives refresh");
+    let edit = state
+        .property_edit
+        .clone()
+        .expect("property edit survives refresh");
     assert_eq!(edit.key, FrontmatterKey::Title);
     assert_eq!(edit.draft, "My Draft Title");
     // The saved frontmatter is untouched while editing; the list label moved on.
@@ -1886,7 +1901,7 @@ async fn refresh_preserves_an_error_status() {
         .select_note(note_id("Missing"))
         .await
         .expect_err("missing note errors");
-    let error_status = session.state().status;
+    let error_status = session.state().status.clone();
     assert!(error_status.starts_with("error:"), "status: {error_status}");
 
     session.refresh().await.expect("refresh succeeds");

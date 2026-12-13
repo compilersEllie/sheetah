@@ -686,6 +686,34 @@ struct WorkspaceAttachment {
     dir: Option<PathBuf>,
 }
 
+/// Lock guard over an `Arc` state snapshot: reads deref to the shared
+/// snapshot; mutable access goes through `Arc::make_mut`, so a snapshot a
+/// frontend is still rendering stays stable while the session edits its
+/// own copy — and when no snapshot is outstanding the edit is in place.
+pub(crate) struct CowGuard<'a, T> {
+    guard: std::sync::MutexGuard<'a, Arc<T>>,
+}
+
+impl<'a, T> CowGuard<'a, T> {
+    pub(crate) fn new(guard: std::sync::MutexGuard<'a, Arc<T>>) -> Self {
+        Self { guard }
+    }
+}
+
+impl<T> std::ops::Deref for CowGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.guard
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for CowGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Arc::make_mut(&mut self.guard)
+    }
+}
+
 /// A cloneable handle to one spreadsheet session. The state is shared so async commands can be
 /// spawned by a frontend while the UI keeps rendering the latest snapshot.
 pub struct SpreadsheetSession {
@@ -693,7 +721,7 @@ pub struct SpreadsheetSession {
     /// another workspace backend (see `attach_workspace`) without rebuilding
     /// the session frontends hold.
     backend_handle: Arc<RwLock<Arc<RwLock<dyn Backend>>>>,
-    state: Arc<Mutex<SpreadsheetState>>,
+    state: Arc<Mutex<Arc<SpreadsheetState>>>,
     epochs: Arc<Mutex<Epochs>>,
     /// Attached workspace for backend switching/management, when the
     /// frontend opened this session from one.
@@ -729,7 +757,7 @@ impl SpreadsheetSession {
     pub fn new(backend: Arc<RwLock<dyn Backend>>) -> Self {
         Self {
             backend_handle: Arc::new(RwLock::new(backend)),
-            state: Arc::new(Mutex::new(SpreadsheetState {
+            state: Arc::new(Mutex::new(Arc::new(SpreadsheetState {
                 tables: Vec::new(),
                 backends: Vec::new(),
                 selected_backend: None,
@@ -777,7 +805,7 @@ impl SpreadsheetSession {
                 workspace_tables: Vec::new(),
                 can_undo: false,
                 can_redo: false,
-            })),
+            }))),
             epochs: Arc::new(Mutex::new(Epochs::default())),
             workspace: Arc::new(Mutex::new(None)),
             cell_index: Arc::new(Mutex::new((
@@ -813,7 +841,7 @@ impl SpreadsheetSession {
         notes_vault: Option<PathBuf>,
     ) {
         {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             state.workspace_dir = dir.clone();
             state.notes_vault_path = notes_vault;
             state.recent_workspaces = crate::settings::Settings::global_recents();
@@ -855,11 +883,7 @@ impl SpreadsheetSession {
 
     /// Name of the backend the session is currently running on, if opened.
     pub fn active_backend_name(&self) -> Option<String> {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .selected_backend
-            .clone()
+        self.state_mut().selected_backend.clone()
     }
 
     /// Switch the session to another backend in the attached workspace:
@@ -873,7 +897,7 @@ impl SpreadsheetSession {
         self.backend().await.write().await.flush().await?;
         *self.backend_handle.write().await = handle;
         {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             state.command_step = None;
             state.command_palette = None;
         }
@@ -928,7 +952,7 @@ impl SpreadsheetSession {
                 .unwrap_or_else(|_| PathBuf::from("."))
                 .join(dir)
         };
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.recent_workspaces.retain(|recent| recent != &absolute);
         state.recent_workspaces.insert(0, absolute);
         state.recent_workspaces.truncate(8);
@@ -972,15 +996,13 @@ impl SpreadsheetSession {
     pub async fn refresh_backend_state(&self) {
         let Some(attachment) = self.workspace_attachment() else {
             let backend_name = self
-                .state
-                .lock()
-                .expect("session state lock")
+                .state_mut()
                 .selected_backend
                 .clone()
                 .unwrap_or_default();
             let backend = self.backend().await;
             let tables = backend.read().await.list_tables().await.unwrap_or_default();
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             state.workspace_attached = false;
             state.backend_kinds.clear();
             state.workspace_tables = tables
@@ -1019,7 +1041,7 @@ impl SpreadsheetSession {
                 }));
             }
         }
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.workspace_attached = true;
         state.backend_kinds = std::mem::take(&mut kinds);
         if !backends.is_empty() {
@@ -1061,9 +1083,7 @@ impl SpreadsheetSession {
         };
         if self.active_backend_name().as_deref() == Some(name) {
             let fallback = self
-                .state
-                .lock()
-                .expect("session state lock")
+                .state_mut()
                 .backends
                 .iter()
                 .find(|backend| backend.name != name)
@@ -1114,7 +1134,7 @@ impl SpreadsheetSession {
             crate::csv::write(&records)
         };
         std::fs::write(&path, text).map_err(|error| csv_io_error("write", &path, error))?;
-        self.state.lock().expect("session state lock").status = "saved".to_string();
+        self.state_mut().status = "saved".to_string();
         Ok(())
     }
 
@@ -1179,9 +1199,19 @@ impl SpreadsheetSession {
         guard.snapshot(&id).await
     }
 
-    /// Take a snapshot of the state for rendering or input handling.
-    pub fn state(&self) -> SpreadsheetState {
-        self.state.lock().expect("session state lock").clone()
+    /// Lock the state for mutation. Mutable access through the guard goes
+    /// through `Arc::make_mut` (see [`CowGuard`]), so snapshots already
+    /// handed out by [`Self::state`] stay stable.
+    fn state_mut(&self) -> CowGuard<'_, SpreadsheetState> {
+        CowGuard::new(self.state.lock().expect("session state lock"))
+    }
+
+    /// Take a snapshot of the state for rendering or input handling. This
+    /// is an `Arc` clone (refcount bump), not a deep clone: the snapshot
+    /// stays valid and unchanged while the session keeps editing, because
+    /// mutation goes through copy-on-write (see [`CowGuard`]).
+    pub fn state(&self) -> Arc<SpreadsheetState> {
+        Arc::clone(&self.state.lock().expect("session state lock"))
     }
 
     /// Borrow the state briefly without cloning it. The closure runs under
@@ -1189,7 +1219,7 @@ impl SpreadsheetSession {
     /// must not call back into the session (the lock is not re-entrant),
     /// and must not be held across an `await`.
     pub fn with_state<R>(&self, read: impl FnOnce(&SpreadsheetState) -> R) -> R {
-        read(&self.state.lock().expect("session state lock"))
+        read(&self.state_mut())
     }
 
     /// Table summaries only — the cheap slice of [`Self::state`] that tree
@@ -1262,7 +1292,7 @@ impl SpreadsheetSession {
     /// Set a status message directly. Only session commands call this; async completions use the
     /// epoch-guarded paths below.
     fn set_status(&self, status: impl Into<String>) {
-        self.state.lock().expect("session state lock").status = status.into();
+        self.state_mut().status = status.into();
     }
 
     /// Advance the relevant epoch(s) and return the value a completion must still see to apply.
@@ -1301,7 +1331,7 @@ impl SpreadsheetSession {
         if Self::epoch(guard, &epochs) != expected {
             return;
         }
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         apply(&mut state);
     }
 
@@ -1311,7 +1341,7 @@ impl SpreadsheetSession {
     }
 
     pub fn select_cell(&self, column: u32, row: u32) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.selected = Pos {
             column: Index::new(column),
             row: Index::new(row),
@@ -1325,7 +1355,7 @@ impl SpreadsheetSession {
     /// display-only: the stored row order and cell values are never rewritten.
     pub async fn cycle_sort(&self, column: u32) {
         let view = {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             if state.table_id.is_none() {
                 return;
             }
@@ -1405,7 +1435,7 @@ impl SpreadsheetSession {
     /// Open a filter draft for `column`, seeded with the column's current filter text. The draft
     /// is a Grid sub-mode, like the tag filter: Enter applies it, Escape cancels.
     pub fn begin_filter(&self, column: u32) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if state.table_id.is_none() || state.column_field_ids.get(column as usize).is_none() {
             return;
         }
@@ -1423,31 +1453,19 @@ impl SpreadsheetSession {
     }
 
     pub fn push_filter_char(&self, character: char) {
-        if let Some(draft) = self
-            .state
-            .lock()
-            .expect("session state lock")
-            .filter_draft
-            .as_mut()
-        {
+        if let Some(draft) = self.state_mut().filter_draft.as_mut() {
             draft.text.push(character);
         }
     }
 
     pub fn pop_filter_char(&self) {
-        if let Some(draft) = self
-            .state
-            .lock()
-            .expect("session state lock")
-            .filter_draft
-            .as_mut()
-        {
+        if let Some(draft) = self.state_mut().filter_draft.as_mut() {
             draft.text.pop();
         }
     }
 
     pub fn cancel_filter(&self) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if state.filter_draft.take().is_none() {
             return;
         }
@@ -1461,7 +1479,7 @@ impl SpreadsheetSession {
     /// stored definition is updated immediately, like a sort, so the filter survives a reload.
     pub async fn apply_filter(&self) -> Result<()> {
         let view = {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             let Some(draft) = state.filter_draft.clone() else {
                 return Ok(());
             };
@@ -1490,7 +1508,7 @@ impl SpreadsheetSession {
     /// column without a filter is left untouched.
     pub async fn clear_filter(&self, column: u32) -> Result<()> {
         let view = {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             if state.table_id.is_none()
                 || !state.filters.iter().any(|filter| filter.column == column)
             {
@@ -1512,7 +1530,7 @@ impl SpreadsheetSession {
     /// behavior so frontends do not implement different ordering rules.
     pub async fn select_adjacent_table(&self, direction: i32) -> Result<()> {
         let next = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             if state.tables.is_empty() {
                 return Ok(());
             }
@@ -1531,7 +1549,7 @@ impl SpreadsheetSession {
 
     pub async fn select_table(&self, id: TableId) -> Result<()> {
         let tables = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             if state.table_id.is_none() || Some(id) == state.table_id {
                 return Ok(());
             }
@@ -1577,7 +1595,7 @@ impl SpreadsheetSession {
 
     async fn create_table_inner(&self, requested_name: Option<&str>) -> Result<()> {
         {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             if state.table_id.is_none() {
                 return Ok(());
             }
@@ -1623,7 +1641,7 @@ impl SpreadsheetSession {
     /// same way `select_table` persists the active table.
     pub async fn select_view(&self, id: ViewId) {
         let table_id = {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             let Some(table_id) = state.table_id else {
                 return;
             };
@@ -1653,7 +1671,7 @@ impl SpreadsheetSession {
     /// is shared domain behavior so frontends cannot cycle views in different orders.
     pub async fn select_adjacent_view(&self, direction: i32) {
         let next = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             let Some(current) = state
                 .views
                 .iter()
@@ -1672,7 +1690,7 @@ impl SpreadsheetSession {
     /// nothing stored yet keeps its implicit default view by storing it alongside.
     pub async fn create_view(&self, name: &str) -> Result<()> {
         let (table_id, name) = {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             let Some(table_id) = state.table_id else {
                 return Ok(());
             };
@@ -1736,7 +1754,7 @@ impl SpreadsheetSession {
     /// remaining view, the same fallback a load uses for a stale stored id.
     pub async fn delete_view(&self, id: ViewId) -> Result<()> {
         let (table_id, was_active, fallback) = {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             let Some(table_id) = state.table_id else {
                 return Ok(());
             };
@@ -1794,7 +1812,7 @@ impl SpreadsheetSession {
     /// draft is discarded so only one rename can be in progress at a time.
     pub fn begin_view_rename(&self) {
         self.bump(Guard::Rename);
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if state.table_id.is_none() {
             return;
         }
@@ -1807,24 +1825,16 @@ impl SpreadsheetSession {
     }
 
     pub fn push_view_rename_char(&self, character: char) {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .view_rename_draft
-            .push(character);
+        self.state_mut().view_rename_draft.push(character);
     }
 
     pub fn pop_view_rename_char(&self) {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .view_rename_draft
-            .pop();
+        self.state_mut().view_rename_draft.pop();
     }
 
     pub fn cancel_view_rename(&self) {
         self.bump(Guard::Rename);
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.renaming_view = false;
         state.view_rename_draft.clear();
         state.status = "ready".to_string();
@@ -1834,7 +1844,7 @@ impl SpreadsheetSession {
     /// it can be corrected or cancelled, mirroring `commit_rename`.
     pub async fn commit_view_rename(&self) -> Result<()> {
         let (table_id, view) = {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             let Some(table_id) = state.table_id else {
                 return Ok(());
             };
@@ -1886,7 +1896,7 @@ impl SpreadsheetSession {
 
     pub fn begin_rename(&self) {
         self.bump(Guard::Rename);
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if state.table_id.is_none() {
             return;
         }
@@ -1899,48 +1909,40 @@ impl SpreadsheetSession {
     }
 
     pub fn push_rename_char(&self, character: char) {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .rename_draft
-            .push(character);
+        self.state_mut().rename_draft.push(character);
     }
 
     pub fn pop_rename_char(&self) {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .rename_draft
-            .pop();
+        self.state_mut().rename_draft.pop();
     }
 
     pub fn cancel_rename(&self) {
         self.bump(Guard::Rename);
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.renaming = false;
         state.rename_draft.clear();
         state.status = "ready".to_string();
     }
 
     pub fn begin_tag_filter(&self) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.tag_filter_editing = true;
         state.status = "ready".to_string();
     }
 
     pub fn push_tag_filter_char(&self, ch: char) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.tag_filter_editing = true;
         state.tag_filter_draft.push(ch);
     }
 
     pub fn pop_tag_filter_char(&self) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.tag_filter_draft.pop();
     }
 
     pub fn cancel_tag_filter(&self) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.tag_filter_editing = false;
         state.tag_filter_draft.clear();
         state.status = "ready".to_string();
@@ -1948,7 +1950,7 @@ impl SpreadsheetSession {
 
     pub async fn commit_rename(&self) -> Result<()> {
         let (id, name) = {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -1989,7 +1991,7 @@ impl SpreadsheetSession {
     /// Open the editor for a column heading. Existing cell/table-name drafts are discarded.
     pub fn begin_column_editor(&self, column: u32) {
         {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             if state.table_id.is_none() || state.column_field_ids.get(column as usize).is_none() {
                 return;
             }
@@ -2022,13 +2024,7 @@ impl SpreadsheetSession {
     }
 
     pub fn set_column_editor_name(&self, text: impl Into<String>) {
-        if let Some(editor) = self
-            .state
-            .lock()
-            .expect("session state lock")
-            .column_editor
-            .as_mut()
-        {
+        if let Some(editor) = self.state_mut().column_editor.as_mut() {
             editor.name = text.into();
         }
     }
@@ -2038,57 +2034,36 @@ impl SpreadsheetSession {
     /// char-level edit API keystroke by keystroke; call `start_edit` first
     /// when the editor should open on the selected cell.
     pub fn set_edit_draft(&self, text: impl Into<String>) {
-        self.state.lock().expect("session state lock").draft = text.into();
+        self.state_mut().draft = text.into();
     }
 
     /// Replace the table rename draft wholesale (whole-string field sync, as
     /// with `set_edit_draft`); call `begin_rename` first.
     pub fn set_rename_draft(&self, text: impl Into<String>) {
-        self.state.lock().expect("session state lock").rename_draft = text.into();
+        self.state_mut().rename_draft = text.into();
     }
 
     /// Replace the view rename draft wholesale (whole-string field sync); call
     /// `begin_view_rename` first.
     pub fn set_view_rename_draft(&self, text: impl Into<String>) {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .view_rename_draft = text.into();
+        self.state_mut().view_rename_draft = text.into();
     }
 
     pub fn push_column_editor_char(&self, character: char) {
-        if let Some(editor) = self
-            .state
-            .lock()
-            .expect("session state lock")
-            .column_editor
-            .as_mut()
-        {
+        if let Some(editor) = self.state_mut().column_editor.as_mut() {
             editor.name.push(character);
         }
     }
 
     pub fn pop_column_editor_char(&self) {
-        if let Some(editor) = self
-            .state
-            .lock()
-            .expect("session state lock")
-            .column_editor
-            .as_mut()
-        {
+        if let Some(editor) = self.state_mut().column_editor.as_mut() {
             editor.name.pop();
         }
     }
 
     /// Move the type dropdown by `delta`, wrapping around the available kinds.
     pub fn cycle_column_editor_kind(&self, delta: i32) {
-        if let Some(editor) = self
-            .state
-            .lock()
-            .expect("session state lock")
-            .column_editor
-            .as_mut()
-        {
+        if let Some(editor) = self.state_mut().column_editor.as_mut() {
             let length = ColumnKind::OPTIONS.len() as i32;
             editor.kind_index = (editor.kind_index as i32 + delta).rem_euclid(length) as usize;
         }
@@ -2099,30 +2074,18 @@ impl SpreadsheetSession {
         if index >= ColumnKind::OPTIONS.len() {
             return;
         }
-        if let Some(editor) = self
-            .state
-            .lock()
-            .expect("session state lock")
-            .column_editor
-            .as_mut()
-        {
+        if let Some(editor) = self.state_mut().column_editor.as_mut() {
             editor.kind_index = index;
         }
     }
 
     pub fn cancel_column_editor(&self) {
-        let was_open = self
-            .state
-            .lock()
-            .expect("session state lock")
-            .column_editor
-            .take()
-            .is_some();
+        let was_open = self.state_mut().column_editor.take().is_some();
         if !was_open {
             return;
         }
         self.bump(Guard::Data);
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if state.status.starts_with("error:") {
             state.status = "ready".to_string();
         }
@@ -2132,7 +2095,7 @@ impl SpreadsheetSession {
     /// editor with an error status so it can be corrected or cancelled.
     pub async fn commit_column_editor(&self) -> Result<()> {
         let (editor, name, id, field_id, rows) = {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             let Some(editor) = state.column_editor.clone() else {
                 return Ok(());
             };
@@ -2216,21 +2179,18 @@ impl SpreadsheetSession {
     }
 
     pub fn request_delete(&self) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.pending_delete = state.table_id;
         state.pending_column_delete = None;
     }
 
     pub fn cancel_delete(&self) {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .pending_delete = None;
+        self.state_mut().pending_delete = None;
     }
 
     pub async fn confirm_delete(&self) -> Result<()> {
         let (id, active_id) = {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             let Some(id) = state.pending_delete else {
                 return Ok(());
             };
@@ -2291,7 +2251,7 @@ impl SpreadsheetSession {
     }
 
     pub fn start_edit(&self) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if state.table_id.is_none() {
             return;
         }
@@ -2309,24 +2269,20 @@ impl SpreadsheetSession {
     }
 
     pub fn push_edit_char(&self, character: char) {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .draft
-            .push(character);
+        self.state_mut().draft.push(character);
     }
 
     pub fn pop_edit_char(&self) {
-        self.state.lock().expect("session state lock").draft.pop();
+        self.state_mut().draft.pop();
     }
 
     pub fn cancel_edit(&self) {
-        if !self.state.lock().expect("session state lock").editing {
+        if !self.state_mut().editing {
             return;
         }
         // Invalidate any in-flight commit so it cannot reapply after the user discards the draft.
         self.bump(Guard::Data);
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.editing = false;
         state.draft.clear();
         if state.status.starts_with("error:") {
@@ -2335,7 +2291,7 @@ impl SpreadsheetSession {
     }
 
     pub fn move_selection(&self, column_delta: i32, row_delta: i32) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         let columns = state.cells.first().map_or(0, Vec::len) as i32;
         // Rows clamp to the visible rows, not the stored ones: a filter can hide rows the
         // selection must not move into.
@@ -2354,7 +2310,7 @@ impl SpreadsheetSession {
 
     pub async fn commit_edit(&self) -> Result<()> {
         let (id, pos, stored_row, text, schema, rows) = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -2462,7 +2418,7 @@ impl SpreadsheetSession {
     /// Append an empty row at the bottom of the active table.
     pub async fn add_row(&self) -> Result<()> {
         let row_index = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             if state.table_id.is_none() {
                 return Ok(());
             }
@@ -2476,7 +2432,7 @@ impl SpreadsheetSession {
     /// row; under an active sort the new row still finds its own display place.
     pub async fn insert_row_at(&self) -> Result<()> {
         let row_index = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             if state.table_id.is_none() {
                 return Ok(());
             }
@@ -2489,7 +2445,7 @@ impl SpreadsheetSession {
     /// display state follows.
     async fn grow_row(&self, row_index: u32) -> Result<()> {
         let (id, field_id, columns) = {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -2542,7 +2498,7 @@ impl SpreadsheetSession {
     /// destructive enough to need a confirmation.
     pub async fn delete_row(&self) -> Result<()> {
         let (id, stored_row) = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -2587,7 +2543,7 @@ impl SpreadsheetSession {
     /// Append an empty column at the right edge of the active table.
     pub async fn add_column(&self) -> Result<()> {
         let column_index = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             if state.table_id.is_none() {
                 return Ok(());
             }
@@ -2601,7 +2557,7 @@ impl SpreadsheetSession {
     /// column.
     pub async fn insert_column_at(&self) -> Result<()> {
         let column_index = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             if state.table_id.is_none() {
                 return Ok(());
             }
@@ -2615,7 +2571,7 @@ impl SpreadsheetSession {
     /// keep positional spreadsheet labels, exactly as a reload would assign them.
     async fn grow_column(&self, column_index: u32) -> Result<()> {
         let (id, field_id, rows) = {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -2664,7 +2620,7 @@ impl SpreadsheetSession {
     /// cancelled, the shared input mode is `ConfirmColumnDelete` and every frontend routes its
     /// confirm/cancel keys to [`Self::confirm_delete_column`] / [`Self::cancel_delete_column`].
     pub fn request_delete_column(&self) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.pending_delete = None;
         if let Some(field_id) = state
             .column_field_ids
@@ -2676,10 +2632,7 @@ impl SpreadsheetSession {
     }
 
     pub fn cancel_delete_column(&self) {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .pending_column_delete = None;
+        self.state_mut().pending_column_delete = None;
     }
 
     /// Delete the confirmed column: its grid column, field metadata and schema, dimension entry,
@@ -2687,7 +2640,7 @@ impl SpreadsheetSession {
     /// (for example after a switch to another table) is silently dismissed.
     pub async fn confirm_delete_column(&self) -> Result<()> {
         let (id, field_id, position) = {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -2766,7 +2719,7 @@ impl SpreadsheetSession {
     /// tracking the same field at its new position, and the selection follows the moved column.
     pub async fn move_column(&self, from: u32, to: u32) -> Result<()> {
         let id = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -2832,7 +2785,7 @@ impl SpreadsheetSession {
     /// override is then stored as `Manual` so inference cannot replace it.
     pub async fn set_column_schema(&self, column: u32, schema: ColumnSchema) -> Result<()> {
         let (id, field_id, rows) = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -2898,14 +2851,9 @@ impl SpreadsheetSession {
 
     pub async fn apply_tag_filter(&self) -> Result<()> {
         let expected = self.bump(Guard::Data);
-        let draft = self
-            .state
-            .lock()
-            .expect("session state lock")
-            .tag_filter_draft
-            .clone();
+        let draft = self.state_mut().tag_filter_draft.clone();
         let Some(tag) = parse_tag_query(&draft) else {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             state.status = "error: enter a tag like #sales".to_string();
             return Ok(());
         };
@@ -2939,7 +2887,7 @@ impl SpreadsheetSession {
 
     pub async fn clear_tag_filter(&self) -> Result<()> {
         self.bump(Guard::Data);
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.tag_filter = None;
         state.tag_filter_editing = false;
         state.tag_filter_draft.clear();
@@ -2964,7 +2912,7 @@ impl SpreadsheetSession {
         .await;
         match result {
             Ok((table_tags, available, active)) => {
-                let mut state = self.state.lock().expect("session state lock");
+                let mut state = self.state_mut();
                 state.available_tags = available;
                 if active == Some(table_id) {
                     state.selected_table_tags = table_tags;
@@ -3008,7 +2956,7 @@ impl SpreadsheetSession {
     }
 
     fn begin_path_prompt(&self, kind: PathPrompt) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if state.table_id.is_none() {
             return;
         }
@@ -3026,29 +2974,21 @@ impl SpreadsheetSession {
     }
 
     pub fn push_path_char(&self, character: char) {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .path_draft
-            .push(character);
+        self.state_mut().path_draft.push(character);
     }
 
     pub fn pop_path_char(&self) {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .path_draft
-            .pop();
+        self.state_mut().path_draft.pop();
     }
 
     /// Replace the path draft wholesale (native file dialogs sync back this
     /// way, mirroring `set_command_step_draft`).
     pub fn set_path_draft(&self, text: impl Into<String>) {
-        self.state.lock().expect("session state lock").path_draft = text.into();
+        self.state_mut().path_draft = text.into();
     }
 
     pub fn cancel_path_prompt(&self) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.path_prompt = None;
         state.path_draft.clear();
         state.status = "ready".to_string();
@@ -3058,7 +2998,7 @@ impl SpreadsheetSession {
     /// reports an error and keeps the prompt open for correction, like a blank rename.
     pub async fn commit_path_prompt(&self) -> Result<()> {
         let (kind, path) = {
-            let mut state = self.state.lock().expect("session state lock");
+            let mut state = self.state_mut();
             let Some(kind) = state.path_prompt else {
                 return Ok(());
             };
@@ -3081,7 +3021,7 @@ impl SpreadsheetSession {
     /// an error and commits nothing.
     pub async fn import_csv(&self, path: impl AsRef<Path>) -> Result<()> {
         {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             if state.table_id.is_none() {
                 return Ok(());
             }
@@ -3143,7 +3083,7 @@ impl SpreadsheetSession {
     /// Write the active table's displayed values to `path` as RFC 4180 CSV text.
     pub async fn export_csv(&self, path: impl AsRef<Path>) -> Result<()> {
         let id = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -3183,7 +3123,7 @@ impl SpreadsheetSession {
 
     /// Open the command palette in Grid mode. Every other mode already owns input.
     pub fn begin_command_palette(&self) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if state.input_mode() != InputMode::Grid {
             return;
         }
@@ -3191,7 +3131,7 @@ impl SpreadsheetSession {
     }
 
     pub fn push_palette_char(&self, character: char) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         let Some(palette) = state.command_palette.as_mut() else {
             return;
         };
@@ -3200,7 +3140,7 @@ impl SpreadsheetSession {
     }
 
     pub fn pop_palette_char(&self) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         let Some(palette) = state.command_palette.as_mut() else {
             return;
         };
@@ -3212,7 +3152,7 @@ impl SpreadsheetSession {
     /// IME-backed palette fields) and re-rank the entries.
     pub fn set_palette_query(&self, text: impl Into<String>) {
         let text = text.into();
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if let Some(palette) = state.command_palette.as_mut() {
             palette.query = text;
         }
@@ -3220,20 +3160,14 @@ impl SpreadsheetSession {
     }
 
     pub fn move_palette_selection(&self, delta: i32) {
-        if let Some(palette) = self
-            .state
-            .lock()
-            .expect("session state lock")
-            .command_palette
-            .as_mut()
-        {
+        if let Some(palette) = self.state_mut().command_palette.as_mut() {
             palette.move_selection(delta);
         }
     }
 
     /// Highlight one palette row, ignoring out-of-range clicks.
     pub fn select_palette_entry(&self, index: usize) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if let Some(palette) = state.command_palette.as_mut()
             && index < palette.entries.len()
         {
@@ -3242,17 +3176,14 @@ impl SpreadsheetSession {
     }
 
     pub fn cancel_command_palette(&self) {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .command_palette = None;
+        self.state_mut().command_palette = None;
     }
 
     /// Start the multi-step flow registered under `id` in Grid mode (the mode
     /// a palette selection runs in, and the only mode that owns no draft).
     /// Unknown ids and flows with nothing to choose are no-ops.
     pub fn begin_multi_step(&self, id: &'static str) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if state.input_mode() != InputMode::Grid {
             return;
         }
@@ -3264,7 +3195,7 @@ impl SpreadsheetSession {
     }
 
     pub fn push_command_step_char(&self, character: char) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if let Some(step) = state.command_step.as_mut() {
             step.draft.push(character);
             step.selected = 0;
@@ -3272,7 +3203,7 @@ impl SpreadsheetSession {
     }
 
     pub fn pop_command_step_char(&self) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if let Some(step) = state.command_step.as_mut() {
             step.draft.pop();
             step.selected = 0;
@@ -3282,7 +3213,7 @@ impl SpreadsheetSession {
     /// Replace the step draft wholesale (touch frontends sync a text field
     /// this way, mirroring `push_palette_char` syncing).
     pub fn set_command_step_draft(&self, text: impl Into<String>) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if let Some(step) = state.command_step.as_mut() {
             step.draft = text.into();
             step.selected = 0;
@@ -3290,13 +3221,7 @@ impl SpreadsheetSession {
     }
 
     pub fn move_command_step_selection(&self, delta: i32) {
-        if let Some(step) = self
-            .state
-            .lock()
-            .expect("session state lock")
-            .command_step
-            .as_mut()
-        {
+        if let Some(step) = self.state_mut().command_step.as_mut() {
             step.move_selection(delta);
         }
     }
@@ -3304,7 +3229,7 @@ impl SpreadsheetSession {
     /// Highlight one filtered step option, ignoring out-of-range taps. Touch
     /// frontends pair this with a `Commit` dispatch to answer the step.
     pub fn select_command_step_option(&self, index: usize) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         if let Some(step) = state.command_step.as_mut()
             && index < step.filtered_options().len()
         {
@@ -3313,7 +3238,7 @@ impl SpreadsheetSession {
     }
 
     pub fn cancel_command_step(&self) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.command_step = None;
         if state.status.starts_with("error:") {
             state.status = "ready".to_string();
@@ -3325,7 +3250,7 @@ impl SpreadsheetSession {
     /// its final action when no step remains.
     pub async fn commit_command_step(&self) -> Result<()> {
         let (step, snapshot) = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             let Some(step) = state.command_step.clone() else {
                 return Ok(());
             };
@@ -3333,16 +3258,15 @@ impl SpreadsheetSession {
         };
         let Some(answer) = step.answer() else {
             if step.free_text {
-                self.state.lock().expect("session state lock").status =
-                    "error: enter a value".to_string();
+                self.state_mut().status = "error: enter a value".to_string();
             }
             return Ok(());
         };
         if let Some(next) = crate::command::next_command_step(&step, answer.clone(), &snapshot) {
-            self.state.lock().expect("session state lock").command_step = Some(next);
+            self.state_mut().command_step = Some(next);
             return Ok(());
         }
-        self.state.lock().expect("session state lock").command_step = None;
+        self.state_mut().command_step = None;
         let mut answers = step.answers.clone();
         answers.push(answer);
         let result = match step.flow_id {
@@ -3410,7 +3334,7 @@ impl SpreadsheetSession {
             _ => Ok(()),
         };
         if let Err(error) = result {
-            self.state.lock().expect("session state lock").status = error_status(&error);
+            self.state_mut().status = error_status(&error);
         }
         Ok(())
     }
@@ -3432,7 +3356,7 @@ impl SpreadsheetSession {
         use crate::search_index::{TextSearchIndex, parse_search_query};
         let query = parse_search_query(raw_query);
         let (version, table_id, cells) = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             (state.cells_version, state.table_id, state.cells.clone())
         };
         let mut cache = self.cell_index.lock().expect("cell index lock");
@@ -3461,7 +3385,7 @@ impl SpreadsheetSession {
         };
         drop(cache);
 
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         // The table may have changed while the index rebuilt; only publish
         // hits for the version we searched.
         if state.cells_version != version || state.table_id != table_id {
@@ -3507,7 +3431,7 @@ impl SpreadsheetSession {
     fn refresh_history_flags(&self) {
         let can_undo = !self.undo_stack.lock().expect("undo lock").is_empty();
         let can_redo = !self.redo_stack.lock().expect("redo lock").is_empty();
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.can_undo = can_undo;
         state.can_redo = can_redo;
     }
@@ -3556,7 +3480,7 @@ impl SpreadsheetSession {
     /// refuse across a switch instead of writing one backend's table into
     /// another that happens to reuse its id.
     fn history_mismatch(&self, entry: &HistoryEntry) -> bool {
-        let state = self.state.lock().expect("session state lock");
+        let state = self.state_mut();
         (entry.backend_name.is_some()
             && state.selected_backend.is_some()
             && entry.backend_name != state.selected_backend)
@@ -3728,7 +3652,7 @@ impl SpreadsheetSession {
                 }
             },
             HistoryTarget::Created => {
-                let active_before = self.state.lock().expect("session state lock").table_id;
+                let active_before = self.state_mut().table_id;
                 (
                     RestoreData::Created {
                         created_id: None,
@@ -3739,7 +3663,7 @@ impl SpreadsheetSession {
             }
         };
         if let Some(id) = select_first
-            && self.state.lock().expect("session state lock").table_id != Some(id)
+            && self.state_mut().table_id != Some(id)
         {
             self.select_table(id).await?;
         }
@@ -3760,7 +3684,7 @@ impl SpreadsheetSession {
                 }
             }
             (RestoreData::Created { active_before, .. }, Ok(())) => {
-                let state = self.state.lock().expect("session state lock");
+                let state = self.state_mut();
                 state
                     .table_id
                     .filter(|id| {
@@ -3780,7 +3704,7 @@ impl SpreadsheetSession {
                     RestoreData::Created { .. } => HistoryTarget::Created,
                 };
                 let (backend_name, workspace_dir) = {
-                    let state = self.state.lock().expect("session state lock");
+                    let state = self.state_mut();
                     (state.selected_backend.clone(), state.workspace_dir.clone())
                 };
                 self.push_undo_entry(HistoryEntry {
@@ -3802,12 +3726,7 @@ impl SpreadsheetSession {
             }
             (Ok(()), None) => {
                 self.push_redo_entry(entry);
-                let status = self
-                    .state
-                    .lock()
-                    .expect("session state lock")
-                    .status
-                    .clone();
+                let status = self.state_mut().status.clone();
                 if !status.starts_with("error:") {
                     self.set_status("error: cannot redo");
                 }
@@ -3827,7 +3746,7 @@ impl SpreadsheetSession {
             ReplayAction::GrowColumn { column } => self.grow_column(*column).await,
             ReplayAction::DeleteRow { stored_row } => {
                 let (column, display_row) = {
-                    let state = self.state.lock().expect("session state lock");
+                    let state = self.state_mut();
                     let Some(position) = state.row_order.iter().position(|row| row == stored_row)
                     else {
                         // The row the undo restored is hidden by the active
@@ -3847,17 +3766,14 @@ impl SpreadsheetSession {
             ReplayAction::CreateTableNamed { name } => self.create_table_named(name).await,
             ReplayAction::ImportCsv { path } => self.import_csv(path.as_str()).await,
             ReplayAction::ConfirmDeleteTable { table_id } => {
-                if self.state.lock().expect("session state lock").table_id != Some(*table_id) {
+                if self.state_mut().table_id != Some(*table_id) {
                     self.select_table(*table_id).await?;
                 }
                 self.request_delete();
                 self.confirm_delete().await
             }
             ReplayAction::DeleteColumn { field_id } => {
-                self.state
-                    .lock()
-                    .expect("session state lock")
-                    .pending_column_delete = Some(*field_id);
+                self.state_mut().pending_column_delete = Some(*field_id);
                 self.confirm_delete_column().await
             }
             ReplayAction::CycleSort { column } => {
@@ -3870,7 +3786,7 @@ impl SpreadsheetSession {
                 text,
             } => {
                 let display_row = {
-                    let state = self.state.lock().expect("session state lock");
+                    let state = self.state_mut();
                     let Some(position) = state.row_order.iter().position(|row| row == stored_row)
                     else {
                         // As with row deletion, a hidden row cannot be
@@ -3885,23 +3801,20 @@ impl SpreadsheetSession {
                 };
                 self.select_cell(*column, display_row);
                 self.start_edit();
-                self.state.lock().expect("session state lock").draft = text.clone();
+                self.state_mut().draft = text.clone();
                 self.commit_edit().await
             }
             ReplayAction::RenameTable { table_id, name } => {
-                if self.state.lock().expect("session state lock").table_id != Some(*table_id) {
+                if self.state_mut().table_id != Some(*table_id) {
                     self.select_table(*table_id).await?;
                 }
                 self.begin_rename();
-                self.state.lock().expect("session state lock").rename_draft = name.clone();
+                self.state_mut().rename_draft = name.clone();
                 self.commit_rename().await
             }
             ReplayAction::RenameView { name } => {
                 self.begin_view_rename();
-                self.state
-                    .lock()
-                    .expect("session state lock")
-                    .view_rename_draft = name.clone();
+                self.state_mut().view_rename_draft = name.clone();
                 self.commit_view_rename().await
             }
             ReplayAction::CreateView { name } => self.create_view(name).await,
@@ -3912,13 +3825,7 @@ impl SpreadsheetSession {
                 kind_index,
             } => {
                 self.begin_column_editor(*column);
-                if let Some(editor) = self
-                    .state
-                    .lock()
-                    .expect("session state lock")
-                    .column_editor
-                    .as_mut()
-                {
+                if let Some(editor) = self.state_mut().column_editor.as_mut() {
                     editor.name = name.clone();
                     editor.kind_index = *kind_index;
                 }
@@ -3926,13 +3833,7 @@ impl SpreadsheetSession {
             }
             ReplayAction::ApplyFilter { column, text } => {
                 self.begin_filter(*column);
-                if let Some(draft) = self
-                    .state
-                    .lock()
-                    .expect("session state lock")
-                    .filter_draft
-                    .as_mut()
-                {
+                if let Some(draft) = self.state_mut().filter_draft.as_mut() {
                     draft.text = text.clone();
                 }
                 self.apply_filter().await
@@ -3950,7 +3851,7 @@ impl SpreadsheetSession {
     /// the table afterwards so failed commands leave no entry either.
     async fn dispatch_recorded(&self, command: Command) -> Result<Option<Command>> {
         let plan = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             history_plan(&command, &state)
         };
         let Some(plan) = plan else {
@@ -3958,7 +3859,7 @@ impl SpreadsheetSession {
         };
         let epochs_before = *self.epochs.lock().expect("session epoch lock");
         let (backend_name, workspace_dir) = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             (state.selected_backend.clone(), state.workspace_dir.clone())
         };
         let restore_before = match &plan.kind {
@@ -3993,7 +3894,7 @@ impl SpreadsheetSession {
                 }
             }
             (HistoryKind::Created { active_before }, _) => {
-                let state = self.state.lock().expect("session state lock");
+                let state = self.state_mut();
                 state
                     .table_id
                     .filter(|id| {
@@ -4022,7 +3923,7 @@ impl SpreadsheetSession {
 
     /// Close the palette and return the highlighted command, if any.
     fn take_palette_command(&self) -> Option<Command> {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         let palette = state.command_palette.take()?;
         palette.selected_entry().map(|entry| entry.command.clone())
     }
@@ -4044,7 +3945,7 @@ impl SpreadsheetSession {
     /// [`Self::dispatch`] loops so no async recursion is needed.
     async fn dispatch_one(&self, command: Command) -> Result<Option<Command>> {
         let (mode, filter_open, tag_filter_open) = {
-            let state = self.state.lock().expect("session state lock");
+            let state = self.state_mut();
             (
                 state.input_mode(),
                 state.filter_draft.is_some(),
@@ -4161,7 +4062,7 @@ impl SpreadsheetSession {
             Command::RequestDeleteColumn => self.request_delete_column(),
             Command::MoveColumn(delta) => {
                 let (from, columns) = {
-                    let state = self.state.lock().expect("session state lock");
+                    let state = self.state_mut();
                     (
                         state.selected_column(),
                         state.cells.first().map_or(0, Vec::len) as i32,
@@ -4174,28 +4075,16 @@ impl SpreadsheetSession {
             }
             Command::StartEdit => self.start_edit(),
             Command::BeginColumnEditor => {
-                let column = self
-                    .state
-                    .lock()
-                    .expect("session state lock")
-                    .selected_column();
+                let column = self.state_mut().selected_column();
                 self.begin_column_editor(column);
             }
             Command::CycleSort => {
-                let column = self
-                    .state
-                    .lock()
-                    .expect("session state lock")
-                    .selected_column();
+                let column = self.state_mut().selected_column();
                 self.cycle_sort(column).await;
             }
             Command::CycleSortAt(column) => self.cycle_sort(column).await,
             Command::BeginFilter => {
-                let column = self
-                    .state
-                    .lock()
-                    .expect("session state lock")
-                    .selected_column();
+                let column = self.state_mut().selected_column();
                 self.begin_filter(column);
             }
             Command::BeginFilterAt(column) => self.begin_filter(column),
@@ -4215,7 +4104,7 @@ impl SpreadsheetSession {
             Command::MovePaletteSelection(delta) => self.move_palette_selection(delta),
             Command::RunPaletteEntryAt(index) => {
                 let valid = {
-                    let state = self.state.lock().expect("session state lock");
+                    let state = self.state_mut();
                     state
                         .command_palette
                         .as_ref()
@@ -4233,7 +4122,7 @@ impl SpreadsheetSession {
             Command::MoveCommandStepSelection(delta) => self.move_command_step_selection(delta),
             Command::RunCommandStepOptionAt(index) => {
                 let valid = {
-                    let state = self.state.lock().expect("session state lock");
+                    let state = self.state_mut();
                     state
                         .command_step
                         .as_ref()
@@ -4276,7 +4165,7 @@ fn refresh_command_palette(state: &mut SpreadsheetState) {
 #[cfg(test)]
 impl SpreadsheetSession {
     fn set_filter_draft(&self, column: u32, text: impl Into<String>) {
-        let mut state = self.state.lock().expect("session state lock");
+        let mut state = self.state_mut();
         state.filter_draft = Some(ColumnFilterDraft {
             column,
             text: text.into(),
@@ -5553,7 +5442,7 @@ mod tests {
     }
 
     fn set_active_table(session: &SpreadsheetSession, id: Option<TableId>) {
-        session.state.lock().expect("session state lock").table_id = id;
+        session.state_mut().table_id = id;
     }
 
     fn epoch_value(session: &SpreadsheetSession, guard: Guard) -> u64 {
@@ -5592,7 +5481,7 @@ mod tests {
         let worker = tokio::spawn(command(session.clone()));
         wait_for_epoch(session, guard, initial).await;
         {
-            let mut state = session.state.lock().expect("session state lock");
+            let mut state = session.state_mut();
             state.table_id = Some(TableId::new(999));
         }
         drop(held);
@@ -5631,7 +5520,7 @@ mod tests {
         session.select_adjacent_table(-1).await?;
         assert_eq!(session.state().table_id, Some(TableId::new(2)));
 
-        session.state.lock().expect("state lock").table_id = None;
+        session.state_mut().table_id = None;
         session.select_adjacent_table(1).await?;
         assert_eq!(session.state().table_id, None);
 
@@ -5669,6 +5558,18 @@ mod tests {
         assert_eq!(
             session.with_state(|s| (s.table_id, s.input_mode())),
             (state.table_id, state.input_mode())
+        );
+        // Snapshots are stable: a later mutation copies-on-write and does
+        // not disturb a snapshot a frontend is still rendering from.
+        let snapshot = session.state();
+        session.select_cell(2, 2);
+        assert_eq!(snapshot.selected, Pos::default());
+        assert_eq!(
+            session.state().selected,
+            Pos {
+                column: Index::new(2),
+                row: Index::new(2)
+            }
         );
         Ok(())
     }
@@ -6739,12 +6640,22 @@ mod tests {
         session.select_column_editor_kind(0);
         session.cycle_column_editor_kind(-1);
         assert_eq!(
-            session.state().column_editor.expect("editor").kind(),
+            session
+                .state()
+                .column_editor
+                .clone()
+                .expect("editor")
+                .kind(),
             ColumnKind::Note
         );
         session.cycle_column_editor_kind(1);
         assert_eq!(
-            session.state().column_editor.expect("editor").kind(),
+            session
+                .state()
+                .column_editor
+                .clone()
+                .expect("editor")
+                .kind(),
             ColumnKind::Text
         );
         Ok(())
@@ -6814,32 +6725,50 @@ mod tests {
         session.begin_column_editor(0);
         let state = session.state();
         assert_eq!(state.status, "ready");
-        let editor = state.column_editor.expect("editor");
+        let editor = state.column_editor.clone().expect("editor");
         assert_eq!(editor.name, "A");
         assert_eq!(editor.kind(), ColumnKind::Number(NumberKind::I16));
 
         session.push_column_editor_char('!');
-        assert_eq!(session.state().column_editor.expect("editor").name, "A!");
+        assert_eq!(
+            session.state().column_editor.clone().expect("editor").name,
+            "A!"
+        );
         session.pop_column_editor_char();
         session.set_column_editor_name("Amount");
         assert_eq!(
-            session.state().column_editor.expect("editor").name,
+            session.state().column_editor.clone().expect("editor").name,
             "Amount"
         );
 
         session.cycle_column_editor_kind(-1);
         assert_eq!(
-            session.state().column_editor.expect("editor").kind(),
+            session
+                .state()
+                .column_editor
+                .clone()
+                .expect("editor")
+                .kind(),
             ColumnKind::Number(NumberKind::I8)
         );
         session.select_column_editor_kind(2);
         assert_eq!(
-            session.state().column_editor.expect("editor").kind(),
+            session
+                .state()
+                .column_editor
+                .clone()
+                .expect("editor")
+                .kind(),
             ColumnKind::Number(NumberKind::I8)
         );
         session.select_column_editor_kind(usize::MAX);
         assert_eq!(
-            session.state().column_editor.expect("editor").kind(),
+            session
+                .state()
+                .column_editor
+                .clone()
+                .expect("editor")
+                .kind(),
             ColumnKind::Number(NumberKind::I8)
         );
 
@@ -6970,7 +6899,7 @@ mod tests {
         {
             let session = SpreadsheetSession::opened(backend()).await?;
             {
-                let mut state = session.state.lock().expect("session state lock");
+                let mut state = session.state_mut();
                 state.table_id = Some(TableId::new(999));
                 state.pending_delete = Some(TableId::new(999));
             }
@@ -7043,7 +6972,7 @@ mod tests {
         let active = session.state().table_id.expect("active table");
 
         {
-            let mut state = session.state.lock().expect("session state lock");
+            let mut state = session.state_mut();
             state.pending_delete = Some(TableId::new(999));
         }
         session.confirm_delete().await?;
@@ -7054,9 +6983,7 @@ mod tests {
 
         session.begin_column_editor(0);
         session
-            .state
-            .lock()
-            .expect("session state lock")
+            .state_mut()
             .column_editor
             .as_mut()
             .expect("editor")
@@ -7080,7 +7007,7 @@ mod tests {
     }
 
     fn set_test_cells(session: &SpreadsheetSession, cells: Vec<Vec<&str>>) {
-        let mut state = session.state.lock().expect("session state lock");
+        let mut state = session.state_mut();
         let columns = cells.first().map_or(0, Vec::len);
         state.cells = cells
             .into_iter()
@@ -7408,7 +7335,7 @@ mod tests {
         assert_eq!(store.read().await.list_views(removed).await?.len(), 1);
 
         {
-            let mut state = session.state.lock().expect("session state lock");
+            let mut state = session.state_mut();
             state.pending_delete = Some(removed);
         }
         session.confirm_delete().await?;
@@ -8137,7 +8064,7 @@ mod tests {
         assert!(session.state().filter_draft.is_none());
 
         session.begin_filter(1);
-        let draft = session.state().filter_draft.expect("filter draft");
+        let draft = session.state().filter_draft.clone().expect("filter draft");
         assert_eq!(draft.column, 1);
         assert_eq!(draft.text, "");
 
@@ -8145,7 +8072,12 @@ mod tests {
         session.push_filter_char('x');
         session.pop_filter_char();
         assert_eq!(
-            session.state().filter_draft.expect("filter draft").text,
+            session
+                .state()
+                .filter_draft
+                .clone()
+                .expect("filter draft")
+                .text,
             "!"
         );
 
@@ -8157,7 +8089,12 @@ mod tests {
         session.apply_filter().await?;
         session.begin_filter(0);
         assert_eq!(
-            session.state().filter_draft.expect("filter draft").text,
+            session
+                .state()
+                .filter_draft
+                .clone()
+                .expect("filter draft")
+                .text,
             "*"
         );
         session.cancel_filter();
@@ -8475,7 +8412,7 @@ mod tests {
 
         let (missing, _absent) = csv_temp_file("missing.csv", "");
         session.import_csv(&missing).await?;
-        let status = session.state().status;
+        let status = session.state().status.clone();
         assert!(
             status.starts_with(&format!(
                 "error: CSV error: cannot read {}",
