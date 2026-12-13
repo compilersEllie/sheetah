@@ -535,6 +535,31 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
+    /// Restore a previously selected note from its persisted uid string
+    /// (see `NotesSettings::last_opened`), selecting it when it still
+    /// exists in the loaded list. Returns whether a note was restored;
+    /// an unparseable or unknown uid leaves the current selection (the
+    /// first note `open` picked) untouched instead of erroring, so a
+    /// stale setting from another vault is harmless at startup.
+    pub async fn restore_by_uid(&self, uid: &str) -> Result<bool> {
+        let Ok(uid) = NoteUid::parse(uid) else {
+            return Ok(false);
+        };
+        let found = self
+            .state()
+            .notes
+            .iter()
+            .find(|note| note.id.uid == uid)
+            .map(|note| note.id.clone());
+        match found {
+            Some(id) => {
+                self.select_note(id).await?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
     /// Follow an internal link target such as `Trip` or `Trip.md`. Frontmatter aliases resolve
     /// to their note; a target no note answers to creates a new note titled after the link.
     pub async fn follow_link(&self, target: &str) -> Result<()> {

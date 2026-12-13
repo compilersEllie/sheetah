@@ -11,17 +11,23 @@ use ratatui::{
         Wrap,
     },
 };
+#[cfg(test)]
+use sheetah_model::frontend::{NotesSearchMode, PathPrompt};
 use sheetah_model::{
     frontend::ColumnKind,
     frontend::FrontmatterKey,
+    frontend::SpreadsheetState,
     frontend::selection_range,
     frontend::{
         ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind, MarkdownTableRow,
         render_markdown_cached,
     },
     frontend::{FileKind, NodeId, NodeKind, TreeView, WorkspaceTree},
-    frontend::{NotesInputMode, NotesSearchMode, NotesState},
-    frontend::{PathPrompt, SpreadsheetState},
+    frontend::{NotesInputMode, NotesState},
+    frontend::{
+        frontmatter_panel_value, search_empty_message, search_hit_detail, search_placeholder,
+        task_indent,
+    },
 };
 
 pub fn draw(
@@ -367,15 +373,9 @@ pub fn help_line() -> &'static str {
 /// The line shown while a CSV path prompt is open: the operation, the typed draft, and how to
 /// finish or abandon it.
 pub fn path_prompt_line(state: &SpreadsheetState) -> Option<String> {
-    let kind = state.path_prompt?;
-    let verb = match kind {
-        PathPrompt::ImportCsv => "Import CSV from",
-        PathPrompt::ExportCsv => "Export CSV to",
-    };
-    Some(format!(
-        "{verb}: {}  (Enter run, Esc cancel)",
-        state.path_draft
-    ))
+    state
+        .path_prompt_label()
+        .map(|label| format!("{label}  (Enter run, Esc cancel)"))
 }
 
 /// The column-heading editor is a name text field plus a keyboard-driven type dropdown.
@@ -519,13 +519,9 @@ fn draw_popup(frame: &mut Frame, lines: &[String], title: &str, area: Rect, pale
 }
 
 pub fn delete_prompt(state: &SpreadsheetState) -> Option<String> {
-    let id = state.pending_delete?;
-    let name = state
-        .tables
-        .iter()
-        .find(|table| table.id == id)
-        .map_or("this table", |table| table.name.as_str());
-    Some(format!("Delete '{name}'? y = confirm, n/Esc = cancel"))
+    state
+        .pending_delete_name()
+        .map(|name| format!("Delete '{name}'? y = confirm, n/Esc = cancel"))
 }
 
 /// Draw the notes tab: the note list with links/backlinks, the rendered note, and chrome.
@@ -646,7 +642,7 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
         .links
         .iter()
         .map(|link| {
-            let label = link.label.clone().unwrap_or_else(|| link.target.clone());
+            let label = link.display_text();
             let marker = if link.embed { "!" } else { "→" };
             ListItem::new(format!("{marker} {label}"))
         })
@@ -681,7 +677,8 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
 pub fn note_view_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for key in FrontmatterKey::ALL {
-        let value = key.display_value(&state.frontmatter);
+        let saved_empty = key.display_value(&state.frontmatter).is_empty();
+        let value = frontmatter_panel_value(key, &state.frontmatter);
         lines.push(Line::from(vec![
             Span::styled(
                 format!("{}: ", key.label()),
@@ -689,8 +686,8 @@ pub fn note_view_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static
                     .fg(palette.muted_foreground)
                     .add_modifier(Modifier::BOLD),
             ),
-            if value.is_empty() {
-                Span::styled("empty", Style::default().fg(palette.muted_foreground))
+            if saved_empty {
+                Span::styled(value, Style::default().fg(palette.muted_foreground))
             } else {
                 Span::raw(value)
             },
@@ -777,11 +774,7 @@ fn push_styled(spans: &mut Vec<(String, Style)>, text: String, style: Style) {
 
 /// The quick switcher / full-text search panel: query, ranked hits, and footer hints.
 pub fn note_search_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static>> {
-    let placeholder = match state.search_mode {
-        Some(NotesSearchMode::QuickSwitch) => "Quick switch to a note…",
-        Some(NotesSearchMode::FullText) => "Search note bodies…",
-        None => "",
-    };
+    let placeholder = search_placeholder(state);
     let query = if state.search_query.is_empty() {
         placeholder.to_owned()
     } else {
@@ -801,21 +794,13 @@ pub fn note_search_lines(state: &NotesState, palette: Palette) -> Vec<Line<'stat
     ];
     if state.search_results.is_empty() {
         lines.push(Line::from(Span::styled(
-            if state.search_query.trim().is_empty() {
-                "Type to search"
-            } else {
-                "No matches"
-            },
+            search_empty_message(state),
             Style::default().fg(palette.muted_foreground),
         )));
     } else {
         for (index, hit) in state.search_results.iter().enumerate() {
             let selected = index == state.search_selected;
-            let detail = if hit.line > 0 {
-                format!("L{} · {}", hit.line, hit.detail)
-            } else {
-                hit.detail.clone()
-            };
+            let detail = search_hit_detail(hit);
             lines.push(Line::from(vec![
                 Span::styled(
                     if selected { "> " } else { "  " },
@@ -994,11 +979,6 @@ fn pad_cell(text: &str, width: usize, alignment: ColumnAlignment) -> String {
     }
 }
 
-/// Drop a task line's list marker, keeping indentation for nested tasks.
-fn task_indent(prefix: &str) -> String {
-    " ".repeat(prefix.chars().take_while(|ch| *ch == ' ').count())
-}
-
 /// Split a rendered task span into its `[x]` marker and the remaining text.
 fn split_task_text(text: &str) -> (&str, &str) {
     if text.len() >= 3 && text.starts_with('[') && text.as_bytes()[2] == b']' {
@@ -1012,16 +992,9 @@ fn split_task_text(text: &str) -> (&str, &str) {
 /// The confirmation line for a pending column deletion. The column is identified by its stored
 /// field id, so the prompt follows the column even if the selection moved since the request.
 pub fn column_delete_prompt(state: &SpreadsheetState) -> Option<String> {
-    let field_id = state.pending_column_delete?;
-    let name = state
-        .column_field_ids
-        .iter()
-        .position(|existing| *existing == field_id)
-        .map(|column| state.column_name(column as u32).into_owned())
-        .unwrap_or_else(|| "this column".to_string());
-    Some(format!(
-        "Delete column '{name}'? y = confirm, n/Esc = cancel"
-    ))
+    state
+        .pending_column_delete_name()
+        .map(|name| format!("Delete column '{name}'? y = confirm, n/Esc = cancel"))
 }
 
 #[cfg(test)]

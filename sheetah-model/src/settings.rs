@@ -203,6 +203,38 @@ impl Settings {
         settings.record_workspace(dir);
         settings.write_to(&path)
     }
+
+    /// Remember `uid` as the last-opened note (restored on the next launch
+    /// when it still exists in the vault).
+    pub fn record_last_opened(&mut self, uid: &str) {
+        self.notes.last_opened = Some(uid.to_owned());
+    }
+
+    /// Record `uid` as the last-opened note in the global settings file
+    /// (best-effort persistence for shells, mirroring
+    /// [`Self::record_workspace_in_global`]): loads only the global layer,
+    /// records the note, writes it back.
+    pub fn record_last_opened_in_global(uid: &str) -> Result<()> {
+        let Some(path) = Self::global_path() else {
+            return Ok(());
+        };
+        let mut settings = Self::load_from(Some(&path), None)?;
+        settings.record_last_opened(uid);
+        settings.write_to(&path)
+    }
+
+    /// Apply one change to the global settings layer and write it back
+    /// (best-effort, like `record_workspace_in_global`): loads only the global
+    /// layer, mutates it, and writes it back, so workspace-overlay values are
+    /// never baked into the global file. A missing config directory is a no-op.
+    pub fn update_global(update: impl FnOnce(&mut Settings)) {
+        let Some(path) = Self::global_path() else {
+            return;
+        };
+        let mut settings = Self::load_from(Some(&path), None).unwrap_or_default();
+        update(&mut settings);
+        let _ = settings.write_to(&path);
+    }
 }
 
 fn write_pretty_json<T: Serialize>(value: &T, path: &Path) -> Result<()> {
@@ -321,6 +353,15 @@ impl WorkspaceConfig {
     pub fn write_to(&self, path: &Path) -> Result<()> {
         write_pretty_json(self, path)
     }
+
+    /// Load the workspace config at `dir`'s standard path (or the default for
+    /// a brand-new workspace), apply one settings change, and write it back.
+    pub fn update_at(dir: &Path, update: impl FnOnce(&mut Settings)) -> Result<()> {
+        let path = dir.join(WORKSPACE_CONFIG_FILE);
+        let mut config = Self::load_or_default(&path)?;
+        update(&mut config.settings);
+        config.write_to(&path)
+    }
 }
 
 /// Storage location for the spreadsheet database.
@@ -339,18 +380,22 @@ impl Default for DatabaseSettings {
     }
 }
 
-/// Notes vault location.
+/// Notes vault location and the last-opened note within it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotesSettings {
     /// Markdown vault directory, relative to the working directory unless absolute.
     pub vault_path: PathBuf,
+    /// Uid (hyphenated UUID string) of the last selected note, restored on
+    /// launch when it still exists in the vault. `None` until a note is opened.
+    pub last_opened: Option<String>,
 }
 
 impl Default for NotesSettings {
     fn default() -> Self {
         Self {
             vault_path: PathBuf::from(DEFAULT_NOTES_ROOT),
+            last_opened: None,
         }
     }
 }

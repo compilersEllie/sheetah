@@ -77,6 +77,17 @@ pub fn backend_kind_by_id_or_name(kind: &str) -> Option<&'static BackendKind> {
         .find(|registered| registered.id == kind || registered.name == kind)
 }
 
+/// Default storage path for a new backend instance: `"{name}.sqlite"` for
+/// SQLite backends, the bare name otherwise. Shared by the add-backend flow
+/// and the CLI so both default identically.
+pub fn default_backend_path(kind: &str, name: &str) -> std::path::PathBuf {
+    if backend_kind_by_id_or_name(kind).is_some_and(|registered| registered.id == "sqlite") {
+        std::path::PathBuf::from(format!("{name}.sqlite"))
+    } else {
+        std::path::PathBuf::from(name)
+    }
+}
+
 /// A capability group a [`Backend`] may implement (see
 /// `docs/frontend_backend_traits.md` section 6.3). A group is supported only
 /// when every function in it is implemented; backends declare groups through

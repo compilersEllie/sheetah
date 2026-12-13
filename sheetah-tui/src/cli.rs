@@ -5,9 +5,11 @@
 //! window. Without a command, `main` opens the interactive TUI.
 
 use sheetah_model::frontend::{
-    self, Command, Settings, TableId, TableSummary, WORKSPACE_CONFIG_FILE, Workspace,
-    WorkspaceConfig, csv, palette_entries,
+    self, Command, Settings, WORKSPACE_CONFIG_FILE, Workspace, WorkspaceConfig, csv,
+    palette_entries,
 };
+#[cfg(test)]
+use sheetah_model::frontend::{TableId, TableSummary};
 use std::{error::Error, io, path::PathBuf};
 
 pub const HELP: &str = "\
@@ -18,6 +20,9 @@ Without a command, opens the interactive spreadsheet TUI.
 Global options (before the command):
   --workspace DIR       Workspace directory (default: the settings choice or
                         the current directory; SHEETAH_WORKSPACE_DIR also works)
+  --vault DIR           Notes vault directory for the interactive TUI
+                        (default: notes.vault_path from settings, resolved
+                        in the workspace)
 
 Commands:
   commands              List the commands shared by the palette and the CLI
@@ -221,6 +226,22 @@ pub fn split_workspace_flag(args: &[String]) -> (Option<PathBuf>, Vec<String>) {
     (None, args.to_vec())
 }
 
+/// Split a leading `--vault DIR` / `--vault=DIR` global flag from the
+/// argument list, mirroring [`split_workspace_flag`]. Only a flag before
+/// the subcommand is recognized.
+pub fn split_vault_flag(args: &[String]) -> (Option<PathBuf>, Vec<String>) {
+    if let Some(first) = args.first() {
+        if first == "--vault" {
+            if let Some(dir) = args.get(1) {
+                return (Some(PathBuf::from(dir)), args[2..].to_vec());
+            }
+        } else if let Some(dir) = first.strip_prefix("--vault=").filter(|dir| !dir.is_empty()) {
+            return (Some(PathBuf::from(dir)), args[1..].to_vec());
+        }
+    }
+    (None, args.to_vec())
+}
+
 /// Run one CLI command against the workspace at `workspace` when given,
 /// otherwise the settings-chosen workspace, otherwise the plain local
 /// database flow.
@@ -356,15 +377,10 @@ async fn run_backends_in(
             }
         }
         CliCommand::BackendsAdd { kind, name, path } => {
-            let path = path.clone().map(PathBuf::from).unwrap_or_else(|| {
-                if frontend::backend_kind_by_id_or_name(kind)
-                    .is_some_and(|registered| registered.id == "sqlite")
-                {
-                    PathBuf::from(format!("{name}.sqlite"))
-                } else {
-                    PathBuf::from(name)
-                }
-            });
+            let path = path
+                .clone()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| frontend::default_backend_path(kind, name));
             workspace.add_backend(kind, name, path).await?;
             persist_backend_configs(&mut config, &workspace, &dir);
             config.write_to(&config_path)?;
@@ -419,7 +435,7 @@ async fn select(
     let Some(needle) = needle else {
         return Ok(());
     };
-    let id = resolve_table(&session.state().tables, needle).ok_or_else(|| {
+    let id = frontend::resolve_table_id(&session.state().tables, needle).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             format!("no table named or numbered '{needle}'"),
@@ -427,25 +443,6 @@ async fn select(
     })?;
     session.select_table(id).await?;
     Ok(())
-}
-
-/// Match a table by numeric id first, then by display name.
-fn resolve_table(tables: &[TableSummary], needle: &str) -> Option<TableId> {
-    needle
-        .parse::<u128>()
-        .ok()
-        .and_then(|id| {
-            tables
-                .iter()
-                .find(|table| table.id.raw() == id)
-                .map(|table| table.id)
-        })
-        .or_else(|| {
-            tables
-                .iter()
-                .find(|table| table.name == needle)
-                .map(|table| table.id)
-        })
 }
 
 #[cfg(test)]
@@ -499,6 +496,27 @@ mod tests {
         assert_eq!(
             split_workspace_flag(&args(&["--workspace"])),
             (None, args(&["--workspace"]))
+        );
+    }
+
+    #[test]
+    fn splits_leading_vault_flag() {
+        assert_eq!(
+            split_vault_flag(&args(&["--vault", "/tmp/vault"])),
+            (Some(PathBuf::from("/tmp/vault")), args(&[]))
+        );
+        assert_eq!(
+            split_vault_flag(&args(&["--vault=/tmp/vault", "tables"])),
+            (Some(PathBuf::from("/tmp/vault")), args(&["tables"]))
+        );
+        assert_eq!(
+            split_vault_flag(&args(&["tables"])),
+            (None, args(&["tables"]))
+        );
+        // A missing value falls through to parse, which rejects it.
+        assert_eq!(
+            split_vault_flag(&args(&["--vault"])),
+            (None, args(&["--vault"]))
         );
     }
 
@@ -627,11 +645,17 @@ mod tests {
                 name: "Leads".to_string(),
             },
         ];
-        assert_eq!(resolve_table(&tables, "Leads"), Some(TableId::new(2)));
-        assert_eq!(resolve_table(&tables, "1"), Some(TableId::new(1)));
-        assert_eq!(resolve_table(&tables, "99"), None);
-        assert_eq!(resolve_table(&tables, "Missing"), None);
-        assert_eq!(resolve_table(&[], "1"), None);
+        assert_eq!(
+            frontend::resolve_table_id(&tables, "Leads"),
+            Some(TableId::new(2))
+        );
+        assert_eq!(
+            frontend::resolve_table_id(&tables, "1"),
+            Some(TableId::new(1))
+        );
+        assert_eq!(frontend::resolve_table_id(&tables, "99"), None);
+        assert_eq!(frontend::resolve_table_id(&tables, "Missing"), None);
+        assert_eq!(frontend::resolve_table_id(&[], "1"), None);
     }
 
     #[test]

@@ -113,7 +113,7 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 688 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 696 `sheetah-model` tests (including schema inference/parsing, the session
 layer, spreadsheet undo/redo on both backends, native-column SQLite persistence, legacy-format
 rejection, typed SQLite conversion, tags, markdown rendering, view sorting/filtering,
 named-view management, structural row/column
@@ -123,8 +123,8 @@ content sync/session, note parsing/store/session with `NoteUid` identity, media-
 resolution, note transclusion, task-checkbox toggling, frontmatter property editing, fuzzy
 quick-switch ranking, trigram full-text/regex search, layered settings with global/workspace
 overlays and key chords, shared theme-palette parsing/selection, contract-doc cross-checks,
-and defensive no-op/error paths), 38
-`sheetah-gpui` tests (one of them the env-gated golden-screenshot test CI sets explicitly), 71
+and defensive no-op/error paths), 37
+`sheetah-gpui` tests (one of them the env-gated golden-screenshot test CI sets explicitly), 72
 `sheetah-tui` tests, and 50 `sheetah-parallax` tests (session edit
 bridge, table rename/delete, column schema, navigation and absolute selection through the
 command layer, async startup seeding, note counts, note commit and the vault tree; host runs need
@@ -133,7 +133,7 @@ command layer, async startup seeding, note counts, note commit and the vault tre
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, icons, themes, and TUI rendering with `TestBackend`; GPUI
 window/render wiring remains covered by the opt-in screenshot harness.
-Coverage was regenerated 2026-12-13: tarpaulin prints 8144/9210 lines (88.43%) for
+Coverage was regenerated 2026-12-13: tarpaulin prints 8158/9235 lines (88.34%) for
 `sheetah-model` with the documented LLVM engine (including frontend/conformance lines the
 command pulls in), with the new shared theme module at 82/84; of the critical-core modules in
 `AGENTS.md`, value/optic/shape/table/editor are at 100% in this run and workspace.rs is at
@@ -170,10 +170,11 @@ unmerged branches.
 - **Tables:** all five slices of [`table_roadmap.md`](table_roadmap.md) have shipped
   (filters, structural edits, CSV, named views, formulas). Remaining table-adjacent work is
   in the parking lot there (formatting, find & replace, range operations, charts).
-- **Notes:** configurable vault path and last-opened-note restore remain —
-  [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md) slice E (rich rendering, external-edit refresh
-  plus a debounced vault file watcher in GPUI/TUI that refreshes off the UI thread, and the
-  TUI notes tab have shipped). Graph view is post-MVP.
+- **Notes:** slice E is complete —
+  [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md) (rich rendering, external-edit refresh
+  plus a debounced vault file watcher in GPUI/TUI that refreshes off the UI thread, the
+  TUI notes tab, configurable vault path via config file / TUI `--vault` / GPUI Settings
+  picker, and last-opened-note restore recorded by uid in all shells). Graph view is post-MVP.
 - **Workspace tree:** slice 1, sync, and TUI/GPUI rendering shipped (PR #136); attachment
   store/preview, CRUD keys, Parallax renderer, and directory/link persistence remain —
   [`workspace_tree.md`](workspace_tree.md) §9.

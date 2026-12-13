@@ -18,29 +18,29 @@ use notify::Watcher as _;
 use sheetah_model::frontend::ColumnKind;
 use sheetah_model::frontend::FileNoteStore;
 use sheetah_model::frontend::TableId;
+use sheetah_model::frontend::{byte_offset, selection_range, CursorMovement};
 use sheetah_model::frontend::{
-    close_tab, note_counts, open_or_activate_tab, ordered_entry_indexes, record_recent,
-    spreadsheet_column_name, table_title, toggle_pin, ColorMode, FilePickerMode, KeyModifiers,
-    Keybindings, Settings,
+    close_tab, column_editor_heading, column_type_dropdown_label, command_step_signature,
+    csv_file_name_for_table, filter_draft_line, frontmatter_panel_value, is_markdown_path,
+    next_note_name, note_link_label, notes_status_line, open_or_activate_tab,
+    ordered_entry_indexes, record_recent, search_empty_message, search_hit_detail,
+    search_placeholder, selected_cell_address, spreadsheet_status_line, table_title, toggle_pin,
+    ColorMode, FilePickerMode, KeyModifiers, Keybindings, Settings,
 };
 use sheetah_model::frontend::{
-    next_view_name, ColumnEditor, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
+    next_view_name, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
 };
 use sheetah_model::frontend::{
-    normalize_note_id, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary,
+    render_markdown_cached, strip_task_marker, task_indent, ColumnAlignment, InlineStyle,
+    MarkdownLine, MarkdownLineKind, MarkdownTableRow, TaskMarker,
 };
-use sheetah_model::frontend::{
-    render_markdown_cached, ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind,
-    MarkdownTableRow, TaskMarker,
-};
-use sheetah_model::frontend::{selection_range, CursorMovement};
+#[cfg(test)]
+use sheetah_model::frontend::{ColumnEditor, NoteLink, NotesSearchMode};
 use sheetah_model::frontend::{Command, CommandPalette, CommandStep, Key};
+use sheetah_model::frontend::{FrontmatterKey, LinkKind, NoteId, NoteSummary};
 use sheetah_model::frontend::{NodeId, NodeKind, TreeView, WorkspaceTree};
-use sheetah_model::frontend::{
-    NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState,
-};
+use sheetah_model::frontend::{NoteTransclusion, NotesInputMode, NotesSession, NotesState};
 use sheetah_model::frontend::{ViewDefinition, ViewId};
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -82,12 +82,6 @@ fn tab_title(
     }
 }
 
-/// Character and line counts for the notes status (not bytes), as shown in the bottom bar.
-fn note_count_line(text: &str) -> String {
-    let (chars, lines) = note_counts(text);
-    format!("{chars} chars · {lines} lines")
-}
-
 struct SheetahApp {
     session: SpreadsheetSession,
     notes: NotesSession<FileNoteStore>,
@@ -121,6 +115,9 @@ struct SheetahApp {
     /// model presentation helpers (pinned first, then MRU, for an empty query).
     pinned_commands: Vec<&'static str>,
     recent_commands: Vec<&'static str>,
+    /// Uid of the selected note as last recorded in the global settings
+    /// (`notes.last_opened`); render-time diffs record changes when they differ.
+    last_recorded_note: Option<String>,
     focus_handle: FocusHandle,
 }
 
@@ -315,52 +312,6 @@ fn note_id(name: &str) -> NoteId {
         .expect("test note name should be valid")
 }
 
-/// Name for the next note created from the UI, avoiding ids that already exist.
-fn next_note_name(notes: &[NoteSummary]) -> String {
-    let taken: BTreeSet<String> = notes
-        .iter()
-        .map(|note| note.id.as_str().to_owned())
-        .collect();
-    let mut index = 1u32;
-    loop {
-        let name = if index == 1 {
-            "Note".to_owned()
-        } else {
-            format!("Note {index}")
-        };
-        if let Some(slug) = normalize_note_id(&name) {
-            if !taken.contains(&slug) {
-                return name;
-            }
-        }
-        index += 1;
-    }
-}
-
-/// The notes status shown in the bottom bar (Parallax-style): character/line counts of the
-/// displayed source, plus the edited marker and active tag filter when present.
-fn notes_bottom_line(state: &NotesState) -> String {
-    let mut line = note_count_line(state.displayed_source());
-    if state.is_dirty() {
-        line.push_str(" · edited");
-    }
-    if let Some(tag) = &state.tag_filter {
-        line.push_str(&format!(" · #{tag}"));
-    }
-    line
-}
-
-/// Sidebar text for one parsed link: the label when present, otherwise the target, with `!`
-/// marking embeds.
-fn note_link_label(link: &NoteLink) -> String {
-    let text = link.label.clone().unwrap_or_else(|| link.target.clone());
-    if link.embed {
-        format!("! {text}")
-    } else {
-        text
-    }
-}
-
 impl SheetahApp {
     fn new(mut settings: Settings, cx: &mut Context<Self>) -> Self {
         let dir = settings.workspace_dir();
@@ -385,6 +336,7 @@ impl SheetahApp {
         let database_path = settings.resolve_in_workspace(&settings.database.path);
         let workspace_dir = settings.workspace_dir();
         let vault_root = notes_root.clone();
+        let last_recorded_note = settings.notes.last_opened.clone();
         let mut this = Self {
             session: sheetah_model::frontend::local_at(database_path.clone()),
             notes: sheetah_model::frontend::local_notes(notes_root),
@@ -403,6 +355,7 @@ impl SheetahApp {
             dialog_notice: None,
             pinned_commands: Vec::new(),
             recent_commands: Vec::new(),
+            last_recorded_note,
             focus_handle: cx.focus_handle(),
         };
         let session = this.session.clone();
@@ -424,8 +377,12 @@ impl SheetahApp {
         })
         .detach();
         let notes = this.notes.clone();
+        let last_opened = this.settings.notes.last_opened.clone();
         this.spawn_notes_work(cx, async move {
             let _ = notes.open().await;
+            if let Some(uid) = last_opened {
+                let _ = notes.restore_by_uid(&uid).await;
+            }
         });
         this.watch_vault(vault_root, cx);
         this
@@ -585,10 +542,7 @@ impl SheetahApp {
         let mut watcher = match notify::RecommendedWatcher::new(
             move |event: notify::Result<notify::Event>| {
                 let Ok(event) = event else { return };
-                let markdown = event.paths.iter().any(|path| {
-                    path.extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-                });
+                let markdown = event.paths.iter().any(|path| is_markdown_path(path));
                 if markdown {
                     let _ = tx.send(());
                 }
@@ -1079,7 +1033,7 @@ impl SheetahApp {
                     .workspace_dir
                     .clone()
                     .unwrap_or_else(|| PathBuf::from("."));
-                let suggested = format!("{}.csv", state.active_table_name().replace('/', "-"));
+                let suggested = csv_file_name_for_table(state.active_table_name());
                 cx.spawn(async move |this, cx| {
                     let picked = rfd::AsyncFileDialog::new()
                         .set_title("Export CSV")
@@ -1237,10 +1191,35 @@ impl SheetahApp {
         if let Some(vault) = state.notes_vault_path.clone() {
             self.notes = sheetah_model::frontend::local_notes(vault.clone());
             let notes = self.notes.clone();
+            let last_opened = self.settings.notes.last_opened.clone();
             self.spawn_notes_work(cx, async move {
                 let _ = notes.open().await;
+                if let Some(uid) = last_opened {
+                    let _ = notes.restore_by_uid(&uid).await;
+                }
             });
             self.watch_vault(vault, cx);
+        }
+    }
+
+    /// Persist selection changes as the last-opened note (restored on the
+    /// next launch); called from render so every selection path is covered,
+    /// with the diff keeping it to one global-settings write per change.
+    /// The write itself runs detached on the notes runtime: synchronous
+    /// settings IO in render stalls frames (and flakes the polling golden
+    /// captures), while `spawn_notes_work`'s completion repaint would
+    /// interleave extra renders with tab-sync races in the harness.
+    fn record_last_opened_note(&mut self, notes: &NotesState) {
+        let selected = notes.selected.as_ref().map(|id| id.uid.to_string());
+        if selected != self.last_recorded_note {
+            self.last_recorded_note = selected.clone();
+            if let Some(uid) = selected {
+                self.tokio.handle().spawn(async move {
+                    Settings::update_global(|settings| {
+                        settings.notes.last_opened = Some(uid);
+                    });
+                });
+            }
         }
     }
 
@@ -1348,6 +1327,7 @@ impl Render for SheetahApp {
             }
         }
 
+        self.record_last_opened_note(&notes);
         self.sync_tabs(&spreadsheet, &notes);
 
         // Shell chrome follows the Parallax layout: a document tab strip under the titlebar,
@@ -1509,11 +1489,8 @@ impl SheetahApp {
     ) -> Stateful<Div> {
         let theme = cx.theme().clone();
         let status_text = match self.view {
-            AppView::Tables => match &self.dialog_notice {
-                Some(notice) => format!("{} — {notice}", status_line(spreadsheet)),
-                None => status_line(spreadsheet),
-            },
-            AppView::Notes => notes_bottom_line(notes),
+            AppView::Tables => spreadsheet_status_line(spreadsheet, self.dialog_notice.as_deref()),
+            AppView::Notes => notes_status_line(notes),
             AppView::Settings => "Settings".to_string(),
         };
         let palette_open =
@@ -2209,6 +2186,11 @@ impl SheetahApp {
             .child(div().h(px(1.)).bg(theme.border))
             .child(div().text_sm().child("Storage"))
             .child(storage)
+            .child(button(
+                &theme,
+                "Choose vault…",
+                cx.listener(Self::choose_vault),
+            ))
     }
 
     /// Apply an appearance mode: swap the active palette now and persist the choice to the
@@ -2216,14 +2198,50 @@ impl SheetahApp {
     fn set_appearance_mode(&mut self, mode: ColorMode, cx: &mut Context<Self>) {
         self.settings.appearance.color_mode = mode;
         crate::theme::init(cx, &self.settings.appearance);
-        persist_global_settings(|settings| settings.appearance.color_mode = mode);
+        Settings::update_global(|settings| settings.appearance.color_mode = mode);
         cx.notify();
+    }
+
+    /// Pick a new notes vault directory (Settings → Storage): the pick is
+    /// persisted to the global settings and the notes session is re-rooted
+    /// at it live, restoring the last-opened note by uid when present there.
+    fn choose_vault(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("Choose notes vault")
+                .pick_folder()
+                .await
+                .map(|file| file.path().to_path_buf());
+            if let Some(dir) = picked {
+                this.update(cx, |this, cx| {
+                    this.apply_vault(dir, cx);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn apply_vault(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        self.settings.notes.vault_path = dir.clone();
+        Settings::update_global(|settings| settings.notes.vault_path = dir.clone());
+        self.notes = sheetah_model::frontend::local_notes(dir.clone());
+        let notes = self.notes.clone();
+        let last_opened = self.settings.notes.last_opened.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes.open().await;
+            if let Some(uid) = last_opened {
+                let _ = notes.restore_by_uid(&uid).await;
+            }
+        });
+        self.watch_vault(dir, cx);
     }
 
     /// Apply a file-picker mode for this session and persist it globally.
     fn set_file_picker_mode(&mut self, mode: FilePickerMode, cx: &mut Context<Self>) {
         self.settings.files.file_picker = mode;
-        persist_global_settings(|settings| settings.files.file_picker = mode);
+        Settings::update_global(|settings| settings.files.file_picker = mode);
         cx.notify();
     }
 
@@ -2549,7 +2567,7 @@ impl SheetahApp {
                             .rounded_sm()
                             .border_1()
                             .border_color(theme.border)
-                            .child(path_prompt_label(state)),
+                            .child(state.path_prompt_label().unwrap_or_default()),
                     )
                     .child(
                         div()
@@ -2560,7 +2578,7 @@ impl SheetahApp {
             );
         }
         if state.pending_delete.is_some() {
-            let name = pending_delete_name(state);
+            let name = state.pending_delete_name().unwrap_or_default();
             stack = stack.child(
                 div()
                     .flex()
@@ -2579,7 +2597,7 @@ impl SheetahApp {
             );
         }
         if state.pending_column_delete.is_some() {
-            let name = pending_column_delete_name(state);
+            let name = state.pending_column_delete_name().unwrap_or_default();
             stack = stack.child(
                 div()
                     .flex()
@@ -2665,11 +2683,7 @@ impl SheetahApp {
                         cx.listener(Self::begin_export_csv),
                     )),
             );
-        let address = format!(
-            "{}{}",
-            spreadsheet_column_name(state.selected_column() as usize),
-            state.selected_row() + 1
-        );
+        let address = selected_cell_address(state);
         let nav_button = |label: &'static str,
                           id: &'static str,
                           columns: i32,
@@ -3029,21 +3043,10 @@ impl SheetahApp {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let placeholder = match state.search_mode {
-            Some(NotesSearchMode::QuickSwitch) => "Quick switch to a note…",
-            Some(NotesSearchMode::FullText) => "Search note bodies…",
-            None => "",
-        };
+        let placeholder = search_placeholder(state);
         let mut rows = Vec::new();
         if state.search_results.is_empty() {
-            let message = if state.search_query.trim().is_empty() {
-                match state.search_mode {
-                    Some(NotesSearchMode::FullText) => "Type to search note bodies",
-                    _ => "Type to filter notes",
-                }
-            } else {
-                "No matches"
-            };
+            let message = search_empty_message(state);
             rows.push(
                 div()
                     .text_sm()
@@ -3055,11 +3058,7 @@ impl SheetahApp {
             for (index, hit) in state.search_results.iter().enumerate() {
                 let id = hit.id.clone();
                 let selected = index == state.search_selected;
-                let detail = if hit.line > 0 {
-                    format!("L{} · {}", hit.line, hit.detail)
-                } else {
-                    hit.detail.clone()
-                };
+                let detail = search_hit_detail(hit);
                 let mut row = div()
                     .id(format!("note-search-result-{}", hit.id))
                     .flex()
@@ -3188,14 +3187,6 @@ impl SheetahApp {
             .flex_col()
             .children(lines)
     }
-}
-
-fn status_line(state: &SpreadsheetState) -> String {
-    let mut line = format!("{} — {}", state.active_table_name(), state.status);
-    if let Some(tag) = &state.tag_filter {
-        line.push_str(&format!(" — #{}", tag));
-    }
-    line
 }
 
 fn markdown_cell_text(
@@ -3486,33 +3477,6 @@ fn prefix_style(kind: MarkdownLineKind, theme: &Theme) -> HighlightStyle {
     }
 }
 
-fn column_editor_heading(state: &SpreadsheetState, editor: &ColumnEditor) -> String {
-    format!("Edit column {}", state.column_name(editor.column))
-}
-
-/// The one-line filter draft prompt, shown while a column filter is being typed. `None` when no
-/// draft is open.
-fn filter_draft_line(state: &SpreadsheetState) -> Option<String> {
-    let draft = state.filter_draft.as_ref()?;
-    Some(format!(
-        "Filter {} — {} (Enter apply, Esc cancel, empty clears)",
-        state.column_name(draft.column),
-        draft.text
-    ))
-}
-
-fn pending_delete_name(state: &SpreadsheetState) -> String {
-    let Some(id) = state.pending_delete else {
-        return String::new();
-    };
-    state
-        .tables
-        .iter()
-        .find(|table| table.id == id)
-        .map_or("this table", |table| table.name.as_str())
-        .to_string()
-}
-
 /// Answer a multi-step path step from a native-dialog pick and report the
 /// outcome for the status line. A cancelled dialog (`None`) leaves the
 /// typed step open and reports nothing.
@@ -3530,27 +3494,6 @@ async fn apply_step_pick(
     })
 }
 
-/// Identity of the active command step (flow, answers so far, prompt), used
-/// to notice when a dispatch advances a flow into a new step.
-fn command_step_signature(state: &SpreadsheetState) -> Option<(String, usize, String)> {
-    state.command_step.as_ref().map(|step| {
-        (
-            step.flow_id.to_string(),
-            step.answers.len(),
-            step.prompt.clone(),
-        )
-    })
-}
-
-/// The label shown while a CSV path prompt is open: the operation and the typed draft.
-fn path_prompt_label(state: &SpreadsheetState) -> String {
-    match state.path_prompt {
-        Some(PathPrompt::ImportCsv) => format!("Import CSV from: {}", state.path_draft),
-        Some(PathPrompt::ExportCsv) => format!("Export CSV to: {}", state.path_draft),
-        None => String::new(),
-    }
-}
-
 /// Sidebar row data for one view of the active table: the element id, the label, and whether it
 /// is the active view.
 fn view_row(state: &SpreadsheetState, view: &ViewDefinition) -> (String, String, bool) {
@@ -3559,20 +3502,6 @@ fn view_row(state: &SpreadsheetState, view: &ViewDefinition) -> (String, String,
         view.name.clone(),
         state.active_view == view.id,
     )
-}
-
-/// The pending column deletion's display name, resolved from its stored field id so the prompt
-/// follows the column even if the selection moved since the request.
-fn pending_column_delete_name(state: &SpreadsheetState) -> String {
-    let Some(field_id) = state.pending_column_delete else {
-        return String::new();
-    };
-    state
-        .column_field_ids
-        .iter()
-        .position(|existing| *existing == field_id)
-        .map(|column| state.column_name(column as u32).into_owned())
-        .unwrap_or_else(|| "this column".to_string())
 }
 
 #[cfg(test)]
@@ -3651,18 +3580,6 @@ fn app_window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
     }
 }
 
-/// Persist one global-settings change (the Settings tab's segmented choices): load only the
-/// global layer, mutate it, and write it back — the same best-effort pattern as
-/// `Settings::record_workspace_in_global`, so workspace-overlay values are never baked in.
-fn persist_global_settings(update: impl FnOnce(&mut Settings)) {
-    let Some(path) = Settings::global_path() else {
-        return;
-    };
-    let mut settings = Settings::load_from(Some(&path), None).unwrap_or_default();
-    update(&mut settings);
-    let _ = settings.write_to(&path);
-}
-
 fn button(
     theme: &Theme,
     label: impl Into<String>,
@@ -3726,8 +3643,10 @@ impl SheetahApp {
             let editing = state.property_edit.as_ref().filter(|edit| edit.key == key);
             let (value, muted) = match editing {
                 Some(edit) => (format!("{}▏", edit.draft), false),
-                None if saved.is_empty() => ("empty".to_owned(), true),
-                None => (saved, false),
+                None => (
+                    frontmatter_panel_value(key, &state.frontmatter),
+                    saved.is_empty(),
+                ),
             };
             panel = panel.child(
                 div()
@@ -3818,7 +3737,7 @@ impl SheetahApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         strip_task_marker(&mut line);
-        line.prefix = task_prefix(&line.prefix);
+        line.prefix = task_indent(&line.prefix);
         let checked = task.checked;
         div()
             .flex()
@@ -3856,27 +3775,6 @@ impl SheetahApp {
             let _ = notes.toggle_task(index).await;
         });
     }
-}
-
-/// Remove the leading `[ ] ` / `[x] ` marker text from a task line.
-fn strip_task_marker(line: &mut MarkdownLine) {
-    let Some(first) = line.spans.first_mut() else {
-        return;
-    };
-    for marker in ["[ ] ", "[x] ", "[X] "] {
-        if let Some(rest) = first.text.strip_prefix(marker) {
-            first.text = rest.to_owned();
-            return;
-        }
-    }
-    if matches!(first.text.as_str(), "[ ]" | "[x]" | "[X]") {
-        first.text.clear();
-    }
-}
-
-/// Drop a task line's list marker, keeping its indentation so nested tasks stay indented.
-fn task_prefix(prefix: &str) -> String {
-    " ".repeat(prefix.chars().take_while(|ch| *ch == ' ').count())
 }
 
 /// Byte-indexed text highlights for one editor line: a background over the selection's slice of
@@ -3925,13 +3823,6 @@ fn editor_line_highlights(
     highlights
 }
 
-/// The byte offset of a character index within `text`.
-fn byte_offset(text: &str, char_index: usize) -> usize {
-    text.char_indices()
-        .nth(char_index)
-        .map_or(text.len(), |(byte, _)| byte)
-}
-
 /// A muted tree section header with its icon.
 fn section_label(theme: &Theme, name: IconName, label: &'static str) -> impl IntoElement {
     div()
@@ -3942,11 +3833,6 @@ fn section_label(theme: &Theme, name: IconName, label: &'static str) -> impl Int
         .text_color(theme.muted_foreground)
         .child(icon(name, theme.muted_foreground, 12.0))
         .child(label)
-}
-
-fn column_type_dropdown_label(editor: &ColumnEditor, open: bool) -> String {
-    let caret = if open { "▴" } else { "▾" };
-    format!("{}  {caret}", editor.kind().label())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4475,7 +4361,7 @@ mod tests {
     #[test]
     fn presentation_helpers_render_the_shared_state() {
         let mut state = state();
-        assert_eq!(status_line(&state), "Sheet1 — ready");
+        assert_eq!(spreadsheet_status_line(&state, None), "Sheet1 — ready");
 
         let editor = ColumnEditor {
             column: 1,
@@ -4495,31 +4381,46 @@ mod tests {
         );
         state.filter_draft = None;
 
-        assert_eq!(pending_delete_name(&state), "");
-        assert_eq!(path_prompt_label(&state), "");
+        assert_eq!(state.pending_delete_name(), None);
+        assert_eq!(state.path_prompt_label(), None);
         state.path_prompt = Some(PathPrompt::ImportCsv);
         state.path_draft = "leads.csv".to_string();
-        assert_eq!(path_prompt_label(&state), "Import CSV from: leads.csv");
+        assert_eq!(
+            state.path_prompt_label().as_deref(),
+            Some("Import CSV from: leads.csv")
+        );
         state.path_prompt = Some(PathPrompt::ExportCsv);
-        assert_eq!(path_prompt_label(&state), "Export CSV to: leads.csv");
+        assert_eq!(
+            state.path_prompt_label().as_deref(),
+            Some("Export CSV to: leads.csv")
+        );
         state.path_prompt = None;
         state.pending_delete = Some(TableId::new(1));
-        assert_eq!(pending_delete_name(&state), "Sheet1");
+        assert_eq!(state.pending_delete_name().as_deref(), Some("Sheet1"));
         state.pending_delete = Some(TableId::new(999));
-        assert_eq!(pending_delete_name(&state), "this table");
+        assert_eq!(state.pending_delete_name().as_deref(), Some("this table"));
 
-        assert_eq!(pending_column_delete_name(&state), "");
+        assert_eq!(state.pending_column_delete_name(), None);
         state.pending_delete = None;
         state.pending_column_delete = Some(2);
-        assert_eq!(pending_column_delete_name(&state), "Note");
+        assert_eq!(state.pending_column_delete_name().as_deref(), Some("Note"));
         state.column_field_ids = vec![2, 3];
-        assert_eq!(pending_column_delete_name(&state), "Amount");
+        assert_eq!(
+            state.pending_column_delete_name().as_deref(),
+            Some("Amount")
+        );
         state.pending_column_delete = Some(99);
-        assert_eq!(pending_column_delete_name(&state), "this column");
+        assert_eq!(
+            state.pending_column_delete_name().as_deref(),
+            Some("this column")
+        );
 
         state.table_id = None;
         state.status = "error: boom".to_string();
-        assert_eq!(status_line(&state), "Untitled — error: boom");
+        assert_eq!(
+            spreadsheet_status_line(&state, None),
+            "Untitled — error: boom"
+        );
     }
 
     #[test]
@@ -4730,11 +4631,11 @@ mod tests {
     }
 
     #[test]
-    fn task_prefix_drops_the_list_marker_but_keeps_indentation() {
-        assert_eq!(task_prefix("- "), "");
-        assert_eq!(task_prefix("  - "), "  ");
-        assert_eq!(task_prefix("    * "), "    ");
-        assert_eq!(task_prefix("1. "), "");
+    fn task_indent_drops_the_list_marker_but_keeps_indentation() {
+        assert_eq!(task_indent("- "), "");
+        assert_eq!(task_indent("  - "), "  ");
+        assert_eq!(task_indent("    * "), "    ");
+        assert_eq!(task_indent("1. "), "");
     }
 
     #[test]
@@ -4803,6 +4704,41 @@ mod tests {
             gpui_platform::current_headless_renderer,
         );
         assert!(cx.update(|app| fonts::load_fonts(app)));
+    }
+
+    /// Wait until the startup attach/open has settled: the loaded-table signal
+    /// is present *and* has been stable for two seconds. Demo commits made
+    /// before `open()` lands can be discarded by its reload (epoch guards),
+    /// which flaked the sort/formula captures on slow runners.
+    fn wait_for_settled_open(cx: &mut gpui::HeadlessAppContext, app: &gpui::Entity<SheetahApp>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut stable_since: Option<std::time::Instant> = None;
+        loop {
+            cx.run_until_parked();
+            let open = app.update(cx, |this, _| {
+                let state = this.session.state();
+                state.table_id.is_some()
+                    && !state.backends.is_empty()
+                    && state.workspace_dir.is_some()
+            });
+            let now = std::time::Instant::now();
+            if open {
+                if stable_since.map_or(false, |t| {
+                    now.duration_since(t) >= std::time::Duration::from_secs(2)
+                }) {
+                    break;
+                }
+                if stable_since.is_none() {
+                    stable_since = Some(now);
+                }
+            } else {
+                stable_since = None;
+            }
+            if now >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
     }
 
     /// Render one prepared screenshot state in a fresh headless window (900x560) and return
@@ -5104,19 +5040,7 @@ mod tests {
                 // Wait for the startup attach/open to settle first: demo commits made
                 // against the pre-attach in-memory backend would be lost when `open()`
                 // reloads state from the workspace backend.
-                for _attempt in 0..50 {
-                    cx.run_until_parked();
-                    let open = spreadsheet.update(&mut cx, |this, _| {
-                        let state = this.session.state();
-                        state.table_id.is_some()
-                            && !state.backends.is_empty()
-                            && state.workspace_dir.is_some()
-                    });
-                    if open {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
+                wait_for_settled_open(&mut cx, &spreadsheet);
                 // Run the demo sequence on the app's Tokio runtime: `cycle_sort` persists
                 // the view through the workspace backend, which needs a Tokio reactor
                 // (GPUI's executor would pend forever).
@@ -5161,17 +5085,20 @@ mod tests {
                 // out; poll until the sorted values are visible.
                 let first_row_value = if cycles == 2 { "item10" } else { "2" };
                 let sort_marker = if cycles == 2 { '▼' } else { '▲' };
-                for _attempt in 0..600 {
+                // Wall-clock budget, not attempt count: slow CI runners need
+                // real seconds for the Tokio demo sequence to land.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                loop {
                     cx.run_until_parked();
                     let done = spreadsheet.update(&mut cx, |this, _| {
                         let state = this.session.state();
                         state.displayed_cell(0, 0) == first_row_value
                             && state.column_heading(0).contains(sort_marker)
                     });
-                    if done {
+                    if done || std::time::Instant::now() >= deadline {
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    std::thread::sleep(std::time::Duration::from_millis(25));
                 }
             }
             ScreenshotState::FilterDraft => {
@@ -5205,19 +5132,7 @@ mod tests {
                 let session = spreadsheet.update(&mut cx, |this, _| this.session.clone());
                 let weak = spreadsheet.downgrade();
                 // Wait for startup attach/open to settle (see the sort arm).
-                for _attempt in 0..50 {
-                    cx.run_until_parked();
-                    let open = spreadsheet.update(&mut cx, |this, _| {
-                        let state = this.session.state();
-                        state.table_id.is_some()
-                            && !state.backends.is_empty()
-                            && state.workspace_dir.is_some()
-                    });
-                    if open {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
+                wait_for_settled_open(&mut cx, &spreadsheet);
                 cx.update(|app| {
                     app.spawn(async move |cx| {
                         for (row, text) in ["10", "20", "30", "40"].into_iter().enumerate() {
@@ -5250,16 +5165,17 @@ mod tests {
                     .detach();
                 });
                 // Poll until the formula results are visible (see the sort arm).
-                for _attempt in 0..50 {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                loop {
                     cx.run_until_parked();
                     let done = spreadsheet.update(&mut cx, |this, _| {
                         let state = this.session.state();
                         state.displayed_cell(1, 0) == "100" && state.displayed_cell(1, 1) == "25"
                     });
-                    if done {
+                    if done || std::time::Instant::now() >= deadline {
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    std::thread::sleep(std::time::Duration::from_millis(25));
                 }
             }
             ScreenshotState::CsvPathPrompt => {
@@ -5786,39 +5702,20 @@ mod tests {
     }
 
     #[test]
-    fn next_note_name_avoids_existing_ids() {
-        assert_eq!(next_note_name(&[]), "Note");
-        let first = NoteSummary {
-            id: note_id("Note"),
-            title: "Note".to_string(),
-            tags: Vec::new(),
-            aliases: Vec::new(),
-        };
-        assert_eq!(next_note_name(std::slice::from_ref(&first)), "Note 2");
-        let second = NoteSummary {
-            id: note_id("Note 2"),
-            title: "Note 2".to_string(),
-            tags: Vec::new(),
-            aliases: Vec::new(),
-        };
-        assert_eq!(next_note_name(&[first, second]), "Note 3");
-    }
-
-    #[test]
     fn notes_presentation_helpers_render_the_shared_state() {
         let state = notes_state();
-        assert_eq!(notes_bottom_line(&state), "27 chars · 5 lines");
+        assert_eq!(notes_status_line(&state), "27 chars · 5 lines");
 
         let mut dirty = notes_state();
         dirty.editing = true;
         dirty.draft = "changed".to_string();
         assert!(dirty.is_dirty());
-        assert_eq!(notes_bottom_line(&dirty), "7 chars · 1 lines · edited");
+        assert_eq!(notes_status_line(&dirty), "7 chars · 1 lines · edited");
 
         let mut filtered = notes_state();
         filtered.tag_filter = Some("travel".to_string());
         filtered.status = "saved".to_string();
-        assert_eq!(notes_bottom_line(&filtered), "27 chars · 5 lines · #travel");
+        assert_eq!(notes_status_line(&filtered), "27 chars · 5 lines · #travel");
 
         let link = NoteLink {
             kind: LinkKind::Note,

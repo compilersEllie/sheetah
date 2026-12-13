@@ -76,6 +76,30 @@ pub struct TaskMarker {
     pub checked: bool,
 }
 
+/// The indentation of a task line: the leading spaces of its source prefix,
+/// preserved so nested tasks stay indented once the marker is handled.
+pub fn task_indent(prefix: &str) -> String {
+    " ".repeat(prefix.chars().take_while(|ch| *ch == ' ').count())
+}
+
+/// Remove the leading `[ ] ` / `[x] ` / `[X] ` task marker (or a bare marker)
+/// from a line's first span, for frontends that render a real checkbox
+/// instead of the textual marker.
+pub fn strip_task_marker(line: &mut MarkdownLine) {
+    let Some(first) = line.spans.first_mut() else {
+        return;
+    };
+    for marker in ["[ ] ", "[x] ", "[X] "] {
+        if let Some(rest) = first.text.strip_prefix(marker) {
+            first.text = rest.to_owned();
+            return;
+        }
+    }
+    if matches!(first.text.as_str(), "[ ]" | "[x]" | "[X]") {
+        first.text.clear();
+    }
+}
+
 /// Horizontal alignment of a GFM table column.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ColumnAlignment {

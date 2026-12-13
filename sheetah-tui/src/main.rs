@@ -11,6 +11,7 @@ use crossterm::{
 use ratatui::{Terminal, backend::CrosstermBackend};
 use sheetah_model::{
     frontend::CursorMovement,
+    frontend::is_markdown_path,
     frontend::{CommandOutcome, FileNoteStore, Key},
     frontend::{InputMode, SpreadsheetSession},
     frontend::{KeyModifiers as ChordModifiers, Settings},
@@ -47,6 +48,9 @@ struct App {
     tree_view: TreeView,
     /// Truecolor palette from the shared theme, loaded from settings.
     palette: theme::Palette,
+    /// Uid of the selected note as last recorded in the global settings
+    /// (`notes.last_opened`); selection changes are recorded when they differ.
+    last_recorded_note: Option<String>,
 }
 
 /// Events driving the interactive loop: terminal input and debounced
@@ -65,7 +69,25 @@ enum WatchCommand {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (workspace, args) = cli::split_workspace_flag(&args);
+    // Global flags may lead in any order before the subcommand.
+    let mut workspace = None;
+    let mut vault = None;
+    let mut args = args;
+    loop {
+        let (split, rest) = cli::split_workspace_flag(&args);
+        if split.is_some() {
+            workspace = split;
+            args = rest;
+            continue;
+        }
+        let (split, rest) = cli::split_vault_flag(&args);
+        if split.is_some() {
+            vault = split;
+            args = rest;
+            continue;
+        }
+        break;
+    }
     if !args.is_empty() {
         return match cli::parse(&args) {
             Ok(command) => cli::run_in(command, workspace).await,
@@ -75,11 +97,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
         };
     }
-    run_tui(workspace).await
+    run_tui(workspace, vault).await
 }
 
 /// Open the interactive terminal UI on the local database.
-async fn run_tui(workspace: Option<std::path::PathBuf>) -> Result<(), Box<dyn Error>> {
+async fn run_tui(
+    workspace: Option<std::path::PathBuf>,
+    vault: Option<std::path::PathBuf>,
+) -> Result<(), Box<dyn Error>> {
     let mut settings = Settings::load().unwrap_or_else(|error| {
         eprintln!("sheetah: {error}; using default settings");
         Settings::default()
@@ -90,6 +115,10 @@ async fn run_tui(workspace: Option<std::path::PathBuf>) -> Result<(), Box<dyn Er
     let workspace_dir = settings.workspace_dir();
     if let Err(error) = settings.overlay_workspace_config(&workspace_dir) {
         eprintln!("sheetah: {error}; ignoring workspace settings overlay");
+    }
+    // A --vault flag wins over both settings layers for this run.
+    if let Some(vault) = vault {
+        settings.notes.vault_path = vault;
     }
     let spreadsheet =
         sheetah_model::frontend::local_at(settings.resolve_in_workspace(&settings.database.path));
@@ -112,23 +141,32 @@ async fn run_tui(workspace: Option<std::path::PathBuf>) -> Result<(), Box<dyn Er
     let vault_path = settings.resolve_in_workspace(&settings.notes.vault_path);
     let notes = sheetah_model::frontend::local_notes(vault_path.clone());
     notes.open().await?;
+    if let Some(uid) = &settings.notes.last_opened {
+        let _ = notes.restore_by_uid(uid).await;
+    }
     let mut tree = WorkspaceTree::new();
     tree.sync_tables("local", &spreadsheet.state().tables)?;
     let mut tree_view = TreeView::new(&tree);
     if let Some(id) = spreadsheet.state().table_id {
         tree_view.select(&NodeId::Table(id));
     }
+    let last_recorded_note = notes.state().selected.as_ref().map(|id| id.uid.to_string());
     let mut app = App {
         view: View::Tables,
         pane: Pane::Grid,
         spreadsheet,
         notes,
         notes_scroll: 0,
-        workspace_dir: None,
+        // The workspace was already attached above, so seed the synced
+        // directory: leaving it `None` would make the first keypress look
+        // like a workspace switch and re-root notes at the spreadsheet
+        // session's vault, discarding a `--vault` override's session.
+        workspace_dir: Some(workspace_dir.clone()),
         vault_watch: None,
         tree,
         tree_view,
         palette: theme::Palette::load(&settings.appearance),
+        last_recorded_note,
     };
 
     let (event_tx, event_rx) = std::sync::mpsc::channel::<AppEvent>();
@@ -204,10 +242,7 @@ fn spawn_vault_watcher(
             }
             match notify_rx.recv_timeout(std::time::Duration::from_millis(50)) {
                 Ok(Ok(event)) => {
-                    let markdown = event.paths.iter().any(|path| {
-                        path.extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-                    });
+                    let markdown = event.paths.iter().any(|path| is_markdown_path(path));
                     if !markdown {
                         continue;
                     }
@@ -240,6 +275,20 @@ async fn run_loop(
             .tree
             .sync_tables("local", &app.spreadsheet.state().tables)?;
         app.tree_view.apply(&app.tree, &delta);
+        // Persist selection changes as the last-opened note (restored on
+        // the next launch); the diff keeps this to one write per change.
+        let selected_uid = app
+            .notes
+            .state()
+            .selected
+            .as_ref()
+            .map(|id| id.uid.to_string());
+        if selected_uid != app.last_recorded_note {
+            if let Some(uid) = &selected_uid {
+                let _ = Settings::record_last_opened_in_global(uid);
+            }
+            app.last_recorded_note = selected_uid;
+        }
         terminal.draw(|frame| match app.view {
             View::Tables => ui::draw(
                 frame,
@@ -1140,6 +1189,7 @@ mod tests {
                 tree,
                 tree_view,
                 palette: crate::theme::Palette::default(),
+                last_recorded_note: None,
             },
             db,
         ))
@@ -1234,6 +1284,7 @@ mod tests {
             tree: WorkspaceTree::new(),
             tree_view: TreeView::new(&WorkspaceTree::new()),
             palette: crate::theme::Palette::default(),
+            last_recorded_note: None,
         };
         let alpha_uid = app.notes.state().selected.expect("alpha selected").uid;
 

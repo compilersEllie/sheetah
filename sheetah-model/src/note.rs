@@ -322,6 +322,13 @@ pub struct NoteLink {
     pub raw: String,
 }
 
+impl NoteLink {
+    /// The link's display text: its label when present, otherwise the target.
+    pub fn display_text(&self) -> String {
+        self.label.clone().unwrap_or_else(|| self.target.clone())
+    }
+}
+
 /// Read-only view of a note source string.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParsedNote {

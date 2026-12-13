@@ -18,8 +18,9 @@ use parallax::widgets::{ControlSize, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
     self, ColorMode, Command, FilePickerMode, InlineStyle, InputMode, MarkdownLineKind,
     NotesSession, PathPrompt, SessionWorker, SpreadsheetSession, TableId, TableSummary, close_tab,
-    filtered_options, looks_like_markdown, note_counts, open_or_activate_tab,
-    ordered_entry_indexes, record_recent, render_markdown_cached, spreadsheet_column_name,
+    column_editor_heading, command_step_signature, csv_file_name_for_table, filtered_options,
+    looks_like_markdown, next_note_name, note_counts, open_or_activate_tab, ordered_entry_indexes,
+    record_recent, render_markdown_cached, selected_cell_address, spreadsheet_column_name,
     table_title, toggle_pin,
 };
 #[cfg(feature = "backend-sqlite")]
@@ -34,50 +35,10 @@ type NotesHandle = frontend::LocalNotesSession;
 #[cfg(not(feature = "backend-sqlite"))]
 type NotesHandle = frontend::MemoryNotesSession;
 
-// The four draft adapters below (`replace_draft`, `replace_rename_draft`,
-// `replace_column_editor_name`, `sync_palette_query`) exist because the
-// session has no whole-draft command: `Command::InsertText`/`Backspace`
-// append and delete, so seeding a field from arbitrary text would replay the
-// whole string one command at a time. They drive the same char-level API the
-// command handlers use. Convert them (or add a set-draft command) when the
-// model grows one.
-
-/// Replace the session's edit draft with `text`, using the session's char-level
-/// edit API (there is no whole-text setter).
-fn replace_draft(session: &SpreadsheetSession, text: &str) {
-    session.start_edit();
-    let draft = session.state().draft;
-    for _ in draft.chars() {
-        session.pop_edit_char();
-    }
-    for ch in text.chars() {
-        session.push_edit_char(ch);
-    }
-}
-
-/// Replace the session's path-prompt draft with `text` (native dialogs on
-/// other shells sync back through the model's setter).
-fn replace_path_draft(session: &SpreadsheetSession, text: &str) {
-    let draft = session.state().path_draft;
-    for _ in draft.chars() {
-        session.pop_path_char();
-    }
-    for ch in text.chars() {
-        session.push_path_char(ch);
-    }
-}
-
-/// Replace the session's rename draft with `text`, using the session's
-/// char-level rename API (call `begin_rename` first).
-fn replace_rename_draft(session: &SpreadsheetSession, text: &str) {
-    let draft = session.state().rename_draft;
-    for _ in draft.chars() {
-        session.pop_rename_char();
-    }
-    for ch in text.chars() {
-        session.push_rename_char(ch);
-    }
-}
+// Whole-string draft sync for IME-backed fields goes through the model's
+// whole-draft setters (`set_edit_draft`, `set_rename_draft`,
+// `set_column_editor_name`, `set_path_draft`, `set_palette_query`) instead of
+// replaying char-by-char edits.
 
 /// Open the column editor for `column` and return the name to seed the field
 /// with. The shared `Command::BeginColumnEditor` opens on the *selected*
@@ -87,22 +48,9 @@ fn open_column_editor(session: &SpreadsheetSession, column: u32) -> Option<Strin
     session.state().column_editor.map(|editor| editor.name)
 }
 
-/// Replace the column editor's name draft with `text` via its char-level API.
-fn replace_column_editor_name(session: &SpreadsheetSession, text: &str) {
-    let Some(editor) = session.state().column_editor else {
-        return;
-    };
-    for _ in editor.name.chars() {
-        session.pop_column_editor_char();
-    }
-    for ch in text.chars() {
-        session.push_column_editor_char(ch);
-    }
-}
-
 /// Write `text` into the column editor and commit it through the session.
 async fn commit_column_editor_text(session: &SpreadsheetSession, text: &str) {
-    replace_column_editor_name(session, text);
+    session.set_column_editor_name(text);
     match session.commit_column_editor().await {
         Ok(()) if session.state().column_editor.is_some() => {
             let state = session.state();
@@ -190,7 +138,8 @@ async fn autosave_cell(session: &SpreadsheetSession, text: &str) {
     if displayed == text && state.input_mode() != InputMode::Editing {
         return;
     }
-    replace_draft(session, text);
+    session.start_edit();
+    session.set_edit_draft(text);
     if let Err(error) = session.commit_edit().await {
         log::error!("cell autosave failed: {error}");
     }
@@ -216,19 +165,6 @@ async fn autosave_note<S: sheetah_model::frontend::NoteStore>(notes: &NotesSessi
 /// Commands button, since there is no keyboard shortcut harness here).
 async fn open_palette(session: &SpreadsheetSession) {
     dispatch(session, Command::BeginCommandPalette).await;
-}
-
-/// Replace the palette query with the field's text via its char-level API.
-fn sync_palette_query(session: &SpreadsheetSession, text: &str) {
-    let Some(palette) = session.state().command_palette else {
-        return;
-    };
-    for _ in palette.query.chars() {
-        session.pop_palette_char();
-    }
-    for ch in text.chars() {
-        session.push_palette_char(ch);
-    }
 }
 
 /// Choose palette entry `ix` and run it (`Commit` executes the selection).
@@ -586,46 +522,6 @@ struct PaletteFlow {
     free_text: bool,
 }
 
-/// Parse `input` as CSV (RFC-4180-style quoted cells; commas + newlines
-/// inside quotes; `""` escape), returning rows of cells.
-fn parse_csv(input: &str) -> Vec<Vec<String>> {
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut row: Vec<String> = Vec::new();
-    let mut cell = String::new();
-    let mut in_quotes = false;
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if in_quotes {
-            if ch == '"' {
-                if chars.peek() == Some(&'"') {
-                    cell.push('"');
-                    chars.next();
-                } else {
-                    in_quotes = false;
-                }
-            } else {
-                cell.push(ch);
-            }
-        } else {
-            match ch {
-                '"' if cell.is_empty() => in_quotes = true,
-                ',' => row.push(std::mem::take(&mut cell)),
-                '\n' => {
-                    row.push(std::mem::take(&mut cell));
-                    rows.push(std::mem::take(&mut row));
-                }
-                '\r' => {}
-                _ => cell.push(ch),
-            }
-        }
-    }
-    if !cell.is_empty() || !row.is_empty() {
-        row.push(cell);
-        rows.push(row);
-    }
-    rows
-}
-
 /// A single-component file/new name: trimmed, no separators or traversal.
 fn sanitized_file_name(input: &str) -> Option<String> {
     let trimmed = input.trim();
@@ -659,7 +555,7 @@ async fn rename_sheet_to(session: &SpreadsheetSession, id: TableId, new_name: &s
         return;
     }
     dispatch(session, Command::BeginRename).await;
-    replace_rename_draft(session, new_name);
+    session.set_rename_draft(new_name);
     if let Err(error) = session.commit_rename().await {
         log::error!("rename table failed: {error}");
     }
@@ -746,17 +642,6 @@ fn tree_from_files(files: &[TreeFile]) -> Vec<FileNode> {
     roots
 }
 
-/// CSV text for the file tree's sheet preview: a header row plus one line
-/// per snapshot row.
-fn csv_from_rows(header: &[String], rows: &[Vec<String>]) -> String {
-    let mut out = header.join(",");
-    for row in rows {
-        out.push('\n');
-        out.push_str(&row.join(","));
-    }
-    out
-}
-
 /// Load the file tree's contents from the live sessions: every note (by
 /// name, with its stored source) under `notes/`, and every table as CSV
 /// under `sheets/<table name>.csv`. Until Android storage exists these
@@ -790,10 +675,12 @@ async fn load_tree_files<S: sheetah_model::frontend::NoteStore>(
                     let width = rows.first().map_or(0, Vec::len);
                     (0..width).map(spreadsheet_column_name).collect()
                 };
-                let safe_name = table.name.replace('/', "-");
+                let mut records = vec![header];
+                records.extend(rows);
                 files.push(TreeFile {
-                    path: std::path::PathBuf::from("sheets").join(format!("{safe_name}.csv")),
-                    content: Some(csv_from_rows(&header, &rows)),
+                    path: std::path::PathBuf::from("sheets")
+                        .join(csv_file_name_for_table(&table.name)),
+                    content: Some(frontend::csv::write(&records)),
                 });
             }
             Err(error) => log::error!("loading {} for the file tree failed: {error}", table.name),
@@ -1090,6 +977,9 @@ struct Demo {
     /// Outcome of the last native file dialog (picked path or the error it
     /// surfaced), shown beside the sheet status until the next dialog runs.
     dialog_notice: Option<String>,
+    /// Uid of the selected note as last recorded in the global settings
+    /// (`notes.last_opened`); render-time diffs record changes when they differ.
+    last_recorded_note: Option<String>,
     /// `System` opens the OS document picker for CSV paths; `InApp` uses
     /// the filesystem browser below instead (the workspace step always
     /// browses: the platform layer has no folder picker).
@@ -1140,16 +1030,9 @@ fn initial_appearance_mode() -> ColorMode {
 /// (desktop persistent builds only; a best-effort write).
 #[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
 fn persist_appearance_mode(dir: &std::path::Path, mode: ColorMode) {
-    let path = dir.join(sheetah_model::frontend::WORKSPACE_CONFIG_FILE);
-    let mut config = match sheetah_model::frontend::WorkspaceConfig::load_or_default(&path) {
-        Ok(config) => config,
-        Err(error) => {
-            log::warn!("ignoring unreadable workspace config: {error}");
-            return;
-        }
-    };
-    config.settings.appearance.color_mode = mode;
-    if let Err(error) = config.write_to(&path) {
+    if let Err(error) = sheetah_model::frontend::WorkspaceConfig::update_at(dir, |settings| {
+        settings.appearance.color_mode = mode;
+    }) {
         log::warn!("cannot persist appearance choice: {error}");
     }
 }
@@ -1157,16 +1040,9 @@ fn persist_appearance_mode(dir: &std::path::Path, mode: ColorMode) {
 /// Persist a file-picker choice into the workspace config (best-effort).
 #[cfg(feature = "backend-sqlite")]
 fn persist_file_picker_mode(dir: &std::path::Path, mode: FilePickerMode) {
-    let path = dir.join(sheetah_model::frontend::WORKSPACE_CONFIG_FILE);
-    let mut config = match sheetah_model::frontend::WorkspaceConfig::load_or_default(&path) {
-        Ok(config) => config,
-        Err(error) => {
-            log::warn!("ignoring unreadable workspace config: {error}");
-            return;
-        }
-    };
-    config.settings.files.file_picker = mode;
-    if let Err(error) = config.write_to(&path) {
+    if let Err(error) = sheetah_model::frontend::WorkspaceConfig::update_at(dir, |settings| {
+        settings.files.file_picker = mode;
+    }) {
         log::warn!("cannot persist file picker choice: {error}");
     }
 }
@@ -1182,6 +1058,19 @@ struct PersistentRoot {
 }
 
 impl PersistentRoot {
+    /// The last-opened note uid from the overlaid settings (`None` on
+    /// builds without persistent settings, where nothing survives a launch).
+    fn last_opened(&self) -> Option<String> {
+        #[cfg(feature = "backend-sqlite")]
+        {
+            self.settings.notes.last_opened.clone()
+        }
+        #[cfg(not(feature = "backend-sqlite"))]
+        {
+            None
+        }
+    }
+
     /// The file-picker preference from the overlaid settings (system picker
     /// on builds without persistent settings).
     fn file_picker(&self) -> FilePickerMode {
@@ -1377,6 +1266,7 @@ struct Startup {
 async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
     notes: NotesSession<S>,
     session: SpreadsheetSession,
+    last_opened: Option<String>,
 ) -> Startup {
     if notes.state().notes.is_empty() {
         for (id, source) in SAMPLE_NOTES {
@@ -1387,6 +1277,11 @@ async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
         if let Err(error) = notes.select_note_by_name("inbox").await {
             log::error!("select the first note failed: {error}");
         }
+    }
+    if let Some(uid) = &last_opened
+        && let Err(error) = notes.restore_by_uid(uid).await
+    {
+        log::error!("restore the last-opened note failed: {error}");
     }
     let files = load_tree_files(&notes, &session).await;
     let notes_state = notes.state();
@@ -1416,8 +1311,9 @@ async fn startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
     session: SpreadsheetSession,
     root: PersistentRoot,
 ) -> Startup {
+    let last_opened = root.last_opened();
     let session = open_sessions(&notes, session, root).await;
-    finish_startup(notes, session).await
+    finish_startup(notes, session, last_opened).await
 }
 
 impl Demo {
@@ -1433,13 +1329,7 @@ impl Demo {
     {
         let state_before = self.session.state();
         let prompt_before = state_before.path_prompt;
-        let step_before = state_before.command_step.as_ref().map(|step| {
-            (
-                step.flow_id.to_string(),
-                step.answers.len(),
-                step.prompt.clone(),
-            )
-        });
+        let step_before = command_step_signature(&state_before);
         let (sender, receiver) = tokio::sync::oneshot::channel::<T>();
         let job = async move {
             let value = work.await;
@@ -1538,7 +1428,7 @@ impl Demo {
                     .workspace_dir
                     .clone()
                     .unwrap_or_else(|| std::path::PathBuf::from("."));
-                let suggested = format!("{}.csv", state.active_table_name().replace('/', "-"));
+                let suggested = csv_file_name_for_table(state.active_table_name());
                 let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
                 cx.spawn(async move |this, cx| {
                     let picked = match receiver.await {
@@ -1583,7 +1473,7 @@ impl Demo {
                 self.run_on_worker(
                     cx,
                     async move {
-                        replace_path_draft(&session, &path.to_string_lossy());
+                        session.set_path_draft(path.to_string_lossy().into_owned());
                         session.dispatch(Command::Commit).await
                     },
                     move |this, cx, result| {
@@ -1599,7 +1489,7 @@ impl Demo {
                 self.run_on_worker(
                     cx,
                     async move {
-                        replace_path_draft(&session, &path.to_string_lossy());
+                        session.set_path_draft(path.to_string_lossy().into_owned());
                         let result = session.dispatch(Command::Commit).await;
                         (path, result)
                     },
@@ -1754,9 +1644,8 @@ impl Demo {
                                 let Some(dir) = this.fs_browser_dir.clone() else {
                                     return;
                                 };
-                                let suggested = format!(
-                                    "{}.csv",
-                                    this.session.state().active_table_name().replace('/', "-")
+                                let suggested = csv_file_name_for_table(
+                                    this.session.state().active_table_name(),
                                 );
                                 this.apply_prompt_pick(
                                     PathPrompt::ExportCsv,
@@ -1822,12 +1711,7 @@ impl Demo {
         if step.flow_id != "workspace.switch" || !step.free_text {
             return;
         }
-        let signature = (
-            step.flow_id.to_string(),
-            step.answers.len(),
-            step.prompt.clone(),
-        );
-        if Some(signature) == step_before {
+        if command_step_signature(&state) == step_before {
             return;
         }
         self.ensure_fs_browser();
@@ -1939,6 +1823,7 @@ impl Demo {
             pending_cell_sync: false,
             starting: true,
             dialog_notice: None,
+            last_recorded_note: None,
             file_picker_mode,
             fs_browser_dir: None,
             fs_browser_entries: Vec::new(),
@@ -2012,7 +1897,7 @@ impl Demo {
                         // text on every change (see the draft adapters).
                         this.session.set_command_step_draft(text);
                     } else {
-                        sync_palette_query(&this.session, &text);
+                        this.session.set_palette_query(text);
                     }
                     cx.notify();
                 }
@@ -2438,7 +2323,7 @@ impl Demo {
         self.run_on_worker(
             cx,
             async move {
-                replace_rename_draft(&session, &text);
+                session.set_rename_draft(text);
                 match session.commit_rename().await {
                     Ok(()) => log::info!("table renamed"),
                     Err(error) => log::error!("table rename failed: {error}"),
@@ -3290,7 +3175,13 @@ impl Demo {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let rows = parse_csv(content);
+        let rows = match frontend::csv::parse(content) {
+            Ok(rows) => rows,
+            Err(error) => {
+                log::error!("open external csv: {error}");
+                return;
+            }
+        };
         if rows.is_empty() {
             return;
         }
@@ -3328,7 +3219,8 @@ impl Demo {
                             },
                         )
                         .await;
-                        replace_draft(&session, value);
+                        session.start_edit();
+                        session.set_edit_draft(value);
                         if let Err(error) = session.commit_edit().await {
                             log::error!("csv cell commit failed: {error}");
                         }
@@ -3350,8 +3242,7 @@ impl Demo {
 
     /// Create a note and show it in the editor.
     fn new_note(&mut self, cx: &mut Context<Self>) {
-        let count = self.notes.state().notes.len();
-        let name = format!("note-{}", count + 1);
+        let name = next_note_name(&self.notes.state().notes);
         let notes = self.notes.clone();
         let work_name = name.clone();
         self.run_on_worker(
@@ -4136,7 +4027,7 @@ impl Demo {
 
     fn sheet_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.session.state();
-        let (selected_col, selected_row) = (state.selected_column(), state.selected_row());
+        let selected_col = state.selected_column();
         let border = cx.theme().colors.border;
         let danger = cx.theme().colors.danger;
         let primary = cx.theme().colors.primary;
@@ -4185,7 +4076,7 @@ impl Demo {
             }));
 
         let editor_row = state.column_editor.clone().map(|editor| {
-            let heading = format!("Edit column {}", state.column_name(editor.column));
+            let heading = column_editor_heading(&state, &editor);
             let kind = editor.kind().label().to_string();
             div()
                 .flex()
@@ -4230,7 +4121,7 @@ impl Demo {
                 )
         });
 
-        let rows: Vec<AnyElement> = (0..state.cells.len())
+        let rows: Vec<AnyElement> = (0..state.row_order.len())
             .map(|r| {
                 div()
                     .flex()
@@ -4296,11 +4187,7 @@ impl Demo {
                 .child(nav("▶", "nav-right", 1, 0))
         };
 
-        let address = format!(
-            "{}{}",
-            spreadsheet_column_name(selected_col as usize),
-            selected_row + 1
-        );
+        let address = selected_cell_address(&state);
         let status = match &self.dialog_notice {
             Some(notice) => format!("{} — {notice}", state.status),
             None => state.status.clone(),
@@ -4410,6 +4297,22 @@ impl Render for Demo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.starting {
             return self.loading_view(cx);
+        }
+        // Persist selection changes as the last-opened note (restored on
+        // the next launch); the diff keeps this to one write per change.
+        let selected_uid = self
+            .notes
+            .state()
+            .selected
+            .as_ref()
+            .map(|id| id.uid.to_string());
+        if selected_uid != self.last_recorded_note {
+            if let Some(uid) = &selected_uid {
+                // Qualified: the `Settings` import is gated on the sqlite
+                // feature, but recording works in memory builds too.
+                let _ = sheetah_model::frontend::Settings::record_last_opened_in_global(uid);
+            }
+            self.last_recorded_note = selected_uid;
         }
         if self.pending_palette_clear {
             self.pending_palette_clear = false;
@@ -4710,7 +4613,8 @@ mod tests {
     fn replacing_the_draft_keeps_only_the_new_text() {
         let session = session();
         session.select_cell(0, 0);
-        replace_draft(&session, "123");
+        session.start_edit();
+        session.set_edit_draft("123");
         assert_eq!(session.state().draft, "123");
     }
 
@@ -4718,7 +4622,8 @@ mod tests {
     fn committing_a_cell_writes_it_through_the_session() {
         let session = session();
         session.select_cell(0, 0);
-        replace_draft(&session, "42");
+        session.start_edit();
+        session.set_edit_draft("42");
         pollster::block_on(session.commit_edit()).expect("commit the edit");
         assert_eq!(session.state().displayed_cell(0, 0), "42");
     }
@@ -4727,7 +4632,7 @@ mod tests {
     fn renaming_a_table_writes_it_through_the_session() {
         let session = session();
         session.begin_rename();
-        replace_rename_draft(&session, "Renamed");
+        session.set_rename_draft("Renamed");
         pollster::block_on(session.commit_rename()).expect("commit the rename");
         assert_eq!(session.state().active_table_name(), "Renamed");
     }
@@ -4882,12 +4787,33 @@ mod tests {
     }
 
     #[test]
+    fn startup_restores_the_last_opened_note_by_uid() {
+        let notes = frontend::memory_notes();
+        pollster::block_on(notes.open()).expect("open the notes session");
+        pollster::block_on(notes.create_note("inbox", "# Inbox\n")).expect("create inbox");
+        pollster::block_on(notes.create_note("guide", "# Guide\n")).expect("create guide");
+        let guide_uid = notes
+            .state()
+            .notes
+            .iter()
+            .find(|note| note.title == "guide")
+            .expect("guide listed")
+            .id
+            .uid
+            .to_string();
+        let sheet = frontend::memory();
+        pollster::block_on(sheet.open()).expect("open the in-memory session");
+        let startup = pollster::block_on(finish_startup(notes, sheet, Some(guide_uid)));
+        assert_eq!(startup.first_note, "guide", "the restored note is selected");
+    }
+
+    #[test]
     fn startup_seeds_a_fresh_vault_and_lists_the_tree() {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         let sheet = frontend::memory();
         pollster::block_on(sheet.open()).expect("open the in-memory session");
-        let startup = pollster::block_on(finish_startup(notes, sheet));
+        let startup = pollster::block_on(finish_startup(notes, sheet, None));
         assert_eq!(startup.first_note, "inbox", "the seeded note is selected");
         assert!(
             startup.first_sheet.is_some(),
@@ -5007,7 +4933,8 @@ mod tests {
         // Unicode text; the draft API is char-based, never byte-based.
         let session = session();
         session.select_cell(0, 0);
-        replace_draft(&session, "héllo 🌍");
+        session.start_edit();
+        session.set_edit_draft("héllo 🌍");
         pollster::block_on(session.commit_edit()).expect("commit unicode");
         assert_eq!(session.state().displayed_cell(0, 0), "héllo 🌍");
     }
@@ -5485,29 +5412,6 @@ mod tests {
         }
         assert_eq!(errors.len(), 2);
         assert_eq!(errors[1].row, 3);
-    }
-
-    #[test]
-    fn csv_parsing_handles_quotes_commas_and_newlines() {
-        let rows = parse_csv(
-            r#"a,b,c
-1,"x,y","say ""hi"""
-2,"multi
-line",z
-"#,
-        );
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0], vec!["a", "b", "c"]);
-        assert_eq!(rows[1], vec!["1", "x,y", r#"say "hi""#]);
-        assert_eq!(
-            rows[2],
-            vec![
-                "2",
-                "multi
-line",
-                "z"
-            ]
-        );
     }
 
     #[test]

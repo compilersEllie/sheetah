@@ -50,7 +50,14 @@ tables`, `show`, `new`, ...). Relative to the workspace directory unless absolut
 ### `notes.vault_path`
 
 Markdown vault opened by the notes views. Relative to the workspace directory unless absolute.
-Default: `notes`.
+Default: `notes`. The interactive TUI accepts a `--vault DIR` flag overriding this for the run;
+the GPUI Settings tab (Storage → Choose vault…) picks a directory and persists it here.
+
+### `notes.last_opened`
+
+Uid (hyphenated UUID string) of the last selected note, recorded by the shells whenever the
+selection changes and restored on launch when that note still exists in the vault. Maintained
+by the shells; hand-editing is unnecessary. Default: `null` (no restore; the first note opens).
 
 ### `active_workspace` and `recent_workspaces`
 
