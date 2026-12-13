@@ -11,15 +11,18 @@ For the showcase view, see [`gallery.md`](gallery.md): every image below
 plus the terminal backend-tree shot and the Parallax Android captures in
 one scroll, grouped by surface with a capability matrix up top and a
 "how to get there" line per shot. It is generated from the manifest in
-`scripts/build-gallery.py` (which also renders the standalone, filterable
+`scripts/build-gallery.py` (which also renders the filterable
 [`gallery.html`](gallery.html)); run `python3 scripts/build-gallery.py`
 to refresh it after regenerating any screenshot, and
 `python3 scripts/build-gallery.py --check` to verify coverage. CI runs
-that check beside the Markdown link check, and the GitHub Pages site
-(`scripts/build-site.py`, `.github/workflows/pages.yml`) publishes this
-documentation and the gallery at
-<https://blog.mimir.systems/sheetah/>. The sections below remain
-the deep-dive captions and per-script regeneration commands.
+that check beside the Markdown link check. On the GitHub Pages site
+(`scripts/build-site.py`, `.github/workflows/pages.yml`) this same
+gallery is the single integrated page at
+<https://blog.mimir.systems/sheetah/gallery/> — there is no separate
+gallery page or app. This document itself (the capture recipes below)
+stays in the repo rather than on the site; gallery detail links point
+here on GitHub. The sections below remain the deep-dive captions and
+per-script regeneration commands.
 
 ## Current UI
 
