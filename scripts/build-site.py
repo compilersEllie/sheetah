@@ -236,6 +236,8 @@ class SiteBuilder:
 
         nav = "".join(nav_link(label, target) for label, target in NAV)
         nav += f'<a href="https://github.com/{REPO_SLUG}">GitHub</a>'
+        # Home page's title is already the site name; don't duplicate it.
+        doc_title = "Sheetah" if title == "Sheetah" else f"{title} — Sheetah"
         icon = rel_url(site_dir, "assets/icons/sheetah.svg")
         edit = ""
         if source is not None:
@@ -245,7 +247,7 @@ class SiteBuilder:
         return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(title)} — Sheetah</title>
+<title>{html.escape(doc_title)}</title>
 <link rel="icon" href="{icon}">
 <style>{CSS}</style></head><body>
 <header class="site-header"><a class="brand" href="{rel_url(site_dir, '')}"><img src="{icon}" alt="" width="28" height="28"> Sheetah</a>
