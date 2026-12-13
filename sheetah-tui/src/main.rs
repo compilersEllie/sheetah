@@ -1,5 +1,6 @@
 mod cli;
 mod frontend;
+mod theme;
 mod ui;
 
 use crossterm::{
@@ -44,6 +45,8 @@ struct App {
     notes_scroll: u16,
     tree: WorkspaceTree,
     tree_view: TreeView,
+    /// Truecolor palette from the shared theme, loaded from settings.
+    palette: theme::Palette,
 }
 
 /// Events driving the interactive loop: terminal input and debounced
@@ -125,6 +128,7 @@ async fn run_tui(workspace: Option<std::path::PathBuf>) -> Result<(), Box<dyn Er
         vault_watch: None,
         tree,
         tree_view,
+        palette: theme::Palette::load(&settings.appearance),
     };
 
     let (event_tx, event_rx) = std::sync::mpsc::channel::<AppEvent>();
@@ -243,8 +247,9 @@ async fn run_loop(
                 &app.tree,
                 &app.tree_view,
                 app.pane == Pane::Tree,
+                app.palette,
             ),
-            View::Notes => ui::draw_notes(frame, &app.notes.state(), app.notes_scroll),
+            View::Notes => ui::draw_notes(frame, &app.notes.state(), app.notes_scroll, app.palette),
         })?;
         match receiver.recv()? {
             AppEvent::Term(Event::Key(key)) if key.kind == KeyEventKind::Press => {
@@ -1134,6 +1139,7 @@ mod tests {
                 vault_watch: None,
                 tree,
                 tree_view,
+                palette: crate::theme::Palette::default(),
             },
             db,
         ))
@@ -1227,6 +1233,7 @@ mod tests {
             vault_watch: None,
             tree: WorkspaceTree::new(),
             tree_view: TreeView::new(&WorkspaceTree::new()),
+            palette: crate::theme::Palette::default(),
         };
         let alpha_uid = app.notes.state().selected.expect("alpha selected").uid;
 

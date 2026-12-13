@@ -66,6 +66,10 @@ pub use crate::settings::{
     Keybindings, Settings, WORKSPACE_CONFIG_FILE, WorkspaceConfig,
 };
 
+// Theme -----------------------------------------------------------------------------------
+
+pub use crate::theme::{ThemePalette, parse_hex_color};
+
 // Notes -------------------------------------------------------------------------------------
 
 pub use crate::cursor::{Cursor, CursorMovement, selection_range};

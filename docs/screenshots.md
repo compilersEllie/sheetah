@@ -321,8 +321,11 @@ scripts/capture-tui-screenshot.sh tui.png
 
 The script builds `sheetah-tui`, runs it in a fresh 90x28 tmux pane, sends the keys that create
 the demo state shown above, captures the pane with ANSI colors, and renders it with
-`scripts/render-tui-pane.py`. It uses a temporary working directory, so it never touches the
-runtime `sheetah.sqlite`; an optional second argument changes the output directory.
+`scripts/render-tui-pane.py` (which understands truecolor `38;2`/`48;2` sequences, so the
+TUI's shared-palette colours render as-is). It uses a temporary working directory, so it never
+touches the runtime `sheetah.sqlite`; an optional second argument changes the output directory.
+Note the scripted keys predate the current tree/key handling and capture a drifted state
+(error status, partial rename) as of 2026-12-13; updating the keystrokes is separate work.
 
 The error and schema images are regenerated with:
 

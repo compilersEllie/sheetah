@@ -1,9 +1,10 @@
 //! Pure rendering and presentation helpers. These contain no persistence or domain mutations.
 
+use crate::theme::Palette;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span, Text},
     widgets::{
         Block, Borders, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table, TableState,
@@ -29,6 +30,7 @@ pub fn draw(
     tree: &WorkspaceTree,
     tree_view: &TreeView,
     tree_focused: bool,
+    palette: Palette,
 ) {
     let vertical = Layout::default()
         .direction(Direction::Vertical)
@@ -40,7 +42,7 @@ pub fn draw(
         .split(frame.area());
 
     frame.render_widget(
-        Paragraph::new(status_line(state)).style(Style::default().fg(Color::Yellow)),
+        Paragraph::new(status_line(state)).style(Style::default().fg(palette.muted_foreground)),
         vertical[0],
     );
 
@@ -48,8 +50,16 @@ pub fn draw(
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(24), Constraint::Min(0)])
         .split(vertical[1]);
-    draw_tree(frame, state, tree, tree_view, tree_focused, body[0]);
-    draw_grid(frame, state, body[1]);
+    draw_tree(
+        frame,
+        state,
+        tree,
+        tree_view,
+        tree_focused,
+        body[0],
+        palette,
+    );
+    draw_grid(frame, state, body[1], palette);
 
     if let Some(prompt) = delete_prompt(state).or_else(|| column_delete_prompt(state)) {
         let area = Rect {
@@ -59,7 +69,7 @@ pub fn draw(
             height: 1,
         };
         frame.render_widget(
-            Paragraph::new(prompt).style(Style::default().fg(Color::Red)),
+            Paragraph::new(prompt).style(Style::default().fg(palette.danger)),
             area,
         );
     }
@@ -71,15 +81,18 @@ pub fn draw(
             height: 1,
         };
         frame.render_widget(
-            Paragraph::new(prompt).style(Style::default().fg(Color::Yellow)),
+            Paragraph::new(prompt).style(Style::default().fg(palette.foreground)),
             area,
         );
     }
-    draw_column_editor(frame, state, body[1]);
-    draw_command_palette(frame, state, body[1]);
-    draw_command_step(frame, state, body[1]);
+    draw_column_editor(frame, state, body[1], palette);
+    draw_command_palette(frame, state, body[1], palette);
+    draw_command_step(frame, state, body[1], palette);
 
-    frame.render_widget(Paragraph::new(help_line()), vertical[2]);
+    frame.render_widget(
+        Paragraph::new(help_line()).style(Style::default().fg(palette.muted_foreground)),
+        vertical[2],
+    );
 }
 
 fn draw_tree(
@@ -89,6 +102,7 @@ fn draw_tree(
     tree_view: &TreeView,
     focused: bool,
     area: Rect,
+    palette: Palette,
 ) {
     let mut items = Vec::new();
     for row in tree_view.rows() {
@@ -118,28 +132,28 @@ fn draw_tree(
         let selected = focused && tree_view.selected() == Some(&row.id);
         let mut style = Style::default();
         if active {
-            style = style.fg(Color::Cyan).add_modifier(Modifier::BOLD);
+            style = style.fg(palette.foreground).add_modifier(Modifier::BOLD);
         }
         if selected {
             style = style
-                .fg(Color::Black)
-                .bg(Color::White)
+                .fg(palette.background)
+                .bg(palette.foreground)
                 .add_modifier(Modifier::BOLD);
         }
         items.push(ListItem::new(format!("{indent}{glyph} {}", node.name)).style(style));
     }
 
     if !state.tag_results.is_empty() || state.tag_filter.is_some() {
-        items.push(ListItem::new("# results").style(Style::default().fg(Color::DarkGray)));
+        items.push(ListItem::new("# results").style(Style::default().fg(palette.muted_foreground)));
         for table in &state.tag_results {
             items.push(ListItem::new(format!("  # {}", table.name)));
         }
     }
 
     let border = if focused {
-        Style::default().fg(Color::Yellow)
+        Style::default().fg(palette.foreground)
     } else {
-        Style::default().fg(Color::Blue)
+        Style::default().fg(palette.border)
     };
     let list = List::new(items).block(
         Block::default()
@@ -150,19 +164,19 @@ fn draw_tree(
     frame.render_widget(list, area);
 }
 
-fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
+fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: Palette) {
     let columns = state.cells.first().map_or(0, Vec::len);
     let header = Row::new((0..columns).map(|column| {
         let cell = Cell::from(state.column_heading(column as u32));
         if state.selected_column() == column as u32 {
             cell.style(
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
+                    .fg(palette.foreground)
+                    .bg(palette.selected)
                     .add_modifier(Modifier::BOLD),
             )
         } else {
-            cell.style(Style::default().fg(Color::Cyan))
+            cell.style(Style::default().fg(palette.foreground))
         }
     }));
     // `row_order` is the list of visible rows after sorts and filters, so hidden rows are never
@@ -173,22 +187,25 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
             let selected = state.is_selected(column as u32, row as u32);
             let cell_style = if selected {
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::White)
+                    .fg(palette.background)
+                    .bg(palette.foreground)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
             };
-            let content = markdown_cell_text(state, column as u32, text, cell_style);
+            let content = markdown_cell_text(state, column as u32, text, cell_style, palette);
             Cell::from(content).style(cell_style)
         }))
     });
     let widths = column_widths(state, area.width.saturating_sub(2))
         .into_iter()
         .map(Constraint::Length);
-    let table = Table::new(rows, widths)
-        .header(header)
-        .block(Block::default().title(" Grid ").borders(Borders::ALL));
+    let table = Table::new(rows, widths).header(header).block(
+        Block::default()
+            .title(" Grid ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(palette.border)),
+    );
     let mut table_state = TableState::default();
     table_state.select(Some(state.selected_row() as usize));
     frame.render_stateful_widget(table, area, &mut table_state);
@@ -254,6 +271,7 @@ fn markdown_cell_text(
     column: u32,
     text: &str,
     base: Style,
+    palette: Palette,
 ) -> Text<'static> {
     let Some(schema) = state.column_schema(column) else {
         return Text::from(text.to_string());
@@ -266,18 +284,18 @@ fn markdown_cell_text(
         .lines
         .into_iter()
         .map(|line| {
-            let line_style = markdown_line_style(line.kind, base);
+            let line_style = markdown_line_style(line.kind, base, palette);
             let mut spans = Vec::new();
             if !line.prefix.is_empty() {
                 spans.push(Span::styled(
                     line.prefix,
-                    markdown_prefix_style(line.kind, base),
+                    markdown_prefix_style(line.kind, base, palette),
                 ));
             }
             for span in line.spans {
                 spans.push(Span::styled(
                     span.text,
-                    markdown_span_style(span.style, line_style),
+                    markdown_span_style(span.style, line_style, palette),
                 ));
             }
             Line::from(spans)
@@ -286,36 +304,38 @@ fn markdown_cell_text(
     Text::from(lines)
 }
 
-fn markdown_prefix_style(kind: MarkdownLineKind, base: Style) -> Style {
+fn markdown_prefix_style(kind: MarkdownLineKind, base: Style, palette: Palette) -> Style {
     let style = base.add_modifier(Modifier::BOLD);
     match kind {
-        MarkdownLineKind::Heading(_) => style.fg(Color::Cyan),
-        MarkdownLineKind::ListItem => style.fg(Color::Yellow),
-        MarkdownLineKind::BlockQuote => style.fg(Color::Green),
-        MarkdownLineKind::CodeBlock => style.fg(Color::Magenta),
-        MarkdownLineKind::TableRow => style.fg(Color::Blue),
-        MarkdownLineKind::TableEmbed => style.fg(Color::Cyan),
+        MarkdownLineKind::Heading(_) => style.fg(palette.foreground),
+        // Prefix markers are chrome, not content: muted for every other kind,
+        // matching the GPUI markdown renderer.
+        MarkdownLineKind::ListItem
+        | MarkdownLineKind::BlockQuote
+        | MarkdownLineKind::CodeBlock
+        | MarkdownLineKind::TableRow
+        | MarkdownLineKind::TableEmbed => style.fg(palette.muted_foreground),
         MarkdownLineKind::Paragraph => style,
     }
 }
 
 /// The style of a line's content. Headings and tables carry their visual weight here because
 /// they no longer emit source prefixes.
-fn markdown_line_style(kind: MarkdownLineKind, base: Style) -> Style {
+fn markdown_line_style(kind: MarkdownLineKind, base: Style, palette: Palette) -> Style {
     match kind {
         MarkdownLineKind::Heading(1) => base
-            .fg(Color::Cyan)
+            .fg(palette.foreground)
             .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        MarkdownLineKind::Heading(_) => base.fg(Color::Cyan).add_modifier(Modifier::BOLD),
-        MarkdownLineKind::BlockQuote => base.fg(Color::Green),
-        MarkdownLineKind::CodeBlock => base.fg(Color::Magenta),
-        MarkdownLineKind::TableRow => base.fg(Color::Blue),
-        MarkdownLineKind::TableEmbed => base.fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        MarkdownLineKind::Heading(_) => base.fg(palette.foreground).add_modifier(Modifier::BOLD),
+        MarkdownLineKind::BlockQuote => base.fg(palette.muted_foreground),
+        MarkdownLineKind::CodeBlock => base.fg(palette.foreground).bg(palette.code_background),
+        MarkdownLineKind::TableRow => base.fg(palette.foreground),
+        MarkdownLineKind::TableEmbed => base.fg(palette.foreground).add_modifier(Modifier::BOLD),
         MarkdownLineKind::ListItem | MarkdownLineKind::Paragraph => base,
     }
 }
 
-fn markdown_span_style(style: InlineStyle, base: Style) -> Style {
+fn markdown_span_style(style: InlineStyle, base: Style, palette: Palette) -> Style {
     let mut out = base;
     if style.contains(InlineStyle::BOLD) {
         out = out.add_modifier(Modifier::BOLD);
@@ -324,17 +344,17 @@ fn markdown_span_style(style: InlineStyle, base: Style) -> Style {
         out = out.add_modifier(Modifier::ITALIC);
     }
     if style.contains(InlineStyle::CODE) {
-        out = out.fg(Color::Magenta);
+        out = out.bg(palette.code_background);
     }
     if style.contains(InlineStyle::LINK) {
-        out = out.fg(Color::Blue).add_modifier(Modifier::UNDERLINED);
+        out = out.fg(palette.link).add_modifier(Modifier::UNDERLINED);
     }
     if style.contains(InlineStyle::TABLE_REF) {
-        out = out.fg(Color::Cyan).add_modifier(Modifier::BOLD);
+        out = out.fg(palette.link).add_modifier(Modifier::BOLD);
     }
     if style.contains(InlineStyle::IMAGE) {
         out = out
-            .fg(Color::Cyan)
+            .fg(palette.link)
             .add_modifier(Modifier::ITALIC | Modifier::UNDERLINED);
     }
     out
@@ -378,7 +398,7 @@ pub fn column_editor_lines(state: &SpreadsheetState) -> Option<Vec<String>> {
     Some(lines)
 }
 
-fn draw_column_editor(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
+fn draw_column_editor(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: Palette) {
     let Some(lines) = column_editor_lines(state) else {
         return;
     };
@@ -395,12 +415,18 @@ fn draw_column_editor(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
     };
     frame.render_widget(Clear, popup);
     frame.render_widget(
-        Paragraph::new(lines.join("\n")).block(
-            Block::default()
-                .title(" Column ")
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Yellow)),
-        ),
+        Paragraph::new(lines.join("\n"))
+            .style(
+                Style::default()
+                    .fg(palette.foreground)
+                    .bg(palette.editor_background),
+            )
+            .block(
+                Block::default()
+                    .title(" Column ")
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(palette.foreground)),
+            ),
         popup,
     );
 }
@@ -421,11 +447,11 @@ pub fn command_palette_lines(state: &SpreadsheetState) -> Option<Vec<String>> {
     Some(lines)
 }
 
-fn draw_command_palette(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
+fn draw_command_palette(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: Palette) {
     let Some(lines) = command_palette_lines(state) else {
         return;
     };
-    draw_popup(frame, &lines, " Commands ", area);
+    draw_popup(frame, &lines, " Commands ", area, palette);
 }
 
 /// Lines for the multi-step command popup: the flow title is the block title,
@@ -452,17 +478,17 @@ pub fn command_step_lines(state: &SpreadsheetState) -> Option<Vec<String>> {
     Some(lines)
 }
 
-fn draw_command_step(frame: &mut Frame, state: &SpreadsheetState, area: Rect) {
+fn draw_command_step(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: Palette) {
     let Some(step) = state.command_step.as_ref() else {
         return;
     };
     let Some(lines) = command_step_lines(state) else {
         return;
     };
-    draw_popup(frame, &lines, &format!(" {} ", step.title), area);
+    draw_popup(frame, &lines, &format!(" {} ", step.title), area, palette);
 }
 
-fn draw_popup(frame: &mut Frame, lines: &[String], title: &str, area: Rect) {
+fn draw_popup(frame: &mut Frame, lines: &[String], title: &str, area: Rect, palette: Palette) {
     let width = area.width.saturating_sub(4).min(52);
     let height = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
     if width < 20 || height == 0 {
@@ -476,12 +502,18 @@ fn draw_popup(frame: &mut Frame, lines: &[String], title: &str, area: Rect) {
     };
     frame.render_widget(Clear, popup);
     frame.render_widget(
-        Paragraph::new(lines.join("\n")).block(
-            Block::default()
-                .title(title.to_string())
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Yellow)),
-        ),
+        Paragraph::new(lines.join("\n"))
+            .style(
+                Style::default()
+                    .fg(palette.foreground)
+                    .bg(palette.editor_background),
+            )
+            .block(
+                Block::default()
+                    .title(title.to_string())
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(palette.foreground)),
+            ),
         popup,
     );
 }
@@ -497,7 +529,7 @@ pub fn delete_prompt(state: &SpreadsheetState) -> Option<String> {
 }
 
 /// Draw the notes tab: the note list with links/backlinks, the rendered note, and chrome.
-pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16) {
+pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16, palette: Palette) {
     let vertical = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -508,7 +540,8 @@ pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16) {
         .split(frame.area());
 
     frame.render_widget(
-        Paragraph::new(notes_status_line(state)).style(Style::default().fg(Color::Yellow)),
+        Paragraph::new(notes_status_line(state))
+            .style(Style::default().fg(palette.muted_foreground)),
         vertical[0],
     );
 
@@ -516,7 +549,7 @@ pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(28), Constraint::Min(0)])
         .split(vertical[1]);
-    draw_notes_sidebar(frame, state, body[0]);
+    draw_notes_sidebar(frame, state, body[0], palette);
     let visible = body[1].height as usize;
     let scroll = if state.search_mode.is_some() {
         0
@@ -526,11 +559,11 @@ pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16) {
         scroll
     };
     let lines = if state.search_mode.is_some() {
-        note_search_lines(state)
+        note_search_lines(state, palette)
     } else if state.editing {
-        note_editor_lines(state)
+        note_editor_lines(state, palette)
     } else {
-        note_view_lines(state)
+        note_view_lines(state, palette)
     };
     frame.render_widget(
         Paragraph::new(Text::from(lines))
@@ -539,7 +572,10 @@ pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16) {
         body[1],
     );
 
-    frame.render_widget(Paragraph::new(notes_help_line(state)), vertical[2]);
+    frame.render_widget(
+        Paragraph::new(notes_help_line(state)).style(Style::default().fg(palette.muted_foreground)),
+        vertical[2],
+    );
 }
 
 pub fn notes_status_line(state: &NotesState) -> String {
@@ -562,7 +598,7 @@ pub fn notes_help_line(state: &NotesState) -> &'static str {
     }
 }
 
-fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect) {
+fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette: Palette) {
     let links_height = (state.links.len() as u16 + 2).min(area.height / 3);
     let backlinks_height = (state.backlinks.len() as u16 + 2).min(area.height / 3);
     let chunks = Layout::default()
@@ -581,8 +617,8 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect) {
             let selected = state.selected.as_ref() == Some(&note.id);
             ListItem::new(note.title.clone()).style(if selected {
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
+                    .fg(palette.background)
+                    .bg(palette.foreground)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
@@ -596,7 +632,12 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect) {
     let mut list_state = ListState::default();
     list_state.select(selected_index);
     frame.render_stateful_widget(
-        List::new(items).block(Block::default().title(" Notes ").borders(Borders::ALL)),
+        List::new(items).block(
+            Block::default()
+                .title(" Notes ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(palette.border)),
+        ),
         chunks[0],
         &mut list_state,
     );
@@ -611,7 +652,12 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect) {
         })
         .collect();
     frame.render_widget(
-        List::new(links).block(Block::default().title(" Links ").borders(Borders::ALL)),
+        List::new(links).block(
+            Block::default()
+                .title(" Links ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(palette.border)),
+        ),
         chunks[1],
     );
 
@@ -621,13 +667,18 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect) {
         .map(|note| ListItem::new(format!("← {}", note.title)))
         .collect();
     frame.render_widget(
-        List::new(backlinks).block(Block::default().title(" Backlinks ").borders(Borders::ALL)),
+        List::new(backlinks).block(
+            Block::default()
+                .title(" Backlinks ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(palette.border)),
+        ),
         chunks[2],
     );
 }
 
 /// The selected note as terminal lines: frontmatter properties, then the rendered body.
-pub fn note_view_lines(state: &NotesState) -> Vec<Line<'static>> {
+pub fn note_view_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for key in FrontmatterKey::ALL {
         let value = key.display_value(&state.frontmatter);
@@ -635,23 +686,23 @@ pub fn note_view_lines(state: &NotesState) -> Vec<Line<'static>> {
             Span::styled(
                 format!("{}: ", key.label()),
                 Style::default()
-                    .fg(Color::DarkGray)
+                    .fg(palette.muted_foreground)
                     .add_modifier(Modifier::BOLD),
             ),
             if value.is_empty() {
-                Span::styled("empty", Style::default().fg(Color::DarkGray))
+                Span::styled("empty", Style::default().fg(palette.muted_foreground))
             } else {
                 Span::raw(value)
             },
         ]));
     }
     lines.push(Line::default());
-    lines.extend(note_markdown_lines(&state.body, state, true));
+    lines.extend(note_markdown_lines(&state.body, state, true, palette));
     lines
 }
 
 /// The editing buffer as terminal lines, with the selection highlighted and a block cursor.
-pub fn note_editor_lines(state: &NotesState) -> Vec<Line<'static>> {
+pub fn note_editor_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static>> {
     let selection = state
         .selection_anchor
         .map(|anchor| selection_range(&state.draft, anchor, state.cursor));
@@ -667,7 +718,7 @@ pub fn note_editor_lines(state: &NotesState) -> Vec<Line<'static>> {
             (start < end).then_some(start - line_start..end - line_start)
         });
         let cursor = (state.cursor.line == line_index).then_some(state.cursor.column.min(length));
-        lines.push(editor_line(line, selected, cursor));
+        lines.push(editor_line(line, selected, cursor, palette));
     }
     lines
 }
@@ -676,6 +727,7 @@ fn editor_line(
     line: &str,
     selected: Option<std::ops::Range<usize>>,
     cursor: Option<usize>,
+    palette: Palette,
 ) -> Line<'static> {
     let mut spans: Vec<(String, Style)> = Vec::new();
     for (index, character) in line.chars().enumerate() {
@@ -684,9 +736,11 @@ fn editor_line(
             .as_ref()
             .is_some_and(|range| range.contains(&index));
         let style = if is_cursor {
-            Style::default().bg(Color::White).fg(Color::Black)
+            Style::default()
+                .bg(palette.foreground)
+                .fg(palette.background)
         } else if in_selection {
-            Style::default().bg(Color::DarkGray)
+            Style::default().fg(palette.foreground).bg(palette.selected)
         } else {
             Style::default()
         };
@@ -698,7 +752,9 @@ fn editor_line(
         push_styled(
             &mut spans,
             " ".to_owned(),
-            Style::default().bg(Color::White).fg(Color::Black),
+            Style::default()
+                .bg(palette.foreground)
+                .fg(palette.background),
         );
     }
     Line::from(
@@ -720,7 +776,7 @@ fn push_styled(spans: &mut Vec<(String, Style)>, text: String, style: Style) {
 }
 
 /// The quick switcher / full-text search panel: query, ranked hits, and footer hints.
-pub fn note_search_lines(state: &NotesState) -> Vec<Line<'static>> {
+pub fn note_search_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static>> {
     let placeholder = match state.search_mode {
         Some(NotesSearchMode::QuickSwitch) => "Quick switch to a note…",
         Some(NotesSearchMode::FullText) => "Search note bodies…",
@@ -736,10 +792,10 @@ pub fn note_search_lines(state: &NotesState) -> Vec<Line<'static>> {
             Span::styled(
                 "Search: ",
                 Style::default()
-                    .fg(Color::DarkGray)
+                    .fg(palette.muted_foreground)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(query, Style::default().fg(Color::Cyan)),
+            Span::styled(query, Style::default().fg(palette.foreground)),
         ]),
         Line::default(),
     ];
@@ -750,7 +806,7 @@ pub fn note_search_lines(state: &NotesState) -> Vec<Line<'static>> {
             } else {
                 "No matches"
             },
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(palette.muted_foreground),
         )));
     } else {
         for (index, hit) in state.search_results.iter().enumerate() {
@@ -763,30 +819,46 @@ pub fn note_search_lines(state: &NotesState) -> Vec<Line<'static>> {
             lines.push(Line::from(vec![
                 Span::styled(
                     if selected { "> " } else { "  " },
-                    Style::default().fg(Color::Yellow),
+                    if selected {
+                        Style::default()
+                            .fg(palette.background)
+                            .bg(palette.foreground)
+                    } else {
+                        Style::default().fg(palette.muted_foreground)
+                    },
                 ),
                 Span::styled(
                     hit.title.clone(),
                     if selected {
-                        Style::default().fg(Color::Black).bg(Color::Cyan)
+                        Style::default()
+                            .fg(palette.background)
+                            .bg(palette.foreground)
                     } else {
                         Style::default()
                     },
                 ),
-                Span::styled(format!("  {detail}"), Style::default().fg(Color::DarkGray)),
+                Span::styled(
+                    format!("  {detail}"),
+                    Style::default().fg(palette.muted_foreground),
+                ),
             ]));
         }
     }
     lines.push(Line::default());
     lines.push(Line::from(Span::styled(
         "Enter open · ↑↓ move · Esc close",
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(palette.muted_foreground),
     )));
     lines
 }
 
 /// Render a Markdown body for the terminal, expanding note transclusions one level deep.
-fn note_markdown_lines(text: &str, state: &NotesState, expand_notes: bool) -> Vec<Line<'static>> {
+fn note_markdown_lines(
+    text: &str,
+    state: &NotesState,
+    expand_notes: bool,
+    palette: Palette,
+) -> Vec<Line<'static>> {
     let document = render_markdown_cached(text);
     let mut lines = Vec::new();
     for line in document.lines {
@@ -799,28 +871,29 @@ fn note_markdown_lines(text: &str, state: &NotesState, expand_notes: bool) -> Ve
             lines.push(Line::from(Span::styled(
                 format!("↳ {}", embedded.title),
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(palette.foreground)
                     .add_modifier(Modifier::BOLD),
             )));
-            for mut embedded_line in note_markdown_lines(&embedded.body, state, false) {
-                embedded_line
-                    .spans
-                    .insert(0, Span::styled("│ ", Style::default().fg(Color::DarkGray)));
+            for mut embedded_line in note_markdown_lines(&embedded.body, state, false, palette) {
+                embedded_line.spans.insert(
+                    0,
+                    Span::styled("│ ", Style::default().fg(palette.muted_foreground)),
+                );
                 lines.push(embedded_line);
             }
             continue;
         }
         match &line.table {
-            Some(table) => lines.push(note_table_line(table)),
-            None => lines.push(note_line(&line)),
+            Some(table) => lines.push(note_table_line(table, palette)),
+            None => lines.push(note_line(&line, palette)),
         }
     }
     lines
 }
 
 /// One non-table Markdown line: prefix chrome, inline styles, and a drawn task checkbox.
-fn note_line(line: &MarkdownLine) -> Line<'static> {
-    let line_style = markdown_line_style(line.kind, Style::default());
+fn note_line(line: &MarkdownLine, palette: Palette) -> Line<'static> {
+    let line_style = markdown_line_style(line.kind, Style::default(), palette);
     let mut spans = Vec::new();
     let mut prefix = line.prefix.clone();
     if line.task.is_some() {
@@ -829,7 +902,7 @@ fn note_line(line: &MarkdownLine) -> Line<'static> {
     if !prefix.is_empty() {
         spans.push(Span::styled(
             prefix,
-            markdown_prefix_style(line.kind, Style::default()),
+            markdown_prefix_style(line.kind, Style::default(), palette),
         ));
     }
     for (index, span) in line.spans.iter().enumerate() {
@@ -844,13 +917,13 @@ fn note_line(line: &MarkdownLine) -> Line<'static> {
                     format!("{marker} ")
                 },
                 if task.checked {
-                    Style::default().fg(Color::Green)
+                    Style::default().fg(palette.link)
                 } else {
-                    Style::default().fg(Color::Yellow)
+                    Style::default().fg(palette.muted_foreground)
                 },
             ));
             if !rest.is_empty() {
-                let mut style = markdown_span_style(span.style, line_style);
+                let mut style = markdown_span_style(span.style, line_style, palette);
                 if task.checked {
                     style = style.add_modifier(Modifier::CROSSED_OUT);
                 }
@@ -859,7 +932,7 @@ fn note_line(line: &MarkdownLine) -> Line<'static> {
         } else {
             spans.push(Span::styled(
                 span.text.clone(),
-                markdown_span_style(span.style, line_style),
+                markdown_span_style(span.style, line_style, palette),
             ));
         }
     }
@@ -867,8 +940,8 @@ fn note_line(line: &MarkdownLine) -> Line<'static> {
 }
 
 /// A structured table row laid out as terminal columns. The divider becomes a rule.
-fn note_table_line(table: &MarkdownTableRow) -> Line<'static> {
-    let separator_style = Style::default().fg(Color::DarkGray);
+fn note_table_line(table: &MarkdownTableRow, palette: Palette) -> Line<'static> {
+    let separator_style = Style::default().fg(palette.muted_foreground);
     if table.divider {
         let mut text = String::new();
         for (column, width) in table.widths.iter().enumerate() {
@@ -896,7 +969,7 @@ fn note_table_line(table: &MarkdownTableRow) -> Line<'static> {
         );
         let style = if table.header {
             Style::default()
-                .fg(Color::Cyan)
+                .fg(palette.foreground)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default()
@@ -1019,7 +1092,7 @@ mod tests {
         }
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
         terminal
-            .draw(|frame| draw(frame, state, &tree, &view, false))
+            .draw(|frame| draw(frame, state, &tree, &view, false, Palette::default()))
             .expect("draw");
         terminal
             .backend()
@@ -1382,7 +1455,7 @@ mod tests {
     }
 
     fn markdown_line_texts(text: &str) -> Vec<String> {
-        markdown_cell_text(&state(), 1, text, Style::default())
+        markdown_cell_text(&state(), 1, text, Style::default(), Palette::default())
             .lines
             .iter()
             .map(|line| {
@@ -1396,7 +1469,13 @@ mod tests {
 
     #[test]
     fn markdown_headings_render_without_their_source_prefix() {
-        let text = markdown_cell_text(&state(), 1, "# Title\n", Style::default());
+        let text = markdown_cell_text(
+            &state(),
+            1,
+            "# Title\n",
+            Style::default(),
+            Palette::default(),
+        );
         let line = &text.lines[0];
         let content: String = line
             .spans
@@ -1407,17 +1486,26 @@ mod tests {
         assert!(
             line.spans
                 .iter()
-                .all(|span| span.style.fg == Some(Color::Cyan)
+                .all(|span| span.style.fg == Some(Palette::default().foreground)
                     && span.style.add_modifier.contains(Modifier::BOLD))
         );
     }
 
     #[test]
     fn markdown_lists_render_with_bullets() {
-        let text = markdown_cell_text(&state(), 1, "- item\n", Style::default());
+        let text = markdown_cell_text(
+            &state(),
+            1,
+            "- item\n",
+            Style::default(),
+            Palette::default(),
+        );
         let line = &text.lines[0];
         assert_eq!(line.spans[0].content.as_ref(), "• ");
-        assert_eq!(line.spans[0].style.fg, Some(Color::Yellow));
+        assert_eq!(
+            line.spans[0].style.fg,
+            Some(Palette::default().muted_foreground)
+        );
     }
 
     #[test]
@@ -1427,6 +1515,7 @@ mod tests {
             1,
             "| a | b |\n| --- | --- |\n| 1 | 2 |\n",
             Style::default(),
+            Palette::default(),
         );
         let rows: Vec<_> = text
             .lines
@@ -1448,7 +1537,7 @@ mod tests {
             rows[0]
                 .spans
                 .iter()
-                .all(|span| span.style.fg == Some(Color::Blue))
+                .all(|span| span.style.fg == Some(Palette::default().foreground))
         );
     }
 
@@ -1495,7 +1584,7 @@ mod tests {
             },
         );
 
-        let lines = note_view_lines(&state);
+        let lines = note_view_lines(&state, Palette::default());
         let text: Vec<String> = lines
             .iter()
             .map(|line| {
@@ -1526,7 +1615,7 @@ mod tests {
         let state = notes_state("# Heading\n\n- bullet\n");
         let mut terminal = Terminal::new(TestBackend::new(90, 20)).expect("test terminal");
         terminal
-            .draw(|frame| draw_notes(frame, &state, 0))
+            .draw(|frame| draw_notes(frame, &state, 0, Palette::default()))
             .expect("draw");
         let screen: String = terminal
             .backend()
@@ -1550,7 +1639,7 @@ mod tests {
         state.cursor = Cursor { line: 1, column: 2 };
         state.selection_anchor = Some(Cursor { line: 0, column: 0 });
 
-        let lines = note_editor_lines(&state);
+        let lines = note_editor_lines(&state, Palette::default());
         assert_eq!(lines.len(), 2);
         let first: String = lines[0]
             .spans
@@ -1562,14 +1651,11 @@ mod tests {
             lines[0]
                 .spans
                 .iter()
-                .all(|span| span.style.bg == Some(Color::DarkGray))
+                .all(|span| span.style.bg == Some(Palette::default().selected))
         );
-        assert!(
-            lines[1]
-                .spans
-                .iter()
-                .any(|span| { span.content == "r" && span.style.bg == Some(Color::White) })
-        );
+        assert!(lines[1].spans.iter().any(|span| {
+            span.content == "r" && span.style.bg == Some(Palette::default().foreground)
+        }));
     }
 
     #[test]
@@ -1581,7 +1667,7 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(80, 20)).expect("test terminal");
         terminal
-            .draw(|frame| draw_notes(frame, &state, 0))
+            .draw(|frame| draw_notes(frame, &state, 0, Palette::default()))
             .expect("draw");
         let screen: String = terminal
             .backend()
@@ -1607,7 +1693,7 @@ mod tests {
             detail: "tent and stove".to_owned(),
         }];
 
-        let lines = note_search_lines(&state);
+        let lines = note_search_lines(&state, Palette::default());
         let text: Vec<String> = lines
             .iter()
             .map(|line| {

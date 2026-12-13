@@ -67,14 +67,17 @@ are historical/future targets; the shipped thin slice is described in
   document tab strip (tables/notes/Settings), a toggleable Files drawer (including the shared
   workspace tree), the table grid with its bottom control stack, the notes pane, bottom-sheet
   command palette/steps and quick-switch/find sheets, a Settings tab (appearance, file picker,
-  storage), one shared bottom bar, and the titlebar. It hosts the opt-in headless screenshot
-  test.
-- `sheetah-tui`: the terminal shell (`main.rs`, `ui.rs`, `cli.rs`, `frontend.rs`) built with
+  storage), one shared bottom bar, and the titlebar. Its `theme.rs` maps the shared model
+  palette (`ThemePalette`, themes in `assets/themes/`) onto GPUI colors. It hosts the opt-in
+  headless screenshot test.
+- `sheetah-tui`: the terminal shell (`main.rs`, `ui.rs`, `theme.rs`, `cli.rs`, `frontend.rs`) built with
   `ratatui` 0.30 and `crossterm` 0.29. It uses the same `SqliteBackend` and `SpreadsheetSession`,
   plus `NotesSession` over `FileNoteStore` for the notes tab; `main.rs` translates key presses
   into the shared command layer, switches tabs, and routes keys between the workspace-tree pane
   and the grid, `ui.rs` contains pure rendering helpers for the spreadsheet, the workspace tree,
-  the rendered notes view, the notes editor, and the Markdown cell renderer, and `cli.rs` is the
+  the rendered notes view, the notes editor, and the Markdown cell renderer, `theme.rs` derives
+  the terminal truecolor palette from the same shared model theme GPUI uses (selected by
+  `AppearanceSettings`, embedded Catppuccin fallbacks), and `cli.rs` is the
   headless frontend (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`,
   `completions`, `help`). `frontend.rs` holds the CLI's `Frontend`-trait capability declaration.
 - `sheetah-parallax`: the Parallax (GPUI) Android shell (`src/lib.rs`), built with
@@ -110,7 +113,7 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 670 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 680 `sheetah-model` tests (including schema inference/parsing, the session
 layer, spreadsheet undo/redo on both backends, native-column SQLite persistence, legacy-format
 rejection, typed SQLite conversion, tags, markdown rendering, view sorting/filtering,
 named-view management, structural row/column
@@ -119,8 +122,9 @@ evaluation/recalculation, workspace-tree model/
 content sync/session, note parsing/store/session with `NoteUid` identity, media-embed path
 resolution, note transclusion, task-checkbox toggling, frontmatter property editing, fuzzy
 quick-switch ranking, trigram full-text/regex search, layered settings with global/workspace
-overlays and key chords, contract-doc cross-checks, and defensive no-op/error paths), 39
-`sheetah-gpui` tests, 65 `sheetah-tui` tests, and 55 `sheetah-parallax` tests (session edit
+overlays and key chords, shared theme-palette parsing/selection, contract-doc cross-checks,
+and defensive no-op/error paths), 39
+`sheetah-gpui` tests, 71 `sheetah-tui` tests, and 56 `sheetah-parallax` tests (session edit
 bridge, table rename/delete, column schema, navigation and absolute selection through the
 command layer, async startup seeding, note counts, note commit and the vault tree; host runs need
 `libxkbcommon-x11-dev`, which CI installs). Counts verified 2026-12-13 with
@@ -128,14 +132,13 @@ command layer, async startup seeding, note counts, note commit and the vault tre
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, icons, themes, and TUI rendering with `TestBackend`; GPUI
 window/render wiring remains covered by the opt-in screenshot harness.
-Coverage was regenerated 2026-12-12: tarpaulin prints 7793/8767 lines (88.89%) for
-`sheetah-model` with the documented LLVM engine and 7969/8733 (91.25%) with the ptrace engine
-(both including frontend/conformance lines the command pulls in). Every critical-core module in
-`AGENTS.md` is at 100% under LLVM. Frontend ptrace coverage (same day, before the named-views
-change) is `sheetah-gpui/src/main.rs`
-365/1447 plus `fonts.rs` 1/1, `icons.rs` 36/41, and `theme.rs` 73/80, and
-`sheetah-tui/src/main.rs` 105/215 plus `ui.rs` 477/541, `cli.rs` 86/185, and `frontend.rs` 2/2.
-Regenerate rather than quoting these figures after structural changes.
+Coverage was regenerated 2026-12-13: tarpaulin prints 8144/9210 lines (88.43%) for
+`sheetah-model` with the documented LLVM engine (including frontend/conformance lines the
+command pulls in), with the new shared theme module at 82/84; of the critical-core modules in
+`AGENTS.md`, value/optic/shape/table/editor are at 100% in this run and workspace.rs is at
+117/129. The frontend ptrace figures quoted here before (2026-12-12) predate the theme-palette
+extraction (GPUI `theme.rs` now delegates to the model palette; the TUI gained `theme.rs`), so
+regenerate them rather than quoting the old figures after structural changes.
 `cargo fmt --all -- --check`, `cargo test --locked`, `cargo clippy --all-features -- -D
 warnings`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` all pass. The TUI was also smoke-tested in a pty:
 it renders the workspace tree, table list, grid, and status line and quits on `q`. `tarpaulin` defaults to the

@@ -68,7 +68,10 @@ chosen workspace directory.
 - `color_mode`: `"dark"` (default), `"light"`, or `"auto"` (follow the OS light/dark setting
   where the shell supports it; the desktop shell resolves `auto` to dark for now). Shipped themes
   are Catppuccin Mocha (dark) and Catppuccin Latte (light); more can be dropped into
-  `assets/themes/`. The Parallax shell defaults to `auto` and exposes the choice as an
+  `assets/themes/`. The GPUI and TUI shells load the same shared palette (the model's
+  `ThemePalette`): a theme from `assets/themes/` wins, then the embedded Mocha/Latte for
+  the requested mode, with `auto` resolving to dark on both. The Parallax shell defaults
+  to `auto` and exposes the choice as an
   Auto/Light/Dark setting in its Files sidebar; see
   [`parallax_shell_spec.md`](parallax_shell_spec.md).
 
