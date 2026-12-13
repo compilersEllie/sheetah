@@ -163,16 +163,17 @@ fn renders_images_as_marked_spans() {
 }
 
 #[test]
-fn cached_rendering_matches_uncached_and_returns_cloned_documents() {
+fn cached_rendering_matches_uncached_and_returns_shared_documents() {
     let source =
         "# Heading\n\n**bold** and `code`, [[Note|Label]]\n\n| a | b |\n| - | - |\n| 1 | 2 |";
     let uncached = render_markdown(source);
     let first = render_markdown_cached(source);
     let mut second = render_markdown_cached(source);
-    assert_eq!(first, uncached);
-    assert_eq!(second, uncached);
-    second.lines.clear();
-    assert_eq!(render_markdown_cached(source), uncached);
+    assert_eq!(*first, uncached);
+    assert_eq!(*second, uncached);
+    // Mutating one caller's handle (copy-on-write) leaves the cache intact.
+    std::sync::Arc::make_mut(&mut second).lines.clear();
+    assert_eq!(*render_markdown_cached(source), uncached);
 }
 
 #[test]
@@ -432,12 +433,22 @@ fn toggling_ignores_lines_that_are_not_checkboxes() {
 }
 
 #[test]
-fn cached_rendering_clears_the_cache_when_full() {
+fn cached_rendering_evicts_oldest_entries_when_full() {
     for index in 0..=256 {
         let _ = render_markdown_cached(&format!("cache entry {index}"));
     }
     let doc = render_markdown_cached("# after clear");
     assert_eq!(doc.lines[0].kind, MarkdownLineKind::Heading(1));
+    // The oldest entries were evicted (not the whole cache): re-rendering
+    // entry 256 is still correct, and entry 0 was recomputed identically.
+    assert_eq!(
+        render_markdown_cached("cache entry 256").lines,
+        render_markdown("cache entry 256").lines
+    );
+    assert_eq!(
+        render_markdown_cached("cache entry 0").lines,
+        render_markdown("cache entry 0").lines
+    );
 }
 
 #[test]

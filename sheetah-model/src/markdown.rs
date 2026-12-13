@@ -5,8 +5,8 @@
 //! unchanged: stored values remain plain `ColumnKind::Text` strings.
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InlineStyle(u8);
@@ -249,29 +249,43 @@ pub fn looks_like_markdown(source: &str) -> bool {
     .any(|marker| trimmed.contains(marker))
 }
 
-/// Render Markdown source into styled lines, caching immutable results by source. Bounded; when
-/// full, the cache is cleared. Frontend rendering still rebuilds native elements from this shared
-/// document.
-pub fn render_markdown_cached(source: &str) -> MarkdownDocument {
+/// Render Markdown source into styled lines, caching immutable results by source. Bounded
+/// (256 entries, oldest-inserted evicted first); a hit returns an `Arc` clone — a refcount
+/// bump, never a deep copy of the document. Frontend rendering still rebuilds native
+/// elements from this shared document.
+pub fn render_markdown_cached(source: &str) -> Arc<MarkdownDocument> {
     const CACHE_LIMIT: usize = 256;
-    static CACHE: OnceLock<Mutex<HashMap<String, MarkdownDocument>>> = OnceLock::new();
+    struct MarkdownCache {
+        docs: HashMap<String, Arc<MarkdownDocument>>,
+        /// Insertion order of keys, for FIFO eviction.
+        order: VecDeque<String>,
+    }
+    static CACHE: OnceLock<Mutex<MarkdownCache>> = OnceLock::new();
 
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(document) = cache
-        .lock()
-        .expect("markdown cache lock")
-        .get(source)
-        .cloned()
-    {
-        return document;
+    let cache = CACHE.get_or_init(|| {
+        Mutex::new(MarkdownCache {
+            docs: HashMap::new(),
+            order: VecDeque::new(),
+        })
+    });
+    if let Some(document) = cache.lock().expect("markdown cache lock").docs.get(source) {
+        return Arc::clone(document);
     }
 
-    let rendered = render_markdown(source);
+    let rendered = Arc::new(render_markdown(source));
     let mut cache = cache.lock().expect("markdown cache lock");
-    if cache.len() >= CACHE_LIMIT {
-        cache.clear();
+    if !cache.docs.contains_key(source) {
+        cache.order.push_back(source.to_owned());
+        cache.docs.insert(source.to_owned(), Arc::clone(&rendered));
+        while cache.docs.len() > CACHE_LIMIT {
+            match cache.order.pop_front() {
+                Some(oldest) => {
+                    cache.docs.remove(&oldest);
+                }
+                None => break,
+            }
+        }
     }
-    cache.insert(source.to_owned(), rendered.clone());
     rendered
 }
 
