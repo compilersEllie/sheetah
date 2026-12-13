@@ -3102,13 +3102,32 @@ impl SheetahApp {
         let offset = state.body_line_offset();
         let active = state.active_line_range();
         let draft_lines: Vec<&str> = state.draft.split('\n').collect();
+        // Selection range and per-line char starts are recomputed here once
+        // per frame; editor lines used to rescan the whole draft for each.
+        let selection = state
+            .selection_anchor
+            .map(|anchor| selection_range(&state.draft, anchor, state.cursor));
+        let mut line_starts: Vec<usize> = Vec::with_capacity(draft_lines.len());
+        let mut next_start = 0usize;
+        for raw in &draft_lines {
+            line_starts.push(next_start);
+            next_start += raw.chars().count() + 1;
+        }
         let document = render_markdown_cached(state.draft_body());
         let mut lines: Vec<AnyElement> = Vec::new();
         for line in document.lines {
             let draft_line = offset + line.source_line;
             if active.contains(&draft_line) {
                 let raw = draft_lines.get(draft_line).copied().unwrap_or("");
-                lines.push(self.editor_line_element(state, draft_line, raw, theme, cx));
+                let line_start = line_starts.get(draft_line).copied().unwrap_or(next_start);
+                lines.push(self.editor_line_element(
+                    state,
+                    draft_line,
+                    raw,
+                    (selection.clone(), line_start),
+                    theme,
+                    cx,
+                ));
             } else if let Some(task) = line.task {
                 let pretty = self.task_line_element(line, task, theme, state, cx);
                 lines.push(self.live_line_click(pretty, draft_line, cx));
@@ -3133,18 +3152,13 @@ impl SheetahApp {
         state: &NotesState,
         line_index: usize,
         line: &str,
+        // (selection range, line's char start), computed once per frame by
+        // `live_note_pane` instead of rescanning the draft per active line.
+        selection_and_start: (Option<std::ops::Range<usize>>, usize),
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selection = state
-            .selection_anchor
-            .map(|anchor| selection_range(&state.draft, anchor, state.cursor));
-        let line_start: usize = state
-            .draft
-            .split('\n')
-            .take(line_index)
-            .map(|previous| previous.chars().count() + 1)
-            .sum();
+        let (selection, line_start) = selection_and_start;
         let cursor_column = (state.cursor.line == line_index).then_some(state.cursor.column);
         let mut element = div()
             .id(format!("editor-line-{line_index}"))
