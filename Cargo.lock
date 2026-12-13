@@ -6960,6 +6960,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sheetah-conformance",
  "sheetah-model",
  "tokio",
 ]

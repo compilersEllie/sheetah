@@ -26,6 +26,7 @@ notify = "8"
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
+sheetah-conformance = { path = "../sheetah-conformance", version = "0.1.1-pre-alpha" }
 gpui = { package = "gpui-fast", version = "0.1.0", features = ["test-support"] }
 gpui_platform = { package = "gpui-fast-platform", version = "0.1.0", features = ["wayland", "test-support"] }
 image = "0.25"
