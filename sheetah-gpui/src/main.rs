@@ -22,13 +22,10 @@ use sheetah_model::frontend::{byte_offset, selection_range, CursorMovement};
 use sheetah_model::frontend::{
     close_tab, column_editor_heading, column_type_dropdown_label, command_step_signature,
     csv_file_name_for_table, filter_draft_line, frontmatter_panel_value, is_markdown_path,
-    next_note_name, note_link_label, notes_status_line, open_or_activate_tab,
-    ordered_entry_indexes, record_recent, search_empty_message, search_hit_detail,
-    search_placeholder, selected_cell_address, spreadsheet_status_line, table_title, toggle_pin,
-    ColorMode, FilePickerMode, KeyModifiers, Keybindings, Settings,
-};
-use sheetah_model::frontend::{
-    next_view_name, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
+    note_link_label, notes_status_line, open_or_activate_tab, ordered_entry_indexes, record_recent,
+    search_empty_message, search_hit_detail, search_placeholder, selected_cell_address,
+    spreadsheet_status_line, table_title, toggle_pin, ColorMode, FilePickerMode, KeyModifiers,
+    Keybindings, Settings,
 };
 use sheetah_model::frontend::{
     render_markdown_cached, strip_task_marker, task_indent, ColumnAlignment, InlineStyle,
@@ -38,6 +35,7 @@ use sheetah_model::frontend::{
 use sheetah_model::frontend::{ColumnEditor, NoteLink, NotesSearchMode};
 use sheetah_model::frontend::{Command, CommandPalette, CommandStep, Key};
 use sheetah_model::frontend::{FrontmatterKey, LinkKind, NoteId, NoteSummary};
+use sheetah_model::frontend::{InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState};
 use sheetah_model::frontend::{NodeId, NodeKind, TreeView, WorkspaceTree};
 use sheetah_model::frontend::{NoteTransclusion, NotesInputMode, NotesSession, NotesState};
 use sheetah_model::frontend::{ViewDefinition, ViewId};
@@ -388,10 +386,6 @@ impl SheetahApp {
         this
     }
 
-    fn state(&self) -> SpreadsheetState {
-        self.session.state()
-    }
-
     /// Activate the tab at `ix`, selecting its document in the matching session.
     fn activate_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(ix).cloned() else {
@@ -511,7 +505,7 @@ impl SheetahApp {
     /// so background completions never yank the user off a note or Settings.
     fn sync_table_tab(&mut self) {
         if self.view == AppView::Tables {
-            if let Some(id) = self.state().table_id {
+            if let Some(id) = self.session.table_id() {
                 open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Table(id));
             }
         }
@@ -600,7 +594,7 @@ impl SheetahApp {
             this.update(cx, |this, cx| {
                 // Keyboard navigation moves the selected note; follow it with a tab.
                 if this.view == AppView::Notes {
-                    if let Some(id) = this.notes.state().selected.clone() {
+                    if let Some(id) = this.notes.selected_note() {
                         open_or_activate_tab(
                             &mut this.tabs,
                             &mut this.active_tab,
@@ -623,7 +617,7 @@ impl SheetahApp {
     }
 
     fn create_note(&mut self, cx: &mut Context<Self>) {
-        let name = next_note_name(&self.notes.state().notes);
+        let name = self.notes.next_note_name();
         let source = format!("---\ntitle: {name}\n---\n\n");
         let notes = self.notes.clone();
         cx.spawn(async move |this, cx| {
@@ -631,7 +625,7 @@ impl SheetahApp {
             this.update(cx, |this, cx| {
                 // The created note becomes the selected one; show it in its own tab.
                 this.view = AppView::Notes;
-                if let Some(id) = this.notes.state().selected.clone() {
+                if let Some(id) = this.notes.selected_note() {
                     open_or_activate_tab(&mut this.tabs, &mut this.active_tab, OpenTab::Note(id));
                 }
                 cx.notify();
@@ -650,7 +644,7 @@ impl SheetahApp {
 
     fn confirm_note_delete(&mut self, cx: &mut Context<Self>) {
         // Close the doomed note's tab first so a neighbour activates immediately.
-        if let Some(id) = self.notes.state().selected.clone() {
+        if let Some(id) = self.notes.selected_note() {
             self.close_tab_for(&OpenTab::Note(id), cx);
         }
         let notes = self.notes.clone();
@@ -700,7 +694,7 @@ impl SheetahApp {
     }
 
     fn create_table(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.state().table_id.is_none() {
+        if self.session.table_id().is_none() {
             return;
         }
         self.run_command(Command::CreateTable, cx);
@@ -708,11 +702,10 @@ impl SheetahApp {
 
     /// Create the next free `ViewN` on the active table and switch to it.
     fn create_view(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let state = self.state();
-        if state.table_id.is_none() {
+        if self.session.table_id().is_none() {
             return;
         }
-        let name = next_view_name(&state.views);
+        let name = self.session.next_view_name();
         self.run_command(Command::CreateView(name), cx);
     }
 
@@ -726,11 +719,12 @@ impl SheetahApp {
 
     /// Delete the active view; the session refuses to delete a table's last remaining view.
     fn delete_view(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let state = self.state();
-        if state.table_id.is_none() {
+        let Some(id) = self
+            .session
+            .with_state(|state| state.table_id.map(|_| state.active_view))
+        else {
             return;
-        }
-        let id = state.active_view;
+        };
         self.run_command(Command::DeleteView(id), cx);
     }
 
@@ -757,7 +751,7 @@ impl SheetahApp {
     fn confirm_delete(&mut self, cx: &mut Context<Self>) {
         // Close the doomed table's tab first; the replacement table the session seeds gets
         // its own tab when the command completes (`sync_table_tab`).
-        if let Some(id) = self.state().pending_delete {
+        if let Some(id) = self.session.with_state(|state| state.pending_delete) {
             self.close_tab_for(&OpenTab::Table(id), cx);
         }
         self.run_command(Command::ConfirmDelete, cx);
@@ -774,9 +768,7 @@ impl SheetahApp {
         // bottom-bar Rising Bars button opens it from notes and Settings too), so while one
         // is open keys go to the tables keymap regardless of the active tab. The Settings
         // page itself takes no keys.
-        let sheet_state = self.session.state();
-        let palette_open =
-            sheet_state.command_palette.is_some() || sheet_state.command_step.is_some();
+        let palette_open = self.session.palette_or_step_open();
         let view = if palette_open {
             AppView::Tables
         } else {
@@ -788,16 +780,20 @@ impl SheetahApp {
                 // Notes owns its modifier policy: Ctrl runs shortcuts (S/V/A/Z/Y), Shift
                 // extends selections, and only Alt/Platform/Function stay blocked.
                 let notes_blocked = modifiers.alt || modifiers.platform || modifiers.function;
-                let state = self.notes.state();
-                match notes_key_action(
-                    &state,
-                    notes_blocked,
-                    modifiers.control,
-                    modifiers.shift,
-                    key,
-                    key_char,
-                    &self.settings.keybindings,
-                ) {
+                // Resolve the action under one brief borrow of the notes
+                // state instead of cloning it for every keydown.
+                let action = self.notes.with_state(|state| {
+                    notes_key_action(
+                        state,
+                        notes_blocked,
+                        modifiers.control,
+                        modifiers.shift,
+                        key,
+                        key_char,
+                        &self.settings.keybindings,
+                    )
+                });
+                match action {
                     NotesKeyAction::Ignore => return,
                     NotesKeyAction::Notify => {}
                     NotesKeyAction::ConfirmDelete => {
@@ -817,7 +813,7 @@ impl SheetahApp {
                         // cursor where it is (first body line after load)
                         // instead of resetting to the top of the draft.
                         self.notes.ensure_editing();
-                        let line = self.notes.state().body_line_offset();
+                        let line = self.notes.body_line_offset();
                         self.notes.cursor_to_line(line);
                     }
                     NotesKeyAction::NewNote => {
@@ -891,7 +887,6 @@ impl SheetahApp {
                 }
             }
             AppView::Tables => {
-                let state = self.state();
                 let Some(key) = translate_key(blocked, key, key_char) else {
                     return;
                 };
@@ -900,11 +895,12 @@ impl SheetahApp {
                     shift: modifiers.shift,
                     alt: modifiers.alt,
                 };
-                let Some(command) =
+                // Resolve under one brief borrow; dispatch happens after.
+                let Some(command) = self.session.with_state(|state| {
                     self.settings
                         .keybindings
-                        .command_for(&state, &key, key_modifiers)
-                else {
+                        .command_for(state, &key, key_modifiers)
+                }) else {
                     return;
                 };
                 self.run_command(command, cx);
@@ -925,22 +921,33 @@ impl SheetahApp {
     fn run_command(&mut self, command: Command, cx: &mut Context<Self>) {
         // The type dropdown is window chrome, not session state: close it whenever a key begins,
         // commits, or cancels the column editor, and leave it open while its name is typed.
-        if closes_column_dropdown(&command, self.state().input_mode()) {
+        if closes_column_dropdown(&command, self.session.input_mode()) {
             self.column_dropdown_open = false;
         }
         self.dialog_notice = None;
-        let state = self.state();
-        // Running the highlighted palette entry records it as most-recently used
+        // Snapshot only what the completion handlers need, under one brief
+        // borrow (previously a full state clone per command). Running the
+        // highlighted palette entry records it as most-recently used
         // (shared ordering semantics with Parallax).
-        if matches!(command, Command::Commit) {
-            if let Some(palette) = &state.command_palette {
-                if let Some(entry) = palette.entries.get(palette.selected) {
-                    record_recent(&mut self.recent_commands, entry.id);
-                }
-            }
+        let (recent_entry, step_before, prompt_before) = self.session.with_state(|state| {
+            let recent_entry = if matches!(command, Command::Commit) {
+                state
+                    .command_palette
+                    .as_ref()
+                    .and_then(|palette| palette.entries.get(palette.selected))
+                    .map(|entry| entry.id)
+            } else {
+                None
+            };
+            (
+                recent_entry,
+                command_step_signature(state),
+                state.path_prompt,
+            )
+        });
+        if let Some(entry_id) = recent_entry {
+            record_recent(&mut self.recent_commands, entry_id);
         }
-        let step_before = command_step_signature(&state);
-        let prompt_before = state.path_prompt;
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             let _ = session.dispatch(command).await;
@@ -968,8 +975,7 @@ impl SheetahApp {
         prompt_before: Option<PathPrompt>,
         cx: &mut Context<Self>,
     ) {
-        let state = self.state();
-        let Some(kind) = state.path_prompt else {
+        let Some(kind) = self.session.path_prompt() else {
             return;
         };
         if prompt_before == Some(kind) {
@@ -1007,11 +1013,11 @@ impl SheetahApp {
                 .detach();
             }
             PathPrompt::ExportCsv => {
-                let directory = state
-                    .workspace_dir
-                    .clone()
+                let directory = self
+                    .session
+                    .workspace_dir()
                     .unwrap_or_else(|| PathBuf::from("."));
-                let suggested = csv_file_name_for_table(state.active_table_name());
+                let suggested = csv_file_name_for_table(&self.session.active_table_name());
                 cx.spawn(async move |this, cx| {
                     let picked = rfd::AsyncFileDialog::new()
                         .set_title("Export CSV")
@@ -1051,11 +1057,13 @@ impl SheetahApp {
         step_before: Option<(String, usize, String)>,
         cx: &mut Context<Self>,
     ) {
-        let step = self.state().command_step.clone();
+        let (step, signature) = self
+            .session
+            .with_state(|state| (state.command_step.clone(), command_step_signature(state)));
         let Some(step) = step else {
             return;
         };
-        if command_step_signature(&self.state()) == step_before || !step.free_text {
+        if signature == step_before || !step.free_text {
             return;
         }
         if self.settings.files.file_picker == FilePickerMode::InApp {
@@ -1072,9 +1080,8 @@ impl SheetahApp {
             _ => return,
         };
         let directory = self
-            .state()
-            .workspace_dir
-            .clone()
+            .session
+            .workspace_dir()
             .unwrap_or_else(|| PathBuf::from("."));
         let session = self.session.clone();
         match (step.flow_id, step.answers.len()) {
@@ -1158,15 +1165,17 @@ impl SheetahApp {
     /// When the spreadsheet session switched workspace (palette flow), point
     /// the notes session at the new workspace's vault and record the switch.
     fn sync_notes_workspace(&mut self, cx: &mut Context<Self>) {
-        let state = self.session.state();
-        if state.workspace_dir == self.workspace_dir {
+        let (workspace_dir, notes_vault_path) = self
+            .session
+            .with_state(|state| (state.workspace_dir.clone(), state.notes_vault_path.clone()));
+        if workspace_dir == self.workspace_dir {
             return;
         }
-        self.workspace_dir = state.workspace_dir.clone();
-        if let Some(dir) = &state.workspace_dir {
+        self.workspace_dir = workspace_dir.clone();
+        if let Some(dir) = &workspace_dir {
             let _ = Settings::record_workspace_in_global(dir);
         }
-        if let Some(vault) = state.notes_vault_path.clone() {
+        if let Some(vault) = notes_vault_path.clone() {
             self.notes = sheetah_model::frontend::local_notes(vault.clone());
             let notes = self.notes.clone();
             let last_opened = self.settings.notes.last_opened.clone();
@@ -2270,7 +2279,7 @@ impl SheetahApp {
                             // Keep the preselect synchronous: dispatching
                             // SelectCell then BeginColumnEditor separately could
                             // let the editor open on the previous column.
-                            let row = this.session.state().selected_row();
+                            let row = this.session.with_state(|state| state.selected_row());
                             this.session.select_cell(column_u32, row);
                             this.run_command(Command::BeginColumnEditor, cx);
                         }))
@@ -3102,13 +3111,32 @@ impl SheetahApp {
         let offset = state.body_line_offset();
         let active = state.active_line_range();
         let draft_lines: Vec<&str> = state.draft.split('\n').collect();
+        // Selection range and per-line char starts are recomputed here once
+        // per frame; editor lines used to rescan the whole draft for each.
+        let selection = state
+            .selection_anchor
+            .map(|anchor| selection_range(&state.draft, anchor, state.cursor));
+        let mut line_starts: Vec<usize> = Vec::with_capacity(draft_lines.len());
+        let mut next_start = 0usize;
+        for raw in &draft_lines {
+            line_starts.push(next_start);
+            next_start += raw.chars().count() + 1;
+        }
         let document = render_markdown_cached(state.draft_body());
         let mut lines: Vec<AnyElement> = Vec::new();
         for line in document.lines {
             let draft_line = offset + line.source_line;
             if active.contains(&draft_line) {
                 let raw = draft_lines.get(draft_line).copied().unwrap_or("");
-                lines.push(self.editor_line_element(state, draft_line, raw, theme, cx));
+                let line_start = line_starts.get(draft_line).copied().unwrap_or(next_start);
+                lines.push(self.editor_line_element(
+                    state,
+                    draft_line,
+                    raw,
+                    (selection.clone(), line_start),
+                    theme,
+                    cx,
+                ));
             } else if let Some(task) = line.task {
                 let pretty = self.task_line_element(line, task, theme, state, cx);
                 lines.push(self.live_line_click(pretty, draft_line, cx));
@@ -3133,18 +3161,13 @@ impl SheetahApp {
         state: &NotesState,
         line_index: usize,
         line: &str,
+        // (selection range, line's char start), computed once per frame by
+        // `live_note_pane` instead of rescanning the draft per active line.
+        selection_and_start: (Option<std::ops::Range<usize>>, usize),
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selection = state
-            .selection_anchor
-            .map(|anchor| selection_range(&state.draft, anchor, state.cursor));
-        let line_start: usize = state
-            .draft
-            .split('\n')
-            .take(line_index)
-            .map(|previous| previous.chars().count() + 1)
-            .sum();
+        let (selection, line_start) = selection_and_start;
         let cursor_column = (state.cursor.line == line_index).then_some(state.cursor.column);
         let mut element = div()
             .id(format!("editor-line-{line_index}"))

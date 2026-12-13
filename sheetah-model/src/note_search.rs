@@ -31,15 +31,25 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
         return Some(0);
     }
     let query: Vec<char> = query.chars().collect();
-    let candidate: Vec<char> = candidate.chars().collect();
+    fuzzy_score_chars(&query, candidate)
+}
+
+/// [`fuzzy_score`] over a pre-collected query, scanning the candidate in
+/// place (no per-candidate `Vec<char>` allocation on either side).
+fn fuzzy_score_chars(query: &[char], candidate: &str) -> Option<i32> {
+    if query.is_empty() {
+        return Some(0);
+    }
     let mut matched = 0usize;
     let mut score = 0i32;
     let mut previous: Option<usize> = None;
-    for (index, character) in candidate.iter().enumerate() {
+    let mut previous_char: Option<char> = None;
+    for (index, character) in candidate.chars().enumerate() {
         if matched == query.len() {
             break;
         }
         if !character.eq_ignore_ascii_case(&query[matched]) {
+            previous_char = Some(character);
             continue;
         }
         if previous == Some(index.saturating_sub(1)) {
@@ -47,13 +57,14 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
         } else {
             score += 1;
         }
-        let boundary = index == 0
-            || !candidate[index - 1].is_alphanumeric()
-            || (candidate[index - 1].is_lowercase() && character.is_uppercase());
+        let boundary = previous_char.is_none_or(|prev| {
+            !prev.is_alphanumeric() || (prev.is_lowercase() && character.is_uppercase())
+        });
         if boundary {
             score += 6;
         }
         previous = Some(index);
+        previous_char = Some(character);
         matched += 1;
     }
     (matched == query.len()).then_some(score)
@@ -63,10 +74,12 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
 /// id. An empty query lists every note.
 pub fn quick_switch_hits(query: &str, notes: &[NoteSummary]) -> Vec<SearchHit> {
     let query = query.trim();
+    // Collected once for the whole run instead of per note per field.
+    let query_chars: Vec<char> = query.chars().collect();
     let mut scored: Vec<(i32, String, &NoteSummary)> = notes
         .iter()
         .filter_map(|note| {
-            best_score(query, note).map(|score| (score, note.title.to_lowercase(), note))
+            best_score(&query_chars, note).map(|score| (score, note.title.to_lowercase(), note))
         })
         .collect();
     scored.sort_by(
@@ -119,13 +132,14 @@ pub fn indexed_body_search_hits(query: &SearchQuery, notes: &[ParsedNote]) -> Ve
     let Ok(doc_ids) = index.find(query) else {
         return Vec::new();
     };
+    let compiled = CompiledQuery::new(query);
     let mut hits: Vec<SearchHit> = Vec::new();
     for doc_id in doc_ids {
         let Some(note) = notes.get(doc_id as usize) else {
             continue;
         };
         let body: Vec<char> = note.body.chars().collect();
-        let Some((start, end)) = match_range(query, &note.body, &body) else {
+        let Some((start, end)) = match_range(query, &note.body, &body, &compiled) else {
             continue;
         };
         let line = body[..start]
@@ -144,16 +158,43 @@ pub fn indexed_body_search_hits(query: &SearchQuery, notes: &[ParsedNote]) -> Ve
     hits
 }
 
+/// A query prepared once for a whole hit loop: the compiled regex (compiled
+/// once, not per hit document) and the collected literal needle.
+struct CompiledQuery {
+    regex: Option<regex::Regex>,
+    needle_chars: Option<Vec<char>>,
+}
+
+impl CompiledQuery {
+    fn new(query: &SearchQuery) -> Self {
+        match query {
+            SearchQuery::Literal(needle) => Self {
+                regex: None,
+                needle_chars: Some(needle.chars().collect()),
+            },
+            SearchQuery::Regex(pattern) => Self {
+                regex: regex::Regex::new(pattern).ok(),
+                needle_chars: None,
+            },
+        }
+    }
+}
+
 /// The first match of `query` in `body`, as (start, end) char indices.
-fn match_range(query: &SearchQuery, body: &str, body_chars: &[char]) -> Option<(usize, usize)> {
+fn match_range(
+    query: &SearchQuery,
+    body: &str,
+    body_chars: &[char],
+    compiled: &CompiledQuery,
+) -> Option<(usize, usize)> {
     match query {
-        SearchQuery::Literal(needle) => {
-            let needle_chars: Vec<char> = needle.chars().collect();
-            find_ignore_ascii_case(body_chars, &needle_chars)
+        SearchQuery::Literal(_) => {
+            let needle_chars = compiled.needle_chars.as_ref()?;
+            find_ignore_ascii_case(body_chars, needle_chars)
                 .map(|start| (start, start + needle_chars.len()))
         }
-        SearchQuery::Regex(pattern) => {
-            let regex = regex::Regex::new(pattern).ok()?;
+        SearchQuery::Regex(_) => {
+            let regex = compiled.regex.as_ref()?;
             let found = regex.find(body)?;
             let start = body[..found.start()].chars().count();
             let end = start + found.as_str().chars().count();
@@ -162,8 +203,8 @@ fn match_range(query: &SearchQuery, body: &str, body_chars: &[char]) -> Option<(
     }
 }
 
-fn best_score(query: &str, note: &NoteSummary) -> Option<i32> {
-    let mut best = fuzzy_score(query, &note.title);
+fn best_score(query_chars: &[char], note: &NoteSummary) -> Option<i32> {
+    let mut best = fuzzy_score_chars(query_chars, &note.title);
     for candidate in note
         .aliases
         .iter()
@@ -171,7 +212,7 @@ fn best_score(query: &str, note: &NoteSummary) -> Option<i32> {
         .chain(note.tags.iter().map(String::as_str))
         .chain(std::iter::once(note.id.as_str()))
     {
-        if let Some(score) = fuzzy_score(query, candidate) {
+        if let Some(score) = fuzzy_score_chars(query_chars, candidate) {
             best = Some(best.map_or(score, |current| current.max(score)));
         }
     }
@@ -196,6 +237,7 @@ pub fn body_hits_from_index(
     let Ok(doc_ids) = index.find(query) else {
         return Vec::new();
     };
+    let compiled = CompiledQuery::new(query);
     let mut hits: Vec<SearchHit> = Vec::new();
     for doc_id in doc_ids {
         let Some(note) = notes.get(doc_id as usize) else {
@@ -205,7 +247,7 @@ pub fn body_hits_from_index(
             continue;
         };
         let body_chars: Vec<char> = body.chars().collect();
-        let Some((start, end)) = match_range(query, body, &body_chars) else {
+        let Some((start, end)) = match_range(query, body, &body_chars, &compiled) else {
             continue;
         };
         let line = body_chars[..start]
@@ -234,17 +276,20 @@ pub fn unified_search_hits(
     notes: &[NoteSummary],
     body_hits: &[SearchHit],
 ) -> Vec<SearchHit> {
+    use std::collections::{HashMap, HashSet};
     let fuzzy = quick_switch_hits(query, notes);
+    let body_by_uid: HashMap<NoteUid, &SearchHit> =
+        body_hits.iter().map(|body| (body.id.uid, body)).collect();
     let mut merged: Vec<SearchHit> = Vec::with_capacity(fuzzy.len() + body_hits.len());
     for mut hit in fuzzy {
-        if let Some(body) = body_hits.iter().find(|body| body.id.uid == hit.id.uid) {
+        if let Some(body) = body_by_uid.get(&hit.id.uid) {
             // Keep the fuzzy hit's display title; borrow the snippet/line.
             hit.detail = body.detail.clone();
             hit.line = body.line;
         }
         merged.push(hit);
     }
-    let fuzzy_uids: Vec<NoteUid> = merged.iter().map(|hit| hit.id.uid).collect();
+    let fuzzy_uids: HashSet<NoteUid> = merged.iter().map(|hit| hit.id.uid).collect();
     merged.extend(
         body_hits
             .iter()

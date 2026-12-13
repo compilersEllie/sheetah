@@ -157,6 +157,12 @@ pub mod test_support {
     pub mod error {
         pub use crate::error::*;
     }
+    pub mod formula {
+        pub use crate::formula::*;
+    }
+    pub mod note_search {
+        pub use crate::note_search::*;
+    }
     pub mod schema {
         pub use crate::schema::*;
     }
