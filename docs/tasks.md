@@ -75,7 +75,6 @@ Detail: [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md) slice E remainder.
 
 - [ ] Configurable vault path (settings/env/CLI instead of the default
       `notes/` root).
-- [ ] Restore the last-opened note on launch.
 - [~] Rich rendering (slice D): media embeds, transclusion and task
       checkboxes render in GPUI/TUI/Parallax to different degrees;
       properties panel is GPUI-only today.

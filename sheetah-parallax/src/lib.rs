@@ -1005,9 +1005,13 @@ struct Demo {
     /// Outcome of the last native file dialog (picked path or the error it
     /// surfaced), shown beside the sheet status until the next dialog runs.
     dialog_notice: Option<String>,
-    /// Uid of the selected note as last recorded in the global settings
-    /// (`notes.last_opened`); render-time diffs record changes when they differ.
+    /// Uid of the selected note as last recorded (`notes.last_opened`, in the
+    /// workspace config and the global settings); render-time diffs record
+    /// changes when they differ.
     last_recorded_note: Option<String>,
+    /// Workspace directory last-opened notes are recorded into (retained from
+    /// startup; `None` on in-memory builds).
+    persistent_dir: Option<std::path::PathBuf>,
     /// `System` opens the OS document picker for CSV paths; `InApp` uses
     /// the filesystem browser below instead (the workspace step always
     /// browses: the platform layer has no folder picker).
@@ -1092,6 +1096,19 @@ fn screenshot_state_name(text: &str) -> Option<String> {
 }
 
 impl PersistentRoot {
+    /// The workspace directory persistent state lives in (`None` on builds
+    /// without persistent settings).
+    fn dir(&self) -> Option<std::path::PathBuf> {
+        #[cfg(feature = "backend-sqlite")]
+        {
+            Some(self.dir.clone())
+        }
+        #[cfg(not(feature = "backend-sqlite"))]
+        {
+            None
+        }
+    }
+
     /// The last-opened note uid from the overlaid settings (`None` on
     /// builds without persistent settings, where nothing survives a launch).
     fn last_opened(&self) -> Option<String> {
@@ -1878,6 +1895,7 @@ impl Demo {
             starting: true,
             dialog_notice: None,
             last_recorded_note: None,
+            persistent_dir: None,
             file_picker_mode,
             fs_browser_dir: None,
             fs_browser_entries: Vec::new(),
@@ -2010,6 +2028,7 @@ impl Demo {
     /// fresh vault, select the first note, load the tree, then fill the tabs.
     /// `render` shows [`Demo::loading_view`] until the completion runs.
     fn start_startup(&mut self, cx: &mut Context<Self>, root: PersistentRoot) {
+        self.persistent_dir = root.dir();
         let notes = self.notes.clone();
         let session = self.session.clone();
         let screenshot_state = root.screenshot_state();
@@ -4602,10 +4621,30 @@ impl Render for Demo {
             .as_ref()
             .map(|id| id.uid.to_string());
         if selected_uid != self.last_recorded_note {
-            if let Some(uid) = &selected_uid {
+            if let Some(uid) = selected_uid.clone() {
+                // Record off the render path. The workspace config write is
+                // what makes restore work on Android, whose global settings
+                // file may not exist (no config dir in the sandbox); the
+                // global write keeps desktop builds in step with GPUI/TUI.
                 // Qualified: the `Settings` import is gated on the sqlite
                 // feature, but recording works in memory builds too.
-                let _ = sheetah_model::frontend::Settings::record_last_opened_in_global(uid);
+                let dir = self.persistent_dir.clone();
+                self.run_on_worker(
+                    cx,
+                    async move {
+                        if let Some(dir) = &dir
+                            && let Err(error) = sheetah_model::frontend::WorkspaceConfig::update_at(
+                                dir,
+                                |settings| settings.notes.last_opened = Some(uid.clone()),
+                            )
+                        {
+                            log::warn!("cannot persist last-opened note: {error}");
+                        }
+                        let _ =
+                            sheetah_model::frontend::Settings::record_last_opened_in_global(&uid);
+                    },
+                    |_, cx, ()| cx.notify(),
+                );
             }
             self.last_recorded_note = selected_uid;
         }
