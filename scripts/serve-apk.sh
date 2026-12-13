@@ -26,6 +26,12 @@ PIDFILE="$CACHE_DIR/serve-apk-$PORT.pid"
 LOGFILE="$CACHE_DIR/serve-apk-$PORT.log"
 TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/cargo/target}"
 APK_SRC="${1:-${APK_PATH:-$TARGET_DIR/parallax/android/sheetah-parallax/build/outputs/apk/debug/sheetah-parallax-debug.apk}}"
+if [[ ! -f "$APK_SRC" ]]; then
+  # Per-worktree target dirs (see ~/.config/zsh/zshenv): fall back to the
+  # most recently built APK under any of them.
+  _candidate="$(ls -t "$HOME"/.cache/cargo/targets/*/parallax/android/sheetah-parallax/build/outputs/apk/debug/sheetah-parallax-debug.apk 2>/dev/null | head -n 1 || true)"
+  [[ -n "$_candidate" ]] && APK_SRC="$_candidate"
+fi
 # APK_NAME is set after --stop handling below (basename rejects "--stop").
 
 server_pid() {
