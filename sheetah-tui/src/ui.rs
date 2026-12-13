@@ -107,7 +107,9 @@ fn draw_tree(
                 }
             }
             NodeKind::Table => "▦",
-            NodeKind::Note => "▤",
+            // ≡ is the terminal proxy for the lined-document SVG the GPUI and
+            // Parallax shells use; `▤` was too close to the table's `▦`.
+            NodeKind::Note => "≡",
             NodeKind::File(FileKind::Image) => "▧",
             NodeKind::File(FileKind::Pdf) => "▤",
             NodeKind::File(_) => "▢",
