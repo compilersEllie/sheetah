@@ -4445,7 +4445,9 @@ impl Render for Demo {
             .map(|id| id.uid.to_string());
         if selected_uid != self.last_recorded_note {
             if let Some(uid) = &selected_uid {
-                let _ = Settings::record_last_opened_in_global(uid);
+                // Qualified: the `Settings` import is gated on the sqlite
+                // feature, but recording works in memory builds too.
+                let _ = sheetah_model::frontend::Settings::record_last_opened_in_global(uid);
             }
             self.last_recorded_note = selected_uid;
         }
