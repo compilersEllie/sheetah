@@ -19,10 +19,9 @@ use sheetah_model::frontend::{
     self, ColorMode, Command, CursorMovement, FilePickerMode, InlineStyle, InputMode, LinkKind,
     MarkdownLineKind, NoteId, NotesSession, PathPrompt, SessionWorker, SpreadsheetSession, TableId,
     TableSummary, ViewId, close_tab, column_editor_heading, command_step_signature,
-    csv_file_name_for_table, filtered_options, looks_like_markdown, next_note_name, next_view_name,
-    note_counts, open_or_activate_tab, ordered_entry_indexes, record_recent,
-    render_markdown_cached, selected_cell_address, spreadsheet_column_name, table_title,
-    toggle_pin,
+    csv_file_name_for_table, filtered_options, looks_like_markdown, note_counts,
+    open_or_activate_tab, ordered_entry_indexes, record_recent, render_markdown_cached,
+    selected_cell_address, spreadsheet_column_name, table_title, toggle_pin,
 };
 #[cfg(feature = "backend-sqlite")]
 use sheetah_model::frontend::{BackendConfig, Settings};
@@ -46,20 +45,24 @@ type NotesHandle = frontend::MemoryNotesSession;
 /// column, so a tapped column that is not selected still opens directly.
 fn open_column_editor(session: &SpreadsheetSession, column: u32) -> Option<String> {
     session.begin_column_editor(column);
-    session.state().column_editor.map(|editor| editor.name)
+    session.column_editor().map(|editor| editor.name)
 }
 
 /// Write `text` into the column editor and commit it through the session.
 async fn commit_column_editor_text(session: &SpreadsheetSession, text: &str) {
     session.set_column_editor_name(text);
     match session.commit_column_editor().await {
-        Ok(()) if session.state().column_editor.is_some() => {
-            let state = session.state();
-            let status = state.status.clone();
+        Ok(()) if session.column_editor().is_some() => {
+            let (status, editor, cells) = session.with_state(|state| {
+                (
+                    state.status.clone(),
+                    state.column_editor.clone(),
+                    state.cells.clone(),
+                )
+            });
             log::error!("column commit rejected: {status}");
-            if let Some(editor) = state.column_editor.clone() {
-                let invalid =
-                    invalid_cells_for_kind(&state.cells, editor.column as usize, editor.kind());
+            if let Some(editor) = editor {
+                let invalid = invalid_cells_for_kind(&cells, editor.column as usize, editor.kind());
                 for (row, cell) in invalid {
                     log::error!(
                         "invalid cell r{}c{} cannot convert to {}: {cell:?}",
@@ -111,7 +114,7 @@ fn ime_configuration(kind: FieldKind) -> TextInputConfiguration {
 
 /// Create the next free `ViewN` on the active table and switch to it.
 async fn create_next_view(session: &SpreadsheetSession) {
-    let name = next_view_name(&session.state().views);
+    let name = session.next_view_name();
     if let Err(error) = session.create_view(&name).await {
         log::error!("create view failed: {error}");
     }
@@ -162,9 +165,15 @@ async fn dispatch_add_column(session: &SpreadsheetSession) {
 /// the session in one step (no Save button). A programmatic echo of the
 /// already-displayed value is skipped.
 async fn autosave_cell(session: &SpreadsheetSession, text: &str) {
-    let state = session.state();
-    let displayed = state.displayed_cell(state.selected_column(), state.selected_row());
-    if displayed == text && state.input_mode() != InputMode::Editing {
+    let (displayed, mode) = session.with_state(|state| {
+        (
+            state
+                .displayed_cell(state.selected_column(), state.selected_row())
+                .to_string(),
+            state.input_mode(),
+        )
+    });
+    if displayed == text && mode != InputMode::Editing {
         return;
     }
     session.start_edit();
@@ -204,13 +213,7 @@ async fn autosave_note_line<S: sheetah_model::frontend::NoteStore>(
     caret: usize,
 ) -> Option<(usize, String, usize)> {
     notes.ensure_editing();
-    let current = notes
-        .state()
-        .draft
-        .split('\n')
-        .nth(line_index)
-        .unwrap_or("")
-        .to_string();
+    let current = notes.draft_line(line_index);
     if current == text {
         return None;
     }
@@ -243,12 +246,14 @@ async fn join_note_line<S: sheetah_model::frontend::NoteStore>(
         return None;
     }
     notes.ensure_editing();
-    let previous = notes
-        .state()
-        .draft
-        .split('\n')
-        .nth(line_index - 1)?
-        .to_string();
+    // Out-of-range line: nothing to join (draft_line would mask it).
+    let previous = notes.with_state(|state| {
+        state
+            .draft
+            .split('\n')
+            .nth(line_index - 1)
+            .map(str::to_string)
+    })?;
     let junction = previous.len();
     notes.cursor_to_line(line_index);
     notes.move_cursor(CursorMovement::LineStart, false);
@@ -257,13 +262,7 @@ async fn join_note_line<S: sheetah_model::frontend::NoteStore>(
         log::error!("note line join failed: {error}");
         return None;
     }
-    let joined = notes
-        .state()
-        .draft
-        .split('\n')
-        .nth(line_index - 1)
-        .unwrap_or("")
-        .to_string();
+    let joined = notes.draft_line(line_index - 1);
     Some((line_index - 1, joined, junction))
 }
 
@@ -715,7 +714,7 @@ async fn rename_note_to<S: sheetah_model::frontend::NoteStore>(
     if notes.rename_note(new_name).await.is_err() {
         return None;
     }
-    notes.state().selected.map(|id| id.as_str().to_string())
+    notes.selected_note().map(|id| id.as_str().to_string())
 }
 
 /// Follow a note link from the Links list at the foot of a note (the
@@ -841,7 +840,7 @@ async fn load_tree_files<S: sheetah_model::frontend::NoteStore>(
     session: &SpreadsheetSession,
 ) -> Vec<TreeFile> {
     let mut files = Vec::new();
-    for summary in notes.state().notes.iter() {
+    for summary in notes.note_summaries().iter() {
         match notes.note_source(&summary.id).await {
             Ok(source) => files.push(TreeFile {
                 path: std::path::PathBuf::from("notes").join(format!("{}.md", summary.id.as_str())),
@@ -854,13 +853,14 @@ async fn load_tree_files<S: sheetah_model::frontend::NoteStore>(
     // `snapshot_table` so loading never switches the active table. The
     // header comes from the active table's column names; other tables use
     // the default spreadsheet column names (snapshots carry no headings).
-    let state = session.state();
-    let tables = state.tables.clone();
+    let tables = session.tables();
+    let active_table = session.table_id();
+    let column_names = session.with_state(|state| state.column_names.clone());
     for table in &tables {
         match session.snapshot_table(table.id).await {
             Ok(rows) => {
-                let header: Vec<String> = if Some(table.id) == state.table_id {
-                    state.column_names.clone()
+                let header: Vec<String> = if Some(table.id) == active_table {
+                    column_names.clone()
                 } else {
                     let width = rows.first().map_or(0, Vec::len);
                     (0..width).map(spreadsheet_column_name).collect()
@@ -1508,7 +1508,7 @@ async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
     session: SpreadsheetSession,
     last_opened: Option<String>,
 ) -> Startup {
-    if notes.state().notes.is_empty() {
+    if notes.with_state(|state| state.notes.is_empty()) {
         for (id, source) in SAMPLE_NOTES {
             if let Err(error) = notes.create_note(id, source).await {
                 log::error!("seed note {id} failed: {error}");
@@ -1524,19 +1524,21 @@ async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
         log::error!("restore the last-opened note failed: {error}");
     }
     let files = load_tree_files(&notes, &session).await;
-    let notes_state = notes.state();
-    let first_note = notes_state
-        .selected
-        .as_ref()
-        .map(|id| id.as_str().to_string())
-        .or_else(|| {
-            notes_state
-                .notes
-                .first()
-                .map(|summary| summary.id.as_str().to_string())
+    let first_note = notes
+        .with_state(|state| {
+            state
+                .selected
+                .as_ref()
+                .map(|id| id.as_str().to_string())
+                .or_else(|| {
+                    state
+                        .notes
+                        .first()
+                        .map(|summary| summary.id.as_str().to_string())
+                })
         })
         .unwrap_or_else(|| "inbox".to_string());
-    let first_sheet = session.state().table_id;
+    let first_sheet = session.table_id();
     Startup {
         session,
         files,
@@ -1567,9 +1569,12 @@ impl Demo {
         T: Send + 'static,
         Done: FnOnce(&mut Self, &mut Context<Self>, T) + Send + 'static,
     {
-        let state_before = self.session.state();
-        let prompt_before = state_before.path_prompt;
-        let step_before = command_step_signature(&state_before);
+        // Snapshot only the two fields the completion handlers compare,
+        // under one brief borrow — this runs on every worker submission
+        // (per IME change/keystroke on Android).
+        let (prompt_before, step_before) = self
+            .session
+            .with_state(|state| (state.path_prompt, command_step_signature(state)));
         let (sender, receiver) = tokio::sync::oneshot::channel::<T>();
         let job = async move {
             let value = work.await;
@@ -1624,8 +1629,7 @@ impl Demo {
         prompt_before: Option<PathPrompt>,
         cx: &mut Context<Self>,
     ) {
-        let state = self.session.state();
-        let Some(kind) = state.path_prompt else {
+        let Some(kind) = self.session.path_prompt() else {
             return;
         };
         if prompt_before == Some(kind) {
@@ -1664,11 +1668,11 @@ impl Demo {
                 .detach();
             }
             PathPrompt::ExportCsv => {
-                let directory = state
-                    .workspace_dir
-                    .clone()
+                let directory = self
+                    .session
+                    .workspace_dir()
                     .unwrap_or_else(|| std::path::PathBuf::from("."));
-                let suggested = csv_file_name_for_table(state.active_table_name());
+                let suggested = csv_file_name_for_table(&self.session.active_table_name());
                 let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
                 cx.spawn(async move |this, cx| {
                     let picked = match receiver.await {
@@ -1770,9 +1774,7 @@ impl Demo {
         if self.fs_browser_dir.is_none() {
             self.fs_browser_dir = Some(
                 self.session
-                    .state()
-                    .workspace_dir
-                    .clone()
+                    .workspace_dir()
                     .unwrap_or_else(std::env::temp_dir),
             );
         }
@@ -1884,9 +1886,8 @@ impl Demo {
                                 let Some(dir) = this.fs_browser_dir.clone() else {
                                     return;
                                 };
-                                let suggested = csv_file_name_for_table(
-                                    this.session.state().active_table_name(),
-                                );
+                                let suggested =
+                                    csv_file_name_for_table(&this.session.active_table_name());
                                 this.apply_prompt_pick(
                                     PathPrompt::ExportCsv,
                                     dir.join(suggested),
@@ -1941,17 +1942,21 @@ impl Demo {
     /// at the current workspace (or temp dir) and list it. Closing the step
     /// resets the browser for the next open.
     fn sync_fs_browser(&mut self, step_before: Option<(String, usize, String)>) {
-        let state = self.session.state();
         // No step open: leave the browser where it was — a CSV path prompt
         // may be browsing right now, and the next workspace step resumes
         // from the same folder.
-        let Some(step) = &state.command_step else {
+        let sync = self.session.with_state(|state| {
+            state.command_step.as_ref().map(|step| {
+                (
+                    step.flow_id == "workspace.switch" && step.free_text,
+                    command_step_signature(state),
+                )
+            })
+        });
+        let Some((is_workspace_step, signature)) = sync else {
             return;
         };
-        if step.flow_id != "workspace.switch" || !step.free_text {
-            return;
-        }
-        if command_step_signature(&state) == step_before {
+        if !is_workspace_step || signature == step_before {
             return;
         }
         self.ensure_fs_browser();
@@ -2109,14 +2114,7 @@ impl Demo {
                     caret
                 };
                 let notes = this.notes.clone();
-                let current = this
-                    .notes
-                    .state()
-                    .draft
-                    .split('\n')
-                    .nth(line_index)
-                    .unwrap_or("")
-                    .to_string();
+                let current = this.notes.draft_line(line_index);
                 // Backspace over the sentinel (caret 0, line text unchanged)
                 // joins onto the previous line; the reseed restores it.
                 if sentinel_gone && caret == 0 && line_index > 0 && content == current {
@@ -2180,7 +2178,7 @@ impl Demo {
                     if let Some(flow) = this.palette_flow.as_mut() {
                         flow.query = text;
                         flow.selected = 0;
-                    } else if this.session.state().command_step.is_some() {
+                    } else if this.session.has_command_step() {
                         // No set-draft command: the field delivers the whole
                         // text on every change (see the draft adapters).
                         this.session.set_command_step_draft(text);
@@ -2192,19 +2190,19 @@ impl Demo {
                 TextFieldEvent::Submit => {
                     if this.palette_flow.is_some() {
                         this.submit_palette_flow(cx);
-                    } else if this.session.state().command_step.is_some() {
+                    } else if this.session.has_command_step() {
                         this.dispatch_command(Command::Commit, cx, |this, cx| {
                             this.pending_palette_clear = true;
                             this.finish_palette_run(cx);
                         });
                     } else {
-                        let selected = this
-                            .session
-                            .state()
-                            .command_palette
-                            .as_ref()
-                            .map(|palette| palette.selected)
-                            .unwrap_or(0);
+                        let selected = this.session.with_state(|state| {
+                            state
+                                .command_palette
+                                .as_ref()
+                                .map(|palette| palette.selected)
+                                .unwrap_or(0)
+                        });
                         this.run_palette_ix(selected, cx);
                     }
                 }
@@ -2490,10 +2488,12 @@ impl Demo {
             // Keep one pane on screen: reopen the first note.
             let first = self
                 .notes
-                .state()
-                .notes
-                .first()
-                .map(|summary| summary.id.as_str().to_string())
+                .with_state(|state| {
+                    state
+                        .notes
+                        .first()
+                        .map(|summary| summary.id.as_str().to_string())
+                })
                 .unwrap_or_else(|| "inbox".to_string());
             self.tabs.push(Pane::Note(first));
             self.active_tab = 0;
@@ -2510,7 +2510,7 @@ impl Demo {
     ) {
         self.appearance_mode = mode;
         #[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
-        if let Some(dir) = self.session.state().workspace_dir.clone() {
+        if let Some(dir) = self.session.workspace_dir() {
             persist_appearance_mode(&dir, mode);
         }
         self.apply_appearance_mode(window, cx);
@@ -2522,7 +2522,7 @@ impl Demo {
     fn set_file_picker_mode(&mut self, mode: FilePickerMode, cx: &mut Context<Self>) {
         self.file_picker_mode = mode;
         #[cfg(feature = "backend-sqlite")]
-        if let Some(dir) = self.session.state().workspace_dir.clone() {
+        if let Some(dir) = self.session.workspace_dir() {
             persist_file_picker_mode(&dir, mode);
         }
         cx.notify();
@@ -2530,13 +2530,13 @@ impl Demo {
 
     /// Run palette entry `ix`, remembering it in the recent-commands LRU.
     fn run_palette_ix(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let id = self
-            .session
-            .state()
-            .command_palette
-            .as_ref()
-            .and_then(|palette| palette.entries.get(ix))
-            .map(|entry| entry.id);
+        let id = self.session.with_state(|state| {
+            state
+                .command_palette
+                .as_ref()
+                .and_then(|palette| palette.entries.get(ix))
+                .map(|entry| entry.id)
+        });
         if let Some(id) = id {
             record_recent(&mut self.recent_commands, id);
         }
@@ -2629,13 +2629,13 @@ impl Demo {
                 return;
             }
             RenameTarget::Sheet(old) => {
-                let id = self
-                    .session
-                    .state()
-                    .tables
-                    .iter()
-                    .find(|table| table.name == old)
-                    .map(|table| table.id);
+                let id = self.session.with_state(|state| {
+                    state
+                        .tables
+                        .iter()
+                        .find(|table| table.name == old)
+                        .map(|table| table.id)
+                });
                 if let (Some(id), Some(new_name)) = (id, sanitized_file_name(text)) {
                     let session = self.session.clone();
                     self.run_on_worker(
@@ -2694,15 +2694,21 @@ impl Demo {
     /// in render; otherwise resync the cell field on the next render.
     fn finish_palette_run(&mut self, cx: &mut Context<Self>) {
         self.refresh_tree(cx);
-        let state = self.session.state();
-        if state.renaming {
+        let (renaming, has_column_editor, active_table) = self.session.with_state(|state| {
+            (
+                state.renaming,
+                state.column_editor.is_some(),
+                state.table_id,
+            )
+        });
+        if renaming {
             self.seed_rename_field = true;
         }
-        if state.column_editor.is_some() {
+        if has_column_editor {
             self.seed_column_field = true;
         }
-        if (state.renaming || state.column_editor.is_some())
-            && let Some(id) = state.table_id
+        if (renaming || has_column_editor)
+            && let Some(id) = active_table
             && let Some(ix) = self
                 .tabs
                 .iter()
@@ -2715,10 +2721,13 @@ impl Demo {
 
     /// Show the selected cell's value in the editing field.
     fn sync_cell_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.session.state();
-        let text = state.displayed_cell(state.selected_column(), state.selected_row());
+        let text = self.session.with_state(|state| {
+            state
+                .displayed_cell(state.selected_column(), state.selected_row())
+                .to_string()
+        });
         self.cell_field
-            .update(cx, |field, cx| field.set_text(text, window, cx));
+            .update(cx, |field, cx| field.set_text(&text, window, cx));
     }
 
     /// Start renaming the active table and show its name in the rename field.
@@ -2759,7 +2768,7 @@ impl Demo {
     fn commit_column_editor(&mut self, cx: &mut Context<Self>) {
         let text = self.column_field.read(cx).text().to_string();
         // Capture requested kind + column before commit clears the editor.
-        let requested = self.session.state().column_editor;
+        let requested = self.session.column_editor();
         let session = self.session.clone();
         self.run_on_worker(
             cx,
@@ -2769,9 +2778,9 @@ impl Demo {
                     let kind_label = editor.kind().label().to_string();
                     let kind_index = editor.kind_index;
                     let column = editor.column as usize;
-                    let session_applied = this.session.state().column_editor.is_none();
+                    let session_applied = this.session.column_editor().is_none();
                     let invalid =
-                        invalid_cells_for_kind(&this.session.state().cells, column, editor.kind());
+                        invalid_cells_for_kind(&this.session.cells(), column, editor.kind());
                     if session_applied && !invalid.is_empty() {
                         this.register_conversion_if_invalid(column, kind_index, &kind_label);
                     }
@@ -2815,7 +2824,9 @@ impl Demo {
     /// Start renaming the active view and seed the rename field with its name.
     fn begin_view_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.session.begin_view_rename();
-        let draft = self.session.state().view_rename_draft.clone();
+        let draft = self
+            .session
+            .with_state(|state| state.view_rename_draft.clone());
         self.rename_field
             .update(cx, |field, cx| field.set_text(&draft, window, cx));
         cx.notify();
@@ -3199,13 +3210,13 @@ impl Demo {
                 return;
             }
             RenameTarget::Sheet(name) => {
-                let id = self
-                    .session
-                    .state()
-                    .tables
-                    .iter()
-                    .find(|table| table.name == name)
-                    .map(|table| table.id);
+                let id = self.session.with_state(|state| {
+                    state
+                        .tables
+                        .iter()
+                        .find(|table| table.name == name)
+                        .map(|table| table.id)
+                });
                 if let Some(id) = id {
                     // Select → request-delete → confirm-delete is one worker
                     // sequence, so the dispatch helper never blocks the UI.
@@ -3601,14 +3612,7 @@ impl Demo {
     fn place_note_cursor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.notes.ensure_editing();
         self.notes.cursor_to_line(ix);
-        let text = self
-            .notes
-            .state()
-            .draft
-            .split('\n')
-            .nth(ix)
-            .unwrap_or("")
-            .to_string();
+        let text = self.notes.draft_line(ix);
         let caret = text.len();
         self.seed_line_field(ix, &text, caret, window, cx);
         cx.notify();
@@ -3621,7 +3625,7 @@ impl Demo {
         if self.conversions.is_empty() {
             return;
         }
-        let cells = self.session.state().cells.clone();
+        let cells = self.session.cells();
         for conversion in self.conversions.iter_mut() {
             conversion.invalid =
                 invalid_cells_for_kind(&cells, conversion.column, conversion.kind());
@@ -3637,15 +3641,19 @@ impl Demo {
         kind_index: usize,
         kind_label: &str,
     ) {
-        let state = self.session.state();
         let options = sheetah_model::frontend::ColumnKind::OPTIONS;
         let kind = options[kind_index % options.len()];
-        let invalid = invalid_cells_for_kind(&state.cells, column, kind);
+        let (cells, table_name, column_name) = self.session.with_state(|state| {
+            (
+                state.cells.clone(),
+                state.active_table_name().to_string(),
+                state.column_names.get(column).cloned().unwrap_or_default(),
+            )
+        });
+        let invalid = invalid_cells_for_kind(&cells, column, kind);
         if invalid.is_empty() {
             return;
         }
-        let table_name = state.active_table_name().to_string();
-        let column_name = state.column_names.get(column).cloned().unwrap_or_default();
         let id = self.next_conversion_id;
         self.next_conversion_id += 1;
         self.conversions.push(ConversionInFlight {
@@ -3765,7 +3773,7 @@ impl Demo {
         self.dispatch_command(Command::CreateTable, cx, |this, cx| {
             this.pending_cell_sync = true;
             this.refresh_tree(cx);
-            if let Some(id) = this.session.state().table_id {
+            if let Some(id) = this.session.table_id() {
                 this.open_tab(Pane::Sheet(id), cx);
             }
             cx.notify();
@@ -3834,14 +3842,14 @@ impl Demo {
                 if let Err(error) = session.create_table().await {
                     log::error!("open external csv: create table failed: {error}");
                 }
-                let id = session.state().table_id;
+                let id = session.table_id();
                 if let Some(id) = id {
                     rename_sheet_to(&session, id, &table_name).await;
                 }
                 let need_cols = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
                 let need_rows = rows.len().max(1);
-                let have_cols = session.state().column_names.len();
-                let have_rows = session.state().cells.len();
+                let (have_cols, have_rows) =
+                    session.with_state(|state| (state.column_names.len(), state.cells.len()));
                 for _ in have_cols..need_cols {
                     dispatch_add_column(&session).await;
                 }
@@ -3865,7 +3873,7 @@ impl Demo {
                         }
                     }
                 }
-                session.state().table_id
+                session.table_id()
             },
             |this, cx, id| {
                 this.pending_cell_sync = true;
@@ -3881,7 +3889,7 @@ impl Demo {
 
     /// Create a note and show it in the editor.
     fn new_note(&mut self, cx: &mut Context<Self>) {
-        let name = next_note_name(&self.notes.state().notes);
+        let name = self.notes.next_note_name();
         let notes = self.notes.clone();
         let work_name = name.clone();
         self.run_on_worker(
@@ -4107,7 +4115,7 @@ impl Demo {
     /// The title half activates the tab; the ✕ close button shows on the
     /// current file only.
     fn tab_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let tables = self.session.state().tables.clone();
+        let tables = self.session.tables();
         let active = self.active_tab;
         let primary = cx.theme().colors.primary;
         let primary_foreground = cx.theme().colors.primary_foreground;
