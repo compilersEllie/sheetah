@@ -38,6 +38,279 @@ use sheetah_model::frontend::{
 use sheetah_model::frontend::{ColumnEditor, NoteLink, NotesSearchMode};
 use sheetah_model::frontend::{Command, CommandPalette, CommandStep, Key};
 use sheetah_model::frontend::{FrontmatterKey, LinkKind, NoteId, NoteSummary};
+use sheetah_model::frontend::{NodeId, NodeKind, TreeView, WorkspaceTree};
+use sheetah_model::frontend::{NoteTransclusion, NotesInputMode, NotesSession, NotesState};
+use sheetah_model::frontend::{ViewDefinition, ViewId};
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Which top-level view the window shows. All views share the window chrome and focus handling.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AppView {
+    Tables,
+    Notes,
+    Settings,
+}
+
+/// One open document (or the Settings page), mirroring the Parallax shell's tabs: tabs are
+/// documents, not modes — opening a note or table activates its tab instead of just switching
+/// the pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OpenTab {
+    Table(TableId),
+    Note(NoteId),
+    Settings,
+}
+
+/// The tab-strip label for one tab: the table or note title, falling back to a generic name
+/// while the session has not loaded it yet. (Tab-list operations and the table-title fallback
+/// are the shared model presentation helpers.)
+fn tab_title(
+    tab: &OpenTab,
+    tables: &[sheetah_model::frontend::TableSummary],
+    notes: &[NoteSummary],
+) -> String {
+    match tab {
+        OpenTab::Table(id) => table_title(tables, *id),
+        OpenTab::Note(id) => notes
+            .iter()
+            .find(|note| &note.id == id)
+            .map(|note| note.title.clone())
+            .unwrap_or_else(|| id.as_str().to_owned()),
+        OpenTab::Settings => "Settings".to_string(),
+    }
+}
+
+struct SheetahApp {
+    session: SpreadsheetSession,
+    notes: NotesSession<FileNoteStore>,
+    /// Unified workspace tree mirrored from the spreadsheet state.
+    tree: WorkspaceTree,
+    /// Flattened visible rows and expansion state for the sidebar.
+    tree_view: TreeView,
+    settings: Settings,
+    view: AppView,
+    /// Open document tabs (tables, notes, Settings) and the active index, mirroring the
+    /// Parallax shell. Seeded and pruned against the sessions in `sync_tabs`.
+    tabs: Vec<OpenTab>,
+    active_tab: usize,
+    /// Whether the Files drawer is shown beside the content (the bottom-bar ☰ toggles it,
+    /// as on Parallax).
+    show_files: bool,
+    /// Workspace directory the notes session is currently rooted in, so a
+    /// workspace switch in the spreadsheet session re-roots notes too.
+    workspace_dir: Option<PathBuf>,
+    /// Watches the notes vault for external edits; replaced on workspace switch.
+    vault_watcher: Option<notify::RecommendedWatcher>,
+    /// Notes storage uses `tokio::fs`, which needs a real Tokio reactor; GPUI's executor is not
+    /// one. Session futures run on this runtime and only the completion wakes GPUI.
+    tokio: Arc<tokio::runtime::Runtime>,
+    titlebar_drag_armed: bool,
+    column_dropdown_open: bool,
+    /// Outcome of the last native file dialog (picked path or the error it
+    /// surfaced), shown beside the status line until the next command runs.
+    dialog_notice: Option<String>,
+    /// Palette pin/recent ordering state, shared semantics with Parallax via the
+    /// model presentation helpers (pinned first, then MRU, for an empty query).
+    pinned_commands: Vec<&'static str>,
+    recent_commands: Vec<&'static str>,
+    /// Uid of the selected note as last recorded in the global settings
+    /// (`notes.last_opened`); render-time diffs record changes when they differ.
+    last_recorded_note: Option<String>,
+    focus_handle: FocusHandle,
+}
+
+/// A key press reduced to the platform-neutral key the shared keymap understands.
+fn typed_text(key: &str, key_char: Option<&str>) -> String {
+    key_char.unwrap_or(key).chars().collect()
+}
+
+/// Translate a GPUI keystroke into the platform-neutral [`Key`]. `blocked` marks modifiers the
+/// tables view does not bind, so modified combos never reach the shared keymap as text.
+fn translate_key(blocked: bool, key: &str, key_char: Option<&str>) -> Option<Key> {
+    if blocked {
+        return None;
+    }
+    match key {
+        "enter" => Some(Key::Enter),
+        "escape" => Some(Key::Escape),
+        "backspace" => Some(Key::Backspace),
+        "up" => Some(Key::Up),
+        "down" => Some(Key::Down),
+        "left" => Some(Key::Left),
+        "right" => Some(Key::Right),
+        "home" => Some(Key::Home),
+        "end" => Some(Key::End),
+        "tab" => Some(Key::Tab),
+        _ => {
+            let text = match key_char {
+                Some(text) if !text.is_empty() => text,
+                _ if key.chars().count() == 1 => key,
+                _ => return None,
+            };
+            Some(Key::text(text))
+        }
+    }
+}
+
+/// Whether running `command` in `mode` should close the column-type dropdown: opening the
+/// editor or committing/cancelling it does; typing into it does not.
+fn closes_column_dropdown(command: &Command, mode: InputMode) -> bool {
+    matches!(command, Command::BeginColumnEditor)
+        || (matches!(command, Command::Commit | Command::Cancel) && mode == InputMode::ColumnEditor)
+}
+
+/// A key press in the notes view reduced to the session command it means. Same purity contract as
+/// [`KeyAction`]: the GPUI event handler stays a thin dispatcher and every mode is testable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NotesKeyAction {
+    /// No state change and no repaint.
+    Ignore,
+    /// A state change that still needs the generic repaint at the end of `handle_key`.
+    Notify,
+    ConfirmDelete,
+    CancelDelete,
+    CommitEdit,
+    CancelEdit,
+    Backspace,
+    InsertEdit(String),
+    StartEdit,
+    NewNote,
+    ApplyTagFilter,
+    CancelTagFilter,
+    PopTagFilterChar,
+    InsertTagFilter(String),
+    BeginQuickSwitch,
+    BeginFullTextSearch,
+    OpenSearchResult,
+    CancelSearch,
+    MoveSearchSelection(i32),
+    PopSearchChar,
+    InsertSearchChar(String),
+    /// One cursor movement; the flag extends the selection instead of moving it.
+    MoveCursor(CursorMovement, bool),
+    SelectAll,
+    Undo,
+    Redo,
+    Paste,
+    MoveNoteSelection(i32),
+    CommitProperty,
+    CancelProperty,
+    PopPropertyChar,
+    InsertPropertyChar(String),
+}
+
+fn notes_key_action(
+    state: &NotesState,
+    blocked: bool,
+    ctrl: bool,
+    shift: bool,
+    key: &str,
+    key_char: Option<&str>,
+    keys: &Keybindings,
+) -> NotesKeyAction {
+    if blocked {
+        return NotesKeyAction::Ignore;
+    }
+    // Ctrl shortcuts work in every notes mode; Ctrl+S saves from wherever you are.
+    if ctrl {
+        if state.property_edit.is_some() && key == "s" {
+            return NotesKeyAction::CommitProperty;
+        }
+        let editing = state.input_mode() == NotesInputMode::Editing;
+        if keys.notes.save.matches(key, true, shift, false) {
+            return NotesKeyAction::CommitEdit;
+        }
+        if keys.notes.quick_switch.matches(key, true, shift, false) {
+            return NotesKeyAction::BeginQuickSwitch;
+        }
+        if keys.notes.full_text_search.matches(key, true, shift, false) {
+            return NotesKeyAction::BeginFullTextSearch;
+        }
+        return match (editing, key) {
+            (true, "v") => NotesKeyAction::Paste,
+            (true, "a") => NotesKeyAction::SelectAll,
+            (true, "z") if shift => NotesKeyAction::Redo,
+            (true, "z") => NotesKeyAction::Undo,
+            (true, "y") => NotesKeyAction::Redo,
+            _ => NotesKeyAction::Ignore,
+        };
+    }
+    let typed = typed_text(key, key_char);
+    match state.input_mode() {
+        NotesInputMode::ConfirmDelete => match key {
+            "y" | "enter" => NotesKeyAction::ConfirmDelete,
+            "n" | "escape" => NotesKeyAction::CancelDelete,
+            _ => NotesKeyAction::Ignore,
+        },
+        NotesInputMode::Search => match key {
+            "enter" => NotesKeyAction::OpenSearchResult,
+            "escape" => NotesKeyAction::CancelSearch,
+            "up" => NotesKeyAction::MoveSearchSelection(-1),
+            "down" => NotesKeyAction::MoveSearchSelection(1),
+            "backspace" => NotesKeyAction::PopSearchChar,
+            _ => match key_char {
+                Some(text) => NotesKeyAction::InsertSearchChar(text.to_owned()),
+                None => NotesKeyAction::Ignore,
+            },
+        },
+        NotesInputMode::TagFilter => match key {
+            "enter" => NotesKeyAction::ApplyTagFilter,
+            "escape" => NotesKeyAction::CancelTagFilter,
+            "backspace" => NotesKeyAction::PopTagFilterChar,
+            _ => NotesKeyAction::InsertTagFilter(typed),
+        },
+        NotesInputMode::Property => match key {
+            "enter" => NotesKeyAction::CommitProperty,
+            "escape" => NotesKeyAction::CancelProperty,
+            "backspace" => NotesKeyAction::PopPropertyChar,
+            _ => match key_char {
+                Some(text) => NotesKeyAction::InsertPropertyChar(text.to_owned()),
+                None => NotesKeyAction::Ignore,
+            },
+        },
+        NotesInputMode::Editing => match key {
+            "enter" => NotesKeyAction::InsertEdit("\n".to_owned()),
+            "escape" => NotesKeyAction::CancelEdit,
+            "backspace" => NotesKeyAction::Backspace,
+            "up" => NotesKeyAction::MoveCursor(CursorMovement::Up, shift),
+            "down" => NotesKeyAction::MoveCursor(CursorMovement::Down, shift),
+            "left" => NotesKeyAction::MoveCursor(CursorMovement::Left, shift),
+            "right" => NotesKeyAction::MoveCursor(CursorMovement::Right, shift),
+            "home" => NotesKeyAction::MoveCursor(CursorMovement::LineStart, shift),
+            "end" => NotesKeyAction::MoveCursor(CursorMovement::LineEnd, shift),
+            _ => NotesKeyAction::InsertEdit(typed),
+        },
+        NotesInputMode::List => {
+            if keys.notes.new_note.matches(key, false, shift, false) {
+                return NotesKeyAction::NewNote;
+            }
+            match key {
+                "enter" => NotesKeyAction::StartEdit,
+                "escape" => NotesKeyAction::CancelEdit,
+                "up" => NotesKeyAction::MoveNoteSelection(-1),
+                "down" => NotesKeyAction::MoveNoteSelection(1),
+                _ => NotesKeyAction::Notify,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn note_id(name: &str) -> NoteId {
+    let mut hash: u128 = 0xcbf2_9ce4_8422_2325;
+    let slug = name.trim().to_lowercase();
+
+    let slug = slug.strip_suffix(".md").unwrap_or(&slug).replace(' ', "-");
+
+    for byte in slug.bytes() {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    NoteId::new(sheetah_model::frontend::NoteUid::from_u128(hash | 1), name)
+        .expect("test note name should be valid")
+}
 
 impl SheetahApp {
     fn new(mut settings: Settings, cx: &mut Context<Self>) -> Self {
