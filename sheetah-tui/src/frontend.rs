@@ -19,7 +19,11 @@ impl Frontend for CliFrontend {
     }
 
     fn supported_features(&self) -> &'static [FrontendFeature] {
-        &[FrontendFeature::TableManagement, FrontendFeature::Quit]
+        &[
+            FrontendFeature::TableManagement,
+            FrontendFeature::NotesBrowse,
+            FrontendFeature::Quit,
+        ]
     }
 }
 
@@ -69,15 +73,17 @@ mod tests {
             .iter()
             .map(|feature| feature.id())
             .collect();
-        // `table-management` and `quit` are the CLI's ✅ cells in the
-        // frontend capability matrix (`grid` is ➖, `command-palette` and the
-        // notes groups are 🚧 partial — neither counts as supported).
-        assert_eq!(ids, ["table-management", "quit"]);
+        // `table-management`, `notes-browse` (list/show/links/backlinks), and
+        // `quit` are the CLI's ✅ cells in the frontend capability matrix
+        // (`grid` is ➖, `command-palette` and `notes-search` are 🚧 partial —
+        // neither counts as supported).
+        assert_eq!(ids, ["table-management", "notes-browse", "quit"]);
         assert!(frontend.supports(FrontendFeature::TableManagement));
+        assert!(frontend.supports(FrontendFeature::NotesBrowse));
         assert!(frontend.supports(FrontendFeature::Quit));
         assert!(
-            !frontend.supports(FrontendFeature::NotesBrowse),
-            "CLI notes list/show exist, but links/backlinks are not exposed"
+            !frontend.supports(FrontendFeature::NotesSearch),
+            "CLI has full-text search but no quick switcher"
         );
         assert!(!frontend.supports(FrontendFeature::Grid));
         assert!(!frontend.supports(FrontendFeature::CommandPalette));

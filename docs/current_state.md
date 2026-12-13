@@ -79,7 +79,7 @@ are historical/future targets; the shipped thin slice is described in
   the terminal truecolor palette from the same shared model theme GPUI uses (selected by
   `AppearanceSettings`, embedded Catppuccin fallbacks), and `cli.rs` is the
   headless frontend (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`,
-  `notes list/show/search`, `completions`, `help`). `frontend.rs` holds the CLI's
+  `notes list/show/search/links/backlinks`, `completions`, `help`). `frontend.rs` holds the CLI's
   `Frontend`-trait capability declaration.
 - `sheetah-parallax`: the Parallax (GPUI) Android shell (`src/lib.rs`), built with
   `cargo parallax`. It renders `SpreadsheetSession` and `NotesSession`, dispatching

@@ -5,7 +5,7 @@
 //! window. Without a command, `main` opens the interactive TUI.
 
 use sheetah_model::frontend::{
-    self, Command, Settings, WORKSPACE_CONFIG_FILE, Workspace, WorkspaceConfig, csv,
+    self, Command, LinkKind, Settings, WORKSPACE_CONFIG_FILE, Workspace, WorkspaceConfig, csv,
     palette_entries,
 };
 #[cfg(test)]
@@ -42,6 +42,8 @@ Commands:
   notes [list]          List vault notes (slug, title, tags)
   notes show NAME       Print a note's Markdown source
   notes search QUERY    Full-text search notes (slug, line, snippet)
+  notes links NAME      List a note's outgoing links (target, kind, label)
+  notes backlinks NAME  List notes linking to NAME (slug, title, tags)
   completions SHELL     Print shell completion (bash, zsh, fish, powershell)
   help                  Show this help
 ";
@@ -74,6 +76,12 @@ pub enum CliCommand {
     },
     NotesSearch {
         query: String,
+    },
+    NotesLinks {
+        name: String,
+    },
+    NotesBacklinks {
+        name: String,
     },
     Backends,
     BackendsAdd {
@@ -180,6 +188,14 @@ fn parse_notes(rest: &[String]) -> Result<CliCommand, String> {
             name: name.to_string(),
         }),
         ["show", ..] => Err("notes show takes exactly one note name".to_string()),
+        ["links", name] => Ok(CliCommand::NotesLinks {
+            name: name.to_string(),
+        }),
+        ["links", ..] => Err("notes links takes exactly one note name".to_string()),
+        ["backlinks", name] => Ok(CliCommand::NotesBacklinks {
+            name: name.to_string(),
+        }),
+        ["backlinks", ..] => Err("notes backlinks takes exactly one note name".to_string()),
         ["search", ..] => {
             let query = rest[1..].join(" ");
             if query.trim().is_empty() {
@@ -189,7 +205,7 @@ fn parse_notes(rest: &[String]) -> Result<CliCommand, String> {
             }
         }
         [other, ..] => Err(format!(
-            "unknown notes subcommand '{other}'; expected list, show, or search"
+            "unknown notes subcommand '{other}'; expected list, show, search, links, or backlinks"
         )),
     }
 }
@@ -295,7 +311,11 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
     }
     if matches!(
         command,
-        CliCommand::NotesList | CliCommand::NotesShow { .. } | CliCommand::NotesSearch { .. }
+        CliCommand::NotesList
+            | CliCommand::NotesShow { .. }
+            | CliCommand::NotesSearch { .. }
+            | CliCommand::NotesLinks { .. }
+            | CliCommand::NotesBacklinks { .. }
     ) {
         return run_notes_in(command, workspace).await;
     }
@@ -325,7 +345,11 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
         | CliCommand::BackendsRemove { .. } => {
             unreachable!("handled above")
         }
-        CliCommand::NotesList | CliCommand::NotesShow { .. } | CliCommand::NotesSearch { .. } => {
+        CliCommand::NotesList
+        | CliCommand::NotesShow { .. }
+        | CliCommand::NotesSearch { .. }
+        | CliCommand::NotesLinks { .. }
+        | CliCommand::NotesBacklinks { .. } => {
             unreachable!("handled above")
         }
         CliCommand::Commands => {
@@ -435,6 +459,37 @@ async fn run_notes_in(
                     hit.id.as_str(),
                     hit.line,
                     hit.detail.replace('\n', " ")
+                );
+            }
+        }
+        CliCommand::NotesLinks { name } => {
+            session.select_note_by_name(&name).await?;
+            for link in &session.state().links {
+                let kind = match link.kind {
+                    LinkKind::Note => "note",
+                    LinkKind::Media => "media",
+                };
+                let kind = if link.embed {
+                    format!("{kind}/embed")
+                } else {
+                    kind.to_string()
+                };
+                println!(
+                    "{}\t{}\t{}",
+                    link.target,
+                    kind,
+                    link.label.clone().unwrap_or_else(|| link.target.clone())
+                );
+            }
+        }
+        CliCommand::NotesBacklinks { name } => {
+            session.select_note_by_name(&name).await?;
+            for backlink in &session.state().backlinks {
+                println!(
+                    "{}\t{}\t{}",
+                    backlink.id.as_str(),
+                    backlink.title,
+                    backlink.tags.join(",")
                 );
             }
         }
@@ -600,8 +655,22 @@ mod tests {
                 query: "hello world".to_string()
             })
         );
+        assert_eq!(
+            parse(&args(&["notes", "links", "Trip"])),
+            Ok(CliCommand::NotesLinks {
+                name: "Trip".to_string()
+            })
+        );
+        assert_eq!(
+            parse(&args(&["notes", "backlinks", "Trip"])),
+            Ok(CliCommand::NotesBacklinks {
+                name: "Trip".to_string()
+            })
+        );
         assert!(parse(&args(&["notes", "show"])).is_err());
         assert!(parse(&args(&["notes", "show", "a", "b"])).is_err());
+        assert!(parse(&args(&["notes", "links"])).is_err());
+        assert!(parse(&args(&["notes", "backlinks", "a", "b"])).is_err());
         assert!(parse(&args(&["notes", "search"])).is_err());
         assert!(parse(&args(&["notes", "frobnicate"])).is_err());
     }

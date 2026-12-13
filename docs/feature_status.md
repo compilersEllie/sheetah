@@ -42,7 +42,7 @@ migration PR fills the column.
 | Table tag filter `table-tags` | ⏳ | ✅ | ➖ | ⏳ |
 | CSV import/export `csv` | ⏳ | ✅ | ➖ | ⏳ |
 | Command palette `command-palette` | ⏳ | ✅ | 🚧 | ⏳ |
-| Notes browsing, links and backlinks `notes-browse` | ⏳ | ✅ | 🚧 | ⏳ |
+| Notes browsing, links and backlinks `notes-browse` | ⏳ | ✅ | ✅ | ⏳ |
 | Notes editing and Markdown rendering `notes-edit` | ⏳ | ✅ | ➖ | ⏳ |
 | Notes quick switch and full-text search `notes-search` | ⏳ | ✅ | 🚧 | ⏳ |
 | Clipboard `clipboard` | ⏳ | ➖ | ➖ | ⏳ |
@@ -90,8 +90,8 @@ persistent builds).
 | Note create/edit/delete | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | TUI notes tab: list/edit/delete/new (`n`, next-free `Note` name from the shared model helper)/tag filter/quick switch/search. Parallax: create/edit/delete through `NotesSession` (drawer delete is one-click). |
 | Markdown rendering | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Model returns styled spans; GPUI/TUI/Parallax render the preview from those spans. |
 | Frontmatter: title, tags, aliases | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
-| Wiki links, standard links, embeds | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | Embeds are parsed; media rendering is planned. Parallax preview underlines links but does not navigate them. |
-| Backlinks | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
+| Wiki links, standard links, embeds | ✅ | ✅ | 🚧 | ✅ | ⏳ | Partial | Embeds are parsed; media rendering is planned. TUI lists links and underlines inline links but cannot follow them in place (quick switch instead); CLI `notes links` lists them and `show` resolves name/alias. Parallax preview underlines links but does not navigate them. |
+| Backlinks | ✅ | ✅ | 🚧 | ✅ | ⏳ | Partial | TUI shows a Backlinks pane (display only); CLI `notes backlinks` lists linking notes. |
 | Notes tag filtering | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
 | Quick switcher | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Fuzzy title/alias/tag matching in the one unified search overlay (shared with full-text below; both chords open it). Parallax has tabs and a tree, not the quick switcher. |
 | Full-text note search | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | Snippets and click-to-open in GPUI/TUI via the unified search overlay; CLI `notes search` prints slug/line/snippet. Backed by a session-cached trigram `TextSearchIndex` (built once, invalidated on mutation); `/regex/` queries narrow by required literal (see [`search.md`](search.md)). |
@@ -137,7 +137,7 @@ Mirrors `BackendFeature` from [`frontend_backend_traits.md`](frontend_backend_tr
 | --- | --- | --- |
 | GPUI desktop shell | ✅ | Window, titlebar, tables view, notes view. |
 | TUI shell | ✅ | Tables, grid, overlays, notes tab. |
-| Headless CLI | ✅ | `commands`, `tables`, `show`, `new`, `delete`, `import`, `export`, `notes list/show/search`. |
+| Headless CLI | ✅ | `commands`, `tables`, `show`, `new`, `delete`, `import`, `export`, `notes list/show/search/links/backlinks`. |
 | Parallax Android shell | ✅ | Android shell on `parallax`, in the main workspace. See [`sheetah-parallax/README.md`](../sheetah-parallax/README.md). |
 
 ## How to update this file
