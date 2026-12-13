@@ -51,7 +51,6 @@ Detail: [`contract_plan.md`](contract_plan.md),
 [`frontend_backend_traits.md`](frontend_backend_traits.md).
 
 - [ ] `GpuiFrontend` declaration + static-list check; remove `"gpui"`.
-- [ ] `ParallaxFrontend` declaration + static-list check; remove `"parallax"`.
 - [ ] Phase 3: shared key-script conformance (same `Key` scripts drive
       GPUI/TUI/CLI; Parallax adapter when wired).
 - [ ] Phase 4: golden output snapshots (TUI `TestBackend` goldens first).

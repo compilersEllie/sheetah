@@ -33,17 +33,17 @@ migration PR fills the column.
 
 | Capability | GPUI | TUI | CLI | Parallax |
 | --- | --- | --- | --- | --- |
-| Grid rendering and selection `grid` | ⏳ | ✅ | ➖ | ⏳ |
-| Cell editing, validation, commit/cancel `cell-editing` | ⏳ | ✅ | ➖ | ⏳ |
+| Grid rendering and selection `grid` | ⏳ | ✅ | ➖ | ✅ |
+| Cell editing, validation, commit/cancel `cell-editing` | ⏳ | ✅ | ➖ | ✅ |
 | Multi-table list/create/rename/delete `table-management` | ⏳ | ✅ | ✅ | ⏳ |
 | Column schema inference and manual override `column-schema` | ⏳ | ✅ | ➖ | ⏳ |
-| Column editor (rename + type) `column-editor` | ⏳ | ✅ | ➖ | ⏳ |
+| Column editor (rename + type) `column-editor` | ⏳ | ✅ | ➖ | ✅ |
 | Display sort and filters `views` | ⏳ | ✅ | ➖ | ⏳ |
 | Table tag filter `table-tags` | ⏳ | ✅ | ➖ | ⏳ |
 | CSV import/export `csv` | ⏳ | ✅ | ➖ | ⏳ |
 | Command palette `command-palette` | ⏳ | ✅ | 🚧 | ⏳ |
-| Notes browsing, links and backlinks `notes-browse` | ⏳ | ✅ | ✅ | ⏳ |
-| Notes editing and Markdown rendering `notes-edit` | ⏳ | ✅ | ➖ | ⏳ |
+| Notes browsing, links and backlinks `notes-browse` | ⏳ | ✅ | ✅ | ✅ |
+| Notes editing and Markdown rendering `notes-edit` | ⏳ | ✅ | ➖ | ✅ |
 | Notes quick switch and full-text search `notes-search` | ⏳ | ✅ | 🚧 | ⏳ |
 | Clipboard `clipboard` | ⏳ | ➖ | ➖ | ⏳ |
 | Native file dialog `file-dialog` | ⏳ | ➖ | ➖ | ⏳ |

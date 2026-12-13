@@ -7,6 +7,10 @@
 //! `NotesSession`; the vault tree is loaded from the sessions (see
 //! `load_tree_files`) until the workspace filesystem backends land.
 
+// Named `capability`, not `frontend`: the model facade is aliased as
+// `frontend` below and throughout this file.
+mod capability;
+
 use markdown_editor::{cell_plain, invalid_cells_for_kind, is_table_divider};
 use parallax::gpui::{
     Autocapitalize, FontWeight, InteractiveElement, PathPromptOptions, Subscription,
