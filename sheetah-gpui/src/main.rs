@@ -1260,15 +1260,21 @@ impl SheetahApp {
     /// Persist selection changes as the last-opened note (restored on the
     /// next launch); called from render so every selection path is covered,
     /// with the diff keeping it to one global-settings write per change.
+    /// The write itself runs detached on the notes runtime: synchronous
+    /// settings IO in render stalls frames (and flakes the polling golden
+    /// captures), while `spawn_notes_work`'s completion repaint would
+    /// interleave extra renders with tab-sync races in the harness.
     fn record_last_opened_note(&mut self, notes: &NotesState) {
         let selected = notes.selected.as_ref().map(|id| id.uid.to_string());
         if selected != self.last_recorded_note {
-            if let Some(uid) = &selected {
-                persist_global_settings(|settings| {
-                    settings.notes.last_opened = Some(uid.clone());
+            self.last_recorded_note = selected.clone();
+            if let Some(uid) = selected {
+                self.tokio.handle().spawn(async move {
+                    persist_global_settings(|settings| {
+                        settings.notes.last_opened = Some(uid);
+                    });
                 });
             }
-            self.last_recorded_note = selected;
         }
     }
 
