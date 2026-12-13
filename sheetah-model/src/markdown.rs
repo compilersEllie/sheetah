@@ -4,7 +4,7 @@
 //! their native text styling systems. This keeps Markdown semantics shared and persistence
 //! unchanged: stored values remain plain `ColumnKind::Text` strings.
 
-use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -19,6 +19,8 @@ impl InlineStyle {
     pub const LINK: Self = Self(1 << 3);
     pub const STRIKETHROUGH: Self = Self(1 << 4);
     pub const IMAGE: Self = Self(1 << 5);
+    /// A cross-surface table reference (`![[table:X]]`, `[X](sheetah:table/...)`).
+    pub const TABLE_REF: Self = Self(1 << 6);
 
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -62,6 +64,8 @@ pub enum MarkdownLineKind {
     /// One row of a GFM table. Cells are padded to the widest column and aligned per the
     /// divider, so monospace frontends show true columns.
     TableRow,
+    /// A compact summary of a `sheetah-table` embed block.
+    TableEmbed,
 }
 
 /// A GFM task-list marker on a rendered line.
@@ -331,6 +335,8 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
     let mut table_cell: Vec<MarkdownSpan> = Vec::new();
     let mut in_table = false;
     let mut task_index = 0usize;
+    // Body of a `sheetah-table` fenced block, rendered as one summary line.
+    let mut table_embed: Option<String> = None;
 
     for event in parser {
         match event {
@@ -369,7 +375,12 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 Tag::Emphasis => style.insert(InlineStyle::ITALIC),
                 Tag::Strong => style.insert(InlineStyle::BOLD),
                 Tag::Strikethrough => style.insert(InlineStyle::STRIKETHROUGH),
-                Tag::Link { .. } => style.insert(InlineStyle::LINK),
+                Tag::Link { dest_url, .. } => {
+                    style.insert(InlineStyle::LINK);
+                    if is_table_reference(&dest_url) {
+                        style.insert(InlineStyle::TABLE_REF);
+                    }
+                }
                 Tag::Image { dest_url, .. } => {
                     style.insert(InlineStyle::IMAGE);
                     image_destination = Some(dest_url.into_string());
@@ -385,11 +396,22 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                     table_row = Vec::new();
                     table_cell = Vec::new();
                 }
-                Tag::CodeBlock(_) => {
+                Tag::CodeBlock(kind) => {
                     start_block(&mut lines);
                     let line = lines.last_mut().expect("line");
-                    line.kind = MarkdownLineKind::CodeBlock;
-                    in_code_block = true;
+                    let is_table_embed = match &kind {
+                        CodeBlockKind::Fenced(info) => {
+                            info.split_whitespace().next() == Some("sheetah-table")
+                        }
+                        CodeBlockKind::Indented => false,
+                    };
+                    if is_table_embed {
+                        line.kind = MarkdownLineKind::TableEmbed;
+                        table_embed = Some(String::new());
+                    } else {
+                        line.kind = MarkdownLineKind::CodeBlock;
+                        in_code_block = true;
+                    }
                 }
                 _ => {}
             },
@@ -407,7 +429,10 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 TagEnd::Emphasis => style.remove(InlineStyle::ITALIC),
                 TagEnd::Strong => style.remove(InlineStyle::BOLD),
                 TagEnd::Strikethrough => style.remove(InlineStyle::STRIKETHROUGH),
-                TagEnd::Link => style.remove(InlineStyle::LINK),
+                TagEnd::Link => {
+                    style.remove(InlineStyle::LINK);
+                    style.remove(InlineStyle::TABLE_REF);
+                }
                 TagEnd::Image => {
                     style.remove(InlineStyle::IMAGE);
                     image_destination = None;
@@ -425,13 +450,25 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                     table_rows.clear();
                 }
                 TagEnd::CodeBlock => {
-                    in_code_block = false;
-                    push_blank_line(&mut lines);
+                    if let Some(body) = table_embed.take() {
+                        let line = lines.last_mut().expect("line");
+                        let (text, style) = table_embed_summary(&body);
+                        line.spans.push(MarkdownSpan {
+                            text,
+                            style,
+                            image: None,
+                        });
+                    } else {
+                        in_code_block = false;
+                        push_blank_line(&mut lines);
+                    }
                 }
                 _ => {}
             },
             Event::Text(text) => {
-                if in_table {
+                if let Some(body) = &mut table_embed {
+                    body.push_str(&text);
+                } else if in_table {
                     push_span(&mut table_cell, &text, style, image_destination.as_deref());
                 } else {
                     push_text(
@@ -453,7 +490,9 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
-                if in_table {
+                if let Some(body) = &mut table_embed {
+                    body.push('\n');
+                } else if in_table {
                     push_span(&mut table_cell, " ", style, None);
                 } else {
                     push_text(&mut lines, "\n", style, in_code_block, None)
@@ -646,13 +685,20 @@ fn expand_line_wikilinks(line: &str) -> String {
             .map(|(target, label)| (target, Some(label.trim())))
             .unwrap_or((inner, None));
         let target = target.trim();
-        let label = label.unwrap_or(target);
+        let explicit_label = label;
+        let label = explicit_label.unwrap_or(target);
         if target.is_empty() || label.is_empty() {
             expanded.push_str(&rest[open..content_end + 2]);
             rest = &rest[content_end + 2..];
             continue;
         }
-        if embed {
+        if let Some(table) = target.strip_prefix("table:") {
+            // Table references are links, never images: the label is the display name and the
+            // destination keeps the cross-surface scheme so renderers can style it.
+            let table = table.trim();
+            let label = explicit_label.unwrap_or(table);
+            expanded.push_str(&format!("[▦ {label}](<sheetah:table/{table}>)"));
+        } else if embed {
             expanded.push_str(&format!("![{label}](<{target}>)"));
         } else {
             expanded.push_str(&format!("[{label}](<{target}>)"));
@@ -661,6 +707,55 @@ fn expand_line_wikilinks(line: &str) -> String {
     }
     expanded.push_str(rest);
     expanded
+}
+
+/// Whether a link destination points at a spreadsheet table from a note.
+fn is_table_reference(destination: &str) -> bool {
+    destination.starts_with("sheetah:table/") || destination.starts_with("table:")
+}
+
+/// One-line summary for a `sheetah-table` block. Parse errors stay visible in the embed instead
+/// of failing the whole note render.
+fn table_embed_summary(body: &str) -> (String, InlineStyle) {
+    use crate::shape::SortOrder;
+
+    match crate::reference::parse_table_embed_options(body) {
+        Ok(options) => {
+            let mut text = format!("▦ {}", options.table);
+            if let Some(view) = &options.view {
+                text.push_str(&format!(" · view {view}"));
+            }
+            if !options.sort.is_empty() {
+                let sorts = options
+                    .sort
+                    .iter()
+                    .map(|(column, order)| {
+                        let order = match order {
+                            SortOrder::Ascending => "asc",
+                            SortOrder::Descending => "desc",
+                        };
+                        format!("{column} {order}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                text.push_str(&format!(" · sort {sorts}"));
+            }
+            if !options.filter.is_empty() {
+                text.push_str(&format!(" · {} filter(s)", options.filter.len()));
+            }
+            if let Some(limit) = options.limit {
+                text.push_str(&format!(" · limit {limit}"));
+            }
+            if !options.formulas.is_empty() {
+                text.push_str(&format!(" · {} formula(s)", options.formulas.len()));
+            }
+            (text, InlineStyle::TABLE_REF)
+        }
+        Err(error) => (
+            format!("▦ table embed error: {error}"),
+            InlineStyle::TABLE_REF,
+        ),
+    }
 }
 
 fn ensure_line(lines: &mut Vec<MarkdownLine>) {
