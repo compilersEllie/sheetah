@@ -696,12 +696,7 @@ impl SheetahApp {
     fn select_table(&mut self, id: TableId, cx: &mut Context<Self>) {
         self.view = AppView::Tables;
         open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Table(id));
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.select_table(id).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::SelectTable(id), cx);
     }
 
     fn create_table(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -718,26 +713,15 @@ impl SheetahApp {
             return;
         }
         let name = next_view_name(&state.views);
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.create_view(&name).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::CreateView(name), cx);
     }
 
     fn select_view(&mut self, id: ViewId, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            session.select_view(id).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::SelectView(id), cx);
     }
 
     fn begin_view_rename(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.session.begin_view_rename();
-        cx.notify();
+        self.run_command(Command::BeginViewRename, cx);
     }
 
     /// Delete the active view; the session refuses to delete a table's last remaining view.
@@ -747,12 +731,7 @@ impl SheetahApp {
             return;
         }
         let id = state.active_view;
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = session.delete_view(id).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        self.run_command(Command::DeleteView(id), cx);
     }
 
     fn begin_rename(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {

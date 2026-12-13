@@ -578,8 +578,7 @@ async fn rename_note_to<S: sheetah_model::frontend::NoteStore>(
 
 /// Rename a table (identity preserved) through the session rename form API.
 async fn rename_sheet_to(session: &SpreadsheetSession, id: TableId, new_name: &str) {
-    if let Err(error) = session.select_table(id).await {
-        log::error!("rename table: select failed: {error}");
+    if session.dispatch(Command::SelectTable(id)).await.is_err() {
         return;
     }
     dispatch(session, Command::BeginRename).await;
@@ -2222,9 +2221,7 @@ impl Demo {
                 self.run_on_worker(
                     cx,
                     async move {
-                        if let Err(error) = session.select_table(id).await {
-                            log::error!("select table failed: {error}");
-                        }
+                        dispatch(&session, Command::SelectTable(id)).await;
                     },
                     |this, cx, ()| {
                         this.pending_cell_sync = true;
@@ -2971,9 +2968,7 @@ impl Demo {
                     self.run_on_worker(
                         cx,
                         async move {
-                            if let Err(error) = session.select_table(id).await {
-                                log::error!("delete table: select failed: {error}");
-                            }
+                            dispatch(&session, Command::SelectTable(id)).await;
                             dispatch(&session, Command::RequestDelete).await;
                             dispatch(&session, Command::ConfirmDelete).await;
                         },

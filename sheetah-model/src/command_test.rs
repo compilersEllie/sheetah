@@ -9,6 +9,7 @@ use crate::command::{
 use crate::error::Result;
 use crate::session::{InputMode, PathPrompt, SpreadsheetSession};
 use crate::shape::SortOrder;
+use crate::view::ViewId;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -572,6 +573,140 @@ async fn dispatch_absolute_column_commands_ignore_missing_columns() -> Result<()
 
     session.dispatch(Command::BeginFilterAt(99)).await?;
     assert!(session.state().filter_draft.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_selects_a_table_by_id_without_recording() -> Result<()> {
+    let session = opened_session().await?;
+    let first = session.state().table_id.expect("opened table");
+    session.dispatch(Command::CreateTable).await?;
+    let second = session.state().table_id.expect("created table");
+    assert_ne!(first, second);
+
+    let undoable = session.state().can_undo;
+    session.dispatch(Command::SelectTable(first)).await?;
+    assert_eq!(session.state().table_id, Some(first));
+    assert_eq!(
+        session.state().can_undo,
+        undoable,
+        "table selection is navigation, not history"
+    );
+    session.dispatch(Command::SelectTable(second)).await?;
+    assert_eq!(session.state().table_id, Some(second));
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_selects_a_view_by_id_without_recording() -> Result<()> {
+    let session = opened_session().await?;
+    let first = session.state().active_view;
+    session.create_view("Second").await?;
+    let second = session.state().active_view;
+    assert_ne!(first, second);
+
+    let undoable = session.state().can_undo;
+    session.dispatch(Command::SelectView(first)).await?;
+    assert_eq!(session.state().active_view, first);
+    assert_eq!(
+        session.state().can_undo,
+        undoable,
+        "view selection is navigation, not history"
+    );
+
+    // An unknown view id is a no-op.
+    session
+        .dispatch(Command::SelectView(ViewId::new(9999)))
+        .await?;
+    assert_eq!(session.state().active_view, first);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_creates_and_deletes_views_and_records_history() -> Result<()> {
+    let session = opened_session().await?;
+    let views_before = session.state().views.len();
+    let active_before = session.state().active_view;
+
+    session
+        .dispatch(Command::CreateView("Mine".to_string()))
+        .await?;
+    let state = session.state();
+    assert_eq!(state.views.len(), views_before + 1);
+    assert_eq!(state.active_view_name(), "Mine");
+    assert!(state.can_undo, "dispatched view create is recorded");
+    let mine = state.active_view;
+
+    session.dispatch(Command::Undo).await?;
+    let state = session.state();
+    assert!(!state.views.iter().any(|view| view.name == "Mine"));
+    assert_eq!(state.active_view, active_before);
+
+    session.dispatch(Command::Redo).await?;
+    let state = session.state();
+    assert!(state.views.iter().any(|view| view.name == "Mine"));
+    assert_eq!(state.active_view_name(), "Mine");
+
+    session.dispatch(Command::DeleteView(mine)).await?;
+    let state = session.state();
+    assert!(!state.views.iter().any(|view| view.name == "Mine"));
+    assert_eq!(state.views.len(), views_before);
+
+    session.dispatch(Command::Undo).await?;
+    assert!(session.state().views.iter().any(|view| view.name == "Mine"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_refused_view_create_and_delete_record_nothing() -> Result<()> {
+    let session = opened_session().await?;
+    let views = session.state().views.len();
+    assert_eq!(views, 1, "a fresh table starts with its implicit view");
+
+    session.dispatch(Command::CreateView(String::new())).await?;
+    assert_eq!(session.state().views.len(), views);
+    assert!(!session.state().can_undo);
+
+    let existing = session.state().views[0].name.clone();
+    session.dispatch(Command::CreateView(existing)).await?;
+    assert_eq!(session.state().views.len(), views);
+    assert!(!session.state().can_undo);
+
+    let only = session.state().active_view;
+    session.dispatch(Command::DeleteView(only)).await?;
+    let state = session.state();
+    assert_eq!(state.views.len(), views);
+    assert_eq!(state.status, "error: cannot delete the last view");
+    assert!(!state.can_undo);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_begins_view_rename_for_the_active_view() -> Result<()> {
+    let session = opened_session().await?;
+    let ids: Vec<_> = palette_entries(&session.state())
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert!(ids.contains(&"view.rename"), "palette offers view rename");
+
+    let active_name = session.state().active_view_name().to_string();
+    session.dispatch(Command::BeginViewRename).await?;
+    let state = session.state();
+    assert!(state.renaming_view);
+    assert_eq!(state.view_rename_draft, active_name);
+
+    session
+        .dispatch(Command::InsertText("X".to_string()))
+        .await?;
+    session.dispatch(Command::Commit).await?;
+    assert!(
+        session
+            .state()
+            .views
+            .iter()
+            .any(|view| view.name == format!("{active_name}X"))
+    );
     Ok(())
 }
 

@@ -9,7 +9,9 @@
 
 use crate::note_search::fuzzy_score;
 use crate::session::SpreadsheetState;
+use crate::table::TableId;
 use crate::tree::TreeCommand;
+use crate::view::ViewId;
 
 /// A platform-neutral key press. Frontends translate their native event into this so the keymap
 /// never mentions crossterm or GPUI types.
@@ -75,8 +77,22 @@ pub enum Command {
     CycleColumnKind(i32),
     /// Switch to the next or previous table, wrapping.
     SelectAdjacentTable(i32),
+    /// Switch to a table by its persisted id (a sidebar/tree click); the
+    /// keyboard `SelectAdjacentTable` cycles instead.
+    SelectTable(TableId),
     /// Switch to the next or previous view of the active table, wrapping.
     SelectAdjacentView(i32),
+    /// Switch to a stored view of the active table by id (a view-list click).
+    SelectView(ViewId),
+    /// Create a named view on the active table and switch to it. The caller
+    /// supplies the name (GPUI picks the next free `ViewN`); empty or
+    /// duplicate names and deleting the last view are refused by the session
+    /// without recording history.
+    CreateView(String),
+    /// Delete a stored view of the active table by id.
+    DeleteView(ViewId),
+    /// Open a rename draft for the active view; `Commit` applies it.
+    BeginViewRename,
     /// Delete the selected row.
     DeleteRow,
     /// Insert a row at the selection.
@@ -233,6 +249,12 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             id: "table.rename",
             label: "Rename table",
             command: Command::BeginRename,
+            context: ActiveTable,
+        },
+        PaletteEntry {
+            id: "view.rename",
+            label: "Rename view",
+            command: Command::BeginViewRename,
             context: ActiveTable,
         },
         PaletteEntry {

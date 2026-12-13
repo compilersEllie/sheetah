@@ -75,21 +75,23 @@ the same commands with the same semantics.
 The whole grid keyboard path goes through commands. These paths still call the session directly
 and should be converted as their frontends grow:
 
-- GPUI click handlers without a command equivalent: table selection by id, the view
-  create/select/delete buttons, `begin_view_rename`, the
+- GPUI click handlers without a command equivalent: the
   column-editor pencil's synchronous preselect (`select_cell`, kept sync so
   `BeginColumnEditor` opens on that column), and index-addressed palette/step/column-kind
   helpers (`select_palette_entry`, `select_command_step_option`,
-  `select_column_editor_kind`). Grid cell clicks dispatch `SelectCell`, and column-heading
+  `select_column_editor_kind`). Grid cell clicks dispatch `SelectCell`, column-heading
   clicks dispatch `CycleSortAt`/`BeginFilterAt` for the clicked column (the keyboard
-  `CycleSort`/`BeginFilter` act on the selected column), so heading sorts are recorded in
+  `CycleSort`/`BeginFilter` act on the selected column), sidebar table clicks dispatch
+  `SelectTable`, and view-row/button clicks dispatch `SelectView`/`CreateView`/
+  `DeleteView`/`BeginViewRename`, so heading sorts and view create/delete are recorded in
   the undo history below. The remaining GPUI buttons
   (create/delete table, add/insert/delete row, add/insert/delete/move column, save, rename and
   CSV draft openers, column-editor commit/cancel, tag filter, palette button) dispatch shared
   commands through `run_command`, so their mutations are recorded in the undo history below;
   changes made through the direct paths above are not.
 - `sheetah-parallax`: navigation (`MoveSelection`), absolute selection from cell taps,
-  conversion jumps and CSV import (`SelectCell`), column-type cycling (`CycleColumnKind`),
+  conversion jumps and CSV import (`SelectCell`), table selection (`SelectTable`),
+  column-type cycling (`CycleColumnKind`),
   rename/column-editor cancel (`Cancel`) and the drawer's rename opener (`BeginRename`) dispatch
   shared commands on the session worker. CSV import/export open the Android document picker
   (SAF) when their path prompt appears; the workspace-directory step browses the readable
@@ -129,7 +131,7 @@ compensation, not just UI state:
   table, and a restore point captured before it runs. Recorded commands are the direct
   structural/lifecycle commands (add/insert/delete row, add/insert column, move column, cycle
   sort — selected column via `CycleSort`, absolute column via `CycleSortAt` — create table,
-  confirm delete) and `Commit` in the modes that persist (cell edit,
+  create/delete view, confirm delete) and `Commit` in the modes that persist (cell edit,
   table/view rename, column editor, delete-column confirmation, filter application, CSV
   import through a path prompt, and the `table.new-named` multi-step flow). Navigation,
   draft openers, save, export, tag filtering, search, palette/step movement, and
