@@ -18,6 +18,10 @@ use std::path::PathBuf;
 // State and presentation helpers ------------------------------------------------------------
 
 pub use crate::backend::{TableSummary, backend_kind_by_id_or_name};
+pub use crate::presentation::{
+    close_tab, filtered_options, note_counts, open_or_activate_tab, ordered_entry_indexes,
+    record_recent, table_title, toggle_pin,
+};
 pub mod csv {
     //! CSV codec re-exported for frontends.
     pub use crate::csv::*;

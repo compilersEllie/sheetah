@@ -378,6 +378,18 @@ pub enum ColorMode {
 }
 
 impl ColorMode {
+    /// Every mode, in settings-UI order.
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Light, Self::Dark];
+
+    /// The settings-UI label for this mode.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+
     /// The concrete mode to render with, given whether the system appearance is dark.
     /// Forced modes ignore the system; `Auto` follows it.
     pub fn resolved(self, system_is_dark: bool) -> Self {

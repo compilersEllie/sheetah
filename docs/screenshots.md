@@ -158,6 +158,8 @@ command palette as a bottom sheet over the content: ranked rows first, the query
 bottom. Typing fuzzy-filters the registry by command label (here `csv` leaves Import CSV and
 Export CSV), Up/Down moves the highlight, Enter runs the selected command, and Esc closes it.
 The palette is the same `Command` registry the TUI and the CLI use; every row is also clickable.
+With an empty query, pinned (☆/★ per-row toggle) then recently-run commands lead, using the
+same shared ordering as Parallax.
 
 ![TUI command palette over the spreadsheet](screenshots/tui-command-palette.png)
 

@@ -31,14 +31,16 @@ guide note's "tap a column header to edit its schema" is true again.
   sheet grid, file preview, settings).
 - Opening a document that is already open activates its tab instead of
   duplicating it; closing the active tab activates its neighbour.
-  Seams: `Pane`, `open_or_activate_tab`, `close_tab`, `pane_title`,
-  `pane_icon` (icon practices: every tab carries a kind icon plus its
-  document title, never icon-only — vendored Lucide lined-document for
-  notes and square grid for tables, gear for Settings, `▥` glyph for
-  previewed files, so note and table tabs read differently at a glance).
-  Tests: `opening_a_document_twice_activates_its_existing_tab`,
-  `closing_the_active_tab_activates_its_neighbour`,
-  `pane_titles_and_icons_name_the_document_not_a_mode`.
+  Seams: `Pane`, `pane_title`, `pane_icon` (the shared tab-list operations
+  `open_or_activate_tab` / `close_tab` and the table-title fallback
+  `table_title` are model presentation helpers, used identically by GPUI;
+  icon practices: every tab carries a kind icon plus its document title,
+  never icon-only — vendored Lucide lined-document for notes and square
+  grid for tables, gear for Settings, `▥` glyph for previewed files, so
+  note and table tabs read differently at a glance).
+  Tests: `opening_a_tab_twice_activates_its_existing_tab`,
+  `closing_a_tab_keeps_active_pointing_at_a_sensible_tab` (model),
+  `pane_titles_and_icons_name_the_document_not_a_mode` (shell).
 - Routing is exhaustive over `Pane` (the gpui-starter `Page` pattern):
   adding a pane kind is a compile error until its render branch, title and
   icon exist. Activating a tab applies its selection side effects (note
@@ -65,9 +67,11 @@ guide note's "tap a column header to edit its schema" is true again.
   then the **recently-run LRU** (most-recent first, capped at five, moves
   to front on reuse), then the session ranking. The lists are shell state
   for now; persistence arrives with the config plumbing.
-  Seams: `record_recent`, `toggle_pin`, `ordered_entry_indexes`.
+  Seams: `record_recent`, `toggle_pin`, `ordered_entry_indexes` (model
+  presentation helpers, shared with the GPUI palette, which applies the same
+  empty-query ordering and ☆/★ toggles).
   Tests: `palette_ordering_puts_pinned_then_recent_first`,
-  `recent_commands_are_lru_capped_and_pinning_toggles`.
+  `recent_commands_are_lru_capped_and_pinning_toggles` (model).
   Seams: `open_palette`, `sync_palette_query`, `run_palette_entry`.
   Tests: `running_a_palette_entry_executes_its_command`,
   `palette_rename_entry_opens_the_rename_form_state`.
@@ -178,9 +182,10 @@ for preview only.
 - The mode is chosen on the **Settings page** (Auto/Light/Dark segmented
   control), reached from the gear icon button in the side menu — not from
   always-visible chrome. There is no extra appearance button.
-  Seam: `appearance_index` / `appearance_mode_at`.
-  Tests: `appearance_mode_cycles_auto_light_dark`,
-  `settings_page_is_a_tab_outside_the_tab_bar`.
+  Seam: `ColorMode::ALL` / `ColorMode::label` (model settings; the GPUI
+  Settings tab iterates the same roster).
+  Tests: `color_modes_list_every_mode_with_its_label` (model),
+  `settings_page_is_a_tab_outside_the_tab_bar` (shell).
 - The setting's home is the app config/global settings
   (`AppearanceSettings.color_mode`, now including `"auto"`; see
   [`settings.md`](settings.md)). Persisting the Parallax choice to the

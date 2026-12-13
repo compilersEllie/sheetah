@@ -19,6 +19,11 @@ use sheetah_model::frontend::ColumnKind;
 use sheetah_model::frontend::FileNoteStore;
 use sheetah_model::frontend::TableId;
 use sheetah_model::frontend::{
+    close_tab, note_counts, open_or_activate_tab, ordered_entry_indexes, record_recent,
+    spreadsheet_column_name, table_title, toggle_pin, ColorMode, FilePickerMode, KeyModifiers,
+    Keybindings, Settings,
+};
+use sheetah_model::frontend::{
     next_view_name, ColumnEditor, InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState,
 };
 use sheetah_model::frontend::{
@@ -29,9 +34,6 @@ use sheetah_model::frontend::{
     MarkdownTableRow, TaskMarker,
 };
 use sheetah_model::frontend::{selection_range, CursorMovement};
-use sheetah_model::frontend::{
-    spreadsheet_column_name, ColorMode, FilePickerMode, KeyModifiers, Keybindings, Settings,
-};
 use sheetah_model::frontend::{Command, CommandPalette, CommandStep, Key};
 use sheetah_model::frontend::{NodeId, NodeKind, TreeView, WorkspaceTree};
 use sheetah_model::frontend::{
@@ -61,46 +63,16 @@ enum OpenTab {
     Settings,
 }
 
-/// Open `tab` as a tab, or activate its existing tab if it is already open. Returns the
-/// activated index.
-fn open_or_activate_tab(tabs: &mut Vec<OpenTab>, active: &mut usize, tab: OpenTab) -> usize {
-    if let Some(ix) = tabs.iter().position(|p| p == &tab) {
-        *active = ix;
-    } else {
-        tabs.push(tab);
-        *active = tabs.len() - 1;
-    }
-    *active
-}
-
-/// Close the tab at `ix`, keeping `active` pointing at a sensible tab.
-fn close_tab(tabs: &mut Vec<OpenTab>, active: &mut usize, ix: usize) {
-    if ix >= tabs.len() {
-        return;
-    }
-    tabs.remove(ix);
-    if tabs.is_empty() {
-        *active = 0;
-    } else if ix < *active {
-        *active -= 1;
-    } else if ix == *active {
-        *active = ix.min(tabs.len() - 1);
-    }
-}
-
 /// The tab-strip label for one tab: the table or note title, falling back to a generic name
-/// while the session has not loaded it yet.
+/// while the session has not loaded it yet. (Tab-list operations and the table-title fallback
+/// are the shared model presentation helpers.)
 fn tab_title(
     tab: &OpenTab,
     tables: &[sheetah_model::frontend::TableSummary],
     notes: &[NoteSummary],
 ) -> String {
     match tab {
-        OpenTab::Table(id) => tables
-            .iter()
-            .find(|t| t.id == *id)
-            .map(|t| t.name.clone())
-            .unwrap_or_else(|| "Sheet".to_string()),
+        OpenTab::Table(id) => table_title(tables, *id),
         OpenTab::Note(id) => notes
             .iter()
             .find(|note| &note.id == id)
@@ -112,11 +84,8 @@ fn tab_title(
 
 /// Character and line counts for the notes status (not bytes), as shown in the bottom bar.
 fn note_count_line(text: &str) -> String {
-    format!(
-        "{} chars · {} lines",
-        text.chars().count(),
-        text.lines().count()
-    )
+    let (chars, lines) = note_counts(text);
+    format!("{chars} chars · {lines} lines")
 }
 
 struct SheetahApp {
@@ -148,6 +117,10 @@ struct SheetahApp {
     /// Outcome of the last native file dialog (picked path or the error it
     /// surfaced), shown beside the status line until the next command runs.
     dialog_notice: Option<String>,
+    /// Palette pin/recent ordering state, shared semantics with Parallax via the
+    /// model presentation helpers (pinned first, then MRU, for an empty query).
+    pinned_commands: Vec<&'static str>,
+    recent_commands: Vec<&'static str>,
     focus_handle: FocusHandle,
 }
 
@@ -428,6 +401,8 @@ impl SheetahApp {
             titlebar_drag_armed: false,
             column_dropdown_open: false,
             dialog_notice: None,
+            pinned_commands: Vec::new(),
+            recent_commands: Vec::new(),
             focus_handle: cx.focus_handle(),
         };
         let session = this.session.clone();
@@ -1023,6 +998,15 @@ impl SheetahApp {
         }
         self.dialog_notice = None;
         let state = self.state();
+        // Running the highlighted palette entry records it as most-recently used
+        // (shared ordering semantics with Parallax).
+        if matches!(command, Command::Commit) {
+            if let Some(palette) = &state.command_palette {
+                if let Some(entry) = palette.entries.get(palette.selected) {
+                    record_recent(&mut self.recent_commands, entry.id);
+                }
+            }
+        }
         let step_before = command_step_signature(&state);
         let prompt_before = state.path_prompt;
         let session = self.session.clone();
@@ -2090,15 +2074,8 @@ impl SheetahApp {
             .p_1()
             .rounded_md()
             .bg(theme.surface);
-        for (ix, mode) in [ColorMode::Auto, ColorMode::Light, ColorMode::Dark]
-            .into_iter()
-            .enumerate()
-        {
-            let label = match mode {
-                ColorMode::Auto => "Auto",
-                ColorMode::Light => "Light",
-                ColorMode::Dark => "Dark",
-            };
+        for (ix, mode) in ColorMode::ALL.into_iter().enumerate() {
+            let label = mode.label();
             let selected = self.settings.appearance.color_mode == mode;
             let mut segment = div()
                 .id(format!("appearance-mode-{ix}"))
@@ -2776,18 +2753,51 @@ impl SheetahApp {
                     .into_any_element(),
             );
         } else {
-            for (index, entry) in palette.entries.iter().enumerate() {
+            // With an empty query, pinned then recent commands lead (shared ordering
+            // with Parallax); a typed query uses the session's ranking as-is.
+            let ordered: Vec<usize> = if palette.query.is_empty() {
+                ordered_entry_indexes(
+                    &palette.entries,
+                    &self.pinned_commands,
+                    &self.recent_commands,
+                )
+            } else {
+                (0..palette.entries.len()).collect()
+            };
+            for index in ordered {
+                let entry = &palette.entries[index];
+                let entry_id = entry.id;
+                let is_pinned = self.pinned_commands.contains(&entry_id);
                 let mut row = div()
                     .id(format!("command-{}", entry.id))
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                        this.session.select_palette_entry(index);
-                        this.run_command(Command::Commit, cx);
-                    }))
-                    .child(entry.label);
+                    .child(
+                        div()
+                            .id(format!("command-run-{index}"))
+                            .flex_1()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                                this.session.select_palette_entry(index);
+                                this.run_command(Command::Commit, cx);
+                            }))
+                            .child(entry.label),
+                    )
+                    .child(
+                        div()
+                            .id(format!("command-pin-{index}"))
+                            .text_sm()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                                toggle_pin(&mut this.pinned_commands, entry_id);
+                                cx.notify();
+                            }))
+                            .child(if is_pinned { "★" } else { "☆" }),
+                    );
                 row = if index == palette.selected {
                     row.bg(theme.foreground).text_color(theme.background)
                 } else {
@@ -4513,54 +4523,10 @@ mod tests {
     }
 
     #[test]
-    fn document_tabs_open_activate_and_close_like_parallax() {
-        let mut tabs: Vec<OpenTab> = Vec::new();
-        let mut active = 0;
-        assert_eq!(
-            open_or_activate_tab(&mut tabs, &mut active, OpenTab::Table(TableId::new(1))),
-            0
-        );
-        assert_eq!(
-            open_or_activate_tab(&mut tabs, &mut active, OpenTab::Note(note_id("Trip"))),
-            1
-        );
-        // Reopening an open document activates its tab instead of duplicating it.
-        assert_eq!(
-            open_or_activate_tab(&mut tabs, &mut active, OpenTab::Table(TableId::new(1))),
-            0
-        );
-        assert_eq!(tabs.len(), 2);
-
-        // Closing a tab before the active one shifts the active index left.
-        let mut tabs = vec![
-            OpenTab::Table(TableId::new(1)),
-            OpenTab::Settings,
-            OpenTab::Note(note_id("Trip")),
-        ];
-        let mut active = 2;
-        close_tab(&mut tabs, &mut active, 0);
-        assert_eq!(active, 1);
-        assert_eq!(tabs[active], OpenTab::Note(note_id("Trip")));
-
-        // Closing the active tab clamps to the tab that takes its place.
-        close_tab(&mut tabs, &mut active, 1);
-        assert_eq!(active, 0);
-        assert_eq!(tabs[active], OpenTab::Settings);
-
-        // Closing out of range is a no-op; closing the last tab empties the list.
-        close_tab(&mut tabs, &mut active, 9);
-        assert_eq!(tabs.len(), 1);
-        close_tab(&mut tabs, &mut active, 0);
-        assert!(tabs.is_empty());
-        assert_eq!(active, 0);
-    }
-
-    #[test]
-    fn tab_titles_fall_back_until_documents_load() {
-        let tables = vec![TableSummary {
-            id: TableId::new(1),
-            name: "Sheet1".to_string(),
-        }];
+    fn tab_titles_name_notes_and_settings() {
+        // Table titles come from the shared model helper (`table_title`, tested in
+        // sheetah-model); this covers the shell-side note resolution and Settings label.
+        let tables = Vec::new();
         let notes = vec![NoteSummary {
             id: note_id("Trip"),
             title: "Trip".to_string(),
@@ -4568,24 +4534,14 @@ mod tests {
             aliases: Vec::new(),
         }];
         assert_eq!(
-            tab_title(&OpenTab::Table(TableId::new(1)), &tables, &notes),
-            "Sheet1"
-        );
-        assert_eq!(
-            tab_title(&OpenTab::Table(TableId::new(9)), &tables, &notes),
-            "Sheet"
-        );
-        assert_eq!(
             tab_title(&OpenTab::Note(note_id("Trip")), &tables, &notes),
             "Trip"
         );
+        assert_eq!(
+            tab_title(&OpenTab::Note(note_id("Missing")), &tables, &notes),
+            "missing"
+        );
         assert_eq!(tab_title(&OpenTab::Settings, &tables, &notes), "Settings");
-    }
-
-    #[test]
-    fn note_count_line_counts_chars_not_bytes() {
-        assert_eq!(note_count_line("héllo\nwörld"), "11 chars · 2 lines");
-        assert_eq!(note_count_line(""), "0 chars · 0 lines");
     }
 
     #[test]
