@@ -20,8 +20,8 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
       (palette entries exist; drafts have nowhere to be typed).
 - [ ] Tag filter UI: chips/draft (palette entry exists, no draft surface).
 - [ ] Notes: quick switcher, full-text search in Parallax (backlinks
-      panel and link following shipped; on-device screenshot pending —
-      seeded vault has no internal links to capture).
+      panel and link following shipped, captured in
+      `notes-links-dark.png`).
 - [ ] CSV import/export via Android intents/share sheet
       (`open_external_*` scaffolds in `sheetah-parallax/src/lib.rs` are
       dead code pending intent routing).
@@ -141,10 +141,10 @@ UUID note identity (step 1) has landed; the rest has not.
 - [x] CLI `notes links`/`notes backlinks` (completes the `notes-browse`
       group for CLI; matrix ✅, `CliFrontend` claims it).
 - [x] Parallax note Links/Backlinks sections with tap-to-follow/open
-      (host tests; on-device screenshot still owed, cells 🚧).
+      (host tests + emulator capture `notes-links-dark.png`).
 - [x] Parallax live-preview notes surface (inline per-line field for the
       cursor line, pretty lines elsewhere, tappable pretty links; GPUI/TUI
-      landed the same model). On-device screenshot still owed.
+      landed the same model; emulator-verified, `notes-links-dark.png`).
 - [x] Vim mode (`keybindings.vim_mode`): grid `hjkl`/`g`/`G` through the
       command layer (all shells), TUI notes `j`/`k`/`gg`/`G`/`gf` sequences,
       and `f` follow-first-link in the TUI notes list for non-vim mode.
