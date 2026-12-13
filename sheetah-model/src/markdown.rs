@@ -41,6 +41,10 @@ pub struct MarkdownSpan {
     pub style: InlineStyle,
     /// Destination of a Markdown image span (`![alt](destination)`), if the span came from one.
     pub image: Option<String>,
+    /// Link destination of a link span (`[label](destination)`, after wiki-link
+    /// expansion), if the span came from one. Lets shells make pretty-rendered
+    /// links clickable without re-parsing the source line.
+    pub link: Option<String>,
 }
 
 impl MarkdownSpan {
@@ -49,6 +53,7 @@ impl MarkdownSpan {
             text: text.into(),
             style: InlineStyle::PLAIN,
             image: None,
+            link: None,
         }
     }
 }
@@ -183,6 +188,12 @@ pub struct MarkdownLine {
     pub task: Option<TaskMarker>,
     /// Structured cells when this line is one row of a GFM table.
     pub table: Option<MarkdownTableRow>,
+    /// Zero-based source line this rendered line came from (wiki-link
+    /// expansion preserves line breaks, so indices match the pre-expansion
+    /// source). Blank separator lines map to the line after the preceding
+    /// block. Lets live-preview shells render pretty lines everywhere
+    /// except the cursor's source lines.
+    pub source_line: usize,
 }
 
 impl MarkdownLine {
@@ -203,12 +214,14 @@ impl MarkdownDocument {
         } else {
             source
                 .split('\n')
-                .map(|line| MarkdownLine {
+                .enumerate()
+                .map(|(index, line)| MarkdownLine {
                     kind: MarkdownLineKind::Paragraph,
                     prefix: String::new(),
                     spans: vec![MarkdownSpan::plain(line)],
                     task: None,
                     table: None,
+                    source_line: index,
                 })
                 .collect()
         };
@@ -260,6 +273,20 @@ pub fn render_markdown_cached(source: &str) -> MarkdownDocument {
     }
     cache.insert(source.to_owned(), rendered.clone());
     rendered
+}
+
+/// Map each rendered line of `body` to the source line index it came from, for
+/// live-preview rendering (pretty lines everywhere except the cursor's source
+/// lines). Lines carry their source index from the parser's byte offsets (see
+/// [`MarkdownLine::source_line`]); indices are clamped to the last source line.
+pub fn rendered_source_lines(body: &str) -> Vec<usize> {
+    let document = render_markdown_cached(body);
+    let last_valid = body.split('\n').count().saturating_sub(1);
+    document
+        .lines
+        .iter()
+        .map(|line| line.source_line.min(last_valid))
+        .collect()
 }
 
 /// Byte range of the checkbox character and its checked state for one GFM task-list line.
@@ -344,7 +371,20 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_TASKLISTS);
-    let parser = Parser::new_ext(source, options);
+    // Byte offset where each source line starts, to translate pulldown event
+    // ranges into source line indices for `MarkdownLine::source_line`.
+    let mut line_starts: Vec<usize> = vec![0];
+    for (offset, byte) in source.bytes().enumerate() {
+        if byte == b'\n' {
+            line_starts.push(offset + 1);
+        }
+    }
+    let line_at = |byte_offset: usize| {
+        line_starts
+            .partition_point(|start| *start <= byte_offset)
+            .saturating_sub(1)
+    };
+    let parser = Parser::new_ext(source, options).into_offset_iter();
 
     let mut lines = vec![MarkdownLine::default()];
     let mut style = InlineStyle::PLAIN;
@@ -353,6 +393,7 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
     let mut blockquote_depth = 0usize;
     let mut in_code_block = false;
     let mut image_destination: Option<String> = None;
+    let mut link_destination: Option<String> = None;
     let mut table_alignment: Vec<Alignment> = Vec::new();
     let mut table_rows: Vec<Vec<Vec<MarkdownSpan>>> = Vec::new();
     let mut table_row: Vec<Vec<MarkdownSpan>> = Vec::new();
@@ -362,25 +403,28 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
     // Body of a `sheetah-table` fenced block, rendered as one summary line.
     let mut table_embed: Option<String> = None;
 
-    for event in parser {
+    let mut table_header_line = 0usize;
+
+    for (event, range) in parser {
+        let current_line = line_at(range.start);
         match event {
             Event::Start(tag) => match tag {
-                Tag::Paragraph => ensure_line(&mut lines),
+                Tag::Paragraph => ensure_line(&mut lines, current_line),
                 Tag::Heading { level, .. } => {
-                    start_block(&mut lines);
+                    start_block(&mut lines, current_line);
                     let line = lines.last_mut().expect("line");
                     line.kind = MarkdownLineKind::Heading(heading_level(level));
                 }
                 Tag::BlockQuote(_) => {
                     blockquote_depth += 1;
-                    start_block(&mut lines);
+                    start_block(&mut lines, current_line);
                     let line = lines.last_mut().expect("line");
                     line.kind = MarkdownLineKind::BlockQuote;
                     line.prefix = "> ".repeat(blockquote_depth);
                 }
                 Tag::List(start) => list_stack.push(start),
                 Tag::Item => {
-                    start_block(&mut lines);
+                    start_block(&mut lines, current_line);
                     let line = lines.last_mut().expect("line");
                     line.kind = MarkdownLineKind::ListItem;
                     let depth = list_stack.len().saturating_sub(1);
@@ -404,6 +448,7 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                     if is_table_reference(&dest_url) {
                         style.insert(InlineStyle::TABLE_REF);
                     }
+                    link_destination = Some(dest_url.into_string());
                 }
                 Tag::Image { dest_url, .. } => {
                     style.insert(InlineStyle::IMAGE);
@@ -414,15 +459,23 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                     table_alignment = alignment;
                     table_row = Vec::new();
                     table_cell = Vec::new();
-                    start_block(&mut lines);
+                    start_block(&mut lines, current_line);
                 }
-                Tag::TableHead | Tag::TableRow => {
+                Tag::TableHead => {
+                    table_header_line = current_line;
+                    table_row = Vec::new();
+                    table_cell = Vec::new();
+                }
+                Tag::TableRow => {
                     table_row = Vec::new();
                     table_cell = Vec::new();
                 }
                 Tag::CodeBlock(kind) => {
-                    start_block(&mut lines);
+                    start_block(&mut lines, current_line);
                     let line = lines.last_mut().expect("line");
+                    // Fence line; content lines correct this on their first
+                    // text event, embed summaries keep the fence line.
+                    line.source_line = current_line;
                     let is_table_embed = match &kind {
                         CodeBlockKind::Fenced(info) => {
                             info.split_whitespace().next() == Some("sheetah-table")
@@ -456,6 +509,7 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 TagEnd::Link => {
                     style.remove(InlineStyle::LINK);
                     style.remove(InlineStyle::TABLE_REF);
+                    link_destination = None;
                 }
                 TagEnd::Image => {
                     style.remove(InlineStyle::IMAGE);
@@ -469,7 +523,7 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 }
                 TagEnd::Table => {
                     in_table = false;
-                    flush_table(&mut lines, &table_rows, &table_alignment);
+                    flush_table(&mut lines, &table_rows, &table_alignment, table_header_line);
                     table_alignment.clear();
                     table_rows.clear();
                 }
@@ -481,7 +535,11 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                             text,
                             style,
                             image: None,
+                            link: None,
                         });
+                        // Separate the summary from whatever follows, like
+                        // the plain code-block branch does via its blank line.
+                        push_blank_line(&mut lines);
                     } else {
                         in_code_block = false;
                         push_blank_line(&mut lines);
@@ -493,7 +551,13 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 if let Some(body) = &mut table_embed {
                     body.push_str(&text);
                 } else if in_table {
-                    push_span(&mut table_cell, &text, style, image_destination.as_deref());
+                    push_span(
+                        &mut table_cell,
+                        &text,
+                        style,
+                        image_destination.as_deref(),
+                        link_destination.as_deref(),
+                    );
                 } else {
                     push_text(
                         &mut lines,
@@ -501,6 +565,8 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                         style,
                         in_code_block,
                         image_destination.as_deref(),
+                        link_destination.as_deref(),
+                        current_line,
                     );
                 }
             }
@@ -508,23 +574,45 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 let mut code_style = style;
                 code_style.insert(InlineStyle::CODE);
                 if in_table {
-                    push_span(&mut table_cell, &text, code_style, None);
+                    push_span(
+                        &mut table_cell,
+                        &text,
+                        code_style,
+                        None,
+                        link_destination.as_deref(),
+                    );
                 } else {
-                    push_text(&mut lines, &text, code_style, false, None);
+                    push_text(
+                        &mut lines,
+                        &text,
+                        code_style,
+                        false,
+                        None,
+                        link_destination.as_deref(),
+                        current_line,
+                    );
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
                 if let Some(body) = &mut table_embed {
                     body.push('\n');
                 } else if in_table {
-                    push_span(&mut table_cell, " ", style, None);
+                    push_span(&mut table_cell, " ", style, None, None);
                 } else {
-                    push_text(&mut lines, "\n", style, in_code_block, None)
+                    push_text(
+                        &mut lines,
+                        "\n",
+                        style,
+                        in_code_block,
+                        None,
+                        None,
+                        current_line,
+                    )
                 }
             }
             Event::Rule => {
-                start_block(&mut lines);
-                push_text(&mut lines, "---", style, false, None);
+                start_block(&mut lines, current_line);
+                push_text(&mut lines, "---", style, false, None, None, current_line);
                 push_blank_line(&mut lines);
             }
             Event::TaskListMarker(checked) => {
@@ -536,7 +624,15 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 }
                 task_index += 1;
                 let prefix = if checked { "[x] " } else { "[ ] " };
-                push_text(&mut lines, prefix, InlineStyle::PLAIN, false, None);
+                push_text(
+                    &mut lines,
+                    prefix,
+                    InlineStyle::PLAIN,
+                    false,
+                    None,
+                    None,
+                    current_line,
+                );
             }
             _ => {}
         }
@@ -567,6 +663,7 @@ fn flush_table(
     lines: &mut Vec<MarkdownLine>,
     rows: &[Vec<Vec<MarkdownSpan>>],
     alignment: &[Alignment],
+    header_line: usize,
 ) {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     if columns == 0 {
@@ -608,6 +705,7 @@ fn flush_table(
             spans: vec![MarkdownSpan::plain(table.plain_text())],
             task: None,
             table: Some(table),
+            source_line: header_line + if index == 0 { 0 } else { index + 1 },
         });
         if index == 0 {
             let divider = MarkdownTableRow {
@@ -623,6 +721,7 @@ fn flush_table(
                 spans: vec![MarkdownSpan::plain(divider.plain_text())],
                 task: None,
                 table: Some(divider),
+                source_line: header_line + 1,
             });
         }
     }
@@ -643,15 +742,22 @@ fn divider_cell(width: usize, alignment: ColumnAlignment) -> String {
     }
 }
 
-/// Append text to a span list, merging into the last span when the style and image destination
-/// match.
-fn push_span(spans: &mut Vec<MarkdownSpan>, text: &str, style: InlineStyle, image: Option<&str>) {
+/// Append text to a span list, merging into the last span when the style, image
+/// destination, and link destination match.
+fn push_span(
+    spans: &mut Vec<MarkdownSpan>,
+    text: &str,
+    style: InlineStyle,
+    image: Option<&str>,
+    link: Option<&str>,
+) {
     if text.is_empty() {
         return;
     }
     if let Some(last) = spans.last_mut()
         && last.style == style
         && last.image.as_deref() == image
+        && last.link.as_deref() == link
     {
         last.text.push_str(text);
     } else {
@@ -659,6 +765,7 @@ fn push_span(spans: &mut Vec<MarkdownSpan>, text: &str, style: InlineStyle, imag
             text: text.to_string(),
             style,
             image: image.map(str::to_owned),
+            link: link.map(str::to_owned),
         });
     }
 }
@@ -782,21 +889,28 @@ fn table_embed_summary(body: &str) -> (String, InlineStyle) {
     }
 }
 
-fn ensure_line(lines: &mut Vec<MarkdownLine>) {
+fn ensure_line(lines: &mut Vec<MarkdownLine>, source_line: usize) {
     if lines.is_empty() {
-        lines.push(MarkdownLine::default());
+        lines.push(MarkdownLine {
+            source_line,
+            ..MarkdownLine::default()
+        });
     }
 }
 
-fn start_block(lines: &mut Vec<MarkdownLine>) {
+fn start_block(lines: &mut Vec<MarkdownLine>, source_line: usize) {
     if lines.len() == 1 && lines[0].plain_text().is_empty() && lines[0].prefix.is_empty() {
+        lines[0].source_line = source_line;
         return;
     }
     if lines
         .last()
         .is_some_and(|line| !line.plain_text().is_empty() || !line.prefix.is_empty())
     {
-        lines.push(MarkdownLine::default());
+        lines.push(MarkdownLine {
+            source_line,
+            ..MarkdownLine::default()
+        });
     }
 }
 
@@ -805,7 +919,14 @@ fn push_blank_line(lines: &mut Vec<MarkdownLine>) {
         .last()
         .is_some_and(|line| !line.plain_text().is_empty() || !line.prefix.is_empty())
     {
-        lines.push(MarkdownLine::default());
+        let source_line = lines
+            .last()
+            .map(|line| line.source_line + 1)
+            .unwrap_or_default();
+        lines.push(MarkdownLine {
+            source_line,
+            ..MarkdownLine::default()
+        });
     }
 }
 
@@ -824,8 +945,10 @@ fn push_text(
     style: InlineStyle,
     in_code_block: bool,
     image: Option<&str>,
+    link: Option<&str>,
+    event_source_line: usize,
 ) {
-    ensure_line(lines);
+    ensure_line(lines, event_source_line);
     for (index, part) in text.split('\n').enumerate() {
         if index > 0 {
             let kind = lines.last().map(|line| line.kind).unwrap_or_default();
@@ -843,12 +966,18 @@ fn push_text(
                 spans: Vec::new(),
                 task: None,
                 table: None,
+                source_line: event_source_line + index,
             });
         }
         if part.is_empty() {
             continue;
         }
         let line = lines.last_mut().expect("line");
-        push_span(&mut line.spans, part, style, image);
+        // The first text on a line fixes its source line (block-start events
+        // like a code fence sit on the preceding source line).
+        if line.spans.is_empty() {
+            line.source_line = event_source_line + index;
+        }
+        push_span(&mut line.spans, part, style, image, link);
     }
 }

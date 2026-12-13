@@ -53,7 +53,11 @@ the same commands with the same semantics.
 ## Frontends
 
 - `sheetah-tui`: translates crossterm events with `translate_key`, then calls
-  `command_for_key` + `dispatch`. `:` opens the palette from the grid.
+  `command_for_key` + `dispatch`. `:` opens the palette from the grid. With
+  `keybindings.vim_mode` on, the grid also accepts `hjkl`/`g`/`G` (through
+  `Keybindings::command_for`, grid command mode only), and the notes list accepts
+  `j`/`k`/`gg`/`G`/`gf`; in the notes list `f` follows the first note link in both
+  modes (Enter still edits; Ctrl+Enter is not reliably reported by terminals).
 - `sheetah-gpui`: translates GPUI keystrokes with `translate_key` (the tables view), then calls
   `command_for_key` + `run_command`, which dispatches on the entity context and repaints when the
   command completes. The palette is rendered as a panel with clickable rows.
@@ -69,30 +73,40 @@ the same commands with the same semantics.
   - `sheetah-tui import CSV` / `sheetah-tui export TABLE CSV` round-trip CSV.
   - `sheetah-tui undo` / `redo` dispatch `Undo`/`Redo`; spreadsheet history is per-session, so
     a fresh CLI process has nothing to undo or redo and prints that status.
+  - `sheetah-tui notes [list]` / `notes show NAME` / `notes search QUERY` /
+    `notes links NAME` / `notes backlinks NAME` read the workspace vault (settings
+    `notes.vault_path`) through the shared `NotesSession` without opening the
+    spreadsheet database.
 
 ## Migration status
 
 The whole grid keyboard path goes through commands. These paths still call the session directly
 and should be converted as their frontends grow:
 
-- GPUI click handlers without a command equivalent: table selection by id, the view
-  create/select/delete buttons, the column-heading sort and filter clicks (the shared
-  `CycleSort`/`BeginFilter` commands act on the selected column), `begin_view_rename`, the
+- GPUI click handlers without a command equivalent: the
   column-editor pencil's synchronous preselect (`select_cell`, kept sync so
-  `BeginColumnEditor` opens on that column), and index-addressed palette/step/column-kind
-  helpers (`select_palette_entry`, `select_command_step_option`,
-  `select_column_editor_kind`). Grid cell clicks dispatch `SelectCell`. The remaining GPUI buttons
+  `BeginColumnEditor` opens on that column). Grid cell clicks dispatch `SelectCell`, column-heading
+  clicks dispatch `CycleSortAt`/`BeginFilterAt` for the clicked column (the keyboard
+  `CycleSort`/`BeginFilter` act on the selected column), sidebar table clicks dispatch
+  `SelectTable`, and view-row/button clicks dispatch `SelectView`/`CreateView`/
+  `DeleteView`/`BeginViewRename`, so heading sorts and view create/delete are recorded in
+  the undo history below. Palette-row, command-step-option, and column-kind-dropdown
+  clicks dispatch `RunPaletteEntryAt`/`RunCommandStepOptionAt`/`SelectColumnEditorKindAt`
+  (selection and run/commit are atomic in one dispatch, so a queued `Commit` cannot race
+  a highlight). The remaining GPUI buttons
   (create/delete table, add/insert/delete row, add/insert/delete/move column, save, rename and
   CSV draft openers, column-editor commit/cancel, tag filter, palette button) dispatch shared
   commands through `run_command`, so their mutations are recorded in the undo history below;
   changes made through the direct paths above are not.
 - `sheetah-parallax`: navigation (`MoveSelection`), absolute selection from cell taps,
-  conversion jumps and CSV import (`SelectCell`), column-type cycling (`CycleColumnKind`),
+  conversion jumps and CSV import (`SelectCell`), table selection (`SelectTable`),
+  column-type cycling (`CycleColumnKind`),
   rename/column-editor cancel (`Cancel`) and the drawer's rename opener (`BeginRename`) dispatch
   shared commands on the session worker. CSV import/export open the Android document picker
   (SAF) when their path prompt appears; the workspace-directory step browses the readable
-  filesystem in-app instead of relying on a typed path. Still direct: palette and command-step selection by
-  index, per-keystroke palette/step draft sync and the char-level draft adapters (the session
+  filesystem in-app instead of relying on a typed path. Palette/step taps dispatch
+  `RunPaletteEntryAt`/`RunCommandStepOptionAt`. Still direct:
+  per-keystroke palette/step draft sync and the char-level draft adapters (the session
   has no set-draft command), opening the column editor on a tapped but unselected column, and
   notes-session mutations (notes commands are not unified yet).
 - The notes view's `NotesKeyAction` map. Notes commands are not unified yet.
@@ -126,7 +140,8 @@ compensation, not just UI state:
   the command, the parameters needed to replay it (selection, drafts, paths), the active
   table, and a restore point captured before it runs. Recorded commands are the direct
   structural/lifecycle commands (add/insert/delete row, add/insert column, move column, cycle
-  sort, create table, confirm delete) and `Commit` in the modes that persist (cell edit,
+  sort — selected column via `CycleSort`, absolute column via `CycleSortAt` — create table,
+  create/delete view, confirm delete) and `Commit` in the modes that persist (cell edit,
   table/view rename, column editor, delete-column confirmation, filter application, CSV
   import through a path prompt, and the `table.new-named` multi-step flow). Navigation,
   draft openers, save, export, tag filtering, search, palette/step movement, and

@@ -638,6 +638,13 @@ impl Default for NotesKeybindings {
 pub struct Keybindings {
     pub grid: GridKeybindings,
     pub notes: NotesKeybindings,
+    /// Vim-style navigation keys in addition to the defaults: `h`/`j`/`k`/`l`
+    /// move the grid selection and `g`/`G` jump to the first/last row (grid
+    /// command mode only — typing them in a draft still inserts text), plus
+    /// shell-side notes keys (`j`/`k`/`gg`/`G`/`gf`) where a frontend maps
+    /// them. User-rebound grid chords win over the vim fallback.
+    #[serde(default)]
+    pub vim_mode: bool,
 }
 
 impl Keybindings {
@@ -680,14 +687,58 @@ impl Keybindings {
             };
             let key = ctrl_key.as_ref().unwrap_or(key);
             let shift = modifiers.shift && (!matches!(key, Key::Text(_)) || modifiers.ctrl);
-            return self
+            if let Some(command) = self
                 .grid
-                .command_for(key, KeyModifiers { shift, ..modifiers });
+                .command_for(key, KeyModifiers { shift, ..modifiers })
+            {
+                return Some(command);
+            }
+            // Vim fallback (plain keys only, and only after user bindings
+            // miss): `hjkl` moves, `g`/`G` jump within the current column.
+            if self.vim_mode && !modifiers.ctrl && !modifiers.alt {
+                return vim_grid_command(state, key);
+            }
+            return None;
         }
         if modifiers.ctrl || modifiers.alt {
             return None;
         }
         command_for_key(state, key)
+    }
+}
+
+/// Vim navigation for the grid's command mode (see [`Keybindings::vim_mode`]).
+/// Only ever consulted in grid command mode, so the same letters type text
+/// while a draft is open. `g`/`G` are single-key jumps (no pending-prefix
+/// state in the shared keymap): first row / last visible row, same column.
+fn vim_grid_command(state: &SpreadsheetState, key: &Key) -> Option<Command> {
+    let Key::Text(text) = key else {
+        return None;
+    };
+    let column = state.selected.column.raw();
+    match text.as_str() {
+        "h" => Some(Command::MoveSelection {
+            columns: -1,
+            rows: 0,
+        }),
+        "j" => Some(Command::MoveSelection {
+            columns: 0,
+            rows: 1,
+        }),
+        "k" => Some(Command::MoveSelection {
+            columns: 0,
+            rows: -1,
+        }),
+        "l" => Some(Command::MoveSelection {
+            columns: 1,
+            rows: 0,
+        }),
+        "g" => Some(Command::SelectCell { column, row: 0 }),
+        "G" => Some(Command::SelectCell {
+            column,
+            row: state.row_order.len().saturating_sub(1) as u32,
+        }),
+        _ => None,
     }
 }
 

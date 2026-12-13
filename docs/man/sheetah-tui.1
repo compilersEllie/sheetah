@@ -60,6 +60,42 @@ reports that there is nothing to undo.
 .B redo
 Redo the last undone spreadsheet change; print the resulting status.
 .TP
+.B notes
+.RI [ list ]
+List vault notes as
+.IR slug<TAB>title<TAB>tags ,
+one per line; bare
+.B notes
+is the same as
+.BR "notes list" .
+.TP
+.BI "notes show " NAME
+Print the Markdown source of the note named
+.IR NAME
+(name, slug, or alias).
+.TP
+.BI "notes search " QUERY
+Full-text search note bodies; print
+.IR slug<TAB>line<TAB>snippet
+per hit.
+.TP
+.BI "notes links " NAME
+List the selected note's outgoing links as
+.IR target<TAB>kind<TAB>label ;
+kind is
+.B note
+or
+.BR media ,
+with an
+.B /embed
+suffix for embeds.
+.TP
+.BI "notes backlinks " NAME
+List notes linking to
+.IR NAME
+as
+.IR slug<TAB>title<TAB>tags .
+.TP
 .B completions
 .I SHELL
 Print shell completion for

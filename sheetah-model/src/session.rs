@@ -570,6 +570,12 @@ enum ReplayAction {
     RenameView {
         name: String,
     },
+    CreateView {
+        name: String,
+    },
+    DeleteView {
+        id: crate::view::ViewId,
+    },
     CommitColumnEditor {
         column: u32,
         name: String,
@@ -3800,6 +3806,8 @@ impl SpreadsheetSession {
                     .view_rename_draft = name.clone();
                 self.commit_view_rename().await
             }
+            ReplayAction::CreateView { name } => self.create_view(name).await,
+            ReplayAction::DeleteView { id } => self.delete_view(*id).await,
             ReplayAction::CommitColumnEditor {
                 column,
                 name,
@@ -4035,12 +4043,18 @@ impl SpreadsheetSession {
             Command::MoveSelection { columns, rows } => self.move_selection(columns, rows),
             Command::SelectCell { column, row } => self.select_cell(column, row),
             Command::CycleColumnKind(delta) => self.cycle_column_editor_kind(delta),
+            Command::SelectColumnEditorKindAt(index) => self.select_column_editor_kind(index),
             Command::SelectAdjacentTable(direction) => {
                 self.select_adjacent_table(direction).await?
             }
+            Command::SelectTable(id) => self.select_table(id).await?,
             Command::SelectAdjacentView(direction) => {
                 self.select_adjacent_view(direction).await;
             }
+            Command::SelectView(id) => self.select_view(id).await,
+            Command::CreateView(name) => self.create_view(&name).await?,
+            Command::DeleteView(id) => self.delete_view(id).await?,
+            Command::BeginViewRename => self.begin_view_rename(),
             Command::DeleteRow => self.delete_row().await?,
             Command::InsertRowAt => self.insert_row_at().await?,
             Command::InsertColumnAt => self.insert_column_at().await?,
@@ -4075,6 +4089,7 @@ impl SpreadsheetSession {
                     .selected_column();
                 self.cycle_sort(column).await;
             }
+            Command::CycleSortAt(column) => self.cycle_sort(column).await,
             Command::BeginFilter => {
                 let column = self
                     .state
@@ -4083,6 +4098,7 @@ impl SpreadsheetSession {
                     .selected_column();
                 self.begin_filter(column);
             }
+            Command::BeginFilterAt(column) => self.begin_filter(column),
             Command::BeginTagFilter => self.begin_tag_filter(),
             Command::CreateTable => self.create_table().await?,
             Command::BeginRename => self.begin_rename(),
@@ -4097,11 +4113,37 @@ impl SpreadsheetSession {
             Command::Save => self.save().await?,
             Command::BeginCommandPalette => self.begin_command_palette(),
             Command::MovePaletteSelection(delta) => self.move_palette_selection(delta),
+            Command::RunPaletteEntryAt(index) => {
+                let valid = {
+                    let state = self.state.lock().expect("session state lock");
+                    state
+                        .command_palette
+                        .as_ref()
+                        .is_some_and(|palette| index < palette.entries.len())
+                };
+                if valid {
+                    self.select_palette_entry(index);
+                    return Ok(self.take_palette_command());
+                }
+            }
             Command::BeginMultiStep(id) => {
                 self.refresh_backend_state().await;
                 self.begin_multi_step(id);
             }
             Command::MoveCommandStepSelection(delta) => self.move_command_step_selection(delta),
+            Command::RunCommandStepOptionAt(index) => {
+                let valid = {
+                    let state = self.state.lock().expect("session state lock");
+                    state
+                        .command_step
+                        .as_ref()
+                        .is_some_and(|step| index < step.filtered_options().len())
+                };
+                if valid {
+                    self.select_command_step_option(index);
+                    return Ok(Some(Command::Commit));
+                }
+            }
             // `dispatch` handles Quit before a command reaches this point.
             Command::Quit => {}
             Command::Tree(_) => {
@@ -4267,6 +4309,18 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
             Guard::Data,
             0,
         ),
+        Command::CycleSortAt(column) => {
+            existing(ReplayAction::CycleSort { column: *column }, Guard::Data, 0)
+        }
+        // `create_view`/`delete_view` bump every guard once when they run and
+        // refuse (empty/duplicate name, last view) before bumping, so the
+        // post-run comparison records only views that actually changed.
+        Command::CreateView(name) => existing(
+            ReplayAction::CreateView { name: name.clone() },
+            Guard::All,
+            1,
+        ),
+        Command::DeleteView(id) => existing(ReplayAction::DeleteView { id: *id }, Guard::All, 1),
         Command::Commit => match state.input_mode() {
             InputMode::Editing => existing(
                 ReplayAction::CommitEdit {

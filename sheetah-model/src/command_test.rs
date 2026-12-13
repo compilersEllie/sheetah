@@ -8,6 +8,8 @@ use crate::command::{
 };
 use crate::error::Result;
 use crate::session::{InputMode, PathPrompt, SpreadsheetSession};
+use crate::shape::SortOrder;
+use crate::view::ViewId;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -500,6 +502,311 @@ async fn dispatch_selects_an_absolute_cell_without_history() -> Result<()> {
     assert!(state.is_selected(1, 2));
     assert!(!state.editing);
     assert!(state.draft.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_cycles_sort_for_an_absolute_column_and_records_history() -> Result<()> {
+    let session = opened_session().await?;
+    assert_eq!(session.state().selected_column(), 0);
+
+    // The GPUI heading click sorts the clicked column, not the selected one,
+    // and dispatching records the sort in history like the keyboard `CycleSort`.
+    session.dispatch(Command::CycleSortAt(1)).await?;
+    let state = session.state();
+    let sort = state.sort.as_ref().expect("sort after CycleSortAt(1)");
+    assert_eq!(sort.column, 1);
+    assert_eq!(sort.order, SortOrder::Ascending);
+    assert_eq!(
+        state.selected_column(),
+        0,
+        "absolute sort keeps the selection"
+    );
+    assert!(state.can_undo, "dispatched sort is recorded in history");
+
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(session.state().sort, None);
+    session.dispatch(Command::Redo).await?;
+    let state = session.state();
+    assert_eq!(
+        state
+            .sort
+            .as_ref()
+            .map(|sort| (sort.column, sort.order.clone())),
+        Some((1, SortOrder::Ascending))
+    );
+
+    session.dispatch(Command::CycleSortAt(1)).await?;
+    assert_eq!(
+        session.state().sort.as_ref().map(|sort| sort.order.clone()),
+        Some(SortOrder::Descending)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_begins_filter_for_an_absolute_column() -> Result<()> {
+    let session = opened_session().await?;
+
+    session.dispatch(Command::BeginFilterAt(1)).await?;
+    let state = session.state();
+    assert_eq!(state.filter_draft.as_ref().expect("filter draft").column, 1);
+    assert_eq!(
+        state.selected_column(),
+        0,
+        "absolute filter keeps the selection"
+    );
+
+    session.dispatch(Command::Cancel).await?;
+    assert!(session.state().filter_draft.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_absolute_column_commands_ignore_missing_columns() -> Result<()> {
+    let session = opened_session().await?;
+
+    session.dispatch(Command::CycleSortAt(99)).await?;
+    let state = session.state();
+    assert_eq!(state.sort, None);
+    assert!(!state.can_undo, "a no-op absolute sort records no history");
+
+    session.dispatch(Command::BeginFilterAt(99)).await?;
+    assert!(session.state().filter_draft.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_selects_a_table_by_id_without_recording() -> Result<()> {
+    let session = opened_session().await?;
+    let first = session.state().table_id.expect("opened table");
+    session.dispatch(Command::CreateTable).await?;
+    let second = session.state().table_id.expect("created table");
+    assert_ne!(first, second);
+
+    let undoable = session.state().can_undo;
+    session.dispatch(Command::SelectTable(first)).await?;
+    assert_eq!(session.state().table_id, Some(first));
+    assert_eq!(
+        session.state().can_undo,
+        undoable,
+        "table selection is navigation, not history"
+    );
+    session.dispatch(Command::SelectTable(second)).await?;
+    assert_eq!(session.state().table_id, Some(second));
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_selects_a_view_by_id_without_recording() -> Result<()> {
+    let session = opened_session().await?;
+    let first = session.state().active_view;
+    session.create_view("Second").await?;
+    let second = session.state().active_view;
+    assert_ne!(first, second);
+
+    let undoable = session.state().can_undo;
+    session.dispatch(Command::SelectView(first)).await?;
+    assert_eq!(session.state().active_view, first);
+    assert_eq!(
+        session.state().can_undo,
+        undoable,
+        "view selection is navigation, not history"
+    );
+
+    // An unknown view id is a no-op.
+    session
+        .dispatch(Command::SelectView(ViewId::new(9999)))
+        .await?;
+    assert_eq!(session.state().active_view, first);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_creates_and_deletes_views_and_records_history() -> Result<()> {
+    let session = opened_session().await?;
+    let views_before = session.state().views.len();
+    let active_before = session.state().active_view;
+
+    session
+        .dispatch(Command::CreateView("Mine".to_string()))
+        .await?;
+    let state = session.state();
+    assert_eq!(state.views.len(), views_before + 1);
+    assert_eq!(state.active_view_name(), "Mine");
+    assert!(state.can_undo, "dispatched view create is recorded");
+    let mine = state.active_view;
+
+    session.dispatch(Command::Undo).await?;
+    let state = session.state();
+    assert!(!state.views.iter().any(|view| view.name == "Mine"));
+    assert_eq!(state.active_view, active_before);
+
+    session.dispatch(Command::Redo).await?;
+    let state = session.state();
+    assert!(state.views.iter().any(|view| view.name == "Mine"));
+    assert_eq!(state.active_view_name(), "Mine");
+
+    session.dispatch(Command::DeleteView(mine)).await?;
+    let state = session.state();
+    assert!(!state.views.iter().any(|view| view.name == "Mine"));
+    assert_eq!(state.views.len(), views_before);
+
+    session.dispatch(Command::Undo).await?;
+    assert!(session.state().views.iter().any(|view| view.name == "Mine"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_refused_view_create_and_delete_record_nothing() -> Result<()> {
+    let session = opened_session().await?;
+    let views = session.state().views.len();
+    assert_eq!(views, 1, "a fresh table starts with its implicit view");
+
+    session.dispatch(Command::CreateView(String::new())).await?;
+    assert_eq!(session.state().views.len(), views);
+    assert!(!session.state().can_undo);
+
+    let existing = session.state().views[0].name.clone();
+    session.dispatch(Command::CreateView(existing)).await?;
+    assert_eq!(session.state().views.len(), views);
+    assert!(!session.state().can_undo);
+
+    let only = session.state().active_view;
+    session.dispatch(Command::DeleteView(only)).await?;
+    let state = session.state();
+    assert_eq!(state.views.len(), views);
+    assert_eq!(state.status, "error: cannot delete the last view");
+    assert!(!state.can_undo);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_begins_view_rename_for_the_active_view() -> Result<()> {
+    let session = opened_session().await?;
+    let ids: Vec<_> = palette_entries(&session.state())
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert!(ids.contains(&"view.rename"), "palette offers view rename");
+
+    let active_name = session.state().active_view_name().to_string();
+    session.dispatch(Command::BeginViewRename).await?;
+    let state = session.state();
+    assert!(state.renaming_view);
+    assert_eq!(state.view_rename_draft, active_name);
+
+    session
+        .dispatch(Command::InsertText("X".to_string()))
+        .await?;
+    session.dispatch(Command::Commit).await?;
+    assert!(
+        session
+            .state()
+            .views
+            .iter()
+            .any(|view| view.name == format!("{active_name}X"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_runs_palette_entry_at_absolute_index() -> Result<()> {
+    let session = opened_session().await?;
+    let rows = session.state().cells.len();
+
+    session.dispatch(Command::BeginCommandPalette).await?;
+    let index = session
+        .state()
+        .command_palette
+        .expect("palette open")
+        .entries
+        .iter()
+        .position(|entry| entry.id == "row.add")
+        .expect("row.add entry");
+
+    // Out-of-range taps are no-ops: the palette stays open and nothing runs.
+    session.dispatch(Command::RunPaletteEntryAt(999)).await?;
+    assert!(session.state().command_palette.is_some());
+    assert_eq!(session.state().cells.len(), rows);
+
+    session.dispatch(Command::RunPaletteEntryAt(index)).await?;
+    let state = session.state();
+    assert!(
+        state.command_palette.is_none(),
+        "palette closes after running"
+    );
+    assert_eq!(state.cells.len(), rows + 1);
+    assert!(state.can_undo, "the run entry command records history");
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_runs_command_step_option_at_absolute_index() -> Result<()> {
+    let session = opened_session().await?;
+    let first = session.state().table_id.expect("opened table");
+    session.dispatch(Command::CreateTable).await?;
+
+    session
+        .dispatch(Command::BeginMultiStep("table.switch"))
+        .await?;
+    let step = session.state().command_step.expect("step open");
+    let index = step
+        .filtered_options()
+        .iter()
+        .position(|option| option.value == first.raw().to_string())
+        .expect("first table option");
+
+    // Out-of-range taps leave the step open and the table unchanged.
+    session
+        .dispatch(Command::RunCommandStepOptionAt(999))
+        .await?;
+    assert!(session.state().command_step.is_some());
+    assert_ne!(session.state().table_id, Some(first));
+
+    session
+        .dispatch(Command::RunCommandStepOptionAt(index))
+        .await?;
+    assert!(session.state().command_step.is_none());
+    assert_eq!(session.state().table_id, Some(first));
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_selects_column_editor_kind_at_absolute_index() -> Result<()> {
+    let session = opened_session().await?;
+    session.dispatch(Command::BeginColumnEditor).await?;
+    let before = session
+        .state()
+        .column_editor
+        .expect("column editor")
+        .kind_index;
+
+    session
+        .dispatch(Command::SelectColumnEditorKindAt(before + 2))
+        .await?;
+    assert_eq!(
+        session
+            .state()
+            .column_editor
+            .expect("column editor")
+            .kind_index,
+        before + 2
+    );
+    assert!(!session.state().can_undo, "kind selection records nothing");
+
+    // Out-of-range taps are ignored.
+    session
+        .dispatch(Command::SelectColumnEditorKindAt(usize::MAX))
+        .await?;
+    assert_eq!(
+        session
+            .state()
+            .column_editor
+            .expect("column editor")
+            .kind_index,
+        before + 2
+    );
     Ok(())
 }
 
