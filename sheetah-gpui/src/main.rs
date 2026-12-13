@@ -5160,10 +5160,13 @@ mod tests {
                 // Session commits run on backend IO that `run_until_parked` does not wait
                 // out; poll until the sorted values are visible.
                 let first_row_value = if cycles == 2 { "item10" } else { "2" };
-                for _attempt in 0..300 {
+                let sort_marker = if cycles == 2 { '▼' } else { '▲' };
+                for _attempt in 0..600 {
                     cx.run_until_parked();
                     let done = spreadsheet.update(&mut cx, |this, _| {
-                        this.session.state().displayed_cell(0, 0) == first_row_value
+                        let state = this.session.state();
+                        state.displayed_cell(0, 0) == first_row_value
+                            && state.column_heading(0).contains(sort_marker)
                     });
                     if done {
                         break;
