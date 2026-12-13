@@ -22,13 +22,12 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 - [ ] Notes: quick switcher, full-text search in Parallax (backlinks
       panel and link following shipped, captured in
       `notes-links-dark.png`).
-- [ ] CSV import/export via Android intents/share sheet
-      (`open_external_*` scaffolds in `sheetah-parallax/src/lib.rs` are
-      dead code pending intent routing).
+- [ ] File launching via Android intents/share sheet (document-picker
+      CSV import/export shipped; the `open_external_*` scaffolds in
+      `sheetah-parallax/src/lib.rs` are dead code pending intent
+      routing/write-back).
 - [ ] Workspace switching: dedicated switcher UI (model multi-step flows
       already render in the palette panel).
-- [ ] Screenshot capture script (emulator build/install/tap sequence);
-      captures today are manual — see [`screenshots.md`](screenshots.md).
 
 ### 1.2 GPUI
 
@@ -42,18 +41,16 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 
 - [ ] Replace text glyphs (`✕ ☰ ✎ ▤ ▦`) with the Lucide pack where the
       shell can render SVG (Parallax already can).
-- [ ] `ComputePool` has no production callers (benches/tests only): adopt it
-      for search/index rebuilds or remove it from the facade.
+- [ ] `ComputePool` backs `SqliteBackend` (shared handle, PR #189) but
+      search/index rebuilds still run inline: adopt it there or remove
+      the remaining benches-only surface from the facade.
 
 ## 2. Contract migration (`Frontend` trait, conformance)
 
 Detail: [`contract_plan.md`](contract_plan.md),
 [`frontend_backend_traits.md`](frontend_backend_traits.md).
 
-- [ ] `TuiFrontend` declaration type; remove `"tui"` from
-      `MIGRATION_ALLOWLIST` (`sheetah-conformance`).
 - [ ] `GpuiFrontend` declaration + static-list check; remove `"gpui"`.
-- [ ] `ParallaxFrontend` declaration + static-list check; remove `"parallax"`.
 - [ ] Phase 3: shared key-script conformance (same `Key` scripts drive
       GPUI/TUI/CLI; Parallax adapter when wired).
 - [ ] Phase 4: golden output snapshots (TUI `TestBackend` goldens first).
@@ -64,8 +61,6 @@ Detail: [`contract_plan.md`](contract_plan.md),
 
 Detail: [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md) slice E remainder.
 
-- [ ] Configurable vault path (settings/env/CLI instead of the default
-      `notes/` root).
 - [~] Rich rendering (slice D): media embeds, transclusion and task
       checkboxes render in GPUI/TUI/Parallax to different degrees;
       properties panel is GPUI-only today.
@@ -120,9 +115,11 @@ UUID note identity (step 1) has landed; the rest has not.
       there, each gated on benches plus the touched crates' tests.
 - [ ] Autosave coalescing: one worker job + task per keystroke on
       Parallax; collapse to latest-value if the backend lags.
-- [ ] Branch hygiene: dozens of squash-merged remote branches await
-      deletion (`git branch -a --no-merged main`); several belong to other
-      worktrees — delete only with the owner.
+- [ ] Branch hygiene: squash-merged remote branches are pruned on merge;
+      prune leftover locals when their worktrees close. Branches tied to
+      active worktrees (`feat/grid-first-layout`, `feat/github-pages`,
+      `perf/arc-snapshots`, `fix/site-title` at time of writing) — delete
+      only with the owner.
 - [ ] Warm Pelt palette promotion decision (experiment in
       `assets/branding/prototype/themes/`; see [`branding.md`](branding.md)).
 - [ ] Loro adoption decision (ADR + spike present; see

@@ -20,9 +20,9 @@ lands in the main workspace.
 | Feature | sheetah-model | GPUI | TUI | CLI | Parallax | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Frontend contract facade | ✅ | ✅ | ✅ | ✅ | ✅ | Shipped | `sheetah_model::frontend` is the only public surface (internal modules are private; compile-enforced since the privatization refactor). See [`frontend_contract.md`](frontend_contract.md). |
-| Cross-frontend conformance scenarios | ⏳ | ⏳ | ⏳ | ➖ | ⏳ | Planned | `sheetah-conformance` harness exists (backend probes + CLI declaration check); shared key scripts and other shell adapters pending. See [`contract_plan.md`](contract_plan.md) Phases 2–3. |
+| Cross-frontend conformance scenarios | ⏳ | ⏳ | ⏳ | ➖ | ⏳ | Planned | `sheetah-conformance` harness exists (backend probes + CLI/TUI declaration checks); shared key scripts and other shell adapters pending. See [`contract_plan.md`](contract_plan.md) Phases 2–3. |
 | Golden output snapshots | ➖ | ➖ | ⏳ | ⏳ | ➖ | Planned | No golden tests exist yet (`sheetah-tui/tests/golden/` is not present). Planned in [`contract_plan.md`](contract_plan.md) Phase 4. |
-| Screenshot harness | ➖ | ✅ | ✅ | ➖ | 🚧 | Partial | GPUI is opt-in; TUI capture script. Parallax screenshots are manual emulator captures committed in `sheetah-parallax/docs/screenshots/`; no capture script yet. See [`screenshots.md`](screenshots.md). |
+| Screenshot harness | ➖ | ✅ | ✅ | ➖ | 🚧 | Partial | GPUI is opt-in; TUI and Parallax have capture scripts (`scripts/capture-tui-screenshot.sh`, `scripts/capture-parallax-screenshot.sh` on an emulator), captures committed under `docs/screenshots/` and `sheetah-parallax/docs/screenshots/`. See [`screenshots.md`](screenshots.md). |
 | Follows OS light/dark appearance | ➖ | ⏳ | ⏳ | ➖ | ✅ | Partial | Parallax follows the OS appearance until its Light/Dark toggle overrides it; GPUI appearance is settings-driven. |
 
 ## Frontend capability matrix
@@ -33,17 +33,17 @@ migration PR fills the column.
 
 | Capability | GPUI | TUI | CLI | Parallax |
 | --- | --- | --- | --- | --- |
-| Grid rendering and selection `grid` | ⏳ | ✅ | ➖ | ⏳ |
-| Cell editing, validation, commit/cancel `cell-editing` | ⏳ | ✅ | ➖ | ⏳ |
+| Grid rendering and selection `grid` | ⏳ | ✅ | ➖ | ✅ |
+| Cell editing, validation, commit/cancel `cell-editing` | ⏳ | ✅ | ➖ | ✅ |
 | Multi-table list/create/rename/delete `table-management` | ⏳ | ✅ | ✅ | ⏳ |
 | Column schema inference and manual override `column-schema` | ⏳ | ✅ | ➖ | ⏳ |
-| Column editor (rename + type) `column-editor` | ⏳ | ✅ | ➖ | ⏳ |
+| Column editor (rename + type) `column-editor` | ⏳ | ✅ | ➖ | ✅ |
 | Display sort and filters `views` | ⏳ | ✅ | ➖ | ⏳ |
 | Table tag filter `table-tags` | ⏳ | ✅ | ➖ | ⏳ |
 | CSV import/export `csv` | ⏳ | ✅ | ➖ | ⏳ |
 | Command palette `command-palette` | ⏳ | ✅ | 🚧 | ⏳ |
-| Notes browsing, links and backlinks `notes-browse` | ⏳ | ✅ | ✅ | ⏳ |
-| Notes editing and Markdown rendering `notes-edit` | ⏳ | ✅ | ➖ | ⏳ |
+| Notes browsing, links and backlinks `notes-browse` | ⏳ | ✅ | ✅ | ✅ |
+| Notes editing and Markdown rendering `notes-edit` | ⏳ | ✅ | ➖ | ✅ |
 | Notes quick switch and full-text search `notes-search` | ⏳ | ✅ | 🚧 | ⏳ |
 | Clipboard `clipboard` | ⏳ | ➖ | ➖ | ⏳ |
 | Native file dialog `file-dialog` | ⏳ | ➖ | ➖ | ⏳ |

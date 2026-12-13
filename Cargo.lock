@@ -7001,6 +7001,7 @@ dependencies = [
  "markdown-editor",
  "parallax",
  "pollster 0.4.0",
+ "sheetah-conformance",
  "sheetah-model",
  "tokio",
 ]
