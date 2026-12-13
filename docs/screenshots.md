@@ -153,9 +153,9 @@ The second cycle sorts descending; blanks would still sort last in either direct
 
 ![GPUI column filter draft](screenshots/filter-draft.png)
 
-Press `/` or `⊂` beside a heading to open a column filter. The draft accepts case-insensitive
+Press `/` or `▽` beside a heading to open a column filter. The draft accepts case-insensitive
 substring text, `=text` for exact match, or `*` for non-blank cells; Enter applies, Esc cancels,
-and an empty draft clears that column's filter. The `⊂` heading marker shows an active filter.
+and an empty draft clears that column's filter. The `▽` heading marker shows an active filter.
 
 ```bash
 scripts/capture-screenshot.sh filter-draft.png --state filter-draft

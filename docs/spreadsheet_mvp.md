@@ -50,7 +50,7 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | Delete view | Delete the active view. The last remaining view is refused with an error status; deleting the active view falls back to the first listed remaining view. |
 | Click a cell | Select it; discards any in-progress edit. |
 | Click a column heading | Cycle this view's sort for that column: ascending, descending, unsorted. |
-| Click `⊂` beside a heading | Open a filter draft for that column. |
+| Click `▽` beside a heading | Open a filter draft for that column. |
 | `/` | Open a filter draft for the selected column. |
 | Type / Backspace (in filter draft) | Append to / delete from the draft text. |
 | Enter / Escape (in filter draft) | Apply the filter / cancel without changing it; an empty draft clears the column's filter. |
@@ -126,7 +126,7 @@ immediately. See [`auto_schema.md`](auto_schema.md) for the
 supported types and storage format.
 
 Sorting and filtering are per-view display state: the heading shows `▲` or `▼` for the active
-sort and `⊂` when the column's filter hides rows. Rows are ordered by the sort and then reduced
+sort and `▽` when the column's filter hides rows. Rows are ordered by the sort and then reduced
 to the ones that pass every filter, and the stored row order is never rewritten, so a sorted or
 filtered edit still updates the original row. Two numeric values compare numerically; other
 values compare in natural order (runs of digits are compared as numbers, so `item2` sorts before
