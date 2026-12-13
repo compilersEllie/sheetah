@@ -21,7 +21,7 @@ Status snapshot (2026-12-12, verified against this checkout):
 **Goal:** a view can hide rows that fail a predicate, stored in the view definition so it
 survives reloads and restarts exactly like sorts do today.
 
-**Seams:** `ViewSpec` (`sheetah-model/src/view.rs`) is serialized into the `sheetah_views`
+**Seams:** `ViewSpec` (`sheetah-model/src/view.rs`) is serialized into the `sheetah_meta_views`
 `definition` column and was designed to grow members; `SpreadsheetState::row_order` already
 maps display row → stored row; the tag-filter draft commands (`begin/push/pop/apply/clear`)
 show the draft-command pattern to copy.
@@ -64,9 +64,9 @@ both frontends.
 **Goal:** structural table edits — delete a row or column, insert at a position, reorder
 columns — all persisted through the existing mirror + wholesale-flush storage.
 
-**Seams:** `Dimension::add` already inserts at an index; `sheetah_dimensions` persists
+**Seams:** `Dimension::add` already inserts at an index; `sheetah_meta_dimensions` persists
 field order; `add_row`/`add_column` on `Backend` already take a row/column index (the
-session only ever appends); `sheetah_fields` + the wholesale flush rebuild metadata.
+session only ever appends); `sheetah_meta_fields` + the wholesale flush rebuild metadata.
 
 **Design sketch:**
 
@@ -136,8 +136,8 @@ only when required.
 switchable and persistent — the navigation level from `ui_plan_v1.0.md`
 (Project → Backend → Table → **Views**).
 
-**Seams:** `ViewId`/`ViewDefinition`/`sheetah_views` already store ordered, named
-definitions; the session already treats `views[0]` as the active view; `meta` already
+**Seams:** `ViewId`/`ViewDefinition`/`sheetah_meta_views` already store ordered, named
+definitions; the session already treats `views[0]` as the active view; `sheetah_meta` already
 stores per-workspace keys like `active_table`.
 
 **Design sketch:**
@@ -145,7 +145,7 @@ stores per-workspace keys like `active_table`.
 ```text
 Session gains: create_view(name), rename_view(name), delete_view(id),
                select_view(id)            # loads that view's spec into sort/row_order
-per-table active view persisted (meta key per table id, mirroring active_table)
+per-table active view persisted (sheetah_meta key per table id, mirroring active_table)
 delete_view refuses the last remaining view (or falls back to the implicit view)
 ```
 
@@ -160,7 +160,7 @@ chart/filter DSL fragments.
 
 **Tests:** create/rename/delete/switch round-trip; each view restores its own sort on
 switch and restart; the active view persists per table (two tables, different views
-active); deleting the active view falls back predictably; `sheetah_views` rows and meta
+active); deleting the active view falls back predictably; `sheetah_meta_views` rows and sheetah_meta
 agree after every command; frontend wiring (key map test, sidebar render test).
 
 ## 5. Formula basics
@@ -169,7 +169,7 @@ agree after every command; frontend wiring (key map test, sidebar render test).
 and the aggregate functions over a range, recalculated when their inputs change. The
 flagship spreadsheet capability, deliberately sliced thin.
 
-**Seams:** the stashed per-table `sheetah_derivations`/`dependencies` tables exist for a
+**Seams:** the stashed per-table `sheetah_meta_derivations`/`dependencies` tables exist for a
 future optic-based engine and stay untouched; this slice keeps the formula text as the
 cell's stored value (TEXT in the wide column) and computes the display, so no storage
 migration is needed.
@@ -191,7 +191,7 @@ display: cached value's to_text(); the formula text is shown while editing that 
 precedence and parentheses, `A1`-style refs to the stored grid, recalculation on edit,
 cycle detection with a shared `error: ...` status, both frontends for free (editing flows
 through `commit_edit` already).
-**Out of scope:** cross-table references, `sheetah_derivations`/optics integration, the
+**Out of scope:** cross-table references, `sheetah_meta_derivations`/optics integration, the
 Excel function library, reference rewriting on row/column deletion (slice 2), chart DSL.
 
 **Tests:** parse/eval unit tests (precedence, parens, division by zero, blank refs);

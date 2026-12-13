@@ -21,25 +21,25 @@ const FORMAT_VERSION: &str = "typed-wide-v1";
 /// Relational metadata. Cell values are never stored here: each spreadsheet table gets its own
 /// wide table with native SQLite column affinities.
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS sheetah_tables (
+CREATE TABLE IF NOT EXISTS sheetah_meta_tables (
     id BLOB PRIMARY KEY,
     name TEXT,
     clash INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS sheetah_dependencies (
+CREATE TABLE IF NOT EXISTS sheetah_meta_dependencies (
     table_id BLOB NOT NULL,
     dependency_name TEXT NOT NULL,
     dependency_clash INTEGER NOT NULL,
     dependency_id BLOB NOT NULL,
     PRIMARY KEY (table_id, dependency_name)
 );
-CREATE TABLE IF NOT EXISTS sheetah_derivations (
+CREATE TABLE IF NOT EXISTS sheetah_meta_derivations (
     table_id BLOB NOT NULL,
     ordinal INTEGER NOT NULL,
     optic_id TEXT NOT NULL,
     PRIMARY KEY (table_id, ordinal)
 );
-CREATE TABLE IF NOT EXISTS sheetah_fields (
+CREATE TABLE IF NOT EXISTS sheetah_meta_fields (
     table_id BLOB NOT NULL,
     field_id INTEGER NOT NULL,
     name TEXT,
@@ -51,14 +51,14 @@ CREATE TABLE IF NOT EXISTS sheetah_fields (
     number_kind TEXT,
     PRIMARY KEY (table_id, field_id)
 );
-CREATE TABLE IF NOT EXISTS sheetah_dimensions (
+CREATE TABLE IF NOT EXISTS sheetah_meta_dimensions (
     table_id BLOB NOT NULL,
     axis TEXT NOT NULL,
     ordinal INTEGER NOT NULL,
     field_id INTEGER NOT NULL,
     PRIMARY KEY (table_id, axis, ordinal)
 );
-CREATE TABLE IF NOT EXISTS sheetah_sorts (
+CREATE TABLE IF NOT EXISTS sheetah_meta_sorts (
     table_id BLOB NOT NULL,
     axis TEXT NOT NULL,
     field_id INTEGER NOT NULL,
@@ -66,15 +66,15 @@ CREATE TABLE IF NOT EXISTS sheetah_sorts (
     direction TEXT NOT NULL,
     PRIMARY KEY (table_id, axis, field_id)
 );
-CREATE TABLE IF NOT EXISTS sheetah_tags (
+CREATE TABLE IF NOT EXISTS sheetah_meta_tags (
     owner_kind TEXT NOT NULL,
     owner_id TEXT NOT NULL,
     tag TEXT NOT NULL,
     PRIMARY KEY (owner_kind, owner_id, tag)
 );
-CREATE INDEX IF NOT EXISTS sheetah_tags_by_tag
-    ON sheetah_tags(tag, owner_kind, owner_id);
-CREATE TABLE IF NOT EXISTS sheetah_views (
+CREATE INDEX IF NOT EXISTS sheetah_meta_tags_by_tag
+    ON sheetah_meta_tags(tag, owner_kind, owner_id);
+CREATE TABLE IF NOT EXISTS sheetah_meta_views (
     view_id INTEGER NOT NULL,
     table_id BLOB NOT NULL,
     name TEXT NOT NULL,
@@ -82,14 +82,14 @@ CREATE TABLE IF NOT EXISTS sheetah_views (
     definition TEXT NOT NULL,
     PRIMARY KEY (table_id, view_id)
 );
-CREATE TABLE IF NOT EXISTS meta (
+CREATE TABLE IF NOT EXISTS sheetah_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
 ";
 
 const ACTIVE_TABLE_KEY: &str = "active_table";
-/// Per-table active view rows in `meta`, mirroring `active_table`: one key per stored table id.
+/// Per-table active view rows in `sheetah_meta`, mirroring `active_table`: one key per stored table id.
 const ACTIVE_VIEW_KEY_PREFIX: &str = "active_view_";
 const FORMAT_KEY: &str = "schema_format";
 
@@ -111,8 +111,8 @@ fn table_id_from_bytes(bytes: &[u8]) -> Result<TableId> {
 fn data_table_name(id: TableId) -> String {
     use std::fmt::Write as _;
 
-    let mut name = String::with_capacity(38);
-    name.push_str("table_");
+    let mut name = String::with_capacity(44);
+    name.push_str("sheetah_data_");
     for byte in table_id_bytes(id) {
         let _ = write!(name, "{byte:02x}");
     }
@@ -145,7 +145,7 @@ fn has_legacy_format(sqlite: &Connection) -> Result<bool> {
 fn ensure_tags_schema(sqlite: &Connection) -> Result<()> {
     let table: Option<String> = sqlite
         .query_row(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sheetah_tags'",
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sheetah_meta_tags'",
             [],
             |row| row.get(0),
         )
@@ -156,7 +156,7 @@ fn ensure_tags_schema(sqlite: &Connection) -> Result<()> {
     }
 
     let mut statement = sqlite
-        .prepare("PRAGMA table_info(sheetah_tags)")
+        .prepare("PRAGMA table_info(sheetah_meta_tags)")
         .map_err(|error| backend_error("read sqlite tag schema", error))?;
     let columns = statement
         .query_map([], |row| {
@@ -191,7 +191,7 @@ fn ensure_tags_schema(sqlite: &Connection) -> Result<()> {
 fn check_format(sqlite: &mut Connection) -> Result<()> {
     let stored: Option<String> = sqlite
         .query_row(
-            "SELECT value FROM meta WHERE key = ?",
+            "SELECT value FROM sheetah_meta WHERE key = ?",
             params![FORMAT_KEY],
             |row| row.get(0),
         )
@@ -201,7 +201,7 @@ fn check_format(sqlite: &mut Connection) -> Result<()> {
         None => {
             sqlite
                 .execute(
-                    "INSERT INTO meta (key, value) VALUES (?, ?)",
+                    "INSERT INTO sheetah_meta (key, value) VALUES (?, ?)",
                     params![FORMAT_KEY, FORMAT_VERSION],
                 )
                 .map_err(|error| backend_error("store sqlite format", error))?;
@@ -356,7 +356,7 @@ fn load_dimension(sqlite: &Connection, id: &[u8], axis: &str) -> Result<Dimensio
     let mut dimension = Dimension::default();
     let mut statement = sqlite
         .prepare(
-            "SELECT field_id FROM sheetah_dimensions
+            "SELECT field_id FROM sheetah_meta_dimensions
              WHERE table_id = ? AND axis = ? ORDER BY ordinal",
         )
         .map_err(|error| backend_error("prepare sqlite dimensions", error))?;
@@ -374,7 +374,7 @@ fn load_dimension(sqlite: &Connection, id: &[u8], axis: &str) -> Result<Dimensio
 fn load_sorts(sqlite: &Connection, id: &[u8], axis: &str, dimension: &mut Dimension) -> Result<()> {
     let mut statement = sqlite
         .prepare(
-            "SELECT field_id, ordinal, direction FROM sheetah_sorts
+            "SELECT field_id, ordinal, direction FROM sheetah_meta_sorts
              WHERE table_id = ? AND axis = ? ORDER BY ordinal",
         )
         .map_err(|error| backend_error("prepare sqlite sorts", error))?;
@@ -409,7 +409,7 @@ fn load_sorts(sqlite: &Connection, id: &[u8], axis: &str, dimension: &mut Dimens
 fn load_table_metadata(sqlite: &Connection, id: &[u8]) -> Result<Table> {
     let (name, clash): (Option<String>, i64) = sqlite
         .query_row(
-            "SELECT name, clash FROM sheetah_tables WHERE id = ?",
+            "SELECT name, clash FROM sheetah_meta_tables WHERE id = ?",
             params![id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -424,7 +424,7 @@ fn load_table_metadata(sqlite: &Connection, id: &[u8]) -> Result<Table> {
 
     let mut dependencies = sqlite
         .prepare(
-            "SELECT dependency_name, dependency_clash, dependency_id FROM sheetah_dependencies
+            "SELECT dependency_name, dependency_clash, dependency_id FROM sheetah_meta_dependencies
              WHERE table_id = ? ORDER BY dependency_name",
         )
         .map_err(|error| backend_error("prepare sqlite dependencies", error))?;
@@ -450,7 +450,9 @@ fn load_table_metadata(sqlite: &Connection, id: &[u8]) -> Result<Table> {
     }
 
     let mut derivations = sqlite
-        .prepare("SELECT optic_id FROM sheetah_derivations WHERE table_id = ? ORDER BY ordinal")
+        .prepare(
+            "SELECT optic_id FROM sheetah_meta_derivations WHERE table_id = ? ORDER BY ordinal",
+        )
         .map_err(|error| backend_error("prepare sqlite derivations", error))?;
     let derivations = derivations
         .query_map(params![id], |row| row.get::<_, String>(0))
@@ -468,7 +470,7 @@ fn load_table_metadata(sqlite: &Connection, id: &[u8]) -> Result<Table> {
         .prepare(
             "SELECT field_id, name, kind_name, kind_type_id, kind_format,
                     source, column_kind, number_kind
-             FROM sheetah_fields WHERE table_id = ? ORDER BY field_id",
+             FROM sheetah_meta_fields WHERE table_id = ? ORDER BY field_id",
         )
         .map_err(|error| backend_error("prepare sqlite fields", error))?;
     let fields = fields
@@ -527,7 +529,7 @@ fn load_tags(
 ) -> Result<std::collections::HashMap<crate::tags::TaggedItem, std::collections::BTreeSet<String>>>
 {
     let mut statement = sqlite
-        .prepare("SELECT owner_kind, owner_id, tag FROM sheetah_tags")
+        .prepare("SELECT owner_kind, owner_id, tag FROM sheetah_meta_tags")
         .map_err(|error| backend_error("prepare sqlite tags", error))?;
     let mut tags = std::collections::HashMap::<
         crate::tags::TaggedItem,
@@ -567,7 +569,7 @@ fn load_views(sqlite: &Connection) -> Result<Vec<ViewDefinition>> {
     let mut statement = sqlite
         .prepare(
             "SELECT view_id, table_id, name, ordinal, definition
-             FROM sheetah_views
+             FROM sheetah_meta_views
              ORDER BY ordinal, view_id",
         )
         .map_err(|error| backend_error("prepare sqlite views", error))?;
@@ -657,6 +659,88 @@ fn load_cells(sqlite: &Connection, id: TableId, table: &Table) -> Result<Values2
         Index::new(rows as u32),
         values,
     )
+}
+
+/// Rename the pre-namespace metadata and data tables in place.
+///
+/// Older databases used `sheetah_*` metadata tables and `table_<id>` data tables.
+/// The content format is unchanged, so this is a name migration in one
+/// transaction; it is a no-op on new or already-migrated databases.
+fn migrate_namespace(sqlite: &mut Connection) -> Result<()> {
+    let old_meta: i64 = sqlite
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| backend_error("detect sqlite namespace", error))?;
+    if old_meta == 0 {
+        return Ok(());
+    }
+    let transaction = sqlite
+        .transaction()
+        .map_err(|error| backend_error("begin sqlite namespace migration", error))?;
+    for (old, new) in [
+        ("sheetah_tables", "sheetah_meta_tables"),
+        ("sheetah_dependencies", "sheetah_meta_dependencies"),
+        ("sheetah_derivations", "sheetah_meta_derivations"),
+        ("sheetah_fields", "sheetah_meta_fields"),
+        ("sheetah_dimensions", "sheetah_meta_dimensions"),
+        ("sheetah_sorts", "sheetah_meta_sorts"),
+        ("sheetah_tags", "sheetah_meta_tags"),
+        ("sheetah_views", "sheetah_meta_views"),
+        ("meta", "sheetah_meta"),
+    ] {
+        let exists: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+                params![old],
+                |row| row.get(0),
+            )
+            .map_err(|error| backend_error("detect sqlite namespace table", error))?;
+        if exists > 0 {
+            transaction
+                .execute(
+                    &format!("ALTER TABLE {} RENAME TO {}", quoted(old), quoted(new)),
+                    [],
+                )
+                .map_err(|error| backend_error("rename sqlite namespace table", error))?;
+        }
+    }
+    // The tag index follows its table; the new schema recreates it under the new name.
+    transaction
+        .execute("DROP INDEX IF EXISTS sheetah_tags_by_tag", [])
+        .map_err(|error| backend_error("drop sqlite tag index", error))?;
+    let data_tables: Vec<String> = {
+        let mut statement = transaction
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'table\\_%' ESCAPE '\\'",
+            )
+            .map_err(|error| backend_error("prepare sqlite data tables", error))?;
+        statement
+            .query_map([], |row| row.get(0))
+            .map_err(|error| backend_error("read sqlite data tables", error))?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|error| backend_error("collect sqlite data tables", error))?
+    };
+    for name in data_tables {
+        let suffix = name
+            .strip_prefix("table_")
+            .expect("matched the data prefix");
+        transaction
+            .execute(
+                &format!(
+                    "ALTER TABLE {} RENAME TO {}",
+                    quoted(&name),
+                    quoted(&format!("sheetah_data_{suffix}"))
+                ),
+                [],
+            )
+            .map_err(|error| backend_error("rename sqlite data table", error))?;
+    }
+    transaction
+        .commit()
+        .map_err(|error| backend_error("commit sqlite namespace migration", error))
 }
 
 #[derive(Debug)]
@@ -751,7 +835,7 @@ impl SqliteBackend {
             .ok_or_else(|| backend_error("read active table", "backend is not set up"))?;
         let value: Option<String> = sqlite
             .query_row(
-                "SELECT value FROM meta WHERE key = ?",
+                "SELECT value FROM sheetah_meta WHERE key = ?",
                 params![ACTIVE_TABLE_KEY],
                 |row| row.get(0),
             )
@@ -780,7 +864,7 @@ impl SqliteBackend {
                 Some(id) => {
                     sqlite
                         .execute(
-                            "INSERT INTO meta (key, value) VALUES (?, ?)
+                            "INSERT INTO sheetah_meta (key, value) VALUES (?, ?)
                              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                             params![ACTIVE_TABLE_KEY, id.raw().to_string()],
                         )
@@ -788,12 +872,15 @@ impl SqliteBackend {
                 }
                 None => {
                     sqlite
-                        .execute("DELETE FROM meta WHERE key = ?", params![ACTIVE_TABLE_KEY])
+                        .execute(
+                            "DELETE FROM sheetah_meta WHERE key = ?",
+                            params![ACTIVE_TABLE_KEY],
+                        )
                         .map_err(|error| backend_error("clear active table", error))?;
                 }
             }
         }
-        // Keep the in-memory mirror in sync with the persistent meta row so both backends behave
+        // Keep the in-memory mirror in sync with the persistent sheetah_meta row so both backends behave
         // identically for callers that inspect their cached state.
         self.memory.set_active_table(table_id).await?;
         Ok(())
@@ -809,7 +896,7 @@ impl SqliteBackend {
             .ok_or_else(|| backend_error("read active view", "backend is not set up"))?;
         let value: Option<String> = sqlite
             .query_row(
-                "SELECT value FROM meta WHERE key = ?",
+                "SELECT value FROM sheetah_meta WHERE key = ?",
                 params![active_view_key(table_id)],
                 |row| row.get(0),
             )
@@ -837,7 +924,7 @@ impl SqliteBackend {
                 Some(view_id) => {
                     sqlite
                         .execute(
-                            "INSERT INTO meta (key, value) VALUES (?, ?)
+                            "INSERT INTO sheetah_meta (key, value) VALUES (?, ?)
                              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                             params![active_view_key(table_id), view_id.raw().to_string()],
                         )
@@ -846,14 +933,14 @@ impl SqliteBackend {
                 None => {
                     sqlite
                         .execute(
-                            "DELETE FROM meta WHERE key = ?",
+                            "DELETE FROM sheetah_meta WHERE key = ?",
                             params![active_view_key(table_id)],
                         )
                         .map_err(|error| backend_error("clear active view", error))?;
                 }
             }
         }
-        // Keep the in-memory mirror in sync with the persistent meta row so both backends behave
+        // Keep the in-memory mirror in sync with the persistent sheetah_meta row so both backends behave
         // identically for callers that inspect their cached state.
         self.memory.set_active_view(table_id, view_id).await?;
         Ok(())
@@ -914,7 +1001,7 @@ impl Backend for SqliteBackend {
             // Drop the removed table's active-view row so a later id reuse cannot inherit it.
             sqlite
                 .execute(
-                    "DELETE FROM meta WHERE key = ?",
+                    "DELETE FROM sheetah_meta WHERE key = ?",
                     params![active_view_key(table_id)],
                 )
                 .map_err(|error| backend_error("clear active view", error))?;
@@ -1123,6 +1210,7 @@ impl Backend for SqliteBackend {
             let sqlite = connection
                 .as_mut()
                 .ok_or_else(|| backend_error("open sqlite database", "no connection"))?;
+            migrate_namespace(sqlite)?;
             if has_legacy_format(sqlite)? {
                 return Err(SheetahError::LegacySqliteFormat);
             }
@@ -1134,7 +1222,7 @@ impl Backend for SqliteBackend {
 
             let ids: Vec<Vec<u8>> = {
                 let mut statement = sqlite
-                    .prepare("SELECT id FROM sheetah_tables ORDER BY id")
+                    .prepare("SELECT id FROM sheetah_meta_tables ORDER BY id")
                     .map_err(|error| backend_error("prepare sqlite tables", error))?;
                 statement
                     .query_map([], |row| row.get::<_, Vec<u8>>(0))
@@ -1208,7 +1296,7 @@ fn flush_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> Result
     let existing: Vec<String> = {
         let mut statement = transaction
                 .prepare(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'table\\_%' ESCAPE '\\'",
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'sheetah\\_data\\_%' ESCAPE '\\'",
                 )
                 .map_err(|error| backend_error("prepare sqlite table names", error))?;
         statement
@@ -1224,14 +1312,14 @@ fn flush_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> Result
     }
     transaction
         .execute_batch(
-            "DELETE FROM sheetah_dependencies;
-                 DELETE FROM sheetah_derivations;
-                 DELETE FROM sheetah_sorts;
-                 DELETE FROM sheetah_dimensions;
-                 DELETE FROM sheetah_fields;
-                 DELETE FROM sheetah_tags;
-                 DELETE FROM sheetah_views;
-                 DELETE FROM sheetah_tables;",
+            "DELETE FROM sheetah_meta_dependencies;
+                 DELETE FROM sheetah_meta_derivations;
+                 DELETE FROM sheetah_meta_sorts;
+                 DELETE FROM sheetah_meta_dimensions;
+                 DELETE FROM sheetah_meta_fields;
+                 DELETE FROM sheetah_meta_tags;
+                 DELETE FROM sheetah_meta_views;
+                 DELETE FROM sheetah_meta_tables;",
         )
         .map_err(|error| backend_error("clear sqlite metadata", error))?;
 
@@ -1241,7 +1329,7 @@ fn flush_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> Result
         let clash = table.name.as_ref().map_or(0, |name| name.clash as i64);
         transaction
             .execute(
-                "INSERT INTO sheetah_tables (id, name, clash) VALUES (?, ?, ?)",
+                "INSERT INTO sheetah_meta_tables (id, name, clash) VALUES (?, ?, ?)",
                 params![id_bytes, name, clash],
             )
             .map_err(|error| backend_error("store sqlite table", error))?;
@@ -1249,7 +1337,7 @@ fn flush_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> Result
         for (dependency, dependency_id) in &table.dependencies {
             transaction
                 .execute(
-                    "INSERT INTO sheetah_dependencies
+                    "INSERT INTO sheetah_meta_dependencies
                          (table_id, dependency_name, dependency_clash, dependency_id)
                          VALUES (?, ?, ?, ?)",
                     params![
@@ -1264,7 +1352,7 @@ fn flush_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> Result
         for (ordinal, optic) in table.derivation.iter().enumerate() {
             transaction
                 .execute(
-                    "INSERT INTO sheetah_derivations (table_id, ordinal, optic_id)
+                    "INSERT INTO sheetah_meta_derivations (table_id, ordinal, optic_id)
                          VALUES (?, ?, ?)",
                     params![id_bytes, ordinal as i64, optic.id.to_string()],
                 )
@@ -1277,7 +1365,7 @@ fn flush_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> Result
             let kind_format = field.kind().format().map(|optic| optic.id.to_string());
             transaction
                 .execute(
-                    "INSERT INTO sheetah_fields
+                    "INSERT INTO sheetah_meta_fields
                          (table_id, field_id, name, kind_name, kind_type_id, kind_format,
                           source, column_kind, number_kind)
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1305,7 +1393,7 @@ fn flush_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> Result
             for (ordinal, field_id) in dimension.order().iter().enumerate() {
                 transaction
                     .execute(
-                        "INSERT INTO sheetah_dimensions (table_id, axis, ordinal, field_id)
+                        "INSERT INTO sheetah_meta_dimensions (table_id, axis, ordinal, field_id)
                              VALUES (?, ?, ?, ?)",
                         params![id_bytes, axis, ordinal as i64, *field_id as i64],
                     )
@@ -1318,7 +1406,7 @@ fn flush_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> Result
                 };
                 transaction
                     .execute(
-                        "INSERT INTO sheetah_sorts (table_id, axis, field_id, ordinal, direction)
+                        "INSERT INTO sheetah_meta_sorts (table_id, axis, field_id, ordinal, direction)
                              VALUES (?, ?, ?, ?, ?)",
                         params![id_bytes, axis, *field_id as i64, ordinal as i64, direction],
                     )
@@ -1400,7 +1488,7 @@ fn flush_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> Result
         for tag in tags {
             transaction
                 .execute(
-                    "INSERT INTO sheetah_tags (owner_kind, owner_id, tag) VALUES (?, ?, ?)",
+                    "INSERT INTO sheetah_meta_tags (owner_kind, owner_id, tag) VALUES (?, ?, ?)",
                     params![owner_kind, owner_id, tag],
                 )
                 .map_err(|error| backend_error("store sqlite tag", error))?;
@@ -1412,7 +1500,7 @@ fn flush_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> Result
             .map_err(|error| backend_error("serialize sqlite view definition", error))?;
         transaction
             .execute(
-                "INSERT INTO sheetah_views (view_id, table_id, name, ordinal, definition)
+                "INSERT INTO sheetah_meta_views (view_id, table_id, name, ordinal, definition)
                      VALUES (?, ?, ?, ?, ?)",
                 params![
                     view.id.raw() as i64,
@@ -1936,7 +2024,7 @@ mod tests {
         backend.remove_table(id).await?;
         drop(backend);
 
-        // The meta row is gone immediately, without an intervening flush.
+        // The sheetah_meta row is gone immediately, without an intervening flush.
         let mut reloaded = SqliteBackend::new(options(&path));
         reloaded.setup().await?;
         assert_eq!(reloaded.active_view(id).await?, None);
@@ -1956,7 +2044,7 @@ mod tests {
             let sqlite = connection.as_ref().expect("open sqlite connection");
             sqlite
                 .execute(
-                    "INSERT INTO meta (key, value) VALUES (?, ?)",
+                    "INSERT INTO sheetah_meta (key, value) VALUES (?, ?)",
                     params![active_view_key(TableId::new(1)), "not-a-view-id"],
                 )
                 .expect("insert malformed active view id");
@@ -2189,7 +2277,7 @@ mod tests {
             let sqlite = connection.as_ref().expect("open sqlite connection");
             sqlite
                 .execute(
-                    "INSERT INTO meta (key, value) VALUES (?, ?)",
+                    "INSERT INTO sheetah_meta (key, value) VALUES (?, ?)",
                     params![ACTIVE_TABLE_KEY, "not-a-table-id"],
                 )
                 .expect("insert malformed active id");
@@ -2562,7 +2650,7 @@ mod tests {
                 .map_err(|error| backend_error("create sqlite schema", error))?;
             sqlite
                 .execute(
-                    "INSERT INTO meta (key, value) VALUES (?, ?)",
+                    "INSERT INTO sheetah_meta (key, value) VALUES (?, ?)",
                     params![FORMAT_KEY, "future"],
                 )
                 .map_err(|error| backend_error("store sqlite format", error))?;
@@ -2685,7 +2773,7 @@ mod tests {
 
         let sqlite = Connection::open(&path).expect("open raw");
         sqlite
-            .execute("UPDATE sheetah_sorts SET direction = 'sideways'", [])
+            .execute("UPDATE sheetah_meta_sorts SET direction = 'sideways'", [])
             .expect("corrupt the sort direction");
         drop(sqlite);
 
@@ -2709,7 +2797,7 @@ mod tests {
         for (owner_kind, owner_id, tag) in [("sheet", "01", "valid"), ("table", "01", "bad tag")] {
             sqlite
                 .execute(
-                    "INSERT INTO sheetah_tags (owner_kind, owner_id, tag) VALUES (?1, ?2, ?3)",
+                    "INSERT INTO sheetah_meta_tags (owner_kind, owner_id, tag) VALUES (?1, ?2, ?3)",
                     params![owner_kind, owner_id, tag],
                 )
                 .expect("insert tag row");
@@ -2736,7 +2824,7 @@ mod tests {
         let sqlite = Connection::open(&path).expect("open raw");
         sqlite
             .execute(
-                "INSERT INTO sheetah_tags (owner_kind, owner_id, tag) VALUES ('table', 'zz', 'x')",
+                "INSERT INTO sheetah_meta_tags (owner_kind, owner_id, tag) VALUES ('table', 'zz', 'x')",
                 [],
             )
             .expect("insert malformed owner");
@@ -2759,7 +2847,9 @@ mod tests {
 
         let sqlite = Connection::open(&path).expect("open raw");
         sqlite
-            .execute_batch("DROP TABLE sheetah_tags; CREATE TABLE sheetah_tags (wrong TEXT);")
+            .execute_batch(
+                "DROP TABLE sheetah_meta_tags; CREATE TABLE sheetah_meta_tags (wrong TEXT);",
+            )
             .expect("replace tag table");
         drop(sqlite);
 
@@ -2781,7 +2871,7 @@ mod tests {
 
         let sqlite = Connection::open(&path).expect("open raw");
         sqlite
-            .execute("UPDATE sheetah_fields SET column_kind = 'weird'", [])
+            .execute("UPDATE sheetah_meta_fields SET column_kind = 'weird'", [])
             .expect("corrupt the column kind");
         drop(sqlite);
         let mut reloaded = SqliteBackend::new(options(&path));
@@ -2791,7 +2881,7 @@ mod tests {
         let sqlite = Connection::open(&path).expect("open raw");
         sqlite
             .execute(
-                "UPDATE sheetah_fields SET column_kind = 'text', source = 'weird'",
+                "UPDATE sheetah_meta_fields SET column_kind = 'text', source = 'weird'",
                 [],
             )
             .expect("corrupt the schema source");
@@ -2829,6 +2919,57 @@ mod tests {
         let mut reloaded = SqliteBackend::new(options(&path));
         assert!(reloaded.setup().await.is_err());
         let _ = std::fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn migrates_the_old_table_namespace() -> Result<()> {
+        let path = test_path("meta-namespace");
+        let _ = std::fs::remove_file(&path);
+        let id = TableId::new(5);
+        {
+            let mut backend = SqliteBackend::new(options(&path));
+            backend.setup().await?;
+            backend
+                .insert(id, crate::session::new_table("Budget", 2, 2)?)
+                .await?;
+            backend.flush().await?;
+        }
+        {
+            let connection = Connection::open(&path)
+                .map_err(|error| backend_error("open old-format database", error))?;
+            connection
+                .execute("DROP INDEX IF EXISTS sheetah_meta_tags_by_tag", [])
+                .map_err(|error| backend_error("drop new tag index", error))?;
+            for (new, old) in [
+                ("sheetah_meta_tables", "sheetah_tables"),
+                ("sheetah_meta_dependencies", "sheetah_dependencies"),
+                ("sheetah_meta_derivations", "sheetah_derivations"),
+                ("sheetah_meta_fields", "sheetah_fields"),
+                ("sheetah_meta_dimensions", "sheetah_dimensions"),
+                ("sheetah_meta_sorts", "sheetah_sorts"),
+                ("sheetah_meta_tags", "sheetah_tags"),
+                ("sheetah_meta_views", "sheetah_views"),
+                ("sheetah_meta", "meta"),
+            ] {
+                connection
+                    .execute(&format!("ALTER TABLE {new} RENAME TO {old}"), [])
+                    .map_err(|error| backend_error("rename to old namespace", error))?;
+            }
+            let data = data_table_name(id);
+            let old_data = format!("table_{:032x}", id.raw());
+            connection
+                .execute(&format!("ALTER TABLE {data} RENAME TO {old_data}"), [])
+                .map_err(|error| backend_error("rename data table", error))?;
+        }
+
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+        let tables = backend.list_tables().await?;
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].name, "Budget");
+        assert_eq!(backend.snapshot(&id).await?.len(), 2);
+        std::fs::remove_file(path).ok();
         Ok(())
     }
 }

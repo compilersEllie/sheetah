@@ -61,7 +61,7 @@ model-level callers, and all parsing, validation, and persistence stay in `sheet
 ## SQLite storage
 
 Cell data is stored in **wide, natively typed SQLite columns**, not as typetag JSON strings or
-blobs. Each spreadsheet table gets a dedicated SQLite table named `table_<id>` (the id is 32 hex
+blobs. Each spreadsheet table gets a dedicated SQLite table named `sheetah_data_<id>` (the id is 32 hex
 digits) whose columns are `col_<field_id>` with the affinity implied by the effective
 `ColumnKind`: `INTEGER` for bool and integers, `REAL` for floats, and `TEXT` for text and dates.
 Blank cells are `NULL`. Data can therefore be queried directly with ordinary SQLite tools and gets
@@ -69,11 +69,11 @@ normal SQLite indexing and query behavior.
 
 Metadata is relational instead of a `table_json` / `value_json` blob:
 
-- `sheetah_tables`: stored id, display name, name clash counter.
-- `sheetah_fields`: field id, name, `ValueInfo`, schema source, column kind, and number kind.
-- `sheetah_dimensions` / `sheetah_sorts`: column and row order and sort directions.
-- `sheetah_dependencies` / `sheetah_derivations`: table dependencies and optic ids.
-- `meta`: `active_table` and the storage format version.
+- `sheetah_meta_tables`: stored id, display name, name clash counter.
+- `sheetah_meta_fields`: field id, name, `ValueInfo`, schema source, column kind, and number kind.
+- `sheetah_meta_dimensions` / `sheetah_meta_sorts`: column and row order and sort directions.
+- `sheetah_meta_dependencies` / `sheetah_meta_derivations`: table dependencies and optic ids.
+- `sheetah_meta`: `active_table` and the storage format version.
 
 This is a **new-format-only** change: databases written by the JSON-based backend are not migrated.
 `setup` detects the legacy `tables` / `cells` layout and returns
