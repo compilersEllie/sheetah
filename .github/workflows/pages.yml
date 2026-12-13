@@ -1,8 +1,9 @@
 name: GitHub Pages
 
-# Publishes the documentation site (README + docs/*.md + the gallery)
-# built by scripts/build-site.py. Pull requests only build and verify
-# the site; pushes to main deploy it. Pages is served at
+# Publishes the site (marketing home + install pages in site/, the
+# integrated gallery, and the curated user docs) built by
+# scripts/build-site.py. Pull requests only build and verify the site;
+# pushes to main deploy it. Pages is served at
 # https://blog.mimir.systems/sheetah/
 
 on:
@@ -11,6 +12,7 @@ on:
     paths:
       - "README.md"
       - "CHANGELOG.md"
+      - "site/**"
       - "docs/**"
       - "packaging/icons/**"
       - "sheetah-parallax/docs/screenshots/**"
@@ -21,6 +23,7 @@ on:
     paths:
       - "README.md"
       - "CHANGELOG.md"
+      - "site/**"
       - "docs/**"
       - "packaging/icons/**"
       - "sheetah-parallax/docs/screenshots/**"
@@ -49,7 +52,7 @@ jobs:
       - name: Install Markdown renderer
         run: python3 -m pip install "Markdown==3.11.4"
       # Fail early if the committed gallery outputs are stale; the site
-      # build itself re-renders the standalone gallery from the manifest.
+      # build itself re-renders the integrated gallery from the manifest.
       - name: Check gallery freshness
         run: python3 scripts/build-gallery.py --check
       # Renders every page and verifies internal links/anchors; exits

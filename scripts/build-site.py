@@ -1,11 +1,20 @@
 #!/usr/bin/env python3
 """Build the Sheetah GitHub Pages site into _site/ (or --out DIR).
 
-Renders the root README.md as the home page and every docs/*.md as a page
-with shared navigation, rewrites relative links/images to their site
-locations (links to non-documentation repo files go to the matching
-github.com blob), copies referenced screenshots/icons, and includes the
-standalone filterable gallery (scripts/build-gallery.py) at gallery-app/.
+Site shape (one showcase, no duplicates):
+  /            marketing home page      (site/index.md)
+  /install/    install & quick start    (site/install.md)
+  /gallery/    the gallery, integrated into the site chrome
+               (scripts/build-gallery.py rendered with site header/footer)
+  /docs/       user documentation index (curated groups, below)
+  /<stem>/     user-facing docs/*.md    (USER_DOCS only)
+
+Everything else in docs/ (internal plans, research, capture-recipes)
+stays in the repo and is linked to its github.com blob when a published
+page references it. README.md links land on the home page and
+docs/gallery.md|html links land on /gallery/. Relative links/images are
+rewritten to their site locations; referenced screenshots/icons are
+copied into the output.
 
 After writing, the builder verifies every internal link, image, and
 #anchor in the output resolves; it exits nonzero listing broken ones, so
@@ -38,18 +47,51 @@ REPO_SLUG = "compilersEllie/sheetah"
 SITE_DOMAIN = "blog.mimir.systems"
 BLOB_BASE = f"https://github.com/{REPO_SLUG}/blob/main"
 
+# User-facing docs published to the site, grouped for the docs index.
+# Anything in docs/ not listed here (internal plans/research, the capture
+# recipes in screenshots.md, the generated gallery.md) is not rendered;
+# links to it fall back to GitHub blobs. Keep this list deliberate.
+DOC_GROUPS = [
+    ("Guides", ["install", "commands", "settings", "search"]),
+    ("Understand Sheetah", [
+        "feature_status", "spreadsheet_mvp", "multi_table",
+        "auto_schema", "notes_pkm_roadmap", "workspace_tree",
+    ]),
+    ("Project", ["current_state", "table_roadmap", "release", "changelog"]),
+]
+USER_DOC_STEMS = [stem for _, stems in DOC_GROUPS for stem in stems]
+
+# Site titles overriding the source H1 (the doc keeps its own heading).
+TITLE_OVERRIDES = {
+    "index": "Sheetah",
+    "install": "Install Sheetah",
+    "feature_status": "Features & status",
+    "current_state": "Project status",
+    "commands": "Commands & shortcuts",
+    "spreadsheet_mvp": "Spreadsheet basics",
+    "multi_table": "Tables, views & tags",
+    "auto_schema": "Typed columns & schema",
+    "notes_pkm_roadmap": "Notes & PKM",
+    "workspace_tree": "Workspace & Files drawer",
+    "table_roadmap": "Table roadmap",
+    "release": "Releases",
+}
+
+
 # Pages rendered from Markdown: repo-relative source -> site directory
-# ("" is the site root). docs/screenshots.md lands in screenshots/, which
-# also holds the screenshot PNGs; index.html and the PNGs coexist there.
+# ("" is the site root). The gallery page is generated (source None).
 def page_map():
     pages = [
-        (ROOT / "README.md", ""),
+        (ROOT / "site" / "index.md", ""),
+        (ROOT / "site" / "install.md", "install"),
         (ROOT / "CHANGELOG.md", "changelog"),
     ]
-    for md in sorted((ROOT / "docs").glob("*.md")):
-        pages.append((md, md.stem))
-    pages.append((None, "docs"))          # generated documentation index
-    pages.append((None, "gallery-app"))   # generated standalone gallery
+    for stem in USER_DOC_STEMS:
+        if stem in ("changelog", "install"):  # authored pages above
+            continue
+        pages.append((ROOT / "docs" / f"{stem}.md", stem))
+    pages.append((None, "docs"))     # generated user-docs index
+    pages.append((None, "gallery"))  # integrated gallery app
     return pages
 
 
@@ -58,19 +100,9 @@ ASSET_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico"}
 NAV = [
     ("Home", ""),
     ("Gallery", "gallery"),
-    ("Gallery app", "gallery-app"),
-    ("Screenshots", "screenshots"),
-    ("Feature status", "feature_status"),
-    ("Commands", "commands"),
-    ("Settings", "settings"),
-    ("All docs", "docs"),
-]
-
-# Curated "start here" entries for the generated docs index.
-START_HERE = [
-    "gallery", "feature_status", "current_state", "screenshots",
-    "commands", "settings", "search", "spreadsheet_mvp", "multi_table",
-    "auto_schema", "notes_pkm_roadmap", "table_roadmap", "release",
+    ("Install", "install"),
+    ("Docs", "docs"),
+    ("Features", "feature_status"),
 ]
 
 
@@ -93,6 +125,8 @@ def strip_frontmatter(text):
 
 
 def page_title(source, rendered):
+    if source.stem in TITLE_OVERRIDES:
+        return TITLE_OVERRIDES[source.stem]
     text = source.read_text(encoding="utf-8", errors="replace")
     for line in text.splitlines():
         match = re.match(r"#\s+(.*\S)\s*#*$", line)
@@ -136,8 +170,12 @@ class SiteBuilder:
         for source, site_dir in self.pages:
             if source is not None:
                 self.page_dir_by_repo[self.repo_rel(source)] = site_dir
-        # The standalone gallery's own path (docs/gallery.html in repo).
-        self.page_dir_by_repo["docs/gallery.html"] = "gallery-app"
+        # Repo entry points that land on site pages rather than files:
+        # the README is the home page's predecessor, and both generated
+        # gallery files are the one integrated /gallery/ page.
+        self.page_dir_by_repo["README.md"] = ""
+        self.page_dir_by_repo["docs/gallery.md"] = "gallery"
+        self.page_dir_by_repo["docs/gallery.html"] = "gallery"
 
     @staticmethod
     def repo_rel(path):
@@ -208,7 +246,7 @@ class SiteBuilder:
         return re.sub(r"<h([1-6])([^>]*)>(.*?)</h\1>", sub, markup, flags=re.S)
 
     # -- rendering ----------------------------------------------------------
-    def render_markdown_page(self, source, site_dir):
+    def render_markdown_page(self, source, site_dir, strip_first_h1=True):
         import markdown
 
         text = source.read_text(encoding="utf-8", errors="replace")
@@ -219,13 +257,15 @@ class SiteBuilder:
             output_format="html5",
         )
         # The layout supplies the page-title <h1>; drop the body's own
-        # first H1 (the source title) so it is not shown twice.
-        body = re.sub(r"<h1[^>]*>.*?</h1>\s*", "", body, count=1, flags=re.S)
+        # first H1 (the source title) so it is not shown twice. The
+        # landing page keeps its hero <h1> and suppresses the layout's.
+        if strip_first_h1:
+            body = re.sub(r"<h1[^>]*>.*?</h1>\s*", "", body, count=1, flags=re.S)
         body = self.add_heading_ids(body)
         body = self.rewrite_links(site_dir, source, body)
         return page_title(source, body), body
 
-    def layout(self, title, body, site_dir, source=None):
+    def site_header(self, site_dir):
         def nav_link(label, target):
             if re.match(r"^[a-zA-Z][\w+.-]*:", target):
                 return f'<a href="{target}">{html.escape(label)}</a>'
@@ -237,65 +277,105 @@ class SiteBuilder:
         nav = "".join(nav_link(label, target) for label, target in NAV)
         nav += f'<a href="https://github.com/{REPO_SLUG}">GitHub</a>'
         icon = rel_url(site_dir, "assets/icons/sheetah.svg")
+        return (
+            f'<header class="site-header"><a class="brand" '
+            f'href="{rel_url(site_dir, "")}"><img src="{icon}" alt="" '
+            f'width="28" height="28"> Sheetah</a>\n'
+            f'<nav aria-label="Site">{nav}</nav></header>'
+        )
+
+    def site_footer(self, source=None):
         edit = ""
         if source is not None:
             edit = (
                 f' · <a href="{BLOB_BASE}/{self.repo_rel(source)}">Edit this page on GitHub</a>'
             )
+        return (
+            f'<footer class="site-footer">Generated by <code>scripts/build-site.py</code> '
+            f"from the repo’s Markdown{edit} · "
+            f'<a href="https://github.com/{REPO_SLUG}">github.com/{REPO_SLUG}</a></footer>'
+        )
+
+    def layout(self, title, body, site_dir, source=None, landing=False):
+        icon = rel_url(site_dir, "assets/icons/sheetah.svg")
+        # Home page's title is already the site name; don't duplicate it.
+        doc_title = "Sheetah" if title == "Sheetah" else f"{title} — Sheetah"
+        page_title = "" if landing else f'<h1 class="page-title">{html.escape(title)}</h1>\n'
         return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(title)} — Sheetah</title>
+<title>{html.escape(doc_title)}</title>
 <link rel="icon" href="{icon}">
 <style>{CSS}</style></head><body>
-<header class="site-header"><a class="brand" href="{rel_url(site_dir, '')}"><img src="{icon}" alt="" width="28" height="28"> Sheetah</a>
-<nav aria-label="Site">{nav}</nav></header>
-<main><h1 class="page-title">{html.escape(title)}</h1>
-{body}</main>
-<footer>Generated by <code>scripts/build-site.py</code> from the repo’s Markdown{edit} ·
-<a href="https://github.com/{REPO_SLUG}">github.com/{REPO_SLUG}</a></footer>
+{self.site_header(site_dir)}
+<main>{page_title}{body}</main>
+{self.site_footer(source)}
 </body></html>
 """
 
     def docs_index_body(self, titled):
         by_dir = {d: t for _, d, t in titled}
         # The index lives in docs/, so page links go up one level first.
-        start_items = "".join(
-            f'<li><a href="../{d}/">{html.escape(by_dir[d])}</a></li>'
-            for d in START_HERE
-            if d in by_dir
-        )
-        all_items = "".join(
-            f'<li><a href="../{d}/"><code>{d}</code> — {html.escape(t)}</a></li>'
-            for _, d, t in sorted(titled, key=lambda x: x[1])
-            if d and d != "docs"
-        )
+        sections = []
+        for heading, stems in DOC_GROUPS:
+            items = "".join(
+                f'<li><a href="../{d}/">{html.escape(by_dir[d])}</a></li>'
+                for d in stems
+                if d in by_dir
+            )
+            if items:
+                sections.append(f"<h2>{html.escape(heading)}</h2><ul>{items}</ul>")
         return (
-            "<p>Every rendered page on this site, generated from the "
-            "Markdown in the repo root and <code>docs/</code>. The "
-            "standalone filterable gallery is at "
-            '<a href="../gallery-app/">gallery-app/</a>.</p>'
-            "<h2>Start here</h2><ul>" + start_items + "</ul>"
-            "<h2>All documentation</h2><ul>" + all_items + "</ul>"
+            "<p>User documentation for Sheetah, rendered from the Markdown "
+            "in the repo. Looking for the visuals first? The "
+            '<a href="../gallery/">gallery</a> tour, or start with '
+            '<a href="../install/">installing Sheetah</a>.</p>' + "".join(sections)
         )
 
-    def standalone_gallery(self, gallery):
+    def integrated_gallery(self, gallery):
+        """The one gallery page: build-gallery output in site chrome.
+
+        Rather than publishing the markdown gallery and this app as two
+        duplicate pages, /gallery/ is the filterable app itself, wearing
+        the site header/footer and harmonised light/dark theme. Depth of
+        /gallery/ equals docs/, so the generator's ../ and screenshots/
+        prefixes shift by exactly one level.
+        """
         page = gallery.render_html()
-        # This page lives at gallery-app/, one level below the site root,
-        # while the generator emits paths relative to docs/.
+        header = self.site_header("gallery")
+        page, count = re.subn(r"<header>.*?</header>", header, page, count=1, flags=re.S)
+        if not count:
+            self.broken.append("gallery: own <header> not found for replacement")
+        footer = self.site_footer()
+        page, count = re.subn(r"<footer>.*?</footer>", footer, page, count=1, flags=re.S)
+        if not count:
+            self.broken.append("gallery: own <footer> not found for replacement")
+        # The capture-recipe deep dives live in the repo on GitHub now
+        # (screenshots.md is not a site page, to avoid duplicating the
+        # gallery), so detail links point at the matching GitHub anchors.
         replacements = [
-            ('src="../packaging/icons/sheetah.svg"', 'src="../assets/icons/sheetah.svg"'),
             ('src="screenshots/', 'src="../screenshots/'),
             ('src="../sheetah-parallax/docs/screenshots/', 'src="../parallax-screenshots/'),
-            ('href="screenshots.md#', 'href="../screenshots/#'),
-            ('href="screenshots.md"', 'href="../screenshots/"'),
-            ('href="../README.md"', 'href="../"'),
-            ('href="gallery.md"', 'href="../gallery/"'),
+            ('href="screenshots.md#', f'href="{BLOB_BASE}/docs/screenshots.md#'),
+            ('href="screenshots.md"', f'href="{BLOB_BASE}/docs/screenshots.md"'),
         ]
         for old, new in replacements:
             if old not in page:
-                self.broken.append(f"gallery-app: expected pattern not found: {old}")
+                self.broken.append(f"gallery: expected pattern not found: {old}")
             page = page.replace(old, new)
+        # Site chrome styles after the gallery's own, so equal-specificity
+        # rules (e.g. the sticky filter bar offset) win where intended.
+        page = page.replace(
+            "</head>", f"<style>{SITE_CHROME_CSS}</style></head>", 1
+        )
+        page = page.replace(
+            "<main>",
+            '<main><h1 class="page-title">Gallery</h1>'
+            "<p class=\"lede\">Every Sheetah interface in one place — "
+            "desktop goldens from CI, the terminal, and Android. "
+            "Filter by surface or search captions.</p>",
+            1,
+        )
         for entry in gallery.ENTRIES:
             for name in (entry["file"], entry.get("alias")):
                 if name:
@@ -316,26 +396,29 @@ class SiteBuilder:
         for source, site_dir in self.pages:
             if source is None:
                 continue
-            title, body = self.render_markdown_page(source, site_dir)
+            landing = site_dir == ""
+            title, body = self.render_markdown_page(
+                source, site_dir, strip_first_h1=not landing
+            )
             titled.append((source, site_dir, title))
-            rendered[site_dir] = (title, body, source)
+            rendered[site_dir] = (title, body, source, landing)
 
-        # Documentation index (docs/).
+        # User documentation index (docs/).
         index_body = self.docs_index_body(titled)
         index_body = self.add_heading_ids(index_body)
-        rendered["docs"] = ("Documentation index", index_body, None)
+        rendered["docs"] = ("Documentation", index_body, None, False)
 
-        for site_dir, (title, body, source) in rendered.items():
+        for site_dir, (title, body, source, landing) in rendered.items():
             dest_dir = self.out / site_dir if site_dir else self.out
             dest_dir.mkdir(parents=True, exist_ok=True)
-            page = self.layout(title, body, site_dir, source)
+            page = self.layout(title, body, site_dir, source, landing=landing)
             (dest_dir / "index.html").write_text(page, encoding="utf-8")
 
-        # Standalone gallery app.
-        app_dir = self.out / "gallery-app"
-        app_dir.mkdir(parents=True, exist_ok=True)
-        (app_dir / "index.html").write_text(
-            self.standalone_gallery(gallery), encoding="utf-8"
+        # The gallery, integrated into the site chrome at /gallery/.
+        gallery_dir = self.out / "gallery"
+        gallery_dir.mkdir(parents=True, exist_ok=True)
+        (gallery_dir / "index.html").write_text(
+            self.integrated_gallery(gallery), encoding="utf-8"
         )
 
         # Copy referenced assets.
@@ -426,7 +509,38 @@ main pre code{background:none;padding:0}
 main blockquote{border-left:4px solid var(--line);margin-left:0;padding-left:1rem;color:var(--muted)}
 footer{border-top:1px solid var(--line);color:var(--muted);text-align:center;padding:1.5rem 1rem;font-size:.9rem}
 footer a{color:var(--accent)}
+/* Landing page (site/index.md) */
+.hero{text-align:center;margin:1rem auto 2.5rem;max-width:46rem}
+.hero>.eyebrow{color:var(--accent);font-weight:700;letter-spacing:.08em;text-transform:uppercase;font-size:.8rem}
+.hero h1{font-size:2.4rem;line-height:1.15;margin:.4rem 0 .8rem}
+.hero p{font-size:1.08rem;color:var(--muted)}
+.hero img{max-width:100%;border-radius:.6rem}
+.hero-cta{display:flex;gap:.6rem;justify-content:center;flex-wrap:wrap;margin:1.2rem 0 1.6rem}
+.btn{display:inline-block;padding:.6rem 1.2rem;border:1px solid var(--line);border-radius:999px;text-decoration:none;color:var(--ink);background:var(--panel);font-weight:600}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:#fff}
+@media (prefers-color-scheme:dark){.btn-primary{color:#1e1e2e}}
+.feature-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:1rem;margin:1rem 0 2rem}
+.feature-card{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1rem 1.1rem}
+.feature-card h3{margin:.2rem 0 .5rem}.feature-card p{color:var(--muted);margin:.3rem 0 .7rem}
+.showcase{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:1rem;margin:1rem 0}
+.showcase figure{margin:0}.showcase img{border-radius:.6rem;width:100%}
+.showcase figcaption{color:var(--muted);font-size:.9rem;margin-top:.35rem}
 @media print{.site-header{display:none}main{max-width:none}}
+"""
+
+# Chrome styles layered over the gallery app's own stylesheet on /gallery/:
+# same sticky header/footer as the rest of the site, and the gallery's
+# sticky filter bar must clear the site header height.
+SITE_CHROME_CSS = """
+.site-header{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);display:flex;gap:1rem;align-items:center;flex-wrap:wrap;padding:.6rem 1rem;z-index:6;text-align:left}
+.site-header .brand{display:flex;gap:.5rem;align-items:center;font-weight:800;font-size:1.15rem;color:var(--ink);text-decoration:none}
+.site-header nav{display:flex;gap:.2rem;flex-wrap:wrap;margin-left:auto}
+.site-header nav a{color:var(--ink);text-decoration:none;padding:.3rem .6rem;border-radius:.5rem}
+.site-header nav a:hover{background:var(--panel)}
+.controls{top:3.25rem}
+.lede{color:var(--muted);max-width:48rem}
+footer.site-footer{border-top:1px solid var(--line);color:var(--muted);text-align:center;padding:1.5rem 1rem;font-size:.9rem}
+footer.site-footer a{color:var(--accent)}
 """
 
 
