@@ -34,9 +34,8 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 - [~] Session work runs on its own Tokio runtime (`handle.spawn`); converge
       onto `SessionWorker` like Parallax (serial, ordered completions).
       Also retires the second async pattern across shells.
-- [ ] Column-heading sort/filter clicks and view buttons still call the
-      session directly (no absolute-column command); see
-      [`commands.md`](commands.md) migration status.
+- [ ] View buttons still call the session directly (no absolute-view
+      command); see [`commands.md`](commands.md) migration status.
 - [~] Column-editor pencil preselect stays synchronous by design
       (see PR #166); fold into `BeginColumnEditor` if it ever takes a column.
 
@@ -134,6 +133,8 @@ UUID note identity (step 1) has landed; the rest has not.
 
 ## Recently landed (prune next cycle)
 
+- [x] Absolute-column `CycleSortAt`/`BeginFilterAt` commands (model + GPUI
+      heading clicks; heading sorts now record undo history).
 - [x] Parallax async startup; zero production `block_on` (#161).
 - [x] Parallax command-layer cleanup: navigation/cancel/kind cycling (#158).
 - [x] `Command::SelectCell` (model + Parallax + GPUI clicks) (#166).

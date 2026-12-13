@@ -8,6 +8,7 @@ use crate::command::{
 };
 use crate::error::Result;
 use crate::session::{InputMode, PathPrompt, SpreadsheetSession};
+use crate::shape::SortOrder;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -500,6 +501,77 @@ async fn dispatch_selects_an_absolute_cell_without_history() -> Result<()> {
     assert!(state.is_selected(1, 2));
     assert!(!state.editing);
     assert!(state.draft.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_cycles_sort_for_an_absolute_column_and_records_history() -> Result<()> {
+    let session = opened_session().await?;
+    assert_eq!(session.state().selected_column(), 0);
+
+    // The GPUI heading click sorts the clicked column, not the selected one,
+    // and dispatching records the sort in history like the keyboard `CycleSort`.
+    session.dispatch(Command::CycleSortAt(1)).await?;
+    let state = session.state();
+    let sort = state.sort.as_ref().expect("sort after CycleSortAt(1)");
+    assert_eq!(sort.column, 1);
+    assert_eq!(sort.order, SortOrder::Ascending);
+    assert_eq!(
+        state.selected_column(),
+        0,
+        "absolute sort keeps the selection"
+    );
+    assert!(state.can_undo, "dispatched sort is recorded in history");
+
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(session.state().sort, None);
+    session.dispatch(Command::Redo).await?;
+    let state = session.state();
+    assert_eq!(
+        state
+            .sort
+            .as_ref()
+            .map(|sort| (sort.column, sort.order.clone())),
+        Some((1, SortOrder::Ascending))
+    );
+
+    session.dispatch(Command::CycleSortAt(1)).await?;
+    assert_eq!(
+        session.state().sort.as_ref().map(|sort| sort.order.clone()),
+        Some(SortOrder::Descending)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_begins_filter_for_an_absolute_column() -> Result<()> {
+    let session = opened_session().await?;
+
+    session.dispatch(Command::BeginFilterAt(1)).await?;
+    let state = session.state();
+    assert_eq!(state.filter_draft.as_ref().expect("filter draft").column, 1);
+    assert_eq!(
+        state.selected_column(),
+        0,
+        "absolute filter keeps the selection"
+    );
+
+    session.dispatch(Command::Cancel).await?;
+    assert!(session.state().filter_draft.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_absolute_column_commands_ignore_missing_columns() -> Result<()> {
+    let session = opened_session().await?;
+
+    session.dispatch(Command::CycleSortAt(99)).await?;
+    let state = session.state();
+    assert_eq!(state.sort, None);
+    assert!(!state.can_undo, "a no-op absolute sort records no history");
+
+    session.dispatch(Command::BeginFilterAt(99)).await?;
+    assert!(session.state().filter_draft.is_none());
     Ok(())
 }
 
