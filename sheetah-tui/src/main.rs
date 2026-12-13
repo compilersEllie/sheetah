@@ -12,6 +12,7 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use sheetah_model::{
     frontend::CursorMovement,
     frontend::is_markdown_path,
+    frontend::next_note_name,
     frontend::{CommandOutcome, FileNoteStore, Key},
     frontend::{InputMode, SpreadsheetSession},
     frontend::{KeyModifiers as ChordModifiers, Settings},
@@ -527,6 +528,11 @@ async fn handle_notes_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn 
             KeyCode::PageUp => app.notes_scroll = app.notes_scroll.saturating_sub(5),
             KeyCode::PageDown => app.notes_scroll = app.notes_scroll.saturating_add(5),
             KeyCode::Char('t') => app.notes.begin_tag_filter(),
+            KeyCode::Char('n') => {
+                let name = next_note_name(&app.notes.state().notes);
+                let source = format!("---\ntitle: {name}\n---\n\n");
+                app.notes.create_note(&name, source).await?;
+            }
             KeyCode::Char('d') => app.notes.request_delete(),
             KeyCode::Char('q') => return Ok(true),
             _ => {}
@@ -1413,6 +1419,31 @@ mod tests {
         handle_app_key(&mut app, key(KeyCode::Esc)).await?;
         assert!(!app.notes.state().editing);
         assert!(!app.notes.state().draft.contains('Y'));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_list_key_n_creates_and_selects_a_note() -> Result<(), Box<dyn Error>> {
+        let notes_root = temp_notes_dir();
+        let mut store = FileNoteStore::new(&notes_root);
+        store
+            .put_note(
+                &note_id("Alpha"),
+                "---\ntitle: Alpha\n---\n\nhello\n".to_owned(),
+            )
+            .await?;
+        let (mut app, _db) = opened_app(store, notes_root).await?;
+        enter_notes(&mut app).await?;
+        let before = app.notes.state().notes.len();
+
+        handle_app_key(&mut app, key(KeyCode::Char('n'))).await?;
+        let state = app.notes.state();
+        assert_eq!(state.notes.len(), before + 1);
+        assert_eq!(state.title(), "Note");
+        assert!(!state.editing, "a fresh note opens unedited, like GPUI");
+
+        handle_app_key(&mut app, key(KeyCode::Char('n'))).await?;
+        assert_eq!(app.notes.state().title(), "Note 2");
         Ok(())
     }
 

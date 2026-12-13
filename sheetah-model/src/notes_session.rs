@@ -1464,6 +1464,30 @@ impl<S: NoteStore> NotesSession<S> {
     }
 }
 
+/// Name for the next note created from a shell, avoiding ids that already exist
+/// (`Note`, then `Note 2`, `Note 3`, ...), so every frontend creates notes under
+/// the same names.
+pub fn next_note_name(notes: &[NoteSummary]) -> String {
+    let taken: BTreeSet<String> = notes
+        .iter()
+        .map(|note| note.id.as_str().to_owned())
+        .collect();
+    let mut index = 1u32;
+    loop {
+        let name = if index == 1 {
+            "Note".to_owned()
+        } else {
+            format!("Note {index}")
+        };
+        if let Some(slug) = normalize_note_id(&name)
+            && !taken.contains(&slug)
+        {
+            return name;
+        }
+        index += 1;
+    }
+}
+
 fn draft_for(tag: Option<&str>) -> String {
     tag.map_or_else(String::new, |tag| format!("#{tag}"))
 }

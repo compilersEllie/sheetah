@@ -87,7 +87,7 @@ persistent builds).
 
 | Feature | sheetah-model | GPUI | TUI | CLI | Parallax | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Note create/edit/delete | ✅ | ✅ | 🚧 | ➖ | ✅ | Partial | TUI notes tab shipped (list/edit/delete/tag filter/quick switch/search) but has no new-note key yet. Parallax: create/edit/delete through `NotesSession` (drawer delete is one-click). |
+| Note create/edit/delete | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | TUI notes tab: list/edit/delete/new (`n`, next-free `Note` name from the shared model helper)/tag filter/quick switch/search. Parallax: create/edit/delete through `NotesSession` (drawer delete is one-click). |
 | Markdown rendering | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Model returns styled spans; GPUI/TUI/Parallax render the preview from those spans. |
 | Frontmatter: title, tags, aliases | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
 | Wiki links, standard links, embeds | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | Embeds are parsed; media rendering is planned. Parallax preview underlines links but does not navigate them. |

@@ -590,7 +590,7 @@ pub fn notes_help_line(state: &NotesState) -> &'static str {
         NotesInputMode::TagFilter => "type #tag  Enter apply  Esc cancel",
         NotesInputMode::Search => "type to search  ↑↓ move  Enter open  Esc close",
         NotesInputMode::ConfirmDelete => "y confirm  n/Esc cancel",
-        _ => "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  d delete  Tab tables  q quit",
+        _ => "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  d delete  Tab tables  q quit",
     }
 }
 
