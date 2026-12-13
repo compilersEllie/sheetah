@@ -20,7 +20,7 @@ use sheetah_model::{
     frontend::selection_range,
     frontend::{
         ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind, MarkdownTableRow,
-        render_markdown_cached,
+        looks_like_markdown, render_markdown_cached,
     },
     frontend::{FileKind, NodeId, NodeKind, TreeView, WorkspaceTree},
     frontend::{NotesInputMode, NotesState},
@@ -282,7 +282,9 @@ fn markdown_cell_text(
     let Some(schema) = state.column_schema(column) else {
         return Text::from(text.to_string());
     };
-    if schema.kind != ColumnKind::Text {
+    // Plain text renders identically without the parser, and skipping the
+    // cache (hash + deep clone) for it is the common case per cell.
+    if schema.kind != ColumnKind::Text || !looks_like_markdown(text) {
         return Text::from(text.to_string());
     }
     let document = render_markdown_cached(text);
