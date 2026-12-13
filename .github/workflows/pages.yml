@@ -1,0 +1,91 @@
+name: GitHub Pages
+
+# Publishes the documentation site (README + docs/*.md + the gallery)
+# built by scripts/build-site.py. Pull requests only build and verify
+# the site; pushes to main deploy it. Pages is served at
+# https://blog.mimir.systems/sheetah/
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "README.md"
+      - "CHANGELOG.md"
+      - "docs/**"
+      - "packaging/icons/**"
+      - "sheetah-parallax/docs/screenshots/**"
+      - "scripts/build-gallery.py"
+      - "scripts/build-site.py"
+      - ".github/workflows/pages.yml"
+  pull_request:
+    paths:
+      - "README.md"
+      - "CHANGELOG.md"
+      - "docs/**"
+      - "packaging/icons/**"
+      - "sheetah-parallax/docs/screenshots/**"
+      - "scripts/build-gallery.py"
+      - "scripts/build-site.py"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Pinned to match local builds of scripts/build-site.py.
+      - name: Install Markdown renderer
+        run: python3 -m pip install "Markdown==3.11.4"
+      # Fail early if the committed gallery outputs are stale; the site
+      # build itself re-renders the standalone gallery from the manifest.
+      - name: Check gallery freshness
+        run: python3 scripts/build-gallery.py --check
+      # Renders every page and verifies internal links/anchors; exits
+      # nonzero on any broken target, so a bad docs link blocks deploy.
+      - name: Build site
+        run: python3 scripts/build-site.py --out _site
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - name: Upload site preview
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-preview
+          path: _site
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # enablement turns Pages on with the Actions build source if the
+      # repo has not enabled it yet, so merging this workflow is enough.
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
