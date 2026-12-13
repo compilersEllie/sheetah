@@ -1166,8 +1166,14 @@ impl Backend for SqliteBackend {
     async fn setup(&mut self) -> Result<()> {
         let path = database_path(&self.options.relative_path);
         if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent)
+            // Not tokio::fs: setup also runs on executor threads without a
+            // Tokio reactor (e.g. the GPUI scheduler driving attach), where
+            // tokio::fs panics. The compute pool is always available.
+            let parent = parent.to_path_buf();
+            self.compute
+                .run(move || std::fs::create_dir_all(&parent))
                 .await
+                .map_err(|error| backend_error("create backend directory", error))?
                 .map_err(|error| backend_error("create backend directory", error))?;
         }
 
