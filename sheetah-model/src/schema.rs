@@ -100,11 +100,13 @@ pub enum ColumnKind {
     Bool,
     Number(NumberKind),
     Date,
+    /// A reference to a note, stored as its stable `NoteUid`.
+    Note,
 }
 
 impl ColumnKind {
     /// Every kind offered by the manual column-type dropdown.
-    pub const OPTIONS: [Self; 10] = [
+    pub const OPTIONS: [Self; 11] = [
         Self::Text,
         Self::Bool,
         Self::Number(NumberKind::I8),
@@ -115,6 +117,7 @@ impl ColumnKind {
         Self::Number(NumberKind::F32),
         Self::Number(NumberKind::F64),
         Self::Date,
+        Self::Note,
     ];
 
     /// Short label for dropdowns and column headings.
@@ -124,6 +127,7 @@ impl ColumnKind {
             Self::Bool => "Bool".to_string(),
             Self::Number(kind) => format!("Number ({})", kind.as_str().to_uppercase()),
             Self::Date => "Date".to_string(),
+            Self::Note => "Note".to_string(),
         }
     }
 
@@ -134,6 +138,7 @@ impl ColumnKind {
             Self::Bool => "bool",
             Self::Number(_) => "number",
             Self::Date => "date",
+            Self::Note => "note",
         }
     }
 
@@ -149,6 +154,7 @@ impl ColumnKind {
             "text" => Some(Self::Text),
             "bool" => Some(Self::Bool),
             "date" => Some(Self::Date),
+            "note" => Some(Self::Note),
             "number" => number_kind
                 .and_then(NumberKind::from_storage)
                 .map(Self::Number),
@@ -159,7 +165,7 @@ impl ColumnKind {
     /// The SQLite affinity used for this kind's wide column.
     pub fn sqlite_affinity(self) -> &'static str {
         match self {
-            Self::Text | Self::Date => "TEXT",
+            Self::Text | Self::Date | Self::Note => "TEXT",
             Self::Bool => "INTEGER",
             Self::Number(NumberKind::F32 | NumberKind::F64) => "REAL",
             Self::Number(_) => "INTEGER",
@@ -186,6 +192,7 @@ impl ColumnKind {
                 .map_err(|_| invalid_value(self.name(), text))?;
                 Ok(Box::new(date))
             }
+            Self::Note => Ok(Box::new(crate::reference::NoteRef::parse(text)?)),
         }
     }
 }
@@ -247,6 +254,7 @@ impl ColumnSchema {
             ColumnKind::Text => format!("text{suffix}"),
             ColumnKind::Bool => format!("bool{suffix}"),
             ColumnKind::Date => format!("date{suffix}"),
+            ColumnKind::Note => format!("note{suffix}"),
         }
     }
 
@@ -334,6 +342,7 @@ pub fn infer_column(values: &[&dyn Value]) -> ColumnKind {
     let mut has_f64 = false;
     let mut has_bool = false;
     let mut has_date = false;
+    let mut has_note = false;
     let mut has_text = false;
 
     for value in values {
@@ -349,6 +358,8 @@ pub fn infer_column(values: &[&dyn Value]) -> ColumnKind {
             has_bool = true;
         } else if downcast::<Date>(*value).is_some() {
             has_date = true;
+        } else if downcast::<crate::reference::NoteRef>(*value).is_some() {
+            has_note = true;
         } else {
             has_text = true;
         }
@@ -357,6 +368,7 @@ pub fn infer_column(values: &[&dyn Value]) -> ColumnKind {
     let families = has_text as u8
         + has_bool as u8
         + has_date as u8
+        + has_note as u8
         + (!integers.is_empty() || !reals.is_empty()) as u8;
     if has_text || families != 1 {
         return ColumnKind::Text;
@@ -366,6 +378,9 @@ pub fn infer_column(values: &[&dyn Value]) -> ColumnKind {
     }
     if has_date {
         return ColumnKind::Date;
+    }
+    if has_note {
+        return ColumnKind::Note;
     }
 
     if !reals.is_empty() && integers.is_empty() {
@@ -427,6 +442,9 @@ pub fn parse_value(text: &str) -> Box<dyn Value> {
         return value;
     }
     if let Ok(value) = parse_for(ColumnKind::Number(NumberKind::F64), text) {
+        return value;
+    }
+    if let Ok(value) = parse_for(ColumnKind::Note, text) {
         return value;
     }
     parse_for(ColumnKind::Text, text).expect("text parsing cannot fail")

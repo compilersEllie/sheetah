@@ -333,3 +333,27 @@ proptest! {
         ));
     }
 }
+
+#[test]
+fn note_references_parse_and_infer_as_a_note_column() {
+    use crate::note::NoteUid;
+    use crate::reference::NoteRef;
+    use crate::value::{Blank, Value};
+
+    let uid = NoteUid::from_u128(11);
+    let values: Vec<Box<dyn Value>> = vec![Box::new(NoteRef::new(uid)), Box::new(Blank)];
+    let refs: Vec<&dyn Value> = values.iter().map(|value| value.as_ref()).collect();
+    assert_eq!(infer_column(&refs), ColumnKind::Note);
+
+    let parsed = parse_value(&uid.to_string());
+    assert_eq!(parsed.name(), "note reference");
+    assert_eq!(parsed.to_text(), uid.to_string());
+
+    assert_eq!(
+        parse_for(ColumnKind::Note, &uid.to_string())
+            .expect("parse note ref")
+            .to_text(),
+        uid.to_string()
+    );
+    assert!(parse_for(ColumnKind::Note, "not-a-uid").is_err());
+}

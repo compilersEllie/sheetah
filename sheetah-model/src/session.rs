@@ -5052,7 +5052,7 @@ fn value_for_edit(
                 _ => Err(invalid_cell_error(schema, text)),
             }
         }
-        ColumnKind::Bool | ColumnKind::Date => parse_for(schema.kind, text),
+        ColumnKind::Bool | ColumnKind::Date | ColumnKind::Note => parse_for(schema.kind, text),
     }
 }
 
@@ -6481,7 +6481,7 @@ mod tests {
         session.cycle_column_editor_kind(-1);
         assert_eq!(
             session.state().column_editor.expect("editor").kind(),
-            ColumnKind::Date
+            ColumnKind::Note
         );
         session.cycle_column_editor_kind(1);
         assert_eq!(
@@ -9682,6 +9682,54 @@ mod tests {
 
         session.dispatch(Command::Undo).await?;
         assert_eq!(session.state().status, "nothing to undo");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_persists_note_references() -> Result<()> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "sheetah-note-ref-{}-{unique}.sqlite",
+            std::process::id()
+        ));
+        let options = BackendOptions {
+            name: "note-ref".to_string(),
+            version: "0".to_string(),
+            relative_path: path.clone(),
+        };
+        let session =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
+                .await?;
+        let id = session.state().table_id.expect("table");
+        let field = session.state().column_field_ids[0];
+        let backend = session.backend().await;
+        let seeded = crate::note::NoteUid::from_u128(7);
+        {
+            let mut guard = backend.write().await;
+            guard
+                .set_column_schema(id, field, ColumnSchema::manual(ColumnKind::Note))
+                .await?;
+            // Every existing cell must be a valid note reference before flushing under Note.
+            let values: Vec<Box<dyn Value>> = (0..16)
+                .map(|_| Box::new(crate::reference::NoteRef::new(seeded)) as Box<dyn Value>)
+                .collect();
+            guard
+                .set_data(
+                    id,
+                    &Pos::default(),
+                    Values2D::new(Index::new(4), Index::new(4), values)?,
+                )
+                .await?;
+            guard.flush().await?;
+        }
+        let reopened =
+            SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
+        assert_eq!(reopened.state().cells[0][0], seeded.to_string());
+        assert_eq!(reopened.state().column_schemas[0].kind, ColumnKind::Note);
+        std::fs::remove_file(path).ok();
         Ok(())
     }
 }
