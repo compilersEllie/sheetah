@@ -174,6 +174,12 @@ async fn autosave_cell(session: &SpreadsheetSession, text: &str) {
     }
 }
 
+/// Zero-width sentinel seeded at the start of the inline line field. The
+/// field emits no event for backspace at position 0, so deleting this
+/// invisible prefix (caret lands at 0 with the line text unchanged) is how
+/// backspace-at-line-start joins onto the previous line.
+const LINE_SENTINEL: &str = "\u{200b}";
+
 /// Whether a pretty link destination is an internal note link a tap should
 /// follow (external URLs and table references are not note follows).
 fn followable_note_link_dest(dest: &str) -> bool {
@@ -188,12 +194,15 @@ fn followable_note_link_dest(dest: &str) -> bool {
 /// re-anchor the cursor to that line, replace its contents with the field
 /// text, and commit. Re-anchoring per change makes the splice idempotent no
 /// matter where the model cursor drifted. Echoes of the current line are
-/// skipped.
+/// skipped. When the field text gained newlines (Enter in the multi-line
+/// field), returns a reseed `(line, text, caret)` for the segment after the
+/// caret so the field can move to the new line.
 async fn autosave_note_line<S: sheetah_model::frontend::NoteStore>(
     notes: &NotesSession<S>,
     line_index: usize,
     text: &str,
-) {
+    caret: usize,
+) -> Option<(usize, String, usize)> {
     notes.ensure_editing();
     let current = notes
         .state()
@@ -203,7 +212,7 @@ async fn autosave_note_line<S: sheetah_model::frontend::NoteStore>(
         .unwrap_or("")
         .to_string();
     if current == text {
-        return;
+        return None;
     }
     notes.cursor_to_line(line_index);
     notes.move_cursor(CursorMovement::LineStart, false);
@@ -211,7 +220,100 @@ async fn autosave_note_line<S: sheetah_model::frontend::NoteStore>(
     notes.insert_text(text);
     if let Err(error) = notes.commit_edit().await {
         log::error!("note line autosave failed: {error}");
+        return None;
     }
+    if !text.contains('\n') {
+        return None;
+    }
+    let caret = caret.min(text.len());
+    let prefix = &text[..caret];
+    let added_lines = prefix.matches('\n').count();
+    let reseed_text = text[caret..].split('\n').next().unwrap_or("").to_string();
+    Some((line_index + added_lines, reseed_text, 0))
+}
+
+/// Join draft line `line_index` onto the previous line (backspace at the
+/// start of the inline field). Returns a reseed for the joined line with
+/// the caret at the junction.
+async fn join_note_line<S: sheetah_model::frontend::NoteStore>(
+    notes: &NotesSession<S>,
+    line_index: usize,
+) -> Option<(usize, String, usize)> {
+    if line_index == 0 {
+        return None;
+    }
+    notes.ensure_editing();
+    let previous = notes
+        .state()
+        .draft
+        .split('\n')
+        .nth(line_index - 1)?
+        .to_string();
+    let junction = previous.len();
+    notes.cursor_to_line(line_index);
+    notes.move_cursor(CursorMovement::LineStart, false);
+    notes.backspace();
+    if let Err(error) = notes.commit_edit().await {
+        log::error!("note line join failed: {error}");
+        return None;
+    }
+    let joined = notes
+        .state()
+        .draft
+        .split('\n')
+        .nth(line_index - 1)
+        .unwrap_or("")
+        .to_string();
+    Some((line_index - 1, joined, junction))
+}
+
+/// Open an external URL: Android `ACTION_VIEW` intent on device, the
+/// platform opener on desktop builds.
+fn open_external_url(window: &mut Window, cx: &mut Context<Demo>, url: &str) {
+    #[cfg(target_os = "android")]
+    {
+        let _ = cx;
+        android_open_url(window, url);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = window;
+        cx.open_url(url);
+    }
+}
+
+#[cfg(target_os = "android")]
+fn android_open_url(window: &Window, url: &str) {
+    use parallax::android::jni::objects::JValue;
+    let _ = parallax::android::with_activity(window, |env, activity| {
+        let url_string = env.new_string(url).ok()?;
+        let uri = env
+            .call_static_method(
+                "android/net/Uri",
+                "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[JValue::Object(&url_string)],
+            )
+            .ok()?
+            .l()
+            .ok()?;
+        let action = env.new_string("android.intent.action.VIEW").ok()?;
+        let intent = env
+            .new_object(
+                "android/content/Intent",
+                "(Ljava/lang/String;Landroid/net/Uri;)V",
+                &[JValue::Object(&action), JValue::Object(&uri)],
+            )
+            .ok()?;
+        env.call_method(
+            activity,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&intent)],
+        )
+        .ok()?;
+        Some(())
+    });
 }
 
 /// Autosave one note-field change: start editing if needed, replace the
@@ -1017,9 +1119,16 @@ struct Demo {
     active_tab: usize,
     /// The autohide side menu (file/table switcher) is open.
     show_menu: bool,
-    /// `Some(tapped line)` while editing: the pane shows one multi-line
-    /// raw-Markdown field for the whole note instead of rendered lines.
+    /// `Some(cursor line)`: that line renders as the inline field, every
+    /// other line pretty (live preview, no whole-note edit mode).
     editing_line: Option<usize>,
+    /// The line field was seeded with a leading zero-width sentinel (see
+    /// `LINE_SENTINEL`): deleting it via backspace-at-line-start is the
+    /// join-with-previous-line gesture.
+    line_field_sentinel: bool,
+    /// Reseed queued by a worker job (line split/join), applied next render
+    /// where a window is available for `set_text`: (line, text, caret byte).
+    pending_line_field: Option<(usize, String, usize)>,
     line_field: Entity<TextField>,
     cell_field: Entity<TextField>,
     rename_field: Entity<TextField>,
@@ -1892,6 +2001,7 @@ impl Demo {
         let line_field = cx.new(|cx| {
             TextField::new("note-line", cx)
                 .configuration(ime_configuration(FieldKind::Note))
+                .multi_line(1, None, None)
                 // Lose the input box border/fill/padding for in-place editing.
                 .part(TextFieldPart::Field, |s| {
                     s.border_0()
@@ -1928,6 +2038,8 @@ impl Demo {
             active_tab: 0,
             show_menu: false,
             editing_line: None,
+            line_field_sentinel: false,
+            pending_line_field: None,
             line_field,
             cell_field,
             rename_field,
@@ -1976,15 +2088,58 @@ impl Demo {
         let note_sub = cx.subscribe(
             &demo.line_field,
             |this, field, event: &TextFieldEvent, cx| {
-                if matches!(event, TextFieldEvent::Change)
-                    && let Some(line_index) = this.editing_line
-                {
-                    let text = field.read(cx).text().to_string();
-                    let notes = this.notes.clone();
+                if !matches!(event, TextFieldEvent::Change) {
+                    return;
+                }
+                let Some(line_index) = this.editing_line else {
+                    return;
+                };
+                let text = field.read(cx).text().to_string();
+                let caret = field.read(cx).selection().extent;
+                let sentinel = this.line_field_sentinel;
+                let sentinel_gone = sentinel && !text.starts_with(LINE_SENTINEL);
+                let content: &str = if sentinel {
+                    text.strip_prefix(LINE_SENTINEL).unwrap_or(&text)
+                } else {
+                    &text
+                };
+                let content_caret = if sentinel {
+                    caret.saturating_sub(LINE_SENTINEL.len())
+                } else {
+                    caret
+                };
+                let notes = this.notes.clone();
+                let current = this
+                    .notes
+                    .state()
+                    .draft
+                    .split('\n')
+                    .nth(line_index)
+                    .unwrap_or("")
+                    .to_string();
+                // Backspace over the sentinel (caret 0, line text unchanged)
+                // joins onto the previous line; the reseed restores it.
+                if sentinel_gone && caret == 0 && line_index > 0 && content == current {
+                    this.line_field_sentinel = false;
                     this.run_on_worker(
                         cx,
-                        async move { autosave_note_line(&notes, line_index, &text).await },
-                        |_, cx, ()| cx.notify(),
+                        async move { join_note_line(&notes, line_index).await },
+                        |this, cx, reseed| {
+                            this.apply_line_reseed(reseed);
+                            cx.notify();
+                        },
+                    );
+                } else {
+                    let content = content.to_string();
+                    this.run_on_worker(
+                        cx,
+                        async move {
+                            autosave_note_line(&notes, line_index, &content, content_caret).await
+                        },
+                        |this, cx, reseed| {
+                            this.apply_line_reseed(reseed);
+                            cx.notify();
+                        },
                     );
                 }
             },
@@ -3156,19 +3311,25 @@ impl Demo {
                 {
                     el = el.underline().text_color(colors.primary);
                 }
-                if let Some(dest) = span
-                    .link
-                    .as_deref()
-                    .filter(|dest| followable_note_link_dest(dest))
-                {
-                    let target = dest.to_string();
+                if let Some(dest) = span.link.as_deref() {
                     // Vertical padding: glyph-only bounds are a ~15dp touch
                     // target; taps landing on the row place the cursor
-                    // instead of following the link.
-                    el = el.py(px(10.)).on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.follow_note_link(target.clone(), cx);
-                    }));
+                    // instead of activating the link.
+                    if dest.starts_with("http://") || dest.starts_with("https://") {
+                        let url = dest.to_string();
+                        el = el
+                            .py(px(10.))
+                            .on_click(cx.listener(move |_this, _, window, cx| {
+                                cx.stop_propagation();
+                                open_external_url(window, cx, &url);
+                            }));
+                    } else if followable_note_link_dest(dest) {
+                        let target = dest.to_string();
+                        el = el.py(px(10.)).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.follow_note_link(target.clone(), cx);
+                        }));
+                    }
                 }
                 row = row.child(el);
             }
@@ -3224,7 +3385,12 @@ impl Demo {
             .into_any_element()
     }
 
-    fn notes_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn notes_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Apply a queued line reseed (split/join) now that a window is at
+        // hand for `set_text`.
+        if let Some((ix, text, caret)) = self.pending_line_field.take() {
+            self.seed_line_field(ix, &text, caret, window, cx);
+        }
         let state = self.notes.state();
         let source = state.displayed_source().to_string();
         // One live surface: pretty-rendered lines everywhere except the
@@ -3374,11 +3540,39 @@ impl Demo {
             .into_any_element()
     }
 
-    /// Place the cursor on source line `ix` (tap a rendered line): the line
-    /// becomes the inline field, seeded with its current source text and
-    /// caret at its end. Changes splice back via `autosave_note_line`.
-    fn place_note_cursor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Queue a worker-computed reseed (line split/join): the field is
+    /// reseeded next render, where a window is available for `set_text`.
+    fn apply_line_reseed(&mut self, reseed: Option<(usize, String, usize)>) {
+        if let Some((ix, text, caret)) = reseed {
+            self.editing_line = Some(ix);
+            self.pending_line_field = Some((ix, text, caret));
+        }
+    }
+
+    /// Seed the inline field with one line's source (sentinel-prefixed, see
+    /// `LINE_SENTINEL`) and caret at `caret` within the line.
+    fn seed_line_field(
+        &mut self,
+        ix: usize,
+        text: &str,
+        caret_in_line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.editing_line = Some(ix);
+        self.line_field_sentinel = true;
+        let seeded = format!("{LINE_SENTINEL}{text}");
+        let caret = LINE_SENTINEL.len() + caret_in_line.min(text.len());
+        self.line_field.update(cx, |field, cx| {
+            field.set_text(&seeded, window, cx);
+            set_caret(field, caret, window, cx);
+            field.focus(window, cx);
+        });
+    }
+
+    /// Place the cursor on source line `ix` (tap a rendered line): the line
+    /// becomes the inline field. Changes splice back via `autosave_note_line`.
+    fn place_note_cursor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.notes.ensure_editing();
         self.notes.cursor_to_line(ix);
         let text = self
@@ -3389,11 +3583,8 @@ impl Demo {
             .nth(ix)
             .unwrap_or("")
             .to_string();
-        self.line_field.update(cx, |field, cx| {
-            field.set_text(&text, window, cx);
-            set_caret(field, text.len(), window, cx);
-            field.focus(window, cx);
-        });
+        let caret = text.len();
+        self.seed_line_field(ix, &text, caret, window, cx);
         cx.notify();
     }
 
@@ -4884,7 +5075,7 @@ impl Render for Demo {
             String::new()
         };
         let content = match self.tabs.get(self.active_tab) {
-            Some(Pane::Note(_)) => self.notes_tab(cx),
+            Some(Pane::Note(_)) => self.notes_tab(window, cx),
             Some(Pane::Sheet(_)) => self.sheet_tab(cx),
             Some(Pane::Settings) => self.settings_tab(cx),
             _ => self.files_tab(cx),
@@ -5633,13 +5824,42 @@ mod tests {
         pollster::block_on(notes.create_note("n1", "one\ntwo\nthree")).expect("create");
         pollster::block_on(notes.select_note_by_name("n1")).expect("select");
 
-        pollster::block_on(autosave_note_line(&notes, 1, "TWO"));
+        let reseed = pollster::block_on(autosave_note_line(&notes, 1, "TWO", 3));
+        assert_eq!(reseed, None);
         assert_eq!(notes.state().source, "one\nTWO\nthree");
         assert!(notes.state().draft.contains("TWO"));
 
         // Echo guard: splicing the current text again changes nothing.
-        pollster::block_on(autosave_note_line(&notes, 1, "TWO"));
+        let reseed = pollster::block_on(autosave_note_line(&notes, 1, "TWO", 3));
+        assert_eq!(reseed, None);
         assert_eq!(notes.state().source, "one\nTWO\nthree");
+    }
+
+    #[test]
+    fn autosaving_a_split_line_reseeds_the_new_line() {
+        let notes = frontend::memory_notes();
+        pollster::block_on(notes.open()).expect("open the notes session");
+        pollster::block_on(notes.create_note("n1", "alpha\nbeta")).expect("create");
+        pollster::block_on(notes.select_note_by_name("n1")).expect("select");
+
+        // Enter after "alpha": field text gains a break, caret past it.
+        let reseed =
+            pollster::block_on(autosave_note_line(&notes, 0, "alpha\n", 6)).expect("split reseeds");
+        assert_eq!(notes.state().source, "alpha\n\nbeta");
+        assert_eq!(reseed, (1, String::new(), 0));
+    }
+
+    #[test]
+    fn joining_a_note_line_merges_it_upward() {
+        let notes = frontend::memory_notes();
+        pollster::block_on(notes.open()).expect("open the notes session");
+        pollster::block_on(notes.create_note("n1", "one\ntwo")).expect("create");
+        pollster::block_on(notes.select_note_by_name("n1")).expect("select");
+
+        let reseed = pollster::block_on(join_note_line(&notes, 1)).expect("join reseeds");
+        assert_eq!(notes.state().source, "onetwo");
+        assert_eq!(reseed, (0, "onetwo".to_string(), 3));
+        assert_eq!(pollster::block_on(join_note_line(&notes, 0)), None);
     }
 
     #[test]
