@@ -39,7 +39,6 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 
 ### 1.3 TUI / CLI
 
-- [ ] TUI: new-note key in the notes list (`n`) — the only missing notes verb.
 - [ ] CLI: notes subcommands (`list`/`search`/`show`) if headless notes
       parity is wanted; today `notes`/`search` do not exist in
       `sheetah-tui/src/cli.rs`.
@@ -136,6 +135,8 @@ UUID note identity (step 1) has landed; the rest has not.
 - [x] Absolute table/view commands `SelectTable`/`SelectView`/`CreateView`/
       `DeleteView`/`BeginViewRename` (model + GPUI sidebar, Parallax table
       selection; view create/delete now record undo history).
+- [x] TUI notes-list new-note key (`n`); `next_note_name` moved to the model
+      and shared with GPUI.
 - [x] Parallax async startup; zero production `block_on` (#161).
 - [x] Parallax command-layer cleanup: navigation/cancel/kind cycling (#158).
 - [x] `Command::SelectCell` (model + Parallax + GPUI clicks) (#166).

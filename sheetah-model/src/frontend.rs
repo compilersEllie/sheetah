@@ -94,6 +94,7 @@ pub use crate::note_search::SearchHit;
 pub use crate::note_store::{FileNoteStore, InMemoryNoteStore, NoteStore, is_markdown_path};
 pub use crate::notes_session::{
     NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState, PropertyEdit,
+    next_note_name,
 };
 
 /// The spreadsheet session every shipped frontend drives.

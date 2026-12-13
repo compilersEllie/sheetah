@@ -124,8 +124,7 @@ quick-switch ranking, trigram full-text/regex search, layered settings with glob
 overlays and key chords, shared theme-palette parsing/selection, contract-doc cross-checks,
 and defensive no-op/error paths), 37
 `sheetah-gpui` tests (one of them the env-gated golden-screenshot test CI sets explicitly), 72
-`sheetah-tui` tests, and 51 `sheetah-parallax` tests (session edit
-bridge, table rename/delete, column schema, navigation and absolute selection through the
+`sheetah-tui` tests, and 51 `sheetah-parallax` tests (session editbridge, table rename/delete, column schema, navigation and absolute selection through the
 command layer, async startup seeding, note counts, note commit and the vault tree; host runs need
 `libxkbcommon-x11-dev`, which CI installs). Counts verified 2026-12-13 with
 `cargo test --locked -- --list` per crate. The frontend
