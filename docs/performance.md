@@ -14,6 +14,35 @@ cargo bench -p sheetah-model --locked --features test-support --bench hot_paths
 cargo bench -p sheetah-model --locked -- --sample-size 10 --measurement-time 2 --warm-up-time 1
 ```
 
+## Regression requirements (CI gate)
+
+`scripts/check_bench_regression.py` runs in the `rust` workflow against
+dev-profile bencher output (executor + tree + hot_paths), deliberately
+machine-independent so shared runners do not flake:
+
+- **Presence:** every expected bench must run (a deleted/renamed bench fails).
+- **Per-bench ceilings:** dev-profile medians measured 2026-12-14 with
+  several-x headroom. They catch blowups back to pre-slice costs, not noise:
+  `dependency_order` 60ms (dev median 20.1ms), `desired_column_widths` 2ms
+  (0.36ms), `find_literal` 15ms (3.8ms), `find` regex 40ms (9.3ms),
+  `render_markdown_cached hit` 200µs (17µs), `fuzzy_score` 5µs (0.5µs),
+  `session.state()` Arc snapshot 100µs (47ns), vault listings 10ms
+  (1.6ms warm / 1.8ms after one put_note). Everything else keeps the
+  generic 100ms ceiling.
+- **Ratio guards** (the architectural wins, on any machine):
+  incremental tree rename < full flatten; `session.state()` Arc snapshot
+  ≤ 0.1× an owned deep clone (slice 2b — a deep-clone regression collapses
+  this to ~1); 4-table one-cell flush ≤ 2× the 1-table flush (slice 3 —
+  measured 20.8ms vs 20.3ms in dev, since only the touched table rewrites);
+  vault listing after one own write ≤ 2× the warm-cache listing (slice 4 —
+  1.78ms vs 1.56ms in dev; a full rescan made it ~4× in release).
+- **Optional absolute baseline:** `--baseline <file.json>` with
+  `--tolerance` (default: fail past 4×) for a known machine; not used in CI.
+
+Each future slice adds its bench to `hot_paths` and a requirement above
+(ceiling and/or ratio) in the same commit, plus before/after numbers in the
+commit message.
+
 Baselines measured 2026-12-13 (short-sample criterion runs, this machine;
 re-measure with defaults before quoting in a commit):
 

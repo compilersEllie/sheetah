@@ -5,13 +5,23 @@ This parses criterion's machine-readable bencher format
 (``--output-format bencher``). The default gate is deliberately
 machine-independent:
 
-- every expected benchmark ran,
-- the incremental tree path is faster than a full flatten,
-- no median exceeds a hung-workload ceiling.
+- every expected benchmark ran (executor, tree, and the perf-queue
+  ``hot_paths`` measures for slices 1-3),
+- architectural ratio checks hold on any machine (incremental tree path
+  beats a full flatten; the ``Arc`` session snapshot stays a small fraction
+  of an owned deep clone; a one-cell flush in a 4-table database stays
+  within 2x of the same flush in a 1-table database because dirty tracking
+  rewrites only the touched table; a vault listing after one own write
+  stays within 2x of the warm-cache listing),
+- no median exceeds its per-benchmark ceiling (or the generic hung-workload
+  ceiling), where ceilings are set from dev-profile medians with several-x
+  headroom for shared runners: they catch blowups back to pre-slice costs,
+  not ordinary noise.
 
 Pass ``--baseline`` (JSON of ``name -> median nanoseconds``) to also compare
-absolute times; ``--tolerance`` is the allowed slowdown factor before that
-comparison fails (default 3.0, i.e. fail only past a 4x slowdown).
+absolute times on a known machine; ``--tolerance`` is the allowed slowdown
+factor before that comparison fails (default 3.0, i.e. fail only past a
+4x slowdown).
 
 Usage: scripts/check_bench_regression.py [OUTPUT] [--baseline FILE]
 """
@@ -33,6 +43,17 @@ EXPECTED = [
     "SessionWorker round trip",
     "TreeView full flatten (1k nodes)",
     "TreeView incremental rename",
+    # Perf-queue hot paths (docs/performance.md slices 1-3).
+    "dependency_order (1k chain)",
+    "desired_column_widths (1k x 8)",
+    "SpreadsheetState owned clone (1k x 8)",
+    "session.state() Arc snapshot (1k rows)",
+    "TextSearchIndex find_literal (500 docs)",
+    "TextSearchIndex find regex (500 docs)",
+    "render_markdown_cached hit",
+    "fuzzy_score (title match)",
+    "sqlite flush after set_data one cell (4 tables x 1k rows)",
+    "sqlite flush after set_data one cell (1 table x 1k rows)",
     "vault list_notes (200 notes, warm cache)",
     "vault list_notes after one put_note (200 notes)",
 ]
@@ -41,26 +62,50 @@ EXPECTED = [
 # It only catches a hang or an accidental quadratic blow-up.
 CEILING_NS = 100e6
 
-# Per-benchmark ceilings in nanoseconds (dev-profile medians, 2026-12-14,
-# with several-x headroom for shared runners). The vault ceiling catches a
-# return to full rescan-and-reparse after a single own write (dev median
-# after one put_note is 1.8ms; a 200-file reparse costs far more).
+# Per-benchmark ceilings in nanoseconds, from dev-profile medians measured
+# 2026-12-14 with several-x headroom (the CI bench step runs `--profile dev`
+# on shared runners, where these paths run far slower than release):
+#   dependency_order      20.1ms median (landed slice 1; pre-slice >>60ms)
+#   desired_column_widths 0.36ms
+#   session.state() Arc   47ns (a deep-clone regression is ~0.4ms, also
+#                         caught by the ratio check below)
+#   find_literal          3.8ms (landed slice 1; pre-slice 1.35ms in release)
+#   find regex            9.3ms
+#   markdown cache hit    17us
+#   fuzzy_score           0.5us
 CEILINGS_NS = {
+    "dependency_order (1k chain)": 60e6,
+    "desired_column_widths (1k x 8)": 2e6,
+    "session.state() Arc snapshot (1k rows)": 100e3,
+    "TextSearchIndex find_literal (500 docs)": 15e6,
+    "TextSearchIndex find regex (500 docs)": 40e6,
+    "render_markdown_cached hit": 200e3,
+    "fuzzy_score (title match)": 5e3,
+    # Slice 4: dev medians 1.6ms warm / 1.8ms after one put_note; a return
+    # to full rescan-and-reparse after a single own write costs far more.
     "vault list_notes (200 notes, warm cache)": 10e6,
     "vault list_notes after one put_note (200 notes)": 10e6,
 }
 
 # (faster, slower, max_ratio): the first must stay below the second by at
-# least this factor on any machine. The incremental view must beat a full
-# rebuild; losing the cache would make it roughly equal or slower. A vault
-# listing right after one own write must stay within 2x of the warm-cache
-# listing (own writes update one cache entry, perf slice 4; a full rescan
-# made it ~4x in release).
+# least this factor on any machine. Losing the underlying architecture
+# (incremental tree cache, Arc snapshots, dirty-tracked flush) collapses
+# the ratio toward 1.
 RATIO_CHECKS = [
     (
         "TreeView incremental rename",
         "TreeView full flatten (1k nodes)",
         1.0,
+    ),
+    (
+        "session.state() Arc snapshot (1k rows)",
+        "SpreadsheetState owned clone (1k x 8)",
+        0.1,
+    ),
+    (
+        "sqlite flush after set_data one cell (4 tables x 1k rows)",
+        "sqlite flush after set_data one cell (1 table x 1k rows)",
+        2.0,
     ),
     (
         "vault list_notes after one put_note (200 notes)",
@@ -130,13 +175,13 @@ def main():
                     f"(>{args.tolerance + 1:.1f}x)"
                 )
 
-    print(f"{'benchmark':<32} {'median':>12}")
+    print(f"{'benchmark':<58} {'median':>12}")
     for name in EXPECTED:
         if name in medians:
-            print(f"{name:<32} {medians[name]:>10.0f} ns")
+            print(f"{name:<58} {medians[name]:>10.0f} ns")
     for name, nanos in sorted(medians.items()):
         if name not in EXPECTED:
-            print(f"{name:<32} {nanos:>10.0f} ns")
+            print(f"{name:<58} {nanos:>10.0f} ns")
 
     if failures:
         print("\nbenchmark regression check failed:", file=sys.stderr)
