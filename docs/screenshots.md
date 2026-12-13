@@ -15,10 +15,14 @@ active tab is an inverted pill with a close button), a toggleable Files drawer o
 views (`default` here) nested beneath it, the active table carrying ✎/✕ rename/delete
 affordances — and a footer with CSV import/export and the Settings gear), and one shared
 bottom bar (☰ drawer toggle and status on the left; new note, new table, and the Rising
-Bars commands button on the right). The grid shows bordered cells with centred text, a
-row-number gutter, and an inverted selection; structural commands sit in a bottom stack
-(+ Row/+ Column/Save first, then the quieter insert/delete/column-move/CSV row, then the
-selection address with its navigation pad). The title bar uses the client-side decoration
+Bars commands button on the right). The grid shows bordered cells that fill the available
+width, aligned by column kind (numbers and dates right, booleans centred, text left), a
+row-number gutter, an inverted selection, and a quiet `+ Add row` affordance under the last
+row; structural commands sit in a toolbar panel directly above the grid (+ Row/+ Column/Save
+on the first row with the selection address and its navigation pad at the right, then the
+quieter insert/delete/column-move/CSV row). Transient lines (filter draft, rename, CSV path
+prompt, delete confirmations) render above the toolbar, and the toolbar gives way while the
+column editor is open. The title bar uses the client-side decoration
 layout. Colors come from the active theme (`assets/themes/catppuccin-mocha.json` by
 default).
 
@@ -219,7 +223,7 @@ Pressing `o` again sorts descending. Blanks stay last in both directions.
 ![GPUI CSV import path prompt](screenshots/csv-path-prompt.png)
 
 `i` / Import CSV opens an import path prompt; `w` / Export CSV opens an export prompt. The screenshot
-shows an import for `leads.csv` in the sheet's bottom stack. Type the path, press Enter to run it, or
+shows an import for `leads.csv` above the sheet's toolbar. Type the path, press Enter to run it, or
 Esc to cancel. With the default `files.file_picker = "system"` setting the OS file dialog opens
 instead and this typed prompt is the fallback; with `"in-app"` the typed prompt is the surface
 (GPUI has no filesystem browser of its own — see `docs/settings.md`). CSV import creates a new
