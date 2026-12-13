@@ -114,9 +114,20 @@ cell (re-parsing each via `sql_value`) — and the session calls it after
 nearly every mutation (~25 sites in `session.rs`), sometimes redundantly
 after `set_cell`'s single-row UPDATE fast path (`session.rs:2310`).
 
-- [ ] Drop the redundant session flush after a successful `set_cell`.
-- [ ] Dirty tracking per table/metadata so flush rewrites only changed tables;
-  prepare each INSERT once; wrap the mirror in `Arc` to kill the pre-flush clone.
+- [x] Drop the redundant session flush after a successful `set_cell` (landed
+  with the dirty tracking below: the single-cell UPDATE fast path leaves a
+  clean table clean, so the session flush after a commit is a no-op).
+- [x] Dirty tracking per table/metadata so flush rewrites only changed tables;
+  prepare each INSERT once. Landed 2026-12-14: `SqliteBackend` marks tables
+  dirty on every mirror mutator (and tags/views in a global meta flag) and
+  `flush` rewrites only dirty tables — dropping removed tables' data/metadata
+  — with the INSERT prepared once per table. The pre-flush clone now carries
+  only the dirty subset (`InMemoryBackend::subset`); wrapping the mirror in
+  `Arc` is deferred because `Backend::get`/`get_mut` return borrowed refs, so
+  an interior-mutable mirror needs a trait API redesign. Bench (short-sample
+  criterion, same machine): `sqlite flush after set_data one cell (4 tables
+  x 1k rows)` 29.9ms → 6.7ms (−77%; the remaining cost is rewriting the one
+  touched table). Failed flushes restore the dirty marks (snapshot, not take).
 - [ ] Delta-based undo (inverse cell/spec changes) instead of whole-table
   captures, and a byte cap on history (today: 100 captures × whole table).
 

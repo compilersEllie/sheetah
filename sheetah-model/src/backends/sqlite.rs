@@ -11,6 +11,7 @@ use crate::view::{ViewDefinition, ViewId, ViewSpec};
 use async_trait::async_trait;
 use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
 use std::any::Any;
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -750,6 +751,16 @@ pub struct SqliteBackend {
     connection: Mutex<Option<Connection>>,
     /// Offloads the synchronous rusqlite work so async callers never block an executor thread.
     compute: ComputeHandle,
+    /// Tables whose in-memory mirror diverges from the database (perf slice 3).
+    /// `flush` rewrites only these; a removed table stays in the set until the
+    /// flush that drops its data table and metadata rows.
+    dirty_tables: HashSet<TableId>,
+    /// The tags/views sections diverge from the database; `flush` rewrites
+    /// them wholesale (they are small next to cell data).
+    dirty_meta: bool,
+    /// True until a setup load (or a successful full flush) makes the mirror
+    /// equal the database, so a clean flush can be a no-op.
+    needs_full_flush: bool,
 }
 
 impl SqliteBackend {
@@ -759,7 +770,22 @@ impl SqliteBackend {
             options,
             connection: Mutex::new(None),
             compute: shared_compute_handle(),
+            dirty_tables: HashSet::new(),
+            dirty_meta: false,
+            needs_full_flush: true,
         }
+    }
+
+    /// Record that `table`'s mirror state diverges from the database. Marked
+    /// *before* delegating to the mirror: a failed delegate leaves a spurious
+    /// mark (the next flush rewrites an unchanged table), while a missed mark
+    /// would silently lose the change on reopen.
+    fn mark_dirty(&mut self, table: TableId) {
+        self.dirty_tables.insert(table);
+    }
+
+    fn mark_meta_dirty(&mut self) {
+        self.dirty_meta = true;
     }
 
     /// Run `job` on the compute pool while holding the SQLite connection, then restore it.
@@ -949,10 +975,14 @@ impl Backend for SqliteBackend {
     }
 
     async fn get_mut<'a>(&'a mut self, table_id: &TableId) -> Result<&'a mut Table> {
+        // Callers mutate through the returned reference, so the mirror may
+        // diverge by the time it is dropped back; mark conservatively.
+        self.mark_dirty(*table_id);
         self.memory.get_mut(table_id).await
     }
 
     async fn insert(&mut self, table_id: TableId, table: Table) -> Result<()> {
+        self.mark_dirty(table_id);
         self.memory.insert(table_id, table).await
     }
 
@@ -962,10 +992,13 @@ impl Backend for SqliteBackend {
 
     async fn rename_table(&mut self, table_id: TableId, name: String) -> Result<()> {
         TableName::validate(&name)?;
+        self.mark_dirty(table_id);
         self.memory.rename_table(table_id, name).await
     }
 
     async fn remove_table(&mut self, table_id: TableId) -> Result<()> {
+        self.mark_dirty(table_id);
+        self.mark_meta_dirty();
         self.run_on_connection(move |sqlite| {
             // Drop the removed table's active-view row so a later id reuse cannot inherit it.
             sqlite
@@ -989,6 +1022,7 @@ impl Backend for SqliteBackend {
     }
 
     async fn set_tags(&mut self, item: crate::tags::TaggedItem, tags: Vec<String>) -> Result<()> {
+        self.mark_meta_dirty();
         self.memory.set_tags(item, tags).await
     }
 
@@ -1001,10 +1035,12 @@ impl Backend for SqliteBackend {
     }
 
     async fn set_view(&mut self, view: &ViewDefinition) -> Result<()> {
+        self.mark_meta_dirty();
         self.memory.set_view(view).await
     }
 
     async fn remove_view(&mut self, table_id: TableId, view_id: ViewId) -> Result<()> {
+        self.mark_meta_dirty();
         self.memory.remove_view(table_id, view_id).await
     }
 
@@ -1014,6 +1050,7 @@ impl Backend for SqliteBackend {
         field_id: FieldId,
         schema: crate::schema::ColumnSchema,
     ) -> Result<()> {
+        self.mark_dirty(table);
         self.memory.set_column_schema(table, field_id, schema).await
     }
 
@@ -1023,6 +1060,7 @@ impl Backend for SqliteBackend {
         field_id: FieldId,
         name: String,
     ) -> Result<()> {
+        self.mark_dirty(table);
         self.memory.rename_field(table, field_id, name).await
     }
 
@@ -1056,6 +1094,9 @@ impl Backend for SqliteBackend {
         pos: &Pos,
         data: Values2D,
     ) -> Result<()> {
+        // The mirror may also refine the column schema (inference), so a
+        // table-scoped mark covers metadata and cells alike.
+        self.mark_dirty(table);
         self.memory.set_data(table, pos, data).await
     }
 
@@ -1080,6 +1121,13 @@ impl Backend for SqliteBackend {
             (field_id, field.schema())
         };
 
+        // The mirror write below races ahead of the database. Stay dirty
+        // unless the table was already clean and the single-cell UPDATE
+        // lands, in which case mirror and database agree again. When the
+        // schema changed, the flush below rewrites the table and clears
+        // (or, on error, restores) the mark.
+        let was_dirty = self.dirty_tables.contains(&table);
+        self.mark_dirty(table);
         let data = Values2D::new(Index::new(1), Index::new(1), vec![value])?;
         self.memory.set_data(table, pos, data).await?;
 
@@ -1110,19 +1158,24 @@ impl Backend for SqliteBackend {
             quoted(&data_table_name(table)),
             quoted(&field_column_name(field_id)),
         );
-        self.run_on_connection(move |sqlite| {
-            let updated = sqlite
-                .execute(&statement, params![bound, row as i64])
-                .map_err(|error| backend_error("store sqlite cell", error))?;
-            if updated != 1 {
-                return Err(backend_error(
-                    "store sqlite cell",
-                    format!("expected one row, updated {updated}"),
-                ));
-            }
-            Ok(())
-        })
-        .await
+        let result = self
+            .run_on_connection(move |sqlite| {
+                let updated = sqlite
+                    .execute(&statement, params![bound, row as i64])
+                    .map_err(|error| backend_error("store sqlite cell", error))?;
+                if updated != 1 {
+                    return Err(backend_error(
+                        "store sqlite cell",
+                        format!("expected one row, updated {updated}"),
+                    ));
+                }
+                Ok(())
+            })
+            .await;
+        if result.is_ok() && !was_dirty {
+            self.dirty_tables.remove(&table);
+        }
+        result
     }
 
     async fn add_row<'a>(
@@ -1132,6 +1185,7 @@ impl Backend for SqliteBackend {
         row_index: Index,
         row: Values,
     ) -> Result<()> {
+        self.mark_dirty(table);
         self.memory.add_row(table, field_id, row_index, row).await
     }
 
@@ -1142,20 +1196,24 @@ impl Backend for SqliteBackend {
         column_index: Index,
         column: Values,
     ) -> Result<()> {
+        self.mark_dirty(table);
         self.memory
             .add_column(table, field_id, column_index, column)
             .await
     }
 
     async fn remove_row(&mut self, table: TableId, row_index: Index) -> Result<()> {
+        self.mark_dirty(table);
         self.memory.remove_row(table, row_index).await
     }
 
     async fn remove_column(&mut self, table: TableId, field_id: FieldId) -> Result<()> {
+        self.mark_dirty(table);
         self.memory.remove_column(table, field_id).await
     }
 
     async fn move_column(&mut self, table: TableId, from: Index, to: Index) -> Result<()> {
+        self.mark_dirty(table);
         self.memory.move_column(table, from, to).await
     }
 
@@ -1224,13 +1282,41 @@ impl Backend for SqliteBackend {
         }
         self.memory.replace_tags(loaded.1);
         self.memory.replace_views(loaded.2);
+        // The mirror was just loaded from the database: nothing diverges.
+        self.dirty_tables.clear();
+        self.dirty_meta = false;
+        self.needs_full_flush = false;
         Ok(())
     }
 
     async fn flush(&mut self) -> Result<()> {
-        let memory = self.memory.clone();
-        self.run_on_connection(move |sqlite| flush_connection(sqlite, &memory))
-            .await
+        if !self.needs_full_flush && self.dirty_tables.is_empty() && !self.dirty_meta {
+            return Ok(());
+        }
+        // Snapshot the marks instead of taking them: `&mut self` excludes
+        // concurrent mutators for the duration of the flush, so on failure
+        // the untouched marks still describe exactly what diverges, and on
+        // success they are cleared wholesale. The job carries only the
+        // dirty tables (perf slice 3), not a whole-mirror clone.
+        let dirty_tables = self.dirty_tables.clone();
+        let dirty_meta = self.dirty_meta;
+        let full = self.needs_full_flush;
+        let memory = if full {
+            self.memory.clone()
+        } else {
+            self.memory.subset(&dirty_tables, dirty_meta)
+        };
+        let result = self
+            .run_on_connection(move |sqlite| {
+                flush_connection(sqlite, &memory, &dirty_tables, dirty_meta, full)
+            })
+            .await;
+        if result.is_ok() {
+            self.dirty_tables.clear();
+            self.dirty_meta = false;
+            self.needs_full_flush = false;
+        }
+        result
     }
 
     async fn destroy(&mut self) -> Result<()> {
@@ -1245,6 +1331,9 @@ impl Backend for SqliteBackend {
                 .map_err(|error| backend_error("remove sqlite database", error))?;
         }
         self.memory = InMemoryBackend::new(self.options.clone());
+        self.dirty_tables.clear();
+        self.dirty_meta = false;
+        self.needs_full_flush = true;
         Ok(())
     }
 }
@@ -1263,7 +1352,283 @@ fn backend_error(context: &str, error: impl Display) -> SheetahError {
     SheetahError::BackendError(format!("{context}: {error}"))
 }
 
-fn flush_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> Result<()> {
+fn flush_connection(
+    sqlite: &mut Connection,
+    memory: &InMemoryBackend,
+    dirty_tables: &HashSet<TableId>,
+    dirty_meta: bool,
+    full: bool,
+) -> Result<()> {
+    if full {
+        flush_full_connection(sqlite, memory)
+    } else {
+        flush_dirty_connection(sqlite, memory, dirty_tables, dirty_meta)
+    }
+}
+
+/// Write one table's metadata rows, create its wide cell table, and insert
+/// every cell. The INSERT is prepared once per table (perf slice 3) instead
+/// of being re-parsed per row.
+fn write_table_meta_and_data(
+    transaction: &rusqlite::Transaction<'_>,
+    memory: &InMemoryBackend,
+    id: &TableId,
+    table: &Table,
+) -> Result<()> {
+    let id_bytes = table_id_bytes(*id);
+    let name = table.name.as_ref().map(|name| name.display_name());
+    let clash = table.name.as_ref().map_or(0, |name| name.clash as i64);
+    transaction
+        .execute(
+            "INSERT INTO sheetah_meta_tables (id, name, clash) VALUES (?, ?, ?)",
+            params![id_bytes, name, clash],
+        )
+        .map_err(|error| backend_error("store sqlite table", error))?;
+
+    for (dependency, dependency_id) in &table.dependencies {
+        transaction
+            .execute(
+                "INSERT INTO sheetah_meta_dependencies
+                     (table_id, dependency_name, dependency_clash, dependency_id)
+                     VALUES (?, ?, ?, ?)",
+                params![
+                    id_bytes,
+                    dependency.display_name(),
+                    dependency.clash as i64,
+                    table_id_bytes(*dependency_id)
+                ],
+            )
+            .map_err(|error| backend_error("store sqlite dependency", error))?;
+    }
+    for (ordinal, optic) in table.derivation.iter().enumerate() {
+        transaction
+            .execute(
+                "INSERT INTO sheetah_meta_derivations (table_id, ordinal, optic_id)
+                     VALUES (?, ?, ?)",
+                params![id_bytes, ordinal as i64, optic.id.to_string()],
+            )
+            .map_err(|error| backend_error("store sqlite derivation", error))?;
+    }
+    for field in table.shape.fields() {
+        let schema = field.schema();
+        let column_kind = schema.kind.name();
+        let number_kind = schema.kind.number_kind().map(|kind| kind.as_str());
+        let kind_format = field.kind().format().map(|optic| optic.id.to_string());
+        transaction
+            .execute(
+                "INSERT INTO sheetah_meta_fields
+                     (table_id, field_id, name, kind_name, kind_type_id, kind_format,
+                      source, column_kind, number_kind)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    id_bytes,
+                    *field.id() as i64,
+                    // Unnamed fields persist as NULL so a reload restores them as
+                    // unnamed (and their positional spreadsheet labels), not as a
+                    // stored name the user never chose.
+                    field.stored_name().map(str::to_string),
+                    field.kind().name(),
+                    field.kind().type_id_hash().to_string(),
+                    kind_format,
+                    schema.source.as_str(),
+                    column_kind,
+                    number_kind
+                ],
+            )
+            .map_err(|error| backend_error("store sqlite field", error))?;
+    }
+    for (axis, dimension) in [
+        ("columns", &table.shape.columns),
+        ("rows", &table.shape.rows),
+    ] {
+        for (ordinal, field_id) in dimension.order().iter().enumerate() {
+            transaction
+                .execute(
+                    "INSERT INTO sheetah_meta_dimensions (table_id, axis, ordinal, field_id)
+                         VALUES (?, ?, ?, ?)",
+                    params![id_bytes, axis, ordinal as i64, *field_id as i64],
+                )
+                .map_err(|error| backend_error("store sqlite dimension", error))?;
+        }
+        for (ordinal, (field_id, order)) in dimension.sort().iter().enumerate() {
+            let direction = match order {
+                SortOrder::Ascending => "ascending",
+                SortOrder::Descending => "descending",
+            };
+            transaction
+                .execute(
+                    "INSERT INTO sheetah_meta_sorts (table_id, axis, field_id, ordinal, direction)
+                         VALUES (?, ?, ?, ?, ?)",
+                    params![id_bytes, axis, *field_id as i64, ordinal as i64, direction],
+                )
+                .map_err(|error| backend_error("store sqlite sort", error))?;
+        }
+    }
+
+    let fields: Vec<(FieldId, ColumnKind)> = table
+        .shape
+        .columns
+        .order()
+        .iter()
+        .map(|field_id| {
+            let kind = table
+                .shape
+                .field(*field_id)
+                .map_or(ColumnSchema::default(), |field| field.schema())
+                .kind;
+            (*field_id, kind)
+        })
+        .collect();
+    let mut definitions = vec!["_row INTEGER PRIMARY KEY".to_string()];
+    definitions.extend(fields.iter().map(|(field_id, kind)| {
+        format!(
+            "{} {}",
+            quoted(&field_column_name(*field_id)),
+            kind.sqlite_affinity()
+        )
+    }));
+    let data_table = data_table_name(*id);
+    transaction
+        .execute(
+            &format!(
+                "CREATE TABLE {} ({})",
+                quoted(&data_table),
+                definitions.join(", ")
+            ),
+            [],
+        )
+        .map_err(|error| backend_error("create sqlite cell table", error))?;
+
+    let data = memory
+        .table_data()
+        .get(id)
+        .ok_or(SheetahError::TableNotFound(*id))?;
+    let insert_sql = if fields.is_empty() {
+        format!("INSERT INTO {} (_row) VALUES (?)", quoted(&data_table))
+    } else {
+        let columns = fields
+            .iter()
+            .map(|(field_id, _)| quoted(&field_column_name(*field_id)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let placeholders = vec!["?"; fields.len() + 1].join(", ");
+        format!(
+            "INSERT INTO {} (_row, {columns}) VALUES ({placeholders})",
+            quoted(&data_table)
+        )
+    };
+    let mut insert_statement = transaction
+        .prepare(&insert_sql)
+        .map_err(|error| backend_error("prepare sqlite cell insert", error))?;
+    for row in 0..data.rows().raw() {
+        let mut bound: Vec<rusqlite::types::Value> =
+            vec![rusqlite::types::Value::Integer(row as i64)];
+        for (column, (_, kind)) in fields.iter().enumerate() {
+            bound.push(sql_value(
+                data.get(Index::new(column as u32), Index::new(row))?,
+                *kind,
+            )?);
+        }
+        insert_statement
+            .execute(rusqlite::params_from_iter(bound.iter()))
+            .map_err(|error| backend_error("store sqlite cell", error))?;
+    }
+    Ok(())
+}
+
+fn delete_table_meta(transaction: &rusqlite::Transaction<'_>, id_bytes: &[u8]) -> Result<()> {
+    for statement in [
+        "DELETE FROM sheetah_meta_dependencies WHERE table_id = ?",
+        "DELETE FROM sheetah_meta_derivations WHERE table_id = ?",
+        "DELETE FROM sheetah_meta_sorts WHERE table_id = ?",
+        "DELETE FROM sheetah_meta_dimensions WHERE table_id = ?",
+        "DELETE FROM sheetah_meta_fields WHERE table_id = ?",
+        "DELETE FROM sheetah_meta_tables WHERE id = ?",
+    ] {
+        transaction
+            .execute(statement, rusqlite::params![id_bytes])
+            .map_err(|error| backend_error("clear sqlite table metadata", error))?;
+    }
+    Ok(())
+}
+
+fn write_tags_views(
+    transaction: &rusqlite::Transaction<'_>,
+    memory: &InMemoryBackend,
+) -> Result<()> {
+    for (item, tags) in memory.tags() {
+        let (owner_kind, owner_id) = match item {
+            crate::tags::TaggedItem::Table(id) => ("table", format!("{:032x}", id.raw())),
+        };
+        for tag in tags {
+            transaction
+                .execute(
+                    "INSERT INTO sheetah_meta_tags (owner_kind, owner_id, tag) VALUES (?, ?, ?)",
+                    params![owner_kind, owner_id, tag],
+                )
+                .map_err(|error| backend_error("store sqlite tag", error))?;
+        }
+    }
+
+    for view in memory.views() {
+        let definition = serde_json::to_string(&view.spec)
+            .map_err(|error| backend_error("serialize sqlite view definition", error))?;
+        transaction
+            .execute(
+                "INSERT INTO sheetah_meta_views (view_id, table_id, name, ordinal, definition)
+                     VALUES (?, ?, ?, ?, ?)",
+                params![
+                    view.id.raw() as i64,
+                    table_id_bytes(view.table_id),
+                    view.name,
+                    view.ordinal as i64,
+                    definition
+                ],
+            )
+            .map_err(|error| backend_error("store sqlite view", error))?;
+    }
+    Ok(())
+}
+
+/// Rewrite only the tables whose mirrors diverged (and, when `dirty_meta`,
+/// the tags/views sections). Removed tables are absent from the mirror, so
+/// their metadata rows are deleted and their cell tables dropped.
+fn flush_dirty_connection(
+    sqlite: &mut Connection,
+    memory: &InMemoryBackend,
+    dirty_tables: &HashSet<TableId>,
+    dirty_meta: bool,
+) -> Result<()> {
+    let transaction = sqlite
+        .transaction()
+        .map_err(|error| backend_error("begin sqlite transaction", error))?;
+    for id in dirty_tables {
+        delete_table_meta(&transaction, &table_id_bytes(*id))?;
+        transaction
+            .execute(
+                &format!("DROP TABLE IF EXISTS {}", quoted(&data_table_name(*id))),
+                [],
+            )
+            .map_err(|error| backend_error("drop sqlite cell table", error))?;
+        if let Some(table) = memory.tables().get(id) {
+            write_table_meta_and_data(&transaction, memory, id, table)?;
+        }
+    }
+    if dirty_meta {
+        transaction
+            .execute_batch(
+                "DELETE FROM sheetah_meta_tags;
+                 DELETE FROM sheetah_meta_views;",
+            )
+            .map_err(|error| backend_error("clear sqlite tags and views", error))?;
+        write_tags_views(&transaction, memory)?;
+    }
+    transaction
+        .commit()
+        .map_err(|error| backend_error("commit sqlite transaction", error))
+}
+
+fn flush_full_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> Result<()> {
     let transaction = sqlite
         .transaction()
         .map_err(|error| backend_error("begin sqlite transaction", error))?;
@@ -1299,194 +1664,10 @@ fn flush_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> Result
         .map_err(|error| backend_error("clear sqlite metadata", error))?;
 
     for (id, table) in memory.tables() {
-        let id_bytes = table_id_bytes(*id);
-        let name = table.name.as_ref().map(|name| name.display_name());
-        let clash = table.name.as_ref().map_or(0, |name| name.clash as i64);
-        transaction
-            .execute(
-                "INSERT INTO sheetah_meta_tables (id, name, clash) VALUES (?, ?, ?)",
-                params![id_bytes, name, clash],
-            )
-            .map_err(|error| backend_error("store sqlite table", error))?;
-
-        for (dependency, dependency_id) in &table.dependencies {
-            transaction
-                .execute(
-                    "INSERT INTO sheetah_meta_dependencies
-                         (table_id, dependency_name, dependency_clash, dependency_id)
-                         VALUES (?, ?, ?, ?)",
-                    params![
-                        id_bytes,
-                        dependency.display_name(),
-                        dependency.clash as i64,
-                        table_id_bytes(*dependency_id)
-                    ],
-                )
-                .map_err(|error| backend_error("store sqlite dependency", error))?;
-        }
-        for (ordinal, optic) in table.derivation.iter().enumerate() {
-            transaction
-                .execute(
-                    "INSERT INTO sheetah_meta_derivations (table_id, ordinal, optic_id)
-                         VALUES (?, ?, ?)",
-                    params![id_bytes, ordinal as i64, optic.id.to_string()],
-                )
-                .map_err(|error| backend_error("store sqlite derivation", error))?;
-        }
-        for field in table.shape.fields() {
-            let schema = field.schema();
-            let column_kind = schema.kind.name();
-            let number_kind = schema.kind.number_kind().map(|kind| kind.as_str());
-            let kind_format = field.kind().format().map(|optic| optic.id.to_string());
-            transaction
-                .execute(
-                    "INSERT INTO sheetah_meta_fields
-                         (table_id, field_id, name, kind_name, kind_type_id, kind_format,
-                          source, column_kind, number_kind)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    params![
-                        id_bytes,
-                        *field.id() as i64,
-                        // Unnamed fields persist as NULL so a reload restores them as
-                        // unnamed (and their positional spreadsheet labels), not as a
-                        // stored name the user never chose.
-                        field.stored_name().map(str::to_string),
-                        field.kind().name(),
-                        field.kind().type_id_hash().to_string(),
-                        kind_format,
-                        schema.source.as_str(),
-                        column_kind,
-                        number_kind
-                    ],
-                )
-                .map_err(|error| backend_error("store sqlite field", error))?;
-        }
-        for (axis, dimension) in [
-            ("columns", &table.shape.columns),
-            ("rows", &table.shape.rows),
-        ] {
-            for (ordinal, field_id) in dimension.order().iter().enumerate() {
-                transaction
-                    .execute(
-                        "INSERT INTO sheetah_meta_dimensions (table_id, axis, ordinal, field_id)
-                             VALUES (?, ?, ?, ?)",
-                        params![id_bytes, axis, ordinal as i64, *field_id as i64],
-                    )
-                    .map_err(|error| backend_error("store sqlite dimension", error))?;
-            }
-            for (ordinal, (field_id, order)) in dimension.sort().iter().enumerate() {
-                let direction = match order {
-                    SortOrder::Ascending => "ascending",
-                    SortOrder::Descending => "descending",
-                };
-                transaction
-                    .execute(
-                        "INSERT INTO sheetah_meta_sorts (table_id, axis, field_id, ordinal, direction)
-                             VALUES (?, ?, ?, ?, ?)",
-                        params![id_bytes, axis, *field_id as i64, ordinal as i64, direction],
-                    )
-                    .map_err(|error| backend_error("store sqlite sort", error))?;
-            }
-        }
-
-        let fields: Vec<(FieldId, ColumnKind)> = table
-            .shape
-            .columns
-            .order()
-            .iter()
-            .map(|field_id| {
-                let kind = table
-                    .shape
-                    .field(*field_id)
-                    .map_or(ColumnSchema::default(), |field| field.schema())
-                    .kind;
-                (*field_id, kind)
-            })
-            .collect();
-        let mut definitions = vec!["_row INTEGER PRIMARY KEY".to_string()];
-        definitions.extend(fields.iter().map(|(field_id, kind)| {
-            format!(
-                "{} {}",
-                quoted(&field_column_name(*field_id)),
-                kind.sqlite_affinity()
-            )
-        }));
-        let data_table = data_table_name(*id);
-        transaction
-            .execute(
-                &format!(
-                    "CREATE TABLE {} ({})",
-                    quoted(&data_table),
-                    definitions.join(", ")
-                ),
-                [],
-            )
-            .map_err(|error| backend_error("create sqlite cell table", error))?;
-
-        let data = memory
-            .table_data()
-            .get(id)
-            .ok_or(SheetahError::TableNotFound(*id))?;
-        let insert_sql = if fields.is_empty() {
-            format!("INSERT INTO {} (_row) VALUES (?)", quoted(&data_table))
-        } else {
-            let columns = fields
-                .iter()
-                .map(|(field_id, _)| quoted(&field_column_name(*field_id)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let placeholders = vec!["?"; fields.len() + 1].join(", ");
-            format!(
-                "INSERT INTO {} (_row, {columns}) VALUES ({placeholders})",
-                quoted(&data_table)
-            )
-        };
-        for row in 0..data.rows().raw() {
-            let mut bound: Vec<rusqlite::types::Value> =
-                vec![rusqlite::types::Value::Integer(row as i64)];
-            for (column, (_, kind)) in fields.iter().enumerate() {
-                bound.push(sql_value(
-                    data.get(Index::new(column as u32), Index::new(row))?,
-                    *kind,
-                )?);
-            }
-            transaction
-                .execute(&insert_sql, rusqlite::params_from_iter(bound.iter()))
-                .map_err(|error| backend_error("store sqlite cell", error))?;
-        }
+        write_table_meta_and_data(&transaction, memory, id, table)?;
     }
 
-    for (item, tags) in memory.tags() {
-        let (owner_kind, owner_id) = match item {
-            crate::tags::TaggedItem::Table(id) => ("table", format!("{:032x}", id.raw())),
-        };
-        for tag in tags {
-            transaction
-                .execute(
-                    "INSERT INTO sheetah_meta_tags (owner_kind, owner_id, tag) VALUES (?, ?, ?)",
-                    params![owner_kind, owner_id, tag],
-                )
-                .map_err(|error| backend_error("store sqlite tag", error))?;
-        }
-    }
-
-    for view in memory.views() {
-        let definition = serde_json::to_string(&view.spec)
-            .map_err(|error| backend_error("serialize sqlite view definition", error))?;
-        transaction
-            .execute(
-                "INSERT INTO sheetah_meta_views (view_id, table_id, name, ordinal, definition)
-                     VALUES (?, ?, ?, ?, ?)",
-                params![
-                    view.id.raw() as i64,
-                    table_id_bytes(view.table_id),
-                    view.name,
-                    view.ordinal as i64,
-                    definition
-                ],
-            )
-            .map_err(|error| backend_error("store sqlite view", error))?;
-    }
+    write_tags_views(&transaction, memory)?;
 
     transaction
         .commit()
@@ -2951,6 +3132,222 @@ mod tests {
         assert_eq!(tables[0].name, "Budget");
         assert_eq!(backend.snapshot(&id).await?.len(), 2);
         std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    /// Rewrite one cell directly in the database, bypassing the mirror, so a
+    /// test can tell whether a later flush rewrote that table or left it be.
+    async fn raw_set_first_cell(backend: &SqliteBackend, id: TableId, value: &str) -> Result<()> {
+        let statement = format!(
+            "UPDATE {} SET {} = ? WHERE _row = 0",
+            quoted(&data_table_name(id)),
+            quoted(&field_column_name(1))
+        );
+        let value = value.to_string();
+        backend
+            .run_on_connection(move |sqlite| {
+                sqlite
+                    .execute(&statement, params![value])
+                    .map_err(|error| backend_error("raw cell update", error))?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn raw_first_cell(backend: &SqliteBackend, id: TableId) -> Result<String> {
+        let statement = format!(
+            "SELECT {} FROM {} WHERE _row = 0",
+            quoted(&field_column_name(1)),
+            quoted(&data_table_name(id))
+        );
+        backend
+            .run_on_connection(move |sqlite| {
+                sqlite
+                    .query_row(&statement, [], |row| row.get::<_, String>(0))
+                    .map_err(|error| backend_error("raw cell read", error))
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn dirty_flush_rewrites_only_changed_tables() -> Result<()> {
+        let path = test_path("dirty-flush-scoped");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+
+        let first = sheet("Sheet1")?;
+        let first_id = first.id();
+        backend.insert(first_id, first).await?;
+        let second = sheet("Sheet2")?;
+        let second_id = second.id();
+        backend.insert(second_id, second).await?;
+        for id in [first_id, second_id] {
+            backend
+                .set_column_schema(id, 1, ColumnSchema::manual(ColumnKind::Text))
+                .await?;
+        }
+        backend.flush().await?;
+
+        // An out-of-band write to the second table must survive a flush that
+        // only the first table is dirty for.
+        raw_set_first_cell(&backend, second_id, "external").await?;
+        backend
+            .set_data(
+                first_id,
+                &Pos::default(),
+                Values2D::new(
+                    Index::new(1),
+                    Index::new(1),
+                    vec![Box::new("mine".to_string())],
+                )?,
+            )
+            .await?;
+        backend.flush().await?;
+
+        assert_eq!(raw_first_cell(&backend, first_id).await?, "mine");
+        assert_eq!(raw_first_cell(&backend, second_id).await?, "external");
+
+        let mut reopened = SqliteBackend::new(options(&path));
+        reopened.setup().await?;
+        assert_eq!(reopened.snapshot(&first_id).await?[0][0], "mine");
+        assert_eq!(reopened.snapshot(&second_id).await?[0][0], "external");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clean_flush_is_noop_and_set_cell_fast_path_stays_clean() -> Result<()> {
+        let path = test_path("dirty-flush-clean");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+
+        let first = sheet("Sheet1")?;
+        let first_id = first.id();
+        backend.insert(first_id, first).await?;
+        let second = sheet("Sheet2")?;
+        let second_id = second.id();
+        backend.insert(second_id, second).await?;
+        for id in [first_id, second_id] {
+            backend
+                .set_column_schema(id, 1, ColumnSchema::manual(ColumnKind::Text))
+                .await?;
+        }
+        backend.flush().await?;
+
+        raw_set_first_cell(&backend, second_id, "external").await?;
+        // Clean table: the single-cell UPDATE persists directly, so the
+        // following flush has nothing to rewrite anywhere.
+        backend
+            .set_cell(first_id, &Pos::default(), Box::new("fast".to_string()))
+            .await?;
+        backend.flush().await?;
+
+        assert_eq!(raw_first_cell(&backend, first_id).await?, "fast");
+        assert_eq!(raw_first_cell(&backend, second_id).await?, "external");
+
+        let mut reopened = SqliteBackend::new(options(&path));
+        reopened.setup().await?;
+        assert_eq!(reopened.snapshot(&first_id).await?[0][0], "fast");
+        assert_eq!(reopened.snapshot(&second_id).await?[0][0], "external");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dirty_meta_flush_persists_tags_and_views_without_table_changes() -> Result<()> {
+        let path = test_path("dirty-flush-meta");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+
+        let table = sheet("Sheet1")?;
+        let id = table.id();
+        backend.insert(id, table).await?;
+        backend.flush().await?;
+
+        let item = crate::tags::TaggedItem::Table(id);
+        backend.set_tags(item, vec!["budget".to_string()]).await?;
+        let mut view = ViewDefinition::implicit(id);
+        view.name = "Review".to_string();
+        backend.set_view(&view).await?;
+        backend.flush().await?;
+
+        let mut reopened = SqliteBackend::new(options(&path));
+        reopened.setup().await?;
+        assert_eq!(reopened.tags_for(item).await?, ["budget"]);
+        let views = reopened.list_views(id).await?;
+        assert!(views.iter().any(|loaded| loaded.name == "Review"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dirty_flush_drops_removed_table_data_and_metadata() -> Result<()> {
+        let path = test_path("dirty-flush-removed");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+
+        let first = sheet("Sheet1")?;
+        let first_id = first.id();
+        backend.insert(first_id, first).await?;
+        let second = sheet("Sheet2")?;
+        let second_id = second.id();
+        backend.insert(second_id, second).await?;
+        backend.flush().await?;
+
+        backend.remove_table(second_id).await?;
+        backend.flush().await?;
+
+        let mut reopened = SqliteBackend::new(options(&path));
+        reopened.setup().await?;
+        let tables = reopened.list_tables().await?;
+        assert_eq!(tables.len(), 1);
+        let data_name = data_table_name(second_id);
+        let remaining = reopened
+            .run_on_connection(move |sqlite| {
+                sqlite
+                    .query_row(
+                        "SELECT count(*) FROM sqlite_master WHERE name = ?",
+                        params![data_name],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map_err(|error| backend_error("count data tables", error))
+            })
+            .await?;
+        assert_eq!(remaining, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_flush_restores_dirty_marks() -> Result<()> {
+        let path = test_path("dirty-flush-failure");
+        let _ = std::fs::remove_file(&path);
+        let mut backend = SqliteBackend::new(options(&path));
+        backend.setup().await?;
+
+        let first = sheet("Sheet1")?;
+        let first_id = first.id();
+        backend.insert(first_id, first).await?;
+        backend.flush().await?;
+
+        let second = sheet("Sheet2")?;
+        let second_id = second.id();
+        backend.insert(second_id, second).await?;
+
+        // Force the flush to fail before its job runs, then restore the
+        // connection: the pending insert must still persist on retry.
+        let connection = {
+            let mut guard = backend.connection.lock().await;
+            guard.take().expect("setup opened the connection")
+        };
+        assert!(backend.flush().await.is_err());
+        *backend.connection.lock().await = Some(connection);
+        backend.flush().await?;
+
+        let mut reopened = SqliteBackend::new(options(&path));
+        reopened.setup().await?;
+        let tables = reopened.list_tables().await?;
+        assert_eq!(tables.len(), 2);
         Ok(())
     }
 }
