@@ -30,7 +30,7 @@ use sheetah_model::frontend::{
 };
 use sheetah_model::frontend::{selection_range, CursorMovement};
 use sheetah_model::frontend::{Command, CommandPalette, CommandStep, Key};
-use sheetah_model::frontend::{KeyModifiers, Keybindings, Settings};
+use sheetah_model::frontend::{FilePickerMode, KeyModifiers, Keybindings, Settings};
 use sheetah_model::frontend::{NodeId, NodeKind, TreeView, WorkspaceTree};
 use sheetah_model::frontend::{
     NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState,
@@ -797,6 +797,10 @@ impl SheetahApp {
         if prompt_before == Some(kind) {
             return;
         }
+        if self.settings.files.file_picker == FilePickerMode::InApp {
+            // The in-app choice: leave the typed prompt as the surface.
+            return;
+        }
         let session = self.session.clone();
         match kind {
             PathPrompt::ImportCsv => {
@@ -874,6 +878,11 @@ impl SheetahApp {
             return;
         };
         if command_step_signature(&self.state()) == step_before || !step.free_text {
+            return;
+        }
+        if self.settings.files.file_picker == FilePickerMode::InApp {
+            // The in-app choice: the typed step remains the surface (the
+            // desktop shell has no filesystem browser of its own).
             return;
         }
         // (success label, failure label) for the status-line notice.
