@@ -4710,9 +4710,9 @@ mod tests {
             });
             let now = std::time::Instant::now();
             if open {
-                if stable_since.map_or(false, |t| {
-                    now.duration_since(t) >= std::time::Duration::from_secs(2)
-                }) {
+                if stable_since
+                    .is_some_and(|t| now.duration_since(t) >= std::time::Duration::from_secs(2))
+                {
                     break;
                 }
                 if stable_since.is_none() {
@@ -5086,7 +5086,7 @@ mod tests {
                 // unsorted grid as a pixel drift instead of failing loudly.
                 let first_row_value = if cycles == 2 { "item10" } else { "2" };
                 let sort_marker = if cycles == 2 { '▼' } else { '▲' };
-                let mut done = false;
+                let mut done: bool;
                 // Wall-clock budget, not attempt count: slow CI runners need
                 // real seconds for the Tokio demo sequence to land.
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -5176,7 +5176,7 @@ mod tests {
                     .detach();
                 });
                 // Poll until the formula results are visible (see the sort arm).
-                let mut done = false;
+                let mut done: bool;
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
                 loop {
                     cx.run_until_parked();
