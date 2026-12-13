@@ -70,11 +70,15 @@ mod tests {
             .map(|feature| feature.id())
             .collect();
         // `table-management` and `quit` are the CLI's ✅ cells in the
-        // frontend capability matrix (`grid` is ➖, `command-palette` is 🚧
-        // partial — neither counts as supported).
+        // frontend capability matrix (`grid` is ➖, `command-palette` and the
+        // notes groups are 🚧 partial — neither counts as supported).
         assert_eq!(ids, ["table-management", "quit"]);
         assert!(frontend.supports(FrontendFeature::TableManagement));
         assert!(frontend.supports(FrontendFeature::Quit));
+        assert!(
+            !frontend.supports(FrontendFeature::NotesBrowse),
+            "CLI notes list/show exist, but links/backlinks are not exposed"
+        );
         assert!(!frontend.supports(FrontendFeature::Grid));
         assert!(!frontend.supports(FrontendFeature::CommandPalette));
     }
