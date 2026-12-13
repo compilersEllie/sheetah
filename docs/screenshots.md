@@ -238,7 +238,9 @@ This is the UI from PR #19: one editable 4x4 grid with cell editing and window c
 ## Parallax Android screenshots
 
 `sheetah-parallax/docs/screenshots/` holds on-device captures of the Android shell
-(`dev.sheetah.parallax`): the notes editor and Markdown preview, the spreadsheet grid, the vault
+(`dev.sheetah.parallax`): the notes editor and Markdown preview (including
+`notes-links-dark.png`: tappable inline links plus Links/Backlinks sections, captured on the
+Pixel_7 emulator against vault notes seeded for the capture), the spreadsheet grid, the vault
 tree, table rename and the column editor. The app follows the OS light/dark setting, so the
 committed captures are in dark mode at 1080x2400 (Pixel 6 / Pixel_7 emulator), regenerated
 2026-12-12. The old delete-confirmation capture was removed: deletion is one-click with no

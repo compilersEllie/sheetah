@@ -3137,6 +3137,8 @@ impl Demo {
                         "note-span",
                         line_index * 1024 + span_index,
                     ))
+                    .flex()
+                    .items_center()
                     .child(span.text.clone());
                 if span.style.contains(InlineStyle::BOLD) {
                     el = el.font_weight(FontWeight::BOLD);
@@ -3160,7 +3162,10 @@ impl Demo {
                     .filter(|dest| followable_note_link_dest(dest))
                 {
                     let target = dest.to_string();
-                    el = el.on_click(cx.listener(move |this, _, _, cx| {
+                    // Vertical padding: glyph-only bounds are a ~15dp touch
+                    // target; taps landing on the row place the cursor
+                    // instead of following the link.
+                    el = el.py(px(10.)).on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.follow_note_link(target.clone(), cx);
                     }));
