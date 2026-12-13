@@ -5425,10 +5425,10 @@ mod tests {
             .zip(tile_abs_sum.iter())
             .fold(
                 (0u64, 0u64, false),
-                |(pct, mean, found), (diff, count, abs_sum)| {
+                |(pct, mean, found), ((diff, count), abs_sum)| {
                     let count = (*count).max(1);
-                    let tile_pct = **diff * 100 / count;
-                    let tile_mean = **abs_sum / (3 * count);
+                    let tile_pct = *diff * 100 / count;
+                    let tile_mean = *abs_sum / (3 * count);
                     (
                         pct.max(tile_pct),
                         mean.max(tile_mean),
