@@ -29,9 +29,14 @@ index (lowercased 3-char sequences → posting lists).
 
 ## Consumers
 
-- Notes full-text search (`NotesSearchMode::FullText` in `notes_session.rs`)
-  builds the index over the parsed note bodies per refresh and maps hits
-  back to snippets/lines (`indexed_body_search_hits` in `note_search.rs`).
+- Notes unified search (`NotesSearchMode::Search` in `notes_session.rs`): one overlay for
+  quick-switch and full-text alike (both the `notes.quick_switch` Ctrl+P and
+  `notes.full_text_search` Ctrl+F chords open it). Fuzzy title/alias/tag hits rank first
+  (a note that also matches in the body keeps its fuzzy position and shows the body
+  snippet), then body-only hits; `/regex/` queries search bodies only. The trigram index
+  over note bodies is cached in the session (`search_body_hits` builds it once from the
+  store and reuses it across keystrokes, invalidated at every mutation funnel —
+  save/create/delete/rename/refresh), so repeated searches touch no store IO.
 - Cell search (`SpreadsheetSession::search_cells`) keeps a maintained index
   for the active table, keyed by `(cells_version, table_id)` and rebuilt
   when stale. The palette's multi-step **Search cells…** flow

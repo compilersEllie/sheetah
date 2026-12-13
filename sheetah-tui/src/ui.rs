@@ -772,7 +772,7 @@ fn push_styled(spans: &mut Vec<(String, Style)>, text: String, style: Style) {
     }
 }
 
-/// The quick switcher / full-text search panel: query, ranked hits, and footer hints.
+/// The unified search panel: query, ranked hits, and footer hints.
 pub fn note_search_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static>> {
     let placeholder = search_placeholder(state);
     let query = if state.search_query.is_empty() {
@@ -1657,7 +1657,7 @@ mod tests {
     #[test]
     fn note_search_lines_render_the_query_and_ranked_hits() {
         let mut state = notes_state("");
-        state.search_mode = Some(NotesSearchMode::FullText);
+        state.search_mode = Some(NotesSearchMode::Search);
         state.search_query = "tent".to_owned();
         state.search_results = vec![SearchHit {
             id: note_id("Trip"),

@@ -13,9 +13,9 @@ use crate::note::{
     normalize_note_id, resolve_media_path, retitle_source, rewrite_note_links,
     set_frontmatter_property,
 };
-use crate::note_search::{SearchHit, indexed_body_search_hits, quick_switch_hits};
+use crate::note_search::{SearchHit, body_hits_from_index, unified_search_hits};
 use crate::note_store::NoteStore;
-use crate::search_index::parse_search_query;
+use crate::search_index::{SearchQuery, TextSearchIndex, parse_search_query};
 use crate::session::error_status;
 use crate::tags::parse_tag_query;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -35,12 +35,11 @@ pub enum NotesInputMode {
     List,
 }
 
-/// Which find overlay is open, if any. The quick switcher ranks titles and aliases; full-text
-/// search matches note bodies and shows a snippet.
+/// The one find overlay: a single search over titles, aliases, and tags
+/// (fuzzy-ranked) merged with body matches (see `note_search`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NotesSearchMode {
-    QuickSwitch,
-    FullText,
+    Search,
 }
 
 /// One embedded note shown inline by the selected note.
@@ -337,6 +336,16 @@ pub struct NotesSession<S: NoteStore> {
     version: Arc<Mutex<u64>>,
     undo_stack: Arc<Mutex<VecDeque<EditorSnapshot>>>,
     redo_stack: Arc<Mutex<VecDeque<EditorSnapshot>>>,
+    /// Lazily built body-search index over the loaded summaries (document
+    /// id = summary position), rebuilt only on invalidation — never per
+    /// keystroke. See `ensure_search_cache`.
+    search_cache: Arc<Mutex<Option<SearchCache>>>,
+}
+
+/// Cached full-text index: document ids index into `summaries`.
+struct SearchCache {
+    index: crate::search_index::TextSearchIndex,
+    summaries: Vec<NoteSummary>,
 }
 
 /// One restorable point of an edit session.
@@ -388,6 +397,7 @@ impl<S: NoteStore> Clone for NotesSession<S> {
             version: Arc::clone(&self.version),
             undo_stack: Arc::clone(&self.undo_stack),
             redo_stack: Arc::clone(&self.redo_stack),
+            search_cache: Arc::clone(&self.search_cache),
         }
     }
 }
@@ -405,6 +415,7 @@ impl<S: NoteStore> NotesSession<S> {
             version: Arc::new(Mutex::new(0)),
             undo_stack: Arc::new(Mutex::new(VecDeque::new())),
             redo_stack: Arc::new(Mutex::new(VecDeque::new())),
+            search_cache: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -593,18 +604,20 @@ impl<S: NoteStore> NotesSession<S> {
     /// `error:` status survives a successful refresh. See the refresh spec in
     /// `docs/cross_surface_notes_tables.md` §5.1.
     pub async fn refresh(&self) -> Result<()> {
+        // External edits may have changed any body: drop the search cache
+        // (rebuilt lazily by the search re-run below or the next keystroke).
+        self.invalidate_search_cache();
         let (selected_uid, guarded, search) = {
             let state = self.state.lock().expect("notes state lock");
             (
                 state.selected.as_ref().map(|id| id.uid),
                 state.editing || state.property_edit.is_some(),
-                state
-                    .search_mode
-                    .map(|mode| (mode, state.search_query.clone())),
+                state.search_mode.map(|_| state.search_query.clone()),
             )
         };
         let expected = self.bump();
         let store = Arc::clone(&self.store);
+        let search_cache = Arc::clone(&self.search_cache);
         let search_for_apply = search.clone();
 
         let result = async move {
@@ -623,19 +636,29 @@ impl<S: NoteStore> NotesSession<S> {
                 _ => None,
             };
             let hits = match &search {
-                Some((mode, query)) => Some(match mode {
-                    NotesSearchMode::QuickSwitch => quick_switch_hits(query, &notes),
-                    NotesSearchMode::FullText if query.trim().is_empty() => Vec::new(),
-                    NotesSearchMode::FullText => {
-                        let mut parsed = Vec::new();
-                        for summary in &notes {
+                Some(query) => {
+                    let parsed_query = parse_search_query(query);
+                    let body_hits = if query.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        let mut index = TextSearchIndex::new();
+                        for (position, summary) in notes.iter().enumerate() {
                             if let Ok(note) = store.get_note(&summary.id.uid).await {
-                                parsed.push(note);
+                                index.add(position as u64, note.body);
                             }
                         }
-                        indexed_body_search_hits(&parse_search_query(query), &parsed)
-                    }
-                }),
+                        let hits = body_hits_from_index(&parsed_query, &notes, &index);
+                        *search_cache.lock().expect("search cache lock") = Some(SearchCache {
+                            index,
+                            summaries: notes.clone(),
+                        });
+                        hits
+                    };
+                    Some(match &parsed_query {
+                        SearchQuery::Regex(_) => body_hits,
+                        SearchQuery::Literal(_) => unified_search_hits(query, &notes, &body_hits),
+                    })
+                }
                 None => None,
             };
             Ok::<_, SheetahError>((notes, loaded, report, hits))
@@ -662,8 +685,8 @@ impl<S: NoteStore> NotesSession<S> {
                             }
                         }
                     }
-                    if let (Some(hits), Some((mode, query))) = (hits, &search_for_apply)
-                        && state.search_mode == Some(*mode)
+                    if let (Some(hits), Some(query)) = (hits, &search_for_apply)
+                        && state.search_mode == Some(NotesSearchMode::Search)
                         && &state.search_query == query
                     {
                         state.search_results = hits;
@@ -942,25 +965,76 @@ impl<S: NoteStore> NotesSession<S> {
         Ok(())
     }
 
-    /// Open the quick switcher with an empty query.
-    pub fn begin_quick_switch(&self) {
-        self.begin_search(NotesSearchMode::QuickSwitch);
-    }
-
-    /// Open the full-text search overlay with an empty query.
-    pub fn begin_full_text_search(&self) {
-        self.begin_search(NotesSearchMode::FullText);
-    }
-
-    fn begin_search(&self, mode: NotesSearchMode) {
+    /// Open the unified search overlay with an empty query (every note
+    /// listed; typing narrows by title/alias/tag and adds body matches).
+    pub fn begin_search(&self) {
         let mut state = self.state.lock().expect("notes state lock");
-        state.search_mode = Some(mode);
+        state.search_mode = Some(NotesSearchMode::Search);
         state.search_query.clear();
         state.search_results.clear();
         state.search_selected = 0;
         if state.status.starts_with("error:") {
             state.status = "ready".to_owned();
         }
+    }
+
+    /// Open the unified search (alias for the Ctrl+P chord and existing
+    /// quick-switch call sites; there is one search UI now).
+    pub fn begin_quick_switch(&self) {
+        self.begin_search();
+    }
+
+    /// Open the unified search (alias for the Ctrl+F chord and existing
+    /// full-text call sites; there is one search UI now).
+    pub fn begin_full_text_search(&self) {
+        self.begin_search();
+    }
+
+    /// Drop the cached body index; the next body search rebuilds it.
+    /// Called at every mutation funnel (save/create/delete/rename/refresh)
+    /// so cached hits never outlive the bodies they came from.
+    fn invalidate_search_cache(&self) {
+        self.search_cache.lock().expect("search cache lock").take();
+    }
+
+    /// Body hits for `query` from the cached index, building it from the
+    /// store on first use (or when the loaded summaries have changed).
+    /// Keystrokes after the build touch no store IO and no re-indexing.
+    async fn search_body_hits(
+        &self,
+        query: &SearchQuery,
+        summaries: &[NoteSummary],
+    ) -> Result<Vec<SearchHit>> {
+        let fresh = {
+            let cache = self.search_cache.lock().expect("search cache lock");
+            cache.as_ref().is_some_and(|cache| {
+                cache.summaries.len() == summaries.len()
+                    && cache
+                        .summaries
+                        .iter()
+                        .zip(summaries)
+                        .all(|(cached, current)| cached.id.uid == current.id.uid)
+            })
+        };
+        if !fresh {
+            let store = Arc::clone(&self.store);
+            let store = store.read().await;
+            let mut index = TextSearchIndex::new();
+            for (position, summary) in summaries.iter().enumerate() {
+                if let Ok(note) = store.get_note(&summary.id.uid).await {
+                    index.add(position as u64, note.body);
+                }
+            }
+            drop(store);
+            let mut cache = self.search_cache.lock().expect("search cache lock");
+            *cache = Some(SearchCache {
+                index,
+                summaries: summaries.to_vec(),
+            });
+        }
+        let cache = self.search_cache.lock().expect("search cache lock");
+        let cache = cache.as_ref().expect("cache just built or verified");
+        Ok(body_hits_from_index(query, &cache.summaries, &cache.index))
     }
 
     pub fn push_search_char(&self, character: char) {
@@ -1009,32 +1083,29 @@ impl<S: NoteStore> NotesSession<S> {
         state.search_selected = next.rem_euclid(count as i32) as usize;
     }
 
-    /// Recompute the find-overlay results for the current mode and query.
+    /// Recompute the unified search results for the current query: fuzzy
+    /// title/alias/tag hits ranked first, body hits merged in (regex
+    /// queries search bodies only). An empty query lists every note.
     pub async fn run_search(&self) -> Result<()> {
-        let (mode, query, notes) = {
+        let (query, notes) = {
             let state = self.state.lock().expect("notes state lock");
-            let Some(mode) = state.search_mode else {
+            if state.search_mode.is_none() {
                 return Ok(());
-            };
-            (mode, state.search_query.clone(), state.notes.clone())
-        };
-        let results = match mode {
-            NotesSearchMode::QuickSwitch => quick_switch_hits(&query, &notes),
-            NotesSearchMode::FullText if query.trim().is_empty() => Vec::new(),
-            NotesSearchMode::FullText => {
-                let store = Arc::clone(&self.store);
-                let store = store.read().await;
-                let mut parsed = Vec::new();
-                for summary in &notes {
-                    if let Ok(note) = store.get_note(&summary.id.uid).await {
-                        parsed.push(note);
-                    }
-                }
-                indexed_body_search_hits(&parse_search_query(&query), &parsed)
             }
+            (state.search_query.clone(), state.notes.clone())
+        };
+        let parsed_query = parse_search_query(&query);
+        let body_hits = if query.trim().is_empty() {
+            Vec::new()
+        } else {
+            self.search_body_hits(&parsed_query, &notes).await?
+        };
+        let results = match &parsed_query {
+            SearchQuery::Regex(_) => body_hits,
+            SearchQuery::Literal(_) => unified_search_hits(&query, &notes, &body_hits),
         };
         let mut state = self.state.lock().expect("notes state lock");
-        if state.search_mode == Some(mode) && state.search_query == query {
+        if state.search_mode == Some(NotesSearchMode::Search) && state.search_query == query {
             state.search_results = results;
             state.search_selected = 0;
         }
@@ -1175,6 +1246,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Write `source` for note `id`, reload the note list, and refresh the selected view.
     async fn save_source(&self, id: &NoteId, source: String) -> Result<()> {
+        self.invalidate_search_cache();
         let expected = self.bump();
         let store = Arc::clone(&self.store);
         let note_id = id.clone();
@@ -1217,6 +1289,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Create a note under `name` and select it. The store assigns a fresh uid unless a note
     /// already answering to that name is replaced through a save.
     pub async fn create_note(&self, name: &str, source: impl Into<String>) -> Result<()> {
+        self.invalidate_search_cache();
         NoteId::new(NoteUid::new(), name)?;
         let source = source.into();
         let name = name.to_owned();
@@ -1252,6 +1325,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Delete the selected note and select the next one in list order.
     pub async fn delete_note(&self) -> Result<()> {
+        self.invalidate_search_cache();
         let Some(id) = self
             .state
             .lock()
@@ -1308,6 +1382,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// name-based links to it are rewritten so nothing dangles. Cached labels refresh lazily
     /// with the reloaded list.
     pub async fn rename_note(&self, name: &str) -> Result<()> {
+        self.invalidate_search_cache();
         let Some(old_id) = self
             .state
             .lock()
