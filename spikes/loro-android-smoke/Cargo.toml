@@ -1,0 +1,16 @@
+# Throwaway Android build smoke test for Loro (ADR gate 4, Q18).
+# Deliberately standalone (own workspace/lockfile) and dependency-minimal:
+# it isolates "does loro 1.20.0 compile and link for Android targets"
+# from sheetah-model/rusqlite cross-compilation noise. See
+# docs/loro_collaboration_research.md.
+[package]
+name = "loro-android-smoke"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Throwaway Android build smoke test for Loro (not production code)"
+
+[workspace]
+
+[dependencies]
+loro = "=1.20.0"
