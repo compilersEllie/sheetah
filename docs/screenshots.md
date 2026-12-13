@@ -5,6 +5,22 @@ same layout and styling as the desktop app without needing a display server. The
 captured from the real `sheetah-tui` binary running in a fixed-size tmux pane, then rendered to PNG
 from its ANSI pane capture.
 
+## Gallery
+
+For the showcase view, see [`gallery.md`](gallery.md): every image below
+plus the terminal backend-tree shot and the Parallax Android captures in
+one scroll, grouped by surface with a capability matrix up top and a
+"how to get there" line per shot. It is generated from the manifest in
+`scripts/build-gallery.py` (which also renders the standalone, filterable
+[`gallery.html`](gallery.html)); run `python3 scripts/build-gallery.py`
+to refresh it after regenerating any screenshot, and
+`python3 scripts/build-gallery.py --check` to verify coverage. CI runs
+that check beside the Markdown link check, and the GitHub Pages site
+(`scripts/build-site.py`, `.github/workflows/pages.yml`) publishes this
+documentation and the gallery at
+<https://blog.mimir.systems/sheetah/>. The sections below remain
+the deep-dive captions and per-script regeneration commands.
+
 ## Current UI
 
 ![Multi-table spreadsheet with the file-tree sidebar](screenshots/multi-table.png)
@@ -298,6 +314,13 @@ The golden set covers every state above plus the column pair (seeded exactly lik
 `capture-gpui-column-shots.sh`). Parallax captures are not golden-tested: they are manual
 emulator screenshots (see below), so the Android side is kept honest by review and by the
 shell spec's seam tests in `docs/parallax_shell_spec.md`.
+
+After regenerating goldens, refresh the showcase with
+`python3 scripts/build-gallery.py` and commit `docs/gallery.md` /
+`docs/gallery.html` too. The generator's `--check` mode (run in CI next to
+the link check) fails if a committed PNG is missing from the gallery
+manifest, if the golden test checks a file the manifest does not flag as a
+golden, or if the generated gallery files are stale.
 
 ## Regenerating a screenshot
 
