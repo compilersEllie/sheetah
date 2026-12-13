@@ -72,6 +72,17 @@ chosen workspace directory.
   Auto/Light/Dark setting in its Files sidebar; see
   [`parallax_shell_spec.md`](parallax_shell_spec.md).
 
+### `files`
+
+- `file_picker`: `"system"` (default) opens the operating system's file/folder dialog for
+  path answers (workspace directory, CSV import/export, backend path) where the shell
+  supports one; `"in-app"` uses the shell's own filesystem browser instead (Parallax), or
+  the typed prompt where no browser exists (GPUI/TUI). The Parallax shell exposes the
+  choice as a System/In-app setting in its Settings page and persists it to the workspace
+  config on persistent builds. The workspace-directory step always browses in-app on
+  Android: the platform layer has no folder picker, and SAF tree URIs cannot back the
+  path-based stores.
+
 ### `editor`
 
 - `column_width_per_char`: horizontal pixels per character when sizing grid columns in the GPUI
@@ -116,11 +127,12 @@ Rules:
 
 ## Where settings apply
 
-- `sheetah-gpui`: database path, notes vault, appearance, editor sizing, and both keybinding
-  groups.
+- `sheetah-gpui`: database path, notes vault, appearance, file picker, editor sizing, and both
+  keybinding groups.
 - `sheetah-tui`: database path (interactive and CLI) and grid keybindings.
-- `sheetah-parallax`: appearance mode (Auto/Light/Dark, Auto by default). The Android shell
-  otherwise runs on in-memory sessions.
+- `sheetah-parallax`: appearance mode (Auto/Light/Dark, Auto by default) and the file-picker
+  choice. The Android shell otherwise runs on in-memory sessions on builds without the
+  SQLite feature, and persists to the app-private files directory on persistent builds.
 
 Settings are read once at startup; restart the frontend after editing a file. Programmatic writes
 use `Settings::write_to` in `sheetah-model`.

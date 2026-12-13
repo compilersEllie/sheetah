@@ -16,9 +16,9 @@ use parallax::prelude::*;
 use parallax::widgets::text_field::{TextField, TextFieldEvent, TextFieldPart};
 use parallax::widgets::{ControlSize, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
-    self, ColorMode, Command, InlineStyle, InputMode, MarkdownLineKind, NotesSession, PaletteEntry,
-    PathPrompt, SessionWorker, SpreadsheetSession, TableId, TableSummary, looks_like_markdown,
-    render_markdown_cached, spreadsheet_column_name,
+    self, ColorMode, Command, FilePickerMode, InlineStyle, InputMode, MarkdownLineKind,
+    NotesSession, PaletteEntry, PathPrompt, SessionWorker, SpreadsheetSession, TableId,
+    TableSummary, looks_like_markdown, render_markdown_cached, spreadsheet_column_name,
 };
 #[cfg(feature = "backend-sqlite")]
 use sheetah_model::frontend::{BackendConfig, Settings};
@@ -401,6 +401,16 @@ struct FsEntry {
     name: String,
     path: std::path::PathBuf,
     is_dir: bool,
+}
+
+/// What answering from the filesystem browser means: the workspace step
+/// takes the browsed folder, an import takes the tapped file, and an
+/// export takes the browsed folder plus the suggested file name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FsBrowserAction {
+    Workspace,
+    Import,
+    Export,
 }
 
 /// List `dir`'s entries, directories first then files, each name-sorted.
@@ -1172,6 +1182,10 @@ struct Demo {
     /// Outcome of the last native file dialog (picked path or the error it
     /// surfaced), shown beside the sheet status until the next dialog runs.
     dialog_notice: Option<String>,
+    /// `System` opens the OS document picker for CSV paths; `InApp` uses
+    /// the filesystem browser below instead (the workspace step always
+    /// browses: the platform layer has no folder picker).
+    file_picker_mode: FilePickerMode,
     /// Directory the working-area filesystem browser is showing, while a
     /// `workspace.switch` step is open (`None` until the step first appears).
     fs_browser_dir: Option<std::path::PathBuf>,
@@ -1232,6 +1246,23 @@ fn persist_appearance_mode(dir: &std::path::Path, mode: ColorMode) {
     }
 }
 
+/// Persist a file-picker choice into the workspace config (best-effort).
+#[cfg(feature = "backend-sqlite")]
+fn persist_file_picker_mode(dir: &std::path::Path, mode: FilePickerMode) {
+    let path = dir.join(sheetah_model::frontend::WORKSPACE_CONFIG_FILE);
+    let mut config = match sheetah_model::frontend::WorkspaceConfig::load_or_default(&path) {
+        Ok(config) => config,
+        Err(error) => {
+            log::warn!("ignoring unreadable workspace config: {error}");
+            return;
+        }
+    };
+    config.settings.files.file_picker = mode;
+    if let Err(error) = config.write_to(&path) {
+        log::warn!("cannot persist file picker choice: {error}");
+    }
+}
+
 /// Where the persistent sessions live on this platform. Builds without the
 /// SQLite feature have no persistent root; the fields are cfg-gated so the
 /// same type flows through startup on every target.
@@ -1240,6 +1271,21 @@ struct PersistentRoot {
     dir: std::path::PathBuf,
     #[cfg(feature = "backend-sqlite")]
     settings: Settings,
+}
+
+impl PersistentRoot {
+    /// The file-picker preference from the overlaid settings (system picker
+    /// on builds without persistent settings).
+    fn file_picker(&self) -> FilePickerMode {
+        #[cfg(feature = "backend-sqlite")]
+        {
+            self.settings.files.file_picker
+        }
+        #[cfg(not(feature = "backend-sqlite"))]
+        {
+            FilePickerMode::System
+        }
+    }
 }
 
 /// Startup handles, built synchronously so `Demo::new` never blocks; [`startup`]
@@ -1526,13 +1572,15 @@ impl Demo {
     }
 
     /// When a dispatch opens a CSV path prompt (palette entries, or any
-    /// future direct command), open the platform dialog and answer the
-    /// prompt with the pick. On Android the runtime's SAF picker copies
-    /// picks to the cache directory, so the returned path is a real file
-    /// the session can import; for export, the save dialog answers a cache
-    /// file that `commit_saved_file` copies to the chosen document after
-    /// the commit writes it. Cancelling leaves the typed prompt (the
-    /// sheet view has no path field, so this is the usable path on touch).
+    /// future direct command), answer it from the platform dialog — or,
+    /// when the file-picker setting is `InApp`, leave the prompt open and
+    /// let the filesystem browser panel (`fs_browser_panel`) answer it.
+    /// On Android the runtime's SAF picker copies picks to the cache
+    /// directory, so the returned path is a real file the session can
+    /// import; for export, the save dialog answers a cache file that
+    /// `commit_saved_file` copies to the chosen document after the commit
+    /// writes it. Cancelling leaves the typed prompt (the sheet view has
+    /// no path field, so this is the usable path on touch).
     fn open_path_prompt_dialog(
         &mut self,
         prompt_before: Option<PathPrompt>,
@@ -1546,7 +1594,10 @@ impl Demo {
             return;
         }
         self.dialog_notice = None;
-        let session = self.session.clone();
+        if self.file_picker_mode == FilePickerMode::InApp {
+            self.ensure_fs_browser();
+            return;
+        }
         match kind {
             PathPrompt::ImportCsv => {
                 let receiver = cx.prompt_for_paths(PathPromptOptions {
@@ -1567,25 +1618,8 @@ impl Demo {
                     let Some(path) = picked else {
                         return;
                     };
-                    let picked_name = path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.display().to_string());
                     this.update(cx, |this, cx| {
-                        this.run_on_worker(
-                            cx,
-                            async move {
-                                replace_path_draft(&session, &path.to_string_lossy());
-                                session.dispatch(Command::Commit).await
-                            },
-                            move |this, cx, result| {
-                                this.dialog_notice = Some(match result {
-                                    Ok(_) => format!("Imported {picked_name}"),
-                                    Err(error) => format!("Import failed: {error}"),
-                                });
-                                cx.notify();
-                            },
-                        );
+                        this.apply_prompt_pick(PathPrompt::ImportCsv, path, true, cx)
                     })
                     .ok();
                 })
@@ -1611,42 +1645,7 @@ impl Demo {
                         return;
                     };
                     this.update(cx, |this, cx| {
-                        this.run_on_worker(
-                            cx,
-                            async move {
-                                replace_path_draft(&session, &path.to_string_lossy());
-                                let result = session.dispatch(Command::Commit).await;
-                                (path, result)
-                            },
-                            move |this, cx, (path, result)| {
-                                let _succeeded = result.is_ok();
-                                let notice = match result {
-                                    Ok(_) => format!("Exported to {}", path.display()),
-                                    Err(error) => format!("Export failed: {error}"),
-                                };
-                                #[cfg(target_os = "android")]
-                                let notice = if _succeeded {
-                                    // The save dialog answered a cache file; copy
-                                    // it to the document the user chose.
-                                    let copy_error = this.window_handle.and_then(|handle| {
-                                        cx.update_window(handle, |_view, window, _cx| {
-                                            parallax::android::commit_saved_file(window, &path)
-                                                .map_err(|error| error.to_string())
-                                        })
-                                        .ok()
-                                        .and_then(|copied| copied.err())
-                                    });
-                                    match copy_error {
-                                        None => "Exported".to_string(),
-                                        Some(error) => format!("Export failed: {error}"),
-                                    }
-                                } else {
-                                    notice
-                                };
-                                this.dialog_notice = Some(notice);
-                                cx.notify();
-                            },
-                        );
+                        this.apply_prompt_pick(PathPrompt::ExportCsv, path, true, cx)
                     })
                     .ok();
                 })
@@ -1655,16 +1654,261 @@ impl Demo {
         }
     }
 
+    /// Answer the open CSV path prompt with `path`: sync the draft, commit
+    /// on the worker, and surface the outcome beside the status line. On
+    /// Android an export pick is a cache file; after the commit writes it,
+    /// `commit_saved_file` copies it to the chosen document.
+    fn apply_prompt_pick(
+        &mut self,
+        kind: PathPrompt,
+        path: std::path::PathBuf,
+        _via_document_picker: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.session.clone();
+        match kind {
+            PathPrompt::ImportCsv => {
+                let picked_name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                self.run_on_worker(
+                    cx,
+                    async move {
+                        replace_path_draft(&session, &path.to_string_lossy());
+                        session.dispatch(Command::Commit).await
+                    },
+                    move |this, cx, result| {
+                        this.dialog_notice = Some(match result {
+                            Ok(_) => format!("Imported {picked_name}"),
+                            Err(error) => format!("Import failed: {error}"),
+                        });
+                        cx.notify();
+                    },
+                );
+            }
+            PathPrompt::ExportCsv => {
+                self.run_on_worker(
+                    cx,
+                    async move {
+                        replace_path_draft(&session, &path.to_string_lossy());
+                        let result = session.dispatch(Command::Commit).await;
+                        (path, result)
+                    },
+                    move |this, cx, (path, result)| {
+                        let _succeeded = result.is_ok();
+                        let notice = match result {
+                            Ok(_) => format!("Exported to {}", path.display()),
+                            Err(error) => format!("Export failed: {error}"),
+                        };
+                        #[cfg(target_os = "android")]
+                        let notice = if _succeeded && _via_document_picker {
+                            let copy_error = this.window_handle.and_then(|handle| {
+                                cx.update_window(handle, |_view, window, _cx| {
+                                    parallax::android::commit_saved_file(window, &path)
+                                        .map_err(|error| error.to_string())
+                                })
+                                .ok()
+                                .and_then(|copied| copied.err())
+                            });
+                            match copy_error {
+                                None => "Exported".to_string(),
+                                Some(error) => format!("Export failed: {error}"),
+                            }
+                        } else {
+                            notice
+                        };
+                        this.dialog_notice = Some(notice);
+                        cx.notify();
+                    },
+                );
+            }
+        }
+    }
+
+    /// Start the filesystem browser at the current workspace (or temp dir)
+    /// if it is not already browsing, and (re)list that directory.
+    fn ensure_fs_browser(&mut self) {
+        if self.fs_browser_dir.is_none() {
+            self.fs_browser_dir = Some(
+                self.session
+                    .state()
+                    .workspace_dir
+                    .clone()
+                    .unwrap_or_else(std::env::temp_dir),
+            );
+        }
+        self.load_fs_browser();
+    }
+
+    /// Rows of the filesystem browser for `action`: current folder, read
+    /// errors, parent/directory navigation, entries (files tappable only
+    /// for import), and the confirm row where the action takes a folder.
+    fn fs_browser_rows(&self, cx: &mut Context<Self>, action: FsBrowserAction) -> Vec<AnyElement> {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let Some(dir) = self.fs_browser_dir.clone() else {
+            return rows;
+        };
+        let colors = cx.theme().colors;
+        rows.push(
+            div()
+                .text_sm()
+                .px_2()
+                .py_1()
+                .text_color(colors.muted_foreground)
+                .child(format!("Folder: {}", dir.display()))
+                .into_any_element(),
+        );
+        if let Some(error) = &self.fs_browser_error {
+            rows.push(
+                div()
+                    .text_sm()
+                    .px_2()
+                    .py_1()
+                    .text_color(colors.danger)
+                    .child(error.clone())
+                    .into_any_element(),
+            );
+        }
+        let nav_row = |ix: usize, label: String, target: std::path::PathBuf| {
+            div()
+                .text_sm()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .child(label)
+                .id(ElementId::named_usize("fs-browser-entry", ix))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.fs_browser_dir = Some(target.clone());
+                    this.load_fs_browser();
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        if let Some(parent) = dir.parent().map(|parent| parent.to_path_buf()) {
+            rows.push(nav_row(0, "↑ ..".to_string(), parent));
+        }
+        for (ix, entry) in self.fs_browser_entries.iter().enumerate() {
+            if entry.is_dir {
+                rows.push(nav_row(
+                    ix + 1,
+                    format!("{} /", entry.name),
+                    entry.path.clone(),
+                ));
+            } else if action == FsBrowserAction::Import {
+                let path = entry.path.clone();
+                rows.push(
+                    div()
+                        .text_sm()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .child(entry.name.clone())
+                        .id(ElementId::named_usize("fs-browser-file", ix + 1))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.apply_prompt_pick(PathPrompt::ImportCsv, path.clone(), false, cx);
+                        }))
+                        .into_any_element(),
+                );
+            } else {
+                rows.push(
+                    div()
+                        .text_sm()
+                        .px_2()
+                        .py_1()
+                        .text_color(colors.muted_foreground)
+                        .child(entry.name.clone())
+                        .into_any_element(),
+                );
+            }
+        }
+        if action != FsBrowserAction::Import {
+            rows.push(
+                div()
+                    .text_sm()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(colors.primary)
+                    .text_color(colors.primary_foreground)
+                    .cursor_pointer()
+                    .child("Use this folder")
+                    .id("fs-browser-use")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        match action {
+                            FsBrowserAction::Workspace => this.use_fs_browser_dir(cx),
+                            FsBrowserAction::Export => {
+                                let Some(dir) = this.fs_browser_dir.clone() else {
+                                    return;
+                                };
+                                let suggested = format!(
+                                    "{}.csv",
+                                    this.session.state().active_table_name().replace('/', "-")
+                                );
+                                this.apply_prompt_pick(
+                                    PathPrompt::ExportCsv,
+                                    dir.join(suggested),
+                                    false,
+                                    cx,
+                                );
+                            }
+                            FsBrowserAction::Import => {}
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    /// Standalone filesystem-browser panel answering an open CSV path
+    /// prompt (the `InApp` file-picker mode).
+    fn fs_browser_panel(&mut self, kind: PathPrompt, cx: &mut Context<Self>) -> AnyElement {
+        let (title, action) = match kind {
+            PathPrompt::ImportCsv => ("Import CSV: choose a file", FsBrowserAction::Import),
+            PathPrompt::ExportCsv => ("Export CSV: choose a folder", FsBrowserAction::Export),
+        };
+        let colors = cx.theme().colors;
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_1()
+            .border_1()
+            .rounded_md()
+            .bg(colors.background)
+            .border_color(colors.border)
+            .text_sm()
+            .max_h(px(320.))
+            .child(div().text_sm().px_2().py_1().child(title))
+            .child(
+                div()
+                    .id("fs-browser-scroll")
+                    .h(px(190.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(self.fs_browser_rows(cx, action)),
+            )
+            .into_any_element()
+    }
+
     /// Keep the workspace-step filesystem browser in sync: when a dispatch
     /// advances into the `workspace.switch` directory step, start browsing
     /// at the current workspace (or temp dir) and list it. Closing the step
     /// resets the browser for the next open.
     fn sync_fs_browser(&mut self, step_before: Option<(String, usize, String)>) {
         let state = self.session.state();
+        // No step open: leave the browser where it was — a CSV path prompt
+        // may be browsing right now, and the next workspace step resumes
+        // from the same folder.
         let Some(step) = &state.command_step else {
-            self.fs_browser_dir = None;
-            self.fs_browser_entries.clear();
-            self.fs_browser_error = None;
             return;
         };
         if step.flow_id != "workspace.switch" || !step.free_text {
@@ -1678,15 +1922,7 @@ impl Demo {
         if Some(signature) == step_before {
             return;
         }
-        if self.fs_browser_dir.is_none() {
-            self.fs_browser_dir = Some(
-                state
-                    .workspace_dir
-                    .clone()
-                    .unwrap_or_else(std::env::temp_dir),
-            );
-        }
-        self.load_fs_browser();
+        self.ensure_fs_browser();
     }
 
     /// (Re)list the directory the filesystem browser is showing.
@@ -1764,6 +2000,7 @@ impl Demo {
         // fills tabs/tree on completion (the first frames show the loading
         // pane rather than blocking the UI thread).
         let (notes, session, root) = session_handles(android_dir);
+        let file_picker_mode = root.file_picker();
         let mut demo = Self {
             tabs: Vec::new(),
             active_tab: 0,
@@ -1794,6 +2031,7 @@ impl Demo {
             pending_cell_sync: false,
             starting: true,
             dialog_notice: None,
+            file_picker_mode,
             fs_browser_dir: None,
             fs_browser_entries: Vec::new(),
             fs_browser_error: None,
@@ -2077,6 +2315,17 @@ impl Demo {
             persist_appearance_mode(&dir, mode);
         }
         self.apply_appearance_mode(window, cx);
+        cx.notify();
+    }
+
+    /// Choose how file paths are picked (settings tab); persists to the
+    /// workspace config on persistent builds.
+    fn set_file_picker_mode(&mut self, mode: FilePickerMode, cx: &mut Context<Self>) {
+        self.file_picker_mode = mode;
+        #[cfg(feature = "backend-sqlite")]
+        if let Some(dir) = self.session.state().workspace_dir.clone() {
+            persist_file_picker_mode(&dir, mode);
+        }
         cx.notify();
     }
 
@@ -3254,90 +3503,11 @@ impl Demo {
         // The workspace-directory step browses the real filesystem (the
         // folders this build can actually read/write) instead of relying on
         // a typed path, with read errors shown inline.
-        let mut browser_rows: Vec<AnyElement> = Vec::new();
-        if step.flow_id == "workspace.switch"
-            && step.free_text
-            && let Some(dir) = self.fs_browser_dir.clone()
-        {
-            let muted = cx.theme().colors.muted_foreground;
-            let danger = cx.theme().colors.danger;
-            browser_rows.push(
-                div()
-                    .text_sm()
-                    .px_2()
-                    .py_1()
-                    .text_color(muted)
-                    .child(format!("Folder: {}", dir.display()))
-                    .into_any_element(),
-            );
-            if let Some(error) = &self.fs_browser_error {
-                browser_rows.push(
-                    div()
-                        .text_sm()
-                        .px_2()
-                        .py_1()
-                        .text_color(danger)
-                        .child(error.clone())
-                        .into_any_element(),
-                );
-            }
-            let nav_row = |ix: usize, label: String, target: std::path::PathBuf| {
-                div()
-                    .text_sm()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .child(label)
-                    .id(ElementId::named_usize("fs-browser-entry", ix))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.fs_browser_dir = Some(target.clone());
-                        this.load_fs_browser();
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            };
-            if let Some(parent) = dir.parent().map(|parent| parent.to_path_buf()) {
-                browser_rows.push(nav_row(0, "↑ ..".to_string(), parent));
-            }
-            for (ix, entry) in self.fs_browser_entries.iter().enumerate() {
-                if entry.is_dir {
-                    browser_rows.push(nav_row(
-                        ix + 1,
-                        format!("{} /", entry.name),
-                        entry.path.clone(),
-                    ));
-                } else {
-                    browser_rows.push(
-                        div()
-                            .text_sm()
-                            .px_2()
-                            .py_1()
-                            .text_color(muted)
-                            .child(entry.name.clone())
-                            .into_any_element(),
-                    );
-                }
-            }
-            browser_rows.push(
-                div()
-                    .text_sm()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(primary)
-                    .text_color(primary_foreground)
-                    .cursor_pointer()
-                    .child("Use this folder")
-                    .id("fs-browser-use")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.use_fs_browser_dir(cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
+        let browser_rows = if step.flow_id == "workspace.switch" && step.free_text {
+            self.fs_browser_rows(cx, FsBrowserAction::Workspace)
+        } else {
+            Vec::new()
+        };
         div()
             .flex()
             .flex_col()
@@ -3348,6 +3518,7 @@ impl Demo {
             .bg(cx.theme().colors.background)
             .border_color(cx.theme().colors.border)
             .text_sm()
+            .max_h(px(320.))
             .child(
                 div()
                     .text_sm()
@@ -3356,7 +3527,16 @@ impl Demo {
                     .child(format!("{}: {}", step.title, step.prompt)),
             )
             .child(div().flex().flex_col().gap_1().children(rows))
-            .children(browser_rows)
+            .child(
+                div()
+                    .id("fs-browser-scroll")
+                    .h(px(150.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(browser_rows),
+            )
             .child(
                 div()
                     .flex()
@@ -3368,6 +3548,11 @@ impl Demo {
     }
 
     fn palette_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.file_picker_mode == FilePickerMode::InApp
+            && let Some(kind) = self.session.state().path_prompt
+        {
+            return self.fs_browser_panel(kind, cx);
+        }
         if self.palette_flow.is_some() {
             return self.render_palette_flow(cx);
         }
@@ -3997,12 +4182,35 @@ impl Demo {
                     .text_sm()
                     .child("Auto follows the OS light/dark setting."),
             )
+            .child(div().text_sm().child("File picker"))
+            .child(
+                SegmentedControl::new("file-picker-mode")
+                    .segments(FilePickerMode::ALL.map(|mode| SegmentItem::new(mode.label())))
+                    .selected(match self.file_picker_mode {
+                        FilePickerMode::System => 0,
+                        FilePickerMode::InApp => 1,
+                    })
+                    .on_change({
+                        let demo = cx.entity().downgrade();
+                        move |ix, _window, cx| {
+                            demo.update(cx, |this, cx| {
+                                this.set_file_picker_mode(FilePickerMode::ALL[ix], cx)
+                            })
+                            .ok();
+                        }
+                    }),
+            )
+            .child(
+                div().text_sm().child(
+                    "System uses the OS document picker; In-app browses folders in Sheetah.",
+                ),
+            )
             .child(div().h(px(1.)).bg(cx.theme().colors.border))
             .child(div().text_sm().child("Storage"))
             .child(
-                div()
-                    .text_sm()
-                    .child("In-memory sessions until workspace backends land on Android."),
+                div().text_sm().child(
+                    "Persistent builds store the workspace on disk; others keep it in memory.",
+                ),
             )
             .into_any_element()
     }
