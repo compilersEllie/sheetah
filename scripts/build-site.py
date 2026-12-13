@@ -31,6 +31,7 @@ pages workflow installs it). Usage:
 import argparse
 import html
 import importlib.util
+import json
 import posixpath
 import re
 import shutil
@@ -41,10 +42,12 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO_SLUG = "compilersEllie/sheetah"
-# Custom domain configured for this repo's Pages site (also set in the
-# repo's Pages settings; writing it into _site/CNAME keeps the deploy
-# self-describing). compilersellie.github.io/sheetah redirects here.
-SITE_DOMAIN = "blog.mimir.systems"
+# Apex custom domain for this repo's Pages site (also set in the repo's
+# Pages settings; writing it into _site/CNAME keeps the deploy
+# self-describing). DNS at Hover must point mimir.systems (A/AAAA) and
+# www (CNAME) at GitHub Pages before this is deployed.
+SITE_DOMAIN = "mimir.systems"
+SITE_URL = f"https://{SITE_DOMAIN}"
 BLOB_BASE = f"https://github.com/{REPO_SLUG}/blob/main"
 
 # User-facing docs published to the site, grouped for the docs index.
@@ -57,7 +60,7 @@ DOC_GROUPS = [
         "feature_status", "spreadsheet_mvp", "multi_table",
         "auto_schema", "notes_pkm_roadmap", "workspace_tree",
     ]),
-    ("Project", ["current_state", "table_roadmap", "release", "changelog"]),
+    ("Project", ["roadmap", "current_state", "table_roadmap", "release", "changelog"]),
 ]
 USER_DOC_STEMS = [stem for _, stems in DOC_GROUPS for stem in stems]
 
@@ -65,6 +68,7 @@ USER_DOC_STEMS = [stem for _, stems in DOC_GROUPS for stem in stems]
 TITLE_OVERRIDES = {
     "index": "Sheetah",
     "install": "Install Sheetah",
+    "roadmap": "Roadmap",
     "feature_status": "Features & status",
     "current_state": "Project status",
     "commands": "Commands & shortcuts",
@@ -84,14 +88,16 @@ def page_map():
     pages = [
         (ROOT / "site" / "index.md", ""),
         (ROOT / "site" / "install.md", "install"),
+        (ROOT / "site" / "roadmap.md", "roadmap"),
         (ROOT / "CHANGELOG.md", "changelog"),
     ]
     for stem in USER_DOC_STEMS:
-        if stem in ("changelog", "install"):  # authored pages above
+        if stem in ("changelog", "install", "roadmap"):  # authored pages above
             continue
         pages.append((ROOT / "docs" / f"{stem}.md", stem))
     pages.append((None, "docs"))     # generated user-docs index
     pages.append((None, "gallery"))  # integrated gallery app
+    pages.append((None, "search"))   # generated search page
     return pages
 
 
@@ -104,6 +110,38 @@ NAV = [
     ("Docs", "docs"),
     ("Features", "feature_status"),
 ]
+
+
+def plain_text(markup):
+    """Visible text of an HTML fragment, whitespace-collapsed."""
+    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", markup, flags=re.S)
+    text = re.sub(r"<[^>]*>", " ", text)
+    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+
+
+def meta_description(body, limit=160):
+    """First-paragraph text as a meta description (fallback: any text)."""
+    match = re.search(r"<p[^>]*>(.*?)</p>", body, flags=re.S)
+    text = plain_text(match.group(1)) if match else plain_text(body)
+    return text[: limit - 1].rstrip() + "…" if len(text) > limit else text
+
+
+def social_metas(title, description, path):
+    url = SITE_URL + "/" + path
+    image = SITE_URL + "/assets/social-preview.png"
+    esc = lambda value: html.escape(value, quote=True)  # noqa: E731
+    return (
+        f'<meta name="description" content="{esc(description)}">\n'
+        f'<meta property="og:title" content="{esc(title)}">\n'
+        f'<meta property="og:description" content="{esc(description)}">\n'
+        '<meta property="og:type" content="website">\n'
+        f'<meta property="og:url" content="{esc(url)}">\n'
+        f'<meta property="og:image" content="{esc(image)}">\n'
+        '<meta name="twitter:card" content="summary_large_image">\n'
+        f'<meta name="twitter:title" content="{esc(title)}">\n'
+        f'<meta name="twitter:description" content="{esc(description)}">\n'
+        f'<meta name="twitter:image" content="{esc(image)}">'
+    )
 
 
 def slugify(heading):
@@ -265,23 +303,35 @@ class SiteBuilder:
         body = self.rewrite_links(site_dir, source, body)
         return page_title(source, body), body
 
-    def site_header(self, site_dir):
+    def site_header(self, site_dir, absolute=False):
+        def url_for(target):
+            if absolute:
+                return SITE_URL + (f"/{target}/" if target else "/")
+            url = rel_url(site_dir, target)
+            return url.rstrip("/") + "/" if target else url
+
         def nav_link(label, target):
             if re.match(r"^[a-zA-Z][\w+.-]*:", target):
                 return f'<a href="{target}">{html.escape(label)}</a>'
-            url = rel_url(site_dir, target)
-            if target:
-                url = url.rstrip("/") + "/"
-            return f'<a href="{url}">{html.escape(label)}</a>'
+            return f'<a href="{url_for(target)}">{html.escape(label)}</a>'
 
         nav = "".join(nav_link(label, target) for label, target in NAV)
         nav += f'<a href="https://github.com/{REPO_SLUG}">GitHub</a>'
-        icon = rel_url(site_dir, "assets/icons/sheetah.svg")
+        icon = (
+            f"{SITE_URL}/assets/icons/sheetah.svg"
+            if absolute
+            else rel_url(site_dir, "assets/icons/sheetah.svg")
+        )
+        search = (
+            f'<form class="site-search" action="{url_for("search")}" method="get">'
+            f'<input name="q" type="search" placeholder="Search docs…" '
+            f'aria-label="Search documentation"></form>'
+        )
         return (
             f'<header class="site-header"><a class="brand" '
-            f'href="{rel_url(site_dir, "")}"><img src="{icon}" alt="" '
+            f'href="{url_for("")}"><img src="{icon}" alt="" '
             f'width="28" height="28"> Sheetah</a>\n'
-            f'<nav aria-label="Site">{nav}</nav></header>'
+            f'<nav aria-label="Site">{nav}</nav>{search}</header>'
         )
 
     def site_footer(self, source=None):
@@ -296,18 +346,29 @@ class SiteBuilder:
             f'<a href="https://github.com/{REPO_SLUG}">github.com/{REPO_SLUG}</a></footer>'
         )
 
-    def layout(self, title, body, site_dir, source=None, landing=False):
-        icon = rel_url(site_dir, "assets/icons/sheetah.svg")
+    def layout(
+        self, title, body, site_dir, source=None, landing=False,
+        absolute=False, description=None,
+    ):
+        icon = (
+            f"{SITE_URL}/assets/icons/sheetah.svg"
+            if absolute
+            else rel_url(site_dir, "assets/icons/sheetah.svg")
+        )
         # Home page's title is already the site name; don't duplicate it.
         doc_title = "Sheetah" if title == "Sheetah" else f"{title} — Sheetah"
+        if description is None:
+            description = meta_description(body)
+        path = f"{site_dir}/" if site_dir else ""
         page_title = "" if landing else f'<h1 class="page-title">{html.escape(title)}</h1>\n'
         return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(doc_title)}</title>
+{social_metas(doc_title, description, path)}
 <link rel="icon" href="{icon}">
 <style>{CSS}</style></head><body>
-{self.site_header(site_dir)}
+{self.site_header(site_dir, absolute=absolute)}
 <main>{page_title}{body}</main>
 {self.site_footer(source)}
 </body></html>
@@ -368,6 +429,16 @@ class SiteBuilder:
         page = page.replace(
             "</head>", f"<style>{SITE_CHROME_CSS}</style></head>", 1
         )
+        # Social/search metadata (the standalone render already carries a
+        # description meta; replace it with the site-canonical set).
+        page = re.sub(r'<meta name="description"[^>]*>\n?', "", page, count=1)
+        metas = social_metas(
+            "Sheetah gallery — every interface in one place",
+            "Every Sheetah interface in one place: desktop goldens from "
+            "CI, the terminal UI, and the Android shell.",
+            "gallery/",
+        )
+        page = page.replace("</head>", metas + "\n</head>", 1)
         page = page.replace(
             "<main>",
             '<main><h1 class="page-title">Gallery</h1>'
@@ -393,6 +464,10 @@ class SiteBuilder:
 
         titled = []
         rendered = {}
+        search_entries = []
+        group_of = {
+            stem: heading for heading, stems in DOC_GROUPS for stem in stems
+        }
         for source, site_dir in self.pages:
             if source is None:
                 continue
@@ -402,11 +477,38 @@ class SiteBuilder:
             )
             titled.append((source, site_dir, title))
             rendered[site_dir] = (title, body, source, landing)
+            headings = [
+                {"text": plain_text(inner), "id": hid}
+                for hid, inner in re.findall(
+                    r'<h[1-6][^>]*\bid="([^"]*)"[^>]*>(.*?)</h[1-6]>', body, flags=re.S
+                )
+            ]
+            section = group_of.get(source.stem.lower(), "Home" if landing else "Site")
+            search_entries.append(
+                {
+                    "title": title,
+                    "url": f"{site_dir}/" if site_dir else "",
+                    "section": section,
+                    "headings": [h["text"] for h in headings],
+                    "text": plain_text(body)[:6000],
+                }
+            )
 
         # User documentation index (docs/).
         index_body = self.docs_index_body(titled)
         index_body = self.add_heading_ids(index_body)
         rendered["docs"] = ("Documentation", index_body, None, False)
+        search_entries.append(
+            {
+                "title": "Documentation",
+                "url": "docs/",
+                "section": "Docs",
+                "headings": [],
+                "text": plain_text(index_body),
+            }
+        )
+        # Search page (client-side over search-index.json, written below).
+        rendered["search"] = ("Search", SEARCH_BODY, None, False)
 
         for site_dir, (title, body, source, landing) in rendered.items():
             dest_dir = self.out / site_dir if site_dir else self.out
@@ -420,6 +522,42 @@ class SiteBuilder:
         (gallery_dir / "index.html").write_text(
             self.integrated_gallery(gallery), encoding="utf-8"
         )
+        for entry in gallery.ENTRIES:
+            search_entries.append(
+                {
+                    "title": entry["title"],
+                    "url": f"gallery/#{Path(entry['file']).stem}",
+                    "section": gallery.SURFACES[entry["surface"]][1],
+                    "headings": [],
+                    "text": entry["caption"] + " " + entry["trigger"],
+                }
+            )
+        (self.out / "search-index.json").write_text(
+            json.dumps(search_entries, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        self.assets["site/social-preview.png"] = "assets/social-preview.png"
+
+        # Custom 404 (GitHub Pages serves /404.html for unknown paths).
+        # Absolute URLs throughout: the request path is arbitrary, so
+        # relative links would resolve against the wrong directory.
+        not_found = self.layout(
+            "Page not found",
+            f"<p>That page doesn't exist (any more) — it may have moved "
+            f"in a site restructure.</p><ul>"
+            f'<li><a href="{SITE_URL}/">Home</a></li>'
+            f'<li><a href="{SITE_URL}/gallery/">Gallery</a></li>'
+            f'<li><a href="{SITE_URL}/install/">Install Sheetah</a></li>'
+            f'<li><a href="{SITE_URL}/docs/">Documentation</a></li></ul>'
+            f'<form class="site-search" action="{SITE_URL}/search/" '
+            f'method="get"><input name="q" type="search" '
+            f"placeholder=\"Search docs…\" aria-label=\"Search documentation\"></form>",
+            "",
+            None,
+            absolute=True,
+            description="Page not found — Sheetah documentation, gallery, and install guides.",
+        )
+        (self.out / "404.html").write_text(not_found, encoding="utf-8")
 
         # Copy referenced assets.
         for repo_rel, site_path in sorted(self.assets.items()):
@@ -509,6 +647,11 @@ main pre code{background:none;padding:0}
 main blockquote{border-left:4px solid var(--line);margin-left:0;padding-left:1rem;color:var(--muted)}
 footer{border-top:1px solid var(--line);color:var(--muted);text-align:center;padding:1.5rem 1rem;font-size:.9rem}
 footer a{color:var(--accent)}
+.site-search{display:flex}
+.site-search input{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:.35rem .8rem;font:inherit;min-width:9rem}
+main .site-search{margin:1rem 0}
+#results li{margin:.7rem 0}
+.muted{color:var(--muted)}
 /* Landing page (site/index.md) */
 .hero{text-align:center;margin:1rem auto 2.5rem;max-width:46rem}
 .hero>.eyebrow{color:var(--accent);font-weight:700;letter-spacing:.08em;text-transform:uppercase;font-size:.8rem}
@@ -541,7 +684,51 @@ SITE_CHROME_CSS = """
 .lede{color:var(--muted);max-width:48rem}
 footer.site-footer{border-top:1px solid var(--line);color:var(--muted);text-align:center;padding:1.5rem 1rem;font-size:.9rem}
 footer.site-footer a{color:var(--accent)}
+.site-search{display:flex}
+.site-search input{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:.35rem .8rem;font:inherit;min-width:9rem}
 """
+
+SEARCH_JS = """
+const input=document.getElementById('site-search-input');
+const box=document.getElementById('results');
+input.value=new URLSearchParams(location.search).get('q')||'';
+function esc(s){return s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+let INDEX=[];
+function render(){
+  const raw=input.value.trim().toLowerCase();
+  if(!raw){box.innerHTML='<p>Try a feature, shortcut, or setting — e.g. “formula”, “sort”, or “CSV”.</p>';return;}
+  const terms=raw.split(/\\s+/);
+  const scored=INDEX.map(e=>{
+    let s=0;const t=e.title.toLowerCase(),h=e.headings.join(' ').toLowerCase(),x=e.text.toLowerCase();
+    for(const term of terms){
+      if(t.includes(term))s+=10;
+      if(h.includes(term))s+=5;
+      let i=0,c=0;while(c<5&&(i=x.indexOf(term,i))!==-1){s+=2;i+=term.length;c++;}
+    }
+    return {e,s};
+  }).filter(r=>r.s>0).sort((a,b)=>b.s-a.s).slice(0,25);
+  if(!scored.length){box.innerHTML='<p>No matches — try fewer or different words.</p>';return;}
+  box.innerHTML='<ul>'+scored.map(({e})=>{
+    const x=e.text;let idx=-1;
+    for(const term of terms){idx=x.toLowerCase().indexOf(term);if(idx>=0)break;}
+    const snip=idx>=0?('…'+esc(x.slice(Math.max(0,idx-70),idx+130))+'…'):esc(x.slice(0,200));
+    return '<li><a href="../'+esc(e.url)+'">'+esc(e.title)+'</a> <span class="muted">('+esc(e.section)+')</span><br><span class="muted">'+snip+'</span></li>';
+  }).join('')+'</ul>';
+}
+fetch('../search-index.json').then(r=>r.json()).then(d=>{INDEX=d;render();})
+  .catch(()=>{box.textContent='Search index failed to load.';});
+input.addEventListener('input',render);
+"""
+
+SEARCH_BODY = (
+    "<p>Search the documentation and gallery. Results update as you type.</p>"
+    '<form class="site-search" action="../search/" method="get">'
+    '<input id="site-search-input" name="q" type="search" '
+    'placeholder="Search docs…" aria-label="Search documentation" autofocus></form>'
+    '<div id="results" aria-live="polite"><noscript>'
+    "Search needs JavaScript (the index itself is a static file)."
+    "</noscript></div><script>" + SEARCH_JS + "</script>"
+)
 
 
 def load_gallery_module():
