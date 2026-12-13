@@ -62,8 +62,8 @@ pub use crate::workspace::Workspace;
 // Settings ----------------------------------------------------------------------------------
 
 pub use crate::settings::{
-    AppearanceSettings, BackendConfig, ColorMode, KeyModifiers, Keybindings, Settings,
-    WORKSPACE_CONFIG_FILE, WorkspaceConfig,
+    AppearanceSettings, BackendConfig, ColorMode, FilePickerMode, FilesSettings, KeyModifiers,
+    Keybindings, Settings, WORKSPACE_CONFIG_FILE, WorkspaceConfig,
 };
 
 // Notes -------------------------------------------------------------------------------------

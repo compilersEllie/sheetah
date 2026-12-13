@@ -38,6 +38,7 @@ pub struct Settings {
     pub database: DatabaseSettings,
     pub notes: NotesSettings,
     pub appearance: AppearanceSettings,
+    pub files: FilesSettings,
     pub editor: EditorSettings,
     pub keybindings: Keybindings,
     /// Workspace directory chosen in settings, if any. The
@@ -386,6 +387,39 @@ impl ColorMode {
             forced => forced,
         }
     }
+}
+
+/// File and directory choosing preferences shared by the frontends.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FilesSettings {
+    /// How path answers (workspace directory, CSV import/export) are picked.
+    pub file_picker: FilePickerMode,
+}
+
+/// How a frontend asks the user for a file or folder path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FilePickerMode {
+    /// The operating system's file/folder dialog.
+    #[default]
+    System,
+    /// The shell's own in-app filesystem browser (or typed prompt where no
+    /// browser exists).
+    InApp,
+}
+
+impl FilePickerMode {
+    /// The chooser label used in settings UIs.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::InApp => "In-app",
+        }
+    }
+
+    /// Every mode, in settings-UI order.
+    pub const ALL: [Self; 2] = [Self::System, Self::InApp];
 }
 
 /// Grid and layout preferences shared by the frontends.
