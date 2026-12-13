@@ -570,6 +570,12 @@ enum ReplayAction {
     RenameView {
         name: String,
     },
+    CreateView {
+        name: String,
+    },
+    DeleteView {
+        id: crate::view::ViewId,
+    },
     CommitColumnEditor {
         column: u32,
         name: String,
@@ -3800,6 +3806,8 @@ impl SpreadsheetSession {
                     .view_rename_draft = name.clone();
                 self.commit_view_rename().await
             }
+            ReplayAction::CreateView { name } => self.create_view(name).await,
+            ReplayAction::DeleteView { id } => self.delete_view(*id).await,
             ReplayAction::CommitColumnEditor {
                 column,
                 name,
@@ -4038,9 +4046,14 @@ impl SpreadsheetSession {
             Command::SelectAdjacentTable(direction) => {
                 self.select_adjacent_table(direction).await?
             }
+            Command::SelectTable(id) => self.select_table(id).await?,
             Command::SelectAdjacentView(direction) => {
                 self.select_adjacent_view(direction).await;
             }
+            Command::SelectView(id) => self.select_view(id).await,
+            Command::CreateView(name) => self.create_view(&name).await?,
+            Command::DeleteView(id) => self.delete_view(id).await?,
+            Command::BeginViewRename => self.begin_view_rename(),
             Command::DeleteRow => self.delete_row().await?,
             Command::InsertRowAt => self.insert_row_at().await?,
             Command::InsertColumnAt => self.insert_column_at().await?,
@@ -4272,6 +4285,15 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
         Command::CycleSortAt(column) => {
             existing(ReplayAction::CycleSort { column: *column }, Guard::Data, 0)
         }
+        // `create_view`/`delete_view` bump every guard once when they run and
+        // refuse (empty/duplicate name, last view) before bumping, so the
+        // post-run comparison records only views that actually changed.
+        Command::CreateView(name) => existing(
+            ReplayAction::CreateView { name: name.clone() },
+            Guard::All,
+            1,
+        ),
+        Command::DeleteView(id) => existing(ReplayAction::DeleteView { id: *id }, Guard::All, 1),
         Command::Commit => match state.input_mode() {
             InputMode::Editing => existing(
                 ReplayAction::CommitEdit {
