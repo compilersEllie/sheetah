@@ -133,6 +133,10 @@ UUID note identity (step 1) has landed; the rest has not.
       and shared with GPUI.
 - [x] CLI `notes list/show/search` subcommands over the workspace vault
       (matrix cells 🚧: no links/backlinks or quick switcher headlessly).
+- [x] Absolute palette/step/kind commands `RunPaletteEntryAt`/
+      `RunCommandStepOptionAt`/`SelectColumnEditorKindAt` (model + GPUI
+      clicks + Parallax taps; select-and-run is atomic, no dispatch race).
+      GPUI interactive direct calls now reduce to the pencil preselect.
 - [x] Parallax async startup; zero production `block_on` (#161).
 - [x] Parallax command-layer cleanup: navigation/cancel/kind cycling (#158).
 - [x] `Command::SelectCell` (model + Parallax + GPUI clicks) (#166).

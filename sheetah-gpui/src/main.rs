@@ -2144,9 +2144,11 @@ impl SheetahApp {
                                     .text_xs()
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                                        this.session.select_column_editor_kind(index);
                                         this.column_dropdown_open = false;
-                                        cx.notify();
+                                        this.run_command(
+                                            Command::SelectColumnEditorKindAt(index),
+                                            cx,
+                                        );
                                     }))
                                     .child(if selected {
                                         format!("✓ {}", kind.label())
@@ -2476,8 +2478,7 @@ impl SheetahApp {
                             .flex_1()
                             .cursor_pointer()
                             .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                                this.session.select_palette_entry(index);
-                                this.run_command(Command::Commit, cx);
+                                this.run_command(Command::RunPaletteEntryAt(index), cx);
                             }))
                             .child(entry.label),
                     )
@@ -2568,8 +2569,7 @@ impl SheetahApp {
                         .rounded_sm()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                            this.session.select_command_step_option(index);
-                            this.run_command(Command::Commit, cx);
+                            this.run_command(Command::RunCommandStepOptionAt(index), cx);
                         }))
                         .child(option.label.clone());
                     row = if index == step.selected {

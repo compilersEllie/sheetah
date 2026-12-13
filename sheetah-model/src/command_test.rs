@@ -711,6 +711,106 @@ async fn dispatch_begins_view_rename_for_the_active_view() -> Result<()> {
 }
 
 #[tokio::test]
+async fn dispatch_runs_palette_entry_at_absolute_index() -> Result<()> {
+    let session = opened_session().await?;
+    let rows = session.state().cells.len();
+
+    session.dispatch(Command::BeginCommandPalette).await?;
+    let index = session
+        .state()
+        .command_palette
+        .expect("palette open")
+        .entries
+        .iter()
+        .position(|entry| entry.id == "row.add")
+        .expect("row.add entry");
+
+    // Out-of-range taps are no-ops: the palette stays open and nothing runs.
+    session.dispatch(Command::RunPaletteEntryAt(999)).await?;
+    assert!(session.state().command_palette.is_some());
+    assert_eq!(session.state().cells.len(), rows);
+
+    session.dispatch(Command::RunPaletteEntryAt(index)).await?;
+    let state = session.state();
+    assert!(
+        state.command_palette.is_none(),
+        "palette closes after running"
+    );
+    assert_eq!(state.cells.len(), rows + 1);
+    assert!(state.can_undo, "the run entry command records history");
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_runs_command_step_option_at_absolute_index() -> Result<()> {
+    let session = opened_session().await?;
+    let first = session.state().table_id.expect("opened table");
+    session.dispatch(Command::CreateTable).await?;
+
+    session
+        .dispatch(Command::BeginMultiStep("table.switch"))
+        .await?;
+    let step = session.state().command_step.expect("step open");
+    let index = step
+        .filtered_options()
+        .iter()
+        .position(|option| option.value == first.raw().to_string())
+        .expect("first table option");
+
+    // Out-of-range taps leave the step open and the table unchanged.
+    session
+        .dispatch(Command::RunCommandStepOptionAt(999))
+        .await?;
+    assert!(session.state().command_step.is_some());
+    assert_ne!(session.state().table_id, Some(first));
+
+    session
+        .dispatch(Command::RunCommandStepOptionAt(index))
+        .await?;
+    assert!(session.state().command_step.is_none());
+    assert_eq!(session.state().table_id, Some(first));
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_selects_column_editor_kind_at_absolute_index() -> Result<()> {
+    let session = opened_session().await?;
+    session.dispatch(Command::BeginColumnEditor).await?;
+    let before = session
+        .state()
+        .column_editor
+        .expect("column editor")
+        .kind_index;
+
+    session
+        .dispatch(Command::SelectColumnEditorKindAt(before + 2))
+        .await?;
+    assert_eq!(
+        session
+            .state()
+            .column_editor
+            .expect("column editor")
+            .kind_index,
+        before + 2
+    );
+    assert!(!session.state().can_undo, "kind selection records nothing");
+
+    // Out-of-range taps are ignored.
+    session
+        .dispatch(Command::SelectColumnEditorKindAt(usize::MAX))
+        .await?;
+    assert_eq!(
+        session
+            .state()
+            .column_editor
+            .expect("column editor")
+            .kind_index,
+        before + 2
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn dispatch_runs_the_selected_palette_command() -> Result<()> {
     let session = opened_session().await?;
     let rows = session.state().cells.len();

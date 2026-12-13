@@ -195,13 +195,10 @@ async fn open_palette(session: &SpreadsheetSession) {
     dispatch(session, Command::BeginCommandPalette).await;
 }
 
-/// Choose palette entry `ix` and run it (`Commit` executes the selection).
-/// The shared commands only move the highlight by a delta
-/// (`MovePaletteSelection`/`MoveCommandStepSelection`); a tap addresses an
-/// absolute index, so the selection lands directly and `Commit` runs it.
+/// Choose palette entry `ix` and run it in one atomic dispatch, so the
+/// absolute-index selection cannot race the `Commit` that executes it.
 async fn run_palette_entry(session: &SpreadsheetSession, ix: usize) {
-    session.select_palette_entry(ix);
-    dispatch(session, Command::Commit).await;
+    dispatch(session, Command::RunPaletteEntryAt(ix)).await;
 }
 
 /// The appearance mode the shell starts in: follow the OS until the user picks
@@ -3507,11 +3504,14 @@ impl Demo {
                         .id(ElementId::named_usize("command-step-option", ix))
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             cx.stop_propagation();
-                            this.session.select_command_step_option(ix);
-                            this.dispatch_command(Command::Commit, cx, |this, cx| {
-                                this.pending_palette_clear = true;
-                                this.finish_palette_run(cx);
-                            });
+                            this.dispatch_command(
+                                Command::RunCommandStepOptionAt(ix),
+                                cx,
+                                |this, cx| {
+                                    this.pending_palette_clear = true;
+                                    this.finish_palette_run(cx);
+                                },
+                            );
                         }))
                         .into_any_element(),
                 );

@@ -4043,6 +4043,7 @@ impl SpreadsheetSession {
             Command::MoveSelection { columns, rows } => self.move_selection(columns, rows),
             Command::SelectCell { column, row } => self.select_cell(column, row),
             Command::CycleColumnKind(delta) => self.cycle_column_editor_kind(delta),
+            Command::SelectColumnEditorKindAt(index) => self.select_column_editor_kind(index),
             Command::SelectAdjacentTable(direction) => {
                 self.select_adjacent_table(direction).await?
             }
@@ -4112,11 +4113,37 @@ impl SpreadsheetSession {
             Command::Save => self.save().await?,
             Command::BeginCommandPalette => self.begin_command_palette(),
             Command::MovePaletteSelection(delta) => self.move_palette_selection(delta),
+            Command::RunPaletteEntryAt(index) => {
+                let valid = {
+                    let state = self.state.lock().expect("session state lock");
+                    state
+                        .command_palette
+                        .as_ref()
+                        .is_some_and(|palette| index < palette.entries.len())
+                };
+                if valid {
+                    self.select_palette_entry(index);
+                    return Ok(self.take_palette_command());
+                }
+            }
             Command::BeginMultiStep(id) => {
                 self.refresh_backend_state().await;
                 self.begin_multi_step(id);
             }
             Command::MoveCommandStepSelection(delta) => self.move_command_step_selection(delta),
+            Command::RunCommandStepOptionAt(index) => {
+                let valid = {
+                    let state = self.state.lock().expect("session state lock");
+                    state
+                        .command_step
+                        .as_ref()
+                        .is_some_and(|step| index < step.filtered_options().len())
+                };
+                if valid {
+                    self.select_command_step_option(index);
+                    return Ok(Some(Command::Commit));
+                }
+            }
             // `dispatch` handles Quit before a command reaches this point.
             Command::Quit => {}
             Command::Tree(_) => {
