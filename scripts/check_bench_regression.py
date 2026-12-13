@@ -33,19 +33,40 @@ EXPECTED = [
     "SessionWorker round trip",
     "TreeView full flatten (1k nodes)",
     "TreeView incremental rename",
+    "vault list_notes (200 notes, warm cache)",
+    "vault list_notes after one put_note (200 notes)",
 ]
 
 # A round trip or a 1k-node flatten should never take anywhere near this long.
 # It only catches a hang or an accidental quadratic blow-up.
 CEILING_NS = 100e6
 
-# The incremental view must beat a full rebuild; losing the cache would make
-# it roughly equal or slower.
+# Per-benchmark ceilings in nanoseconds (dev-profile medians, 2026-12-14,
+# with several-x headroom for shared runners). The vault ceiling catches a
+# return to full rescan-and-reparse after a single own write (dev median
+# after one put_note is 1.8ms; a 200-file reparse costs far more).
+CEILINGS_NS = {
+    "vault list_notes (200 notes, warm cache)": 10e6,
+    "vault list_notes after one put_note (200 notes)": 10e6,
+}
+
+# (faster, slower, max_ratio): the first must stay below the second by at
+# least this factor on any machine. The incremental view must beat a full
+# rebuild; losing the cache would make it roughly equal or slower. A vault
+# listing right after one own write must stay within 2x of the warm-cache
+# listing (own writes update one cache entry, perf slice 4; a full rescan
+# made it ~4x in release).
 RATIO_CHECKS = [
     (
         "TreeView incremental rename",
         "TreeView full flatten (1k nodes)",
-    )
+        1.0,
+    ),
+    (
+        "vault list_notes after one put_note (200 notes)",
+        "vault list_notes (200 notes, warm cache)",
+        2.0,
+    ),
 ]
 
 
@@ -84,17 +105,20 @@ def main():
     if missing:
         failures.append(f"missing benchmark output: {', '.join(missing)}")
 
-    for faster, slower in RATIO_CHECKS:
-        if faster in medians and slower in medians and medians[faster] >= medians[slower]:
-            failures.append(
-                f"{faster} ({medians[faster]:.0f} ns) is not faster than "
-                f"{slower} ({medians[slower]:.0f} ns)"
-            )
+    for faster, slower, max_ratio in RATIO_CHECKS:
+        if faster in medians and slower in medians:
+            ratio = medians[faster] / medians[slower] if medians[slower] else float("inf")
+            if ratio > max_ratio:
+                failures.append(
+                    f"{faster} ({medians[faster]:.0f} ns) is {ratio:.2f}x "
+                    f"{slower} ({medians[slower]:.0f} ns), past the {max_ratio}x bound"
+                )
 
     for name, nanos in sorted(medians.items()):
-        if nanos > CEILING_NS:
+        ceiling = CEILINGS_NS.get(name, CEILING_NS)
+        if nanos > ceiling:
             failures.append(
-                f"{name} took {nanos / 1e6:.1f} ms, past the {CEILING_NS / 1e6:.0f} ms ceiling"
+                f"{name} took {nanos / 1e6:.1f} ms, past the {ceiling / 1e6:.2f} ms ceiling"
             )
 
     if args.baseline:

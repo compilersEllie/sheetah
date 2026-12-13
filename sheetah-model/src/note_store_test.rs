@@ -431,3 +431,112 @@ async fn file_store_create_note_by_name_keeps_the_existing_uid() {
     assert!(note.source.contains("Second version."));
     let _ = tokio::fs::remove_dir_all(root).await;
 }
+
+#[tokio::test]
+async fn file_store_own_writes_update_the_cache_in_place() {
+    let root = temp_dir("own-write-cache");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    let mut store = FileNoteStore::new(root.clone());
+
+    let alpha = note_id("Alpha");
+    let beta = note_id("Beta");
+    store
+        .put_note(&alpha, "---\ntitle: Alpha\n---\n\nFirst.\n".to_owned())
+        .await
+        .unwrap();
+    store
+        .put_note(&beta, "---\ntitle: Beta\n---\n\nOther.\n".to_owned())
+        .await
+        .unwrap();
+    // Populate the cache, then write through the store again: listings and
+    // lookups must reflect the new content without a rescan.
+    assert_eq!(store.list_notes().await.unwrap().len(), 2);
+
+    store
+        .put_note(&alpha, "---\ntitle: Alpha\n---\n\nUpdated.\n".to_owned())
+        .await
+        .unwrap();
+    let loaded = store.get_note(&alpha.uid).await.unwrap();
+    assert!(loaded.source.contains("Updated."));
+    assert_eq!(
+        store.resolve_link("alpha").await.unwrap().map(|id| id.uid),
+        Some(alpha.uid)
+    );
+
+    // Renaming moves the file; the old name stops resolving.
+    let renamed = NoteId::new(alpha.uid, "Alpha Renamed").unwrap();
+    store
+        .put_note(&renamed, "---\ntitle: Alpha\n---\n\nUpdated.\n".to_owned())
+        .await
+        .unwrap();
+    assert!(!root.join("alpha.md").exists());
+    assert!(root.join("alpha-renamed.md").exists());
+    assert_eq!(store.resolve_link("alpha").await.unwrap(), None);
+    assert_eq!(
+        store
+            .resolve_link("alpha-renamed")
+            .await
+            .unwrap()
+            .map(|id| id.uid),
+        Some(alpha.uid)
+    );
+
+    // Removal evicts the cache entry too.
+    store.remove_note(&beta.uid).await.unwrap();
+    let titles: Vec<String> = store
+        .list_notes()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|summary| summary.title)
+        .collect();
+    assert_eq!(titles, ["Alpha"]);
+    assert!(store.get_note(&beta.uid).await.is_err());
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn file_store_put_under_taken_name_evicts_overwritten_note() {
+    let root = temp_dir("own-write-takeover");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    let mut store = FileNoteStore::new(root.clone());
+
+    let alpha = note_id("Same");
+    let beta = note_id("Other");
+    store
+        .put_note(&alpha, "---\ntitle: Same\n---\n\nAlpha.\n".to_owned())
+        .await
+        .unwrap();
+    store
+        .put_note(&beta, "---\ntitle: Other\n---\n\nBeta.\n".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(store.list_notes().await.unwrap().len(), 2);
+
+    // Beta saved under Alpha's name overwrites alpha's file: the cache must
+    // not keep serving the overwritten note.
+    let beta_named = NoteId::new(beta.uid, "Same").unwrap();
+    store
+        .put_note(
+            &beta_named,
+            "---\ntitle: Same\n---\n\nBeta wins.\n".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    let listed = store.list_notes().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id.uid, beta.uid);
+    assert!(
+        store
+            .get_note(&beta.uid)
+            .await
+            .unwrap()
+            .source
+            .contains("Beta wins.")
+    );
+    assert!(store.get_note(&alpha.uid).await.is_err());
+    let _ = tokio::fs::remove_dir_all(root).await;
+}

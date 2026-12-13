@@ -146,6 +146,16 @@ deep-clone every note. `load_note_view` multiplies this per embed
 
 - [ ] Per-file `Arc<ParsedNote>` reuse keyed by stamp diff; name/alias and
   backlink indexes built once per snapshot; own writes update one entry.
+  Own-write part landed 2026-12-14: the file-store cache holds
+  `Arc<ParsedNote>` snapshots and `put_note`/`remove_note` update the one
+  entry (stamp, path, eviction on rename/name-takeover) instead of
+  invalidating the whole cache, so the next listing does not re-read the
+  vault. Bench (200 seeded notes, short-sample): `vault list_notes after
+  one put_note` 4.27ms → 1.14ms release (−73%), ratio to warm-cache listing
+  4.0× → 1.1× (dev: 1.78ms vs 1.56ms warm). Regression requirement in
+  `check_bench_regression.py`: 10ms dev ceiling + ≤2× warm-cache ratio.
+  Per-file reuse on external edits, and snapshot name/backlink indexes,
+  remain below.
 - [ ] Incremental search index (per-uid add/remove) instead of total rebuild
   after any save/refresh; build from one snapshot, not N `get_note` calls.
 - [ ] Watcher passes changed paths; refresh diffs and updates only those,
