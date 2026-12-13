@@ -403,6 +403,7 @@ fn task_line_transforms_preserve_indent_and_strip_markers() {
             spans: vec![MarkdownSpan::plain(raw)],
             task: None,
             table: None,
+            source_line: 0,
         };
         strip_task_marker(&mut line);
         assert_eq!(line.spans[0].text, expected, "raw: {raw}");
