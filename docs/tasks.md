@@ -110,14 +110,14 @@ UUID note identity (step 1) has landed; the rest has not.
 
 ## 8. Shell & repo polish
 
-- [~] Render-path cost: `.state()` deep-clones per frame in every shell;
-      needs a cheaper snapshot seam in the model before large sheets.
+- [~] Render-path cost: the snapshot seam landed (below); remaining
+      render cost is unvirtualized element building (slice 5).
       Full ranked queue in [`performance.md`](performance.md): slice 1
-      (quick wins) and slice 2a (cheap state accessors, no clones on
-      key/worker paths) landed 2026-12-13 with benches/tests/goldens
-      green; Arc snapshots (2b), incremental SQLite flush, incremental
-      notes vault, and virtualization remain queued there, each gated on
-      benches plus the touched crates' tests.
+      (quick wins), slice 2a (cheap state accessors), and slice 2b
+      (`Arc` copy-on-write snapshots, 367µs → 23ns per `state()`) landed
+      2026-12-13 with benches/tests/goldens green; incremental SQLite
+      flush, incremental notes vault, and virtualization remain queued
+      there, each gated on benches plus the touched crates' tests.
 - [ ] Autosave coalescing: one worker job + task per keystroke on
       Parallax; collapse to latest-value if the backend lags.
 - [ ] Branch hygiene: dozens of squash-merged remote branches await

@@ -16,7 +16,7 @@ use crate::note::{
 use crate::note_search::{SearchHit, body_hits_from_index, unified_search_hits};
 use crate::note_store::NoteStore;
 use crate::search_index::{SearchQuery, TextSearchIndex, parse_search_query};
-use crate::session::error_status;
+use crate::session::{CowGuard, error_status};
 use crate::tags::parse_tag_query;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -357,7 +357,7 @@ async fn load_note_view<S: NoteStore>(store: &S, note: &ParsedNote) -> Result<No
 /// UI keeps rendering the latest snapshot.
 pub struct NotesSession<S: NoteStore> {
     store: Arc<RwLock<S>>,
-    state: Arc<Mutex<NotesState>>,
+    state: Arc<Mutex<Arc<NotesState>>>,
     version: Arc<Mutex<u64>>,
     undo_stack: Arc<Mutex<VecDeque<EditorSnapshot>>>,
     redo_stack: Arc<Mutex<VecDeque<EditorSnapshot>>>,
@@ -433,10 +433,10 @@ impl<S: NoteStore> NotesSession<S> {
     pub fn new(store: Arc<RwLock<S>>) -> Self {
         Self {
             store,
-            state: Arc::new(Mutex::new(NotesState {
+            state: Arc::new(Mutex::new(Arc::new(NotesState {
                 status: "loading".to_owned(),
                 ..NotesState::default()
-            })),
+            }))),
             version: Arc::new(Mutex::new(0)),
             undo_stack: Arc::new(Mutex::new(VecDeque::new())),
             redo_stack: Arc::new(Mutex::new(VecDeque::new())),
@@ -500,9 +500,19 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
-    /// Take a snapshot of the state for rendering or input handling.
-    pub fn state(&self) -> NotesState {
-        self.state.lock().expect("notes state lock").clone()
+    /// Lock the state for mutation. Mutable access through the guard goes
+    /// through `Arc::make_mut` (see `CowGuard` in `session.rs`), so
+    /// snapshots already handed out by [`Self::state`] stay stable.
+    fn state_mut(&self) -> CowGuard<'_, NotesState> {
+        CowGuard::new(self.state.lock().expect("notes state lock"))
+    }
+
+    /// Take a snapshot of the state for rendering or input handling. This
+    /// is an `Arc` clone (refcount bump), not a deep clone: the snapshot
+    /// stays valid and unchanged while the session keeps editing, because
+    /// mutation goes through copy-on-write (see [`CowGuard`]).
+    pub fn state(&self) -> Arc<NotesState> {
+        Arc::clone(&self.state.lock().expect("notes state lock"))
     }
 
     /// Borrow the state briefly without cloning it. The closure runs under
@@ -510,7 +520,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// must not call back into the session (the lock is not re-entrant),
     /// and must not be held across an `await`.
     pub fn with_state<R>(&self, read: impl FnOnce(&NotesState) -> R) -> R {
-        read(&self.state.lock().expect("notes state lock"))
+        read(&self.state_mut())
     }
 
     /// Uid of the selected note, if any (last-opened persistence checks).
@@ -590,7 +600,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// passing an id whose label is stale still selects the note (and refreshes the label).
     pub async fn select_note(&self, id: NoteId) -> Result<()> {
         {
-            let mut state = self.state.lock().expect("notes state lock");
+            let mut state = self.state_mut();
             if state
                 .selected
                 .as_ref()
@@ -714,7 +724,7 @@ impl<S: NoteStore> NotesSession<S> {
         // (rebuilt lazily by the search re-run below or the next keystroke).
         self.invalidate_search_cache();
         let (selected_uid, guarded, search) = {
-            let state = self.state.lock().expect("notes state lock");
+            let state = self.state_mut();
             (
                 state.selected.as_ref().map(|id| id.uid),
                 state.editing || state.property_edit.is_some(),
@@ -819,7 +829,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// domain behavior so frontends do not implement different ordering rules.
     pub async fn select_adjacent_note(&self, direction: i32) -> Result<()> {
         let next = {
-            let state = self.state.lock().expect("notes state lock");
+            let state = self.state_mut();
             let visible = state.visible_notes();
             if visible.is_empty() {
                 return Ok(());
@@ -845,7 +855,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// not editing (load/commit/cancel invariants), so this only flips the
     /// flag and clamps the cursor into the draft.
     pub fn ensure_editing(&self) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         if state.selected.is_none() || state.editing {
             return;
         }
@@ -858,7 +868,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Begin editing the selected note with the saved source as the initial draft.
     pub fn start_edit(&self) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         if state.selected.is_none() {
             return;
         }
@@ -874,7 +884,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Replace the whole editor draft, used by single-line widgets. The cursor moves to the end.
     pub fn set_draft(&self, text: impl Into<String>) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         let text = text.into();
         state.cursor = cursor_for_char_offset(&text, usize::MAX);
         state.selection_anchor = None;
@@ -885,7 +895,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Insert text at the cursor, replacing any selection. The cursor lands after the insert, so
     /// pasting multi-line text works like every editor.
     pub fn insert_text(&self, text: &str) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         if !state.editing {
             return;
         }
@@ -903,7 +913,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Delete the selection, or the character before the cursor when nothing is selected. At
     /// column zero this joins the previous line.
     pub fn backspace(&self) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         if !state.editing {
             return;
         }
@@ -929,7 +939,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Move the cursor; `extend` turns the movement into a selection edit, anchored where it
     /// started.
     pub fn move_cursor(&self, movement: CursorMovement, extend: bool) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         let origin = state.cursor;
         state.cursor = crate::cursor::move_cursor(&state.draft, state.cursor, movement);
         state.selection_anchor = if extend {
@@ -941,7 +951,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Select the whole draft.
     pub fn select_all(&self) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         state.selection_anchor = Some(Cursor::default());
         state.cursor = cursor_for_char_offset(&state.draft, usize::MAX);
     }
@@ -949,7 +959,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Place the cursor on a line, keeping the column where the line allows it. Line clicks use
     /// this; a plain click also clears the selection.
     pub fn cursor_to_line(&self, line: usize) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         state.cursor = clamp_cursor(
             &state.draft,
             Cursor {
@@ -962,7 +972,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Step back through this edit session's history. Returns whether anything changed.
     pub fn undo(&self) -> bool {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         if !state.editing {
             return false;
         }
@@ -980,7 +990,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Step forward through this edit session's history. Returns whether anything changed.
     pub fn redo(&self) -> bool {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         if !state.editing {
             return false;
         }
@@ -998,11 +1008,11 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Discard the draft and invalidate any in-flight save.
     pub fn cancel_edit(&self) {
-        if !self.state.lock().expect("notes state lock").editing {
+        if !self.state_mut().editing {
             return;
         }
         self.bump();
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         state.editing = false;
         state.draft = state.source.clone();
         state.cursor = Cursor::default();
@@ -1020,7 +1030,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Open the tag search input, seeding it with the active filter.
     pub fn begin_tag_filter(&self) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         state.tag_filter_editing = true;
         state.tag_filter_draft = draft_for(state.tag_filter.as_deref());
         if state.status.starts_with("error:") {
@@ -1029,28 +1039,24 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     pub fn push_tag_filter_char(&self, character: char) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         state.tag_filter_editing = true;
         state.tag_filter_draft.push(character);
     }
 
     /// Replace the whole tag query, used by single-line widgets and paste handlers.
     pub fn set_tag_filter_draft(&self, text: impl Into<String>) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         state.tag_filter_editing = true;
         state.tag_filter_draft = text.into();
     }
 
     pub fn pop_tag_filter_char(&self) {
-        self.state
-            .lock()
-            .expect("notes state lock")
-            .tag_filter_draft
-            .pop();
+        self.state_mut().tag_filter_draft.pop();
     }
 
     pub fn cancel_tag_filter(&self) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         state.tag_filter_editing = false;
         state.tag_filter_draft = draft_for(state.tag_filter.as_deref());
         if state.status.starts_with("error:") {
@@ -1060,18 +1066,12 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Apply the typed `#tag` query to the visible note list.
     pub async fn apply_tag_filter(&self) -> Result<()> {
-        let draft = self
-            .state
-            .lock()
-            .expect("notes state lock")
-            .tag_filter_draft
-            .clone();
+        let draft = self.state_mut().tag_filter_draft.clone();
         let Some(tag) = parse_tag_query(&draft) else {
-            self.state.lock().expect("notes state lock").status =
-                "error: enter a tag like #travel".to_owned();
+            self.state_mut().status = "error: enter a tag like #travel".to_owned();
             return Ok(());
         };
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         state.tag_filter_draft = format!("#{tag}");
         state.tag_filter = Some(tag);
         state.tag_filter_editing = false;
@@ -1080,7 +1080,7 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     pub async fn clear_tag_filter(&self) -> Result<()> {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         state.tag_filter = None;
         state.tag_filter_editing = false;
         state.tag_filter_draft.clear();
@@ -1091,7 +1091,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Open the unified search overlay with an empty query (every note
     /// listed; typing narrows by title/alias/tag and adds body matches).
     pub fn begin_search(&self) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         state.search_mode = Some(NotesSearchMode::Search);
         state.search_query.clear();
         state.search_results.clear();
@@ -1161,7 +1161,7 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     pub fn push_search_char(&self, character: char) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         if state.search_mode.is_none() {
             return;
         }
@@ -1169,16 +1169,12 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     pub fn pop_search_char(&self) {
-        self.state
-            .lock()
-            .expect("notes state lock")
-            .search_query
-            .pop();
+        self.state_mut().search_query.pop();
     }
 
     /// Replace the whole search query, used by single-line widgets and paste handlers.
     pub fn set_search_query(&self, text: impl Into<String>) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         if state.search_mode.is_none() {
             return;
         }
@@ -1187,7 +1183,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Close the find overlay and discard its results.
     pub fn cancel_search(&self) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         state.search_mode = None;
         state.search_query.clear();
         state.search_results.clear();
@@ -1196,7 +1192,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Move the highlighted search result, wrapping around the list.
     pub fn move_search_selection(&self, direction: i32) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         let count = state.search_results.len();
         if count == 0 {
             state.search_selected = 0;
@@ -1211,7 +1207,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// queries search bodies only). An empty query lists every note.
     pub async fn run_search(&self) -> Result<()> {
         let (query, notes) = {
-            let state = self.state.lock().expect("notes state lock");
+            let state = self.state_mut();
             if state.search_mode.is_none() {
                 return Ok(());
             }
@@ -1227,7 +1223,7 @@ impl<S: NoteStore> NotesSession<S> {
             SearchQuery::Regex(_) => body_hits,
             SearchQuery::Literal(_) => unified_search_hits(&query, &notes, &body_hits),
         };
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         if state.search_mode == Some(NotesSearchMode::Search) && state.search_query == query {
             state.search_results = results;
             state.search_selected = 0;
@@ -1238,7 +1234,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Open the highlighted search result and close the overlay.
     pub async fn open_selected_search_result(&self) -> Result<()> {
         let id = {
-            let state = self.state.lock().expect("notes state lock");
+            let state = self.state_mut();
             state
                 .search_results
                 .get(state.search_selected)
@@ -1253,18 +1249,18 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Ask for confirmation before deleting the selected note.
     pub fn request_delete(&self) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         state.pending_delete = state.selected.clone();
     }
 
     pub fn cancel_delete(&self) {
-        self.state.lock().expect("notes state lock").pending_delete = None;
+        self.state_mut().pending_delete = None;
     }
 
     /// Delete the note confirmed by [`NotesSession::request_delete`].
     pub async fn confirm_delete(&self) -> Result<()> {
         {
-            let mut state = self.state.lock().expect("notes state lock");
+            let mut state = self.state_mut();
             let Some(pending) = state.pending_delete.clone() else {
                 return Ok(());
             };
@@ -1279,7 +1275,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Persist the editor draft and refresh the list title and backlinks.
     pub async fn commit_edit(&self) -> Result<()> {
         let (id, source) = {
-            let state = self.state.lock().expect("notes state lock");
+            let state = self.state_mut();
             let Some(id) = state.selected.clone() else {
                 return Ok(());
             };
@@ -1292,7 +1288,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// rendered view and the source stay in sync without entering the editor.
     pub async fn toggle_task(&self, index: usize) -> Result<()> {
         let (id, source) = {
-            let state = self.state.lock().expect("notes state lock");
+            let state = self.state_mut();
             let Some(id) = state.selected.clone() else {
                 return Ok(());
             };
@@ -1306,55 +1302,37 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Start editing one frontmatter property inline, seeding the draft from its current value.
     pub fn begin_property_edit(&self, key: FrontmatterKey) {
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         let draft = key.display_value(&state.frontmatter);
         state.property_edit = Some(PropertyEdit { key, draft });
     }
 
     pub fn set_property_draft(&self, value: impl Into<String>) {
-        if let Some(edit) = self
-            .state
-            .lock()
-            .expect("notes state lock")
-            .property_edit
-            .as_mut()
-        {
+        if let Some(edit) = self.state_mut().property_edit.as_mut() {
             edit.draft = value.into();
         }
     }
 
     pub fn push_property_text(&self, text: &str) {
-        if let Some(edit) = self
-            .state
-            .lock()
-            .expect("notes state lock")
-            .property_edit
-            .as_mut()
-        {
+        if let Some(edit) = self.state_mut().property_edit.as_mut() {
             edit.draft.push_str(text);
         }
     }
 
     pub fn pop_property_char(&self) {
-        if let Some(edit) = self
-            .state
-            .lock()
-            .expect("notes state lock")
-            .property_edit
-            .as_mut()
-        {
+        if let Some(edit) = self.state_mut().property_edit.as_mut() {
             edit.draft.pop();
         }
     }
 
     pub fn cancel_property_edit(&self) {
-        self.state.lock().expect("notes state lock").property_edit = None;
+        self.state_mut().property_edit = None;
     }
 
     /// Persist the in-progress property edit through the selected note.
     pub async fn commit_property_edit(&self) -> Result<()> {
         let (id, source, key, draft) = {
-            let state = self.state.lock().expect("notes state lock");
+            let state = self.state_mut();
             let Some(edit) = state.property_edit.clone() else {
                 return Ok(());
             };
@@ -1449,13 +1427,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Delete the selected note and select the next one in list order.
     pub async fn delete_note(&self) -> Result<()> {
         self.invalidate_search_cache();
-        let Some(id) = self
-            .state
-            .lock()
-            .expect("notes state lock")
-            .selected
-            .clone()
-        else {
+        let Some(id) = self.state_mut().selected.clone() else {
             return Ok(());
         };
         let expected = self.bump();
@@ -1506,13 +1478,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// with the reloaded list.
     pub async fn rename_note(&self, name: &str) -> Result<()> {
         self.invalidate_search_cache();
-        let Some(old_id) = self
-            .state
-            .lock()
-            .expect("notes state lock")
-            .selected
-            .clone()
-        else {
+        let Some(old_id) = self.state_mut().selected.clone() else {
             return Ok(());
         };
         let new_id = old_id.with_name(name)?;
@@ -1577,7 +1543,7 @@ impl<S: NoteStore> NotesSession<S> {
         if *version != expected {
             return;
         }
-        let mut state = self.state.lock().expect("notes state lock");
+        let mut state = self.state_mut();
         apply(&mut state);
     }
 
