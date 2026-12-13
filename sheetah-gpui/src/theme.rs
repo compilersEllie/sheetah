@@ -84,13 +84,6 @@ impl Theme {
         }
     }
 
-    /// The hard-coded palette behind everything: used when the shipped JSON cannot be read and
-    /// as the base every custom theme's missing tokens inherit from.
-    #[cfg(test)]
-    pub fn fallback() -> Self {
-        Self::from_palette(&ThemePalette::fallback())
-    }
-
     /// Parse a theme file. Unrecognized or malformed tokens are skipped, so a partial theme is
     /// still usable; only a broken document as a whole is an error.
     #[cfg(test)]
