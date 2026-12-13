@@ -4010,10 +4010,10 @@ impl Demo {
         if self.palette_flow.is_some() {
             return self.render_palette_flow(cx);
         }
-        if self.session.state().command_step.is_some() {
+        if self.session.has_command_step() {
             return self.render_command_step(cx);
         }
-        let Some(palette) = self.session.state().command_palette else {
+        let Some(palette) = self.session.state().command_palette.clone() else {
             return div().into_any_element();
         };
         let primary = cx.theme().colors.primary;
@@ -5089,13 +5089,13 @@ impl Render for Demo {
         }
         if self.seed_rename_field {
             self.seed_rename_field = false;
-            let draft = self.session.state().rename_draft;
+            let draft = self.session.with_state(|state| state.rename_draft.clone());
             self.rename_field
                 .update(cx, |field, cx| field.set_text(&draft, window, cx));
         }
         if self.seed_column_field {
             self.seed_column_field = false;
-            if let Some(editor) = self.session.state().column_editor {
+            if let Some(editor) = self.session.column_editor() {
                 self.column_field
                     .update(cx, |field, cx| field.set_text(&editor.name, window, cx));
             }
@@ -5107,9 +5107,7 @@ impl Render for Demo {
         let colors = cx.theme().colors;
         let insets = window.insets().effective();
         let note_active = matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_)));
-        let palette_open = self.session.state().command_palette.is_some()
-            || self.session.state().command_step.is_some()
-            || self.palette_flow.is_some();
+        let palette_open = self.session.palette_or_step_open() || self.palette_flow.is_some();
         let note_status = if note_active {
             let source = self.notes.state().displayed_source().to_string();
             let (chars, line_count) = note_counts(&source);
@@ -5440,12 +5438,14 @@ mod tests {
         let before = session
             .state()
             .column_editor
+            .clone()
             .expect("open editor")
             .kind_index;
         pollster::block_on(cycle_column_kind(&session, 1));
         let after = session
             .state()
             .column_editor
+            .clone()
             .expect("open editor")
             .kind_index;
         assert_eq!(after, (before + 1) % ColumnKind::OPTIONS.len());
@@ -6182,11 +6182,14 @@ mod tests {
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("inbox", "# Inbox")).expect("create");
         pollster::block_on(notes.select_note_by_name("inbox")).expect("select");
-        let uid_before = notes.state().selected.expect("selected").uid;
+        let uid_before = notes.state().selected.clone().expect("selected").uid;
         let new_slug = pollster::block_on(rename_note_to(&notes, "groceries")).expect("rename");
         assert_eq!(new_slug, "groceries");
         let state = notes.state();
-        assert_eq!(state.selected.expect("still selected").uid, uid_before);
+        assert_eq!(
+            state.selected.clone().expect("still selected").uid,
+            uid_before
+        );
         assert!(state.notes.iter().any(|n| n.id.as_str() == "groceries"));
     }
 
@@ -6201,7 +6204,7 @@ mod tests {
 
         pollster::block_on(follow_link_to(&notes, "n1"));
         let state = notes.state();
-        assert_eq!(state.selected.expect("selected").as_str(), "n1");
+        assert_eq!(state.selected.clone().expect("selected").as_str(), "n1");
         assert!(
             state
                 .backlinks
@@ -6218,11 +6221,17 @@ mod tests {
             .clone();
 
         pollster::block_on(open_note_by_id(&notes, &inbox_id));
-        assert_eq!(notes.state().selected.expect("selected").as_str(), "inbox");
+        assert_eq!(
+            notes.state().selected.clone().expect("selected").as_str(),
+            "inbox"
+        );
 
         // Following an unresolved link creates the target note.
         pollster::block_on(follow_link_to(&notes, "Fresh"));
-        assert_eq!(notes.state().selected.expect("selected").as_str(), "fresh");
+        assert_eq!(
+            notes.state().selected.clone().expect("selected").as_str(),
+            "fresh"
+        );
     }
 
     #[test]
@@ -6361,12 +6370,14 @@ mod tests {
         let before = session
             .state()
             .column_editor
+            .clone()
             .expect("open editor")
             .kind_index;
         session.cycle_column_editor_kind(1);
         let after = session
             .state()
             .column_editor
+            .clone()
             .expect("open editor")
             .kind_index;
         assert_eq!(after, (before + 1) % ColumnKind::OPTIONS.len());
