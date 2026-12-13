@@ -4706,6 +4706,41 @@ mod tests {
         assert!(cx.update(|app| fonts::load_fonts(app)));
     }
 
+    /// Wait until the startup attach/open has settled: the loaded-table signal
+    /// is present *and* has been stable for two seconds. Demo commits made
+    /// before `open()` lands can be discarded by its reload (epoch guards),
+    /// which flaked the sort/formula captures on slow runners.
+    fn wait_for_settled_open(cx: &mut gpui::HeadlessAppContext, app: &gpui::Entity<SheetahApp>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut stable_since: Option<std::time::Instant> = None;
+        loop {
+            cx.run_until_parked();
+            let open = app.update(cx, |this, _| {
+                let state = this.session.state();
+                state.table_id.is_some()
+                    && !state.backends.is_empty()
+                    && state.workspace_dir.is_some()
+            });
+            let now = std::time::Instant::now();
+            if open {
+                if stable_since.map_or(false, |t| {
+                    now.duration_since(t) >= std::time::Duration::from_secs(2)
+                }) {
+                    break;
+                }
+                if stable_since.is_none() {
+                    stable_since = Some(now);
+                }
+            } else {
+                stable_since = None;
+            }
+            if now >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+
     /// Render one prepared screenshot state in a fresh headless window (900x560) and return
     /// the capture. Shared by the opt-in capture test below and the golden tests.
     fn render_screenshot_state(prepared: ScreenshotState) -> image::RgbaImage {
@@ -5005,19 +5040,7 @@ mod tests {
                 // Wait for the startup attach/open to settle first: demo commits made
                 // against the pre-attach in-memory backend would be lost when `open()`
                 // reloads state from the workspace backend.
-                for _attempt in 0..50 {
-                    cx.run_until_parked();
-                    let open = spreadsheet.update(&mut cx, |this, _| {
-                        let state = this.session.state();
-                        state.table_id.is_some()
-                            && !state.backends.is_empty()
-                            && state.workspace_dir.is_some()
-                    });
-                    if open {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
+                wait_for_settled_open(&mut cx, &spreadsheet);
                 // Run the demo sequence on the app's Tokio runtime: `cycle_sort` persists
                 // the view through the workspace backend, which needs a Tokio reactor
                 // (GPUI's executor would pend forever).
@@ -5062,17 +5085,20 @@ mod tests {
                 // out; poll until the sorted values are visible.
                 let first_row_value = if cycles == 2 { "item10" } else { "2" };
                 let sort_marker = if cycles == 2 { '▼' } else { '▲' };
-                for _attempt in 0..600 {
+                // Wall-clock budget, not attempt count: slow CI runners need
+                // real seconds for the Tokio demo sequence to land.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                loop {
                     cx.run_until_parked();
                     let done = spreadsheet.update(&mut cx, |this, _| {
                         let state = this.session.state();
                         state.displayed_cell(0, 0) == first_row_value
                             && state.column_heading(0).contains(sort_marker)
                     });
-                    if done {
+                    if done || std::time::Instant::now() >= deadline {
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    std::thread::sleep(std::time::Duration::from_millis(25));
                 }
             }
             ScreenshotState::FilterDraft => {
@@ -5106,19 +5132,7 @@ mod tests {
                 let session = spreadsheet.update(&mut cx, |this, _| this.session.clone());
                 let weak = spreadsheet.downgrade();
                 // Wait for startup attach/open to settle (see the sort arm).
-                for _attempt in 0..50 {
-                    cx.run_until_parked();
-                    let open = spreadsheet.update(&mut cx, |this, _| {
-                        let state = this.session.state();
-                        state.table_id.is_some()
-                            && !state.backends.is_empty()
-                            && state.workspace_dir.is_some()
-                    });
-                    if open {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
+                wait_for_settled_open(&mut cx, &spreadsheet);
                 cx.update(|app| {
                     app.spawn(async move |cx| {
                         for (row, text) in ["10", "20", "30", "40"].into_iter().enumerate() {
@@ -5151,16 +5165,17 @@ mod tests {
                     .detach();
                 });
                 // Poll until the formula results are visible (see the sort arm).
-                for _attempt in 0..50 {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                loop {
                     cx.run_until_parked();
                     let done = spreadsheet.update(&mut cx, |this, _| {
                         let state = this.session.state();
                         state.displayed_cell(1, 0) == "100" && state.displayed_cell(1, 1) == "25"
                     });
-                    if done {
+                    if done || std::time::Instant::now() >= deadline {
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    std::thread::sleep(std::time::Duration::from_millis(25));
                 }
             }
             ScreenshotState::CsvPathPrompt => {
