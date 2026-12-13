@@ -40,10 +40,10 @@ table picks the stored active id if it still exists, otherwise the first remaini
 
 ## Storage
 
-`sheetah.sqlite` stores table metadata relationally in `sheetah_tables`, `sheetah_fields`,
-`sheetah_dimensions`, `sheetah_sorts`, `sheetah_dependencies`, `sheetah_derivations`, and
-`sheetah_views`; the active selection and storage format version live in `meta`. Each
-spreadsheet table has its own `table_<id>` data table with natively typed `col_<field_id>` columns.
+`sheetah.sqlite` stores table metadata relationally in `sheetah_meta_tables`, `sheetah_meta_fields`,
+`sheetah_meta_dimensions`, `sheetah_meta_sorts`, `sheetah_meta_dependencies`, `sheetah_meta_derivations`, and
+`sheetah_meta_views`; the active selection and storage format version live in `sheetah_meta`. Each
+spreadsheet table has its own `sheetah_data_<id>` data table with natively typed `col_<field_id>` columns.
 See [`auto_schema.md`](auto_schema.md) for the column-affiliation rules. Legacy JSON-format databases
 are not migrated: `setup` returns `SheetahError::LegacySqliteFormat` and asks for a fresh database.
 On launch, the app restores the active id if the table still exists, otherwise the first listed
@@ -64,10 +64,10 @@ shared session possible for any backend. `InMemoryBackend` and `SqliteBackend` i
 (the test `MockBackend` inherits default no-op implementations for views and tags, and stubs
 the structural edits). The list is sorted by display name and then id. The structural commands
 mutate the SQLite backend's in-memory mirror and flush, so the wholesale rebuild of
-`sheetah_dimensions`, `sheetah_fields`, and the `table_<id>` data tables persists row and
+`sheetah_meta_dimensions`, `sheetah_meta_fields`, and the `sheetah_data_<id>` data tables persists row and
 column deletion, insertion, and reordering without any new schema.
 
-View definitions live in `sheetah_views` as one row per view: a stored `view_id` (never
+View definitions live in `sheetah_meta_views` as one row per view: a stored `view_id` (never
 recomputed from content, like the persisted table ids), the base `table_id`, a display name and
 ordinal, and a `definition` column holding the serialized `ViewSpec` (today the sort keys and
 row filters; derivations and chart DSL fragments follow the same pattern). Loading a table restores
@@ -84,8 +84,8 @@ fallback a load uses for a stale stored id.
 
 > **Warning:** `Table::id()` is content-derived (a stable hash of the name, dependencies,
 > derivation, and shape) and changes after a rename or schema growth. The persisted SQLite keys
-> (`sheetah_tables.id`, `sheetah_*.table_id`, the `table_<id>` data table name, and
-> `meta.active_table`) must be preserved and must never be recomputed with `Table::id()`.
+> (`sheetah_meta_tables.id`, `sheetah_meta_*.table_id`, the `sheetah_data_<id>` data table name, and
+> `sheetah_meta.active_table`) must be preserved and must never be recomputed with `Table::id()`.
 
 - Tables are keyed by a stored `TableId`, not by display name: cells and the active selection
   reference that id.
