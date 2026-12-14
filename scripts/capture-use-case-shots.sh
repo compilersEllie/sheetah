@@ -131,4 +131,25 @@ for entry in "${cases[@]}"; do
 
     capture "$slug" default "$slug-table.png" "$note" "$ws"
     capture "$slug" notes "$slug-notes.png" "$note" "$ws"
+
+    # Social preview card (og:image): the table shot cropped to 1200x630,
+    # top-anchored to keep the app chrome. JPEG keeps the eight cards light;
+    # og cards do not need lossless text.
+    og_dir="$workspace_root/site/images/og"
+    mkdir -p "$og_dir"
+    python3 - "$out/$slug-table.png" "$og_dir/$slug.jpg" <<'OG' || exit 1
+import sys
+
+try:
+    from PIL import Image
+except ImportError:
+    sys.exit("og cards need Pillow (python3 -m pip install Pillow)")
+
+src, dst = sys.argv[1], sys.argv[2]
+im = Image.open(src).convert("RGB")
+crop_h = round(im.width * 630 / 1200)
+card = im.crop((0, 0, im.width, crop_h)).resize((1200, 630), Image.LANCZOS)
+card.save(dst, "JPEG", quality=88, optimize=True, progressive=True)
+print(f"Saved og card: {dst}")
+OG
 done

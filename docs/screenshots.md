@@ -311,9 +311,11 @@ capture script keeps its fixture roots; each capture uses an isolated
 `XDG_CONFIG_HOME`, so a real `active_workspace` cannot leak in.
 
 The PNGs live under `site/images/` rather than `docs/screenshots/`, so the
-gallery manifest does not need entries for them. Refresh the page captions
-by eye when the data changes, then rebuild the site with
-`python3 scripts/build-site.py`.
+gallery manifest does not need entries for them. Each run also writes a
+1200x630 JPEG `og:` card per use case (the table shot, top-cropped) to
+`site/images/og/<slug>.jpg`; `build-site.py` picks that up as the page's
+social preview. Refresh the page captions by eye when the data changes,
+then rebuild the site with `python3 scripts/build-site.py`.
 
 ## Golden tests (CI)
 
