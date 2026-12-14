@@ -4362,6 +4362,7 @@ mod tests {
         assert_eq!(widths[1] * 8, 176);
 
         state.cells[0][1] = "x".repeat(64);
+        state.cells_version += 1;
         let widths = state.desired_column_widths();
         assert_eq!(widths[1] * 8, 256);
     }
