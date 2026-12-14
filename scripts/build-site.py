@@ -36,6 +36,7 @@ pages workflow installs it). Usage:
 
 import argparse
 import html
+from enum import Enum
 import importlib.util
 import json
 import posixpath
@@ -45,7 +46,7 @@ import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO_SLUG = "compilersEllie/sheetah"
@@ -132,11 +133,50 @@ NAV = [
 ]
 
 
+class PageKind(Enum):
+    """How a built page is laid out and skinned."""
+
+    STORY = "story"  # home + use cases: the page's own H1 is the hero
+    MARKETING = "marketing"  # install/roadmap: warm chrome over a prose body
+    DOC = "doc"  # everything else: the shared docs chrome
+
+    @property
+    def hero(self):
+        """Story pages open with their own H1, so no page-title is added."""
+        return self is PageKind.STORY
+
+    @property
+    def marketing(self):
+        """Every page but the docs chrome wears the warm marketing skin."""
+        return self is not PageKind.DOC
+
+
+def page_kind(site_dir):
+    """The layout kind for one built site directory."""
+    if site_dir == "" or site_dir.startswith("use-cases"):
+        return PageKind.STORY
+    if site_dir in ("install", "roadmap"):
+        return PageKind.MARKETING
+    return PageKind.DOC
+
+
 def plain_text(markup):
-    """Visible text of an HTML fragment, whitespace-collapsed."""
+    """Visible text of an HTML fragment, whitespace-collapsed.
+
+    Tag stripping turns `backed by <code>x</code>.` into "x ." — the
+    punctuation cleanup keeps descriptions and search snippets tidy.
+    """
     text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", markup, flags=re.S)
     text = re.sub(r"<[^>]*>", " ", text)
-    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+    text = re.sub(r"\s+", " ", html.unescape(text)).strip()
+    return re.sub(r"\s+([.,;:!?])", r"\1", text)
+
+
+# Paragraphs classed with these are chrome (eyebrows, labels, pull quotes),
+# not summaries; the meta description skips them.
+NON_SUMMARY_CLASSES = {"eyebrow", "kicker", "label", "hero-note", "pull"}
+# Shorter than this, a first paragraph carries too little to index.
+MIN_SUMMARY_CHARS = 40
 
 
 def meta_description(body, limit=160):
@@ -145,7 +185,7 @@ def meta_description(body, limit=160):
     Marketing heroes open with an eyebrow/label paragraph that is not a
     summary, so those classed paragraphs are skipped.
     """
-    skip = {"eyebrow", "kicker", "label", "hero-note", "pull"}
+    skip = NON_SUMMARY_CLASSES
     for match in re.finditer(r"<p([^>]*)>(.*?)</p>", body, flags=re.S):
         attrs, inner = match.groups()
         found = re.search(r'class="([^"]*)"', attrs)
@@ -153,7 +193,7 @@ def meta_description(body, limit=160):
         if classes & skip:
             continue
         text = plain_text(inner)
-        if len(text) >= 40:
+        if len(text) >= MIN_SUMMARY_CHARS:
             return text[: limit - 1].rstrip() + "…" if len(text) > limit else text
     text = plain_text(body)
     return text[: limit - 1].rstrip() + "…" if len(text) > limit else text
@@ -224,9 +264,14 @@ def page_title(source, rendered):
 
 
 def rel_url(from_dir, to_path):
-    """URL of site path to_path (dir or file) relative to a page dir."""
+    """URL of site path to_path (dir or file) relative to a page dir.
+
+    Spaces in target names ("Daily log.csv") are percent-encoded here, once,
+    instead of at every href/src call site.
+    """
     rel = posixpath.relpath(to_path or ".", from_dir or ".")
-    return "./" if rel == "." else rel
+    url = "./" if rel == "." else rel
+    return quote(url, safe="/")
 
 
 def git_lastmod(repo_rel):
@@ -293,15 +338,13 @@ class SiteBuilder:
             url = rel_url(page_dir, target_dir)
             if target_dir:
                 url = url.rstrip("/") + "/"
-            return url.replace(" ", "%20") + (f"#{frag}" if frag else "")
+            return url + (f"#{frag}" if frag else "")
         # Only media files become site assets; source/config files stay
         # readable in context on GitHub via the blob fallback below.
         if resolved.is_file() and resolved.suffix.lower() in ASSET_SUFFIXES:
             site_path = site_asset_path(repo_rel)
             self.assets[repo_rel] = site_path
-            return rel_url(page_dir, site_path).replace(" ", "%20") + (
-                f"#{frag}" if frag else ""
-            )
+            return rel_url(page_dir, site_path) + (f"#{frag}" if frag else "")
         if (
             not resolved.exists()
             and repo_rel.startswith(("docs/", "sheetah-parallax/"))
@@ -422,6 +465,8 @@ class SiteBuilder:
         elif title == "Sheetah":
             doc_title = "Sheetah"
         else:
+            # "Pick the work you're doing." is the only page title that ends
+            # a sentence; document titles do not carry the period.
             doc_title = f"{title.rstrip('.')} — Sheetah"
         if description is None:
             description = meta_description(body)
@@ -614,15 +659,14 @@ class SiteBuilder:
         for source, site_dir in self.pages:
             if source is None:
                 continue
-            hero_page = site_dir == "" or site_dir.startswith("use-cases")
-            marketing = hero_page or site_dir in {"install", "roadmap"}
+            kind = page_kind(site_dir)
             title, body = self.render_markdown_page(
-                source, site_dir, strip_first_h1=not hero_page
+                source, site_dir, strip_first_h1=not kind.hero
             )
-            if marketing and not hero_page:
+            if kind is PageKind.MARKETING:
                 body = f'<div class="marketing-prose">{body}</div>'
             titled.append((source, site_dir, title))
-            rendered[site_dir] = (title, body, source, hero_page, marketing)
+            rendered[site_dir] = (title, body, source, kind)
             headings = [
                 {"text": plain_text(inner), "id": hid}
                 for hid, inner in re.findall(
@@ -632,8 +676,11 @@ class SiteBuilder:
             section = group_of.get(source.stem.lower())
             if section is None:
                 section = (
-                    "Use cases" if site_dir.startswith("use-cases")
-                    else "Home" if hero_page else "Site"
+                    "Use cases"
+                    if site_dir.startswith("use-cases")
+                    else "Home"
+                    if kind is PageKind.STORY
+                    else "Site"
                 )
             search_entries.append(
                 {
@@ -648,7 +695,7 @@ class SiteBuilder:
         # User documentation index (docs/).
         index_body = self.docs_index_body(titled)
         index_body = self.add_heading_ids(index_body)
-        rendered["docs"] = ("Documentation", index_body, None, False, False)
+        rendered["docs"] = ("Documentation", index_body, None, PageKind.DOC)
         search_entries.append(
             {
                 "title": "Documentation",
@@ -659,9 +706,9 @@ class SiteBuilder:
             }
         )
         # Search page (client-side over search-index.json, written below).
-        rendered["search"] = ("Search", SEARCH_BODY, None, False, False)
+        rendered["search"] = ("Search", SEARCH_BODY, None, PageKind.DOC)
 
-        for site_dir, (title, body, source, landing, marketing) in rendered.items():
+        for site_dir, (title, body, source, kind) in rendered.items():
             dest_dir = self.out / site_dir if site_dir else self.out
             dest_dir.mkdir(parents=True, exist_ok=True)
             # Use-case pages share their own capture as the social preview
@@ -674,7 +721,8 @@ class SiteBuilder:
                     self.assets[og_rel] = site_asset_path(og_rel)
                     og_image = f"{SITE_URL}/{site_asset_path(og_rel)}"
             page = self.layout(
-                title, body, site_dir, source, landing=landing, marketing=marketing,
+                title, body, site_dir, source, landing=kind.hero,
+                marketing=kind.marketing,
                 og_image=og_image,
                 # The client-side search page's ?q= variants would be
                 # near-duplicate URLs; keep it out of the index.
@@ -732,7 +780,7 @@ class SiteBuilder:
         # Crawler surface: every indexable page in a sitemap (lastmod from
         # the source file's last commit), robots.txt pointing at it, the
         # search page excluded on both.
-        sources = {d: src for d, (_, _, src, _, _) in rendered.items()}
+        sources = {d: src for d, (_, _, src, _) in rendered.items()}
         sitemap_dirs = [""] + sorted(
             d for d in list(rendered) + ["gallery"] if d and d != "search"
         )
