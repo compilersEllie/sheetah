@@ -487,10 +487,10 @@ async fn handle_notes_key(
             match key.code {
                 KeyCode::Char('s') => app.notes.commit_edit().await?,
                 KeyCode::Char('z') => {
-                    app.notes.undo();
+                    app.notes.undo().await;
                 }
                 KeyCode::Char('y') => {
-                    app.notes.redo();
+                    app.notes.redo().await;
                 }
                 KeyCode::Char('a') => {
                     app.notes.select_all();
@@ -501,6 +501,14 @@ async fn handle_notes_key(
             match key.code {
                 KeyCode::Char('p') => app.notes.begin_quick_switch(),
                 KeyCode::Char('f') => app.notes.begin_full_text_search(),
+                // Undo/redo in list mode too, so a just-deleted note can be
+                // restored without re-entering the editor.
+                KeyCode::Char('z') => {
+                    app.notes.undo().await;
+                }
+                KeyCode::Char('y') => {
+                    app.notes.redo().await;
+                }
                 _ => {}
             }
         }
@@ -525,12 +533,6 @@ async fn handle_notes_key(
     }
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     match mode {
-        NotesInputMode::ConfirmDelete => match key.code {
-            KeyCode::Char('q') => return Ok(true),
-            KeyCode::Char('y') | KeyCode::Char('Y') => app.notes.confirm_delete().await?,
-            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => app.notes.cancel_delete(),
-            _ => {}
-        },
         NotesInputMode::TagFilter => match key.code {
             KeyCode::Enter => app.notes.apply_tag_filter().await?,
             KeyCode::Esc => app.notes.cancel_tag_filter(),
@@ -595,7 +597,7 @@ async fn handle_notes_key(
                 let source = format!("---\ntitle: {name}\n---\n\n");
                 app.notes.create_note(&name, source).await?;
             }
-            KeyCode::Char('d') => app.notes.request_delete(),
+            KeyCode::Char('d') => app.notes.delete_note().await?,
             KeyCode::Char('q') => return Ok(true),
             _ => {}
         },
@@ -784,11 +786,6 @@ mod tests {
         assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
         assert!(!session.state().renaming);
 
-        assert!(!handle_key(&session, key(KeyCode::Char('d'))).await?);
-        assert!(session.state().pending_delete.is_some());
-        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
-        assert!(session.state().pending_delete.is_none());
-
         let rows = session.state().cells.len();
         let columns = session.state().cells[0].len();
         assert!(!handle_key(&session, key(KeyCode::Char('a'))).await?);
@@ -879,26 +876,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn confirm_delete_keys_cancel_confirm_and_quit() -> Result<(), Box<dyn Error>> {
+    async fn delete_key_deletes_immediately_and_undo_restores() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
-
-        session.request_delete();
-        assert!(!handle_key(&session, key(KeyCode::Char('n'))).await?);
-        assert!(session.state().pending_delete.is_none());
-
-        session.request_delete();
-        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
-        assert!(session.state().pending_delete.is_none());
 
         session.create_table().await?;
         assert_eq!(session.state().tables.len(), 2);
         let original = session.state().table_id.expect("original table");
-        session.request_delete();
-        assert!(!handle_key(&session, key(KeyCode::Char('y'))).await?);
+
+        // d deletes with no confirmation; undo brings the table back.
+        assert!(!handle_key(&session, key(KeyCode::Char('d'))).await?);
         assert_eq!(session.state().tables.len(), 1);
         assert_ne!(session.state().table_id, Some(original));
 
-        session.request_delete();
+        session
+            .dispatch(sheetah_model::frontend::Command::Undo)
+            .await?;
+        assert_eq!(session.state().tables.len(), 2);
+        assert_eq!(session.state().table_id, Some(original));
+
         assert!(handle_key(&session, key(KeyCode::Char('q'))).await?);
         Ok(())
     }
@@ -961,34 +956,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn confirm_column_delete_keys_cancel_confirm_and_quit() -> Result<(), Box<dyn Error>> {
+    async fn column_delete_key_deletes_immediately_and_undo_restores() -> Result<(), Box<dyn Error>>
+    {
         let (session, _db) = opened_session().await?;
 
-        // X asks for confirmation; n and Esc cancel without changing the grid.
+        // X deletes the selected column immediately, with no confirmation.
         session.select_cell(1, 0);
         assert!(!handle_key(&session, key(KeyCode::Char('X'))).await?);
-        assert_eq!(session.state().input_mode(), InputMode::ConfirmColumnDelete);
-        assert!(!handle_key(&session, key(KeyCode::Char('n'))).await?);
-        assert!(session.state().pending_column_delete.is_none());
-        assert_eq!(session.state().cells[0].len(), 4);
-
-        assert!(!handle_key(&session, key(KeyCode::Char('X'))).await?);
-        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
-        assert!(session.state().pending_column_delete.is_none());
-
-        // y confirms and the column is gone.
-        assert!(!handle_key(&session, key(KeyCode::Char('X'))).await?);
-        assert!(!handle_key(&session, key(KeyCode::Char('y'))).await?);
         let state = session.state();
+        assert_eq!(state.input_mode(), InputMode::Grid);
         assert!(state.cells.iter().all(|cells| cells.len() == 3));
         // Unnamed columns keep positional labels, so the survivors relabel like a reload.
         assert_eq!(state.column_names, vec!["A", "B", "C"]);
         assert_eq!(state.status, "saved");
 
-        // q still quits from the confirmation mode.
-        session.select_cell(0, 0);
-        assert!(!handle_key(&session, key(KeyCode::Char('X'))).await?);
-        assert!(handle_key(&session, key(KeyCode::Char('q'))).await?);
+        session
+            .dispatch(sheetah_model::frontend::Command::Undo)
+            .await?;
+        assert_eq!(session.state().cells[0].len(), 4);
         Ok(())
     }
 
@@ -1199,16 +1184,6 @@ mod tests {
         let unsupported = key(KeyCode::F(1));
 
         assert!(!handle_key(&session, unsupported).await?);
-
-        session.request_delete();
-        assert!(!handle_key(&session, unsupported).await?);
-        assert!(session.state().pending_delete.is_some());
-        session.cancel_delete();
-
-        session.request_delete_column();
-        assert!(!handle_key(&session, unsupported).await?);
-        assert!(session.state().pending_column_delete.is_some());
-        session.cancel_delete_column();
 
         session.begin_rename();
         assert!(!handle_key(&session, unsupported).await?);
@@ -1437,14 +1412,11 @@ mod tests {
         assert_eq!(app.notes.state().tag_filter.as_deref(), Some("travel"));
         assert_eq!(app.notes.state().visible_notes().len(), 1);
 
+        // d deletes immediately; undo restores the note.
         handle_app_key(&mut app, key(KeyCode::Char('d'))).await?;
-        assert!(app.notes.state().pending_delete.is_some());
-        handle_app_key(&mut app, key(KeyCode::Char('n'))).await?;
-        assert!(app.notes.state().pending_delete.is_none());
-
-        handle_app_key(&mut app, key(KeyCode::Char('d'))).await?;
-        handle_app_key(&mut app, key(KeyCode::Char('y'))).await?;
         assert_eq!(app.notes.state().notes.len(), 1);
+        assert!(app.notes.undo().await);
+        assert_eq!(app.notes.state().notes.len(), 2);
         Ok(())
     }
 

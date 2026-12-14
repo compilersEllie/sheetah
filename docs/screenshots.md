@@ -5,21 +5,39 @@ same layout and styling as the desktop app without needing a display server. The
 captured from the real `sheetah-tui` binary running in a fixed-size tmux pane, then rendered to PNG
 from its ANSI pane capture.
 
+## Gallery
+
+For the showcase view, see [`gallery.md`](gallery.md): every image below
+plus the terminal backend-tree shot and the Parallax Android captures in
+one scroll, grouped by surface with a capability matrix up top and a
+"how to get there" line per shot. It is generated from the manifest in
+`scripts/build-gallery.py` (which also renders the standalone, filterable
+[`gallery.html`](gallery.html)); run `python3 scripts/build-gallery.py`
+to refresh it after regenerating any screenshot, and
+`python3 scripts/build-gallery.py --check` to verify coverage. CI runs
+that check beside the Markdown link check. The sections below remain the
+deep-dive captions and per-script regeneration commands.
+
 ## Current UI
 
 ![Multi-table spreadsheet with the file-tree sidebar](screenshots/multi-table.png)
 
 The GPUI layout follows the Parallax shell: a document tab strip under the title bar (the
 active tab is an inverted pill with a close button), a toggleable Files drawer on the left
-(app icon header, then every table and note as flat selectable rows — the active table's
-views (`default` here) nested beneath it, the active table carrying ✎/✕ rename/delete
-affordances — and a footer with CSV import/export and the Settings gear), and one shared
+(app icon header, one shared tag search with clearable filter chips, then every table
+and note as flat selectable rows — the active table's views (`default` here) nested beneath
+it, the active table and view carrying ✎/✕ rename/delete affordances on their own rows —
+and a footer with labelled CSV Import/Export buttons and the Settings gear), and one shared
 bottom bar (☰ drawer toggle and status on the left; new note, new table, and the Rising
-Bars commands button on the right). The grid shows bordered cells with centred text, a
-row-number gutter, and an inverted selection; structural commands sit in a bottom stack
-(+ Row/+ Column/Save first, then the quieter insert/delete/column-move/CSV row, then the
-selection address with its navigation pad). The title bar uses the client-side decoration
-layout. Colors come from the active theme (`assets/themes/catppuccin-mocha.json` by
+Bars commands button on the right). The grid shows bordered cells that fill the available
+width, aligned by column kind (numbers and dates right, booleans centred, text left), a
+row-number gutter, an accent-filled selection, and a quiet `+ Add row` affordance under the last
+row; structural commands sit in a toolbar panel directly above the grid (Row/Column/Save icon buttons
+on the first row with the selection address and its navigation pad at the right, then the
+quieter insert/delete/column-move/CSV row). Transient lines (filter draft, rename, CSV path
+prompt) render above the toolbar, and the toolbar gives way while the
+column editor is open. The title bar uses the client-side decoration
+layout. Colors come from the active theme (`assets/themes/tokyo-night.json` by
 default).
 
 ## Notes view
@@ -34,14 +52,14 @@ blocks go monospace on a tinted background, strikethrough is drawn, wiki links
 `![alt](path)`) render the actual bitmap when the vault holds the file, keeping their alt
 text as a distinct asset reference otherwise. Note embeds (`![[Other Note]]`) render the
 target note's body inline, one level deep, and task-list checkboxes are clickable and write the
-toggled marker back to the note file. Frontmatter renders as flat property rows above the body
-(Title, Tags, Aliases); clicking a row edits it inline, Enter saves, and Esc cancels. The
-frontmatter stays in the editor buffer when editing raw source. The drawer also carries the
-note `#tag` filter, the selected note's outgoing links and embeds, and its backlinks; clicking
-a link or backlink selects that note. The note actions (Edit, Save, Delete, Quick switch,
-Find) sit in a bottom row under the document, and the bottom bar shows the character/line
-count. Edit switches the pane to the raw source, Delete asks for confirmation before removing
-the file, and Quick switch / Find open the navigation sheets documented below. This image is
+toggled marker back to the note file. Frontmatter renders as a PROPERTIES card above the body
+(Title, Tags, Aliases) with a pencil affordance on each row; clicking a row edits it inline,
+Enter saves, and Esc cancels. The frontmatter stays in the editor buffer when editing raw
+source. The drawer also carries the selected note's outgoing links and embeds, and its
+backlinks; clicking a link or backlink selects that note. The note actions (Save, Delete,
+Search) sit in a fixed bar under the scrolling document, which reads in a centred measure
+column, and the bottom bar shows the character/line count. Delete removes the note
+immediately (Ctrl+Z restores it), and Search opens the navigation sheets documented below. This image is
 seeded from a temporary notes directory, never the runtime vault:
 
 ```bash
@@ -219,7 +237,7 @@ Pressing `o` again sorts descending. Blanks stay last in both directions.
 ![GPUI CSV import path prompt](screenshots/csv-path-prompt.png)
 
 `i` / Import CSV opens an import path prompt; `w` / Export CSV opens an export prompt. The screenshot
-shows an import for `leads.csv` in the sheet's bottom stack. Type the path, press Enter to run it, or
+shows an import for `leads.csv` above the sheet's toolbar. Type the path, press Enter to run it, or
 Esc to cancel. With the default `files.file_picker = "system"` setting the OS file dialog opens
 instead and this typed prompt is the fallback; with `"in-app"` the typed prompt is the surface
 (GPUI has no filesystem browser of its own — see `docs/settings.md`). CSV import creates a new
@@ -298,6 +316,13 @@ The golden set covers every state above plus the column pair (seeded exactly lik
 `capture-gpui-column-shots.sh`). Parallax captures are not golden-tested: they are manual
 emulator screenshots (see below), so the Android side is kept honest by review and by the
 shell spec's seam tests in `docs/parallax_shell_spec.md`.
+
+After regenerating goldens, refresh the showcase with
+`python3 scripts/build-gallery.py` and commit `docs/gallery.md` /
+`docs/gallery.html` too. The generator's `--check` mode (run in CI next to
+the link check) fails if a committed PNG is missing from the gallery
+manifest, if the golden test checks a file the manifest does not flag as a
+golden, or if the generated gallery files are stale.
 
 ## Regenerating a screenshot
 

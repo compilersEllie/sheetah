@@ -73,17 +73,12 @@ pub struct SpreadsheetState {
     pub renaming: bool,
     pub view_rename_draft: String,
     pub renaming_view: bool,
-    pub pending_delete: Option<TableId>,
     /// Open command palette, if any. A Grid sub-mode: Enter runs the highlighted entry, Escape
     /// closes it.
     pub command_palette: Option<crate::command::CommandPalette>,
     /// Open multi-step command flow, if any: Enter answers the current step,
     /// Escape abandons the flow.
     pub command_step: Option<crate::command::CommandStep>,
-    /// Column awaiting a delete confirmation, identified by its stored field id. Column deletion
-    /// destroys the field, its schema, and every cell in it, so it reuses the pending-delete
-    /// confirmation pattern; only one confirmation can be pending at a time.
-    pub pending_column_delete: Option<FieldId>,
     /// User-visible command result: `loading`, `ready`, `saved`, or `error: ...`. Frontends render
     /// this instead of interpreting command `Result`s.
     pub status: String,
@@ -187,10 +182,8 @@ impl ColumnEditor {
 /// Which input mode a frontend is in. Both frontends use this instead of re-deriving mode priority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InputMode {
-    ConfirmDelete,
     CommandPalette,
     CommandStep,
-    ConfirmColumnDelete,
     ColumnEditor,
     Renaming,
     PathPrompt,
@@ -294,32 +287,6 @@ impl SpreadsheetState {
         )
     }
 
-    /// Display name of the table pending deletion, or `None` when no deletion
-    /// is pending. Shared by every shell's confirmation prompt.
-    pub fn pending_delete_name(&self) -> Option<String> {
-        let id = self.pending_delete?;
-        Some(
-            self.tables
-                .iter()
-                .find(|table| table.id == id)
-                .map_or_else(|| "this table".to_string(), |table| table.name.clone()),
-        )
-    }
-
-    /// Display name of the column pending deletion, resolved from its stored
-    /// field id so the prompt follows the column even if the selection moved
-    /// since the request. `None` when no deletion is pending.
-    pub fn pending_column_delete_name(&self) -> Option<String> {
-        let field_id = self.pending_column_delete?;
-        Some(
-            self.column_field_ids
-                .iter()
-                .position(|existing| *existing == field_id)
-                .map(|column| self.column_name(column as u32).into_owned())
-                .unwrap_or_else(|| "this column".to_string()),
-        )
-    }
-
     /// The label shown while a CSV path prompt is open: the operation and the
     /// typed draft. `None` when no path prompt is open.
     pub fn path_prompt_label(&self) -> Option<String> {
@@ -395,14 +362,10 @@ impl SpreadsheetState {
     }
 
     pub fn input_mode(&self) -> InputMode {
-        if self.pending_delete.is_some() {
-            InputMode::ConfirmDelete
-        } else if self.command_palette.is_some() {
+        if self.command_palette.is_some() {
             InputMode::CommandPalette
         } else if self.command_step.is_some() {
             InputMode::CommandStep
-        } else if self.pending_column_delete.is_some() {
-            InputMode::ConfirmColumnDelete
         } else if self.column_editor.is_some() {
             InputMode::ColumnEditor
         } else if self.renaming {
@@ -570,7 +533,7 @@ enum ReplayAction {
     ImportCsv {
         path: String,
     },
-    ConfirmDeleteTable {
+    DeleteTable {
         table_id: TableId,
     },
     DeleteColumn {
@@ -743,10 +706,8 @@ impl SpreadsheetSession {
                 renaming: false,
                 view_rename_draft: String::new(),
                 renaming_view: false,
-                pending_delete: None,
                 command_palette: None,
                 command_step: None,
-                pending_column_delete: None,
                 status: "loading".to_string(),
                 available_tags: Vec::new(),
                 selected_table_tags: Vec::new(),
@@ -1993,8 +1954,6 @@ impl SpreadsheetSession {
             if state.table_id.is_none() || state.column_field_ids.get(column as usize).is_none() {
                 return;
             }
-            state.pending_delete = None;
-            state.pending_column_delete = None;
             state.editing = false;
             state.draft.clear();
             state.renaming = false;
@@ -2215,34 +2174,15 @@ impl SpreadsheetSession {
         Ok(())
     }
 
-    pub fn request_delete(&self) {
-        let mut state = self.state.lock().expect("session state lock");
-        state.pending_delete = state.table_id;
-        state.pending_column_delete = None;
-    }
-
-    pub fn cancel_delete(&self) {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .pending_delete = None;
-    }
-
-    pub async fn confirm_delete(&self) -> Result<()> {
+    /// Delete the active table immediately. No confirmation: dispatch records
+    /// the deletion, so undo restores the table (views and tags included).
+    pub async fn delete_table(&self) -> Result<()> {
         let (id, active_id) = {
-            let mut state = self.state.lock().expect("session state lock");
-            let Some(id) = state.pending_delete else {
-                return Ok(());
-            };
+            let state = self.state.lock().expect("session state lock");
             let Some(active_id) = state.table_id else {
                 return Ok(());
             };
-            if id != active_id {
-                state.pending_delete = None;
-                return Ok(());
-            }
-            state.pending_delete = None;
-            (id, active_id)
+            (active_id, active_id)
         };
         let expected = self.bump(Guard::All);
         self.set_status("loading");
@@ -2660,41 +2600,31 @@ impl SpreadsheetSession {
         Ok(())
     }
 
-    /// Request confirmation to delete the selected column. Until the request is confirmed or
-    /// cancelled, the shared input mode is `ConfirmColumnDelete` and every frontend routes its
-    /// confirm/cancel keys to [`Self::confirm_delete_column`] / [`Self::cancel_delete_column`].
-    pub fn request_delete_column(&self) {
-        let mut state = self.state.lock().expect("session state lock");
-        state.pending_delete = None;
-        if let Some(field_id) = state
-            .column_field_ids
-            .get(state.selected.column.raw() as usize)
-            .copied()
-        {
-            state.pending_column_delete = Some(field_id);
+    /// Delete the selected column immediately; undo restores it.
+    pub async fn delete_column(&self) -> Result<()> {
+        let field_id = {
+            let state = self.state.lock().expect("session state lock");
+            state
+                .column_field_ids
+                .get(state.selected.column.raw() as usize)
+                .copied()
+        };
+        match field_id {
+            Some(field_id) => self.delete_column_by_field(field_id).await,
+            None => Ok(()),
         }
     }
 
-    pub fn cancel_delete_column(&self) {
-        self.state
-            .lock()
-            .expect("session state lock")
-            .pending_column_delete = None;
-    }
-
-    /// Delete the confirmed column: its grid column, field metadata and schema, dimension entry,
-    /// and any stored view sort entries referencing it. A field the state no longer knows about
-    /// (for example after a switch to another table) is silently dismissed.
-    pub async fn confirm_delete_column(&self) -> Result<()> {
+    /// Delete one column by its stored field id: its grid column, field metadata and schema,
+    /// dimension entry, and any stored view sort entries referencing it. A field the state no
+    /// longer knows about (for example after a switch to another table) is silently dismissed.
+    /// Undo/redo replay addresses the column by field id, independent of the selection.
+    async fn delete_column_by_field(&self, field_id: FieldId) -> Result<()> {
         let (id, field_id, position) = {
-            let mut state = self.state.lock().expect("session state lock");
+            let state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
-            let Some(field_id) = state.pending_column_delete else {
-                return Ok(());
-            };
-            state.pending_column_delete = None;
             let position = state
                 .column_field_ids
                 .iter()
@@ -3012,7 +2942,6 @@ impl SpreadsheetSession {
         if state.table_id.is_none() {
             return;
         }
-        state.pending_delete = None;
         state.editing = false;
         state.draft.clear();
         state.renaming = false;
@@ -3753,7 +3682,7 @@ impl SpreadsheetSession {
                     Some(after) if !before.same_table_content(&after) => {
                         Some(RestoreData::Existing(before))
                     }
-                    None if matches!(entry.replay, ReplayAction::ConfirmDeleteTable { .. }) => {
+                    None if matches!(entry.replay, ReplayAction::DeleteTable { .. }) => {
                         Some(RestoreData::Existing(before))
                     }
                     _ => None,
@@ -3846,20 +3775,13 @@ impl SpreadsheetSession {
             ReplayAction::CreateTable => self.create_table().await,
             ReplayAction::CreateTableNamed { name } => self.create_table_named(name).await,
             ReplayAction::ImportCsv { path } => self.import_csv(path.as_str()).await,
-            ReplayAction::ConfirmDeleteTable { table_id } => {
+            ReplayAction::DeleteTable { table_id } => {
                 if self.state.lock().expect("session state lock").table_id != Some(*table_id) {
                     self.select_table(*table_id).await?;
                 }
-                self.request_delete();
-                self.confirm_delete().await
+                self.delete_table().await
             }
-            ReplayAction::DeleteColumn { field_id } => {
-                self.state
-                    .lock()
-                    .expect("session state lock")
-                    .pending_column_delete = Some(*field_id);
-                self.confirm_delete_column().await
-            }
+            ReplayAction::DeleteColumn { field_id } => self.delete_column_by_field(*field_id).await,
             ReplayAction::CycleSort { column } => {
                 self.cycle_sort(*column).await;
                 Ok(())
@@ -3986,7 +3908,7 @@ impl SpreadsheetSession {
                     Some(after) if !before.same_table_content(&after) => {
                         Some(RestoreData::Existing(before))
                     }
-                    None if matches!(plan.replay, ReplayAction::ConfirmDeleteTable { .. }) => {
+                    None if matches!(plan.replay, ReplayAction::DeleteTable { .. }) => {
                         Some(RestoreData::Existing(before))
                     }
                     _ => None,
@@ -4113,13 +4035,11 @@ impl SpreadsheetSession {
                 _ => {}
             },
             Command::Commit => match mode {
-                InputMode::ConfirmDelete => self.confirm_delete().await?,
                 InputMode::CommandPalette => return Ok(self.take_palette_command()),
                 InputMode::CommandStep => self.commit_command_step().await?,
                 InputMode::ColumnEditor => self.commit_column_editor().await?,
                 InputMode::Renaming => self.commit_rename().await?,
                 InputMode::RenamingView => self.commit_view_rename().await?,
-                InputMode::ConfirmColumnDelete => self.confirm_delete_column().await?,
                 InputMode::PathPrompt => self.commit_path_prompt().await?,
                 InputMode::Editing => self.commit_edit().await?,
                 InputMode::Grid if filter_open => self.apply_filter().await?,
@@ -4127,13 +4047,11 @@ impl SpreadsheetSession {
                 _ => {}
             },
             Command::Cancel => match mode {
-                InputMode::ConfirmDelete => self.cancel_delete(),
                 InputMode::CommandPalette => self.cancel_command_palette(),
                 InputMode::CommandStep => self.cancel_command_step(),
                 InputMode::ColumnEditor => self.cancel_column_editor(),
                 InputMode::Renaming => self.cancel_rename(),
                 InputMode::RenamingView => self.cancel_view_rename(),
-                InputMode::ConfirmColumnDelete => self.cancel_delete_column(),
                 InputMode::PathPrompt => self.cancel_path_prompt(),
                 InputMode::Editing => self.cancel_edit(),
                 InputMode::Grid if filter_open => self.cancel_filter(),
@@ -4158,7 +4076,7 @@ impl SpreadsheetSession {
             Command::DeleteRow => self.delete_row().await?,
             Command::InsertRowAt => self.insert_row_at().await?,
             Command::InsertColumnAt => self.insert_column_at().await?,
-            Command::RequestDeleteColumn => self.request_delete_column(),
+            Command::DeleteColumn => self.delete_column().await?,
             Command::MoveColumn(delta) => {
                 let (from, columns) = {
                     let state = self.state.lock().expect("session state lock");
@@ -4204,8 +4122,7 @@ impl SpreadsheetSession {
             Command::BeginRename => self.begin_rename(),
             Command::BeginImportCsv => self.begin_import_csv(),
             Command::BeginExportCsv => self.begin_export_csv(),
-            Command::RequestDelete => self.request_delete(),
-            Command::ConfirmDelete => self.confirm_delete().await?,
+            Command::DeleteTable => self.delete_table().await?,
             Command::AddRow => self.add_row().await?,
             Command::AddColumn => self.add_column().await?,
             Command::Undo => self.undo().await?,
@@ -4330,7 +4247,7 @@ async fn capture_restore_point_from(
 /// mutation replays on redo. Only commands whose completion persists a
 /// table change qualify: direct structural/lifecycle commands and `Commit`
 /// in the modes that persist (cell edit, renames, column editor, column
-/// delete confirmation, table delete confirmation, filter application,
+/// and table deletion, filter application,
 /// CSV import through a path prompt, and the `table.new-named` multi-step
 /// flow). Navigation, draft openers, palette/step movement, save (a flush),
 /// export (a read), tag filtering (a query), and backend/workspace flows
@@ -4384,6 +4301,13 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
             Guard::Data,
             1,
         ),
+        Command::DeleteColumn => {
+            let field_id = state
+                .column_field_ids
+                .get(state.selected.column.raw() as usize)
+                .copied()?;
+            existing(ReplayAction::DeleteColumn { field_id }, Guard::Data, 1)
+        }
         Command::MoveColumn(delta) => {
             let from = state.selected.column.raw();
             let to = from as i32 + delta;
@@ -4396,9 +4320,7 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
                 })
                 .and_then(|replay| existing(replay, Guard::Data, 1))
         }
-        Command::ConfirmDelete => {
-            existing(ReplayAction::ConfirmDeleteTable { table_id }, Guard::All, 1)
-        }
+        Command::DeleteTable => existing(ReplayAction::DeleteTable { table_id }, Guard::All, 1),
         Command::CycleSort => existing(
             ReplayAction::CycleSort {
                 column: state.selected.column.raw(),
@@ -4457,13 +4379,6 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
                     Guard::Data,
                     1,
                 )
-            }
-            InputMode::ConfirmDelete => {
-                existing(ReplayAction::ConfirmDeleteTable { table_id }, Guard::All, 1)
-            }
-            InputMode::ConfirmColumnDelete => {
-                let field_id = state.pending_column_delete?;
-                existing(ReplayAction::DeleteColumn { field_id }, Guard::Data, 1)
             }
             InputMode::PathPrompt => match state.path_prompt {
                 Some(PathPrompt::ImportCsv) => Some(HistoryPlan {
@@ -4657,9 +4572,7 @@ fn apply_loaded(
     state.path_draft.clear();
     state.view_rename_draft.clear();
     state.renaming_view = false;
-    state.pending_delete = None;
     state.command_palette = None;
-    state.pending_column_delete = None;
     state.selected_table_tags.clear();
     state.status = status.to_string();
 }
@@ -5806,19 +5719,6 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn cancel_delete_discards_the_pending_confirmation() -> Result<()> {
-        let session = SpreadsheetSession::opened(backend()).await?;
-        session.request_delete();
-        assert!(session.state().pending_delete.is_some());
-        assert_eq!(session.state().input_mode(), InputMode::ConfirmDelete);
-
-        session.cancel_delete();
-        assert_eq!(session.state().pending_delete, None);
-        assert_eq!(session.state().input_mode(), InputMode::Grid);
-        Ok(())
-    }
-
     #[test]
     fn column_headings_show_name_and_effective_schema() {
         let state = SpreadsheetState {
@@ -5843,7 +5743,6 @@ mod tests {
     #[test]
     fn input_mode_uses_one_priority_order_for_every_frontend() {
         let mut state = SpreadsheetState {
-            pending_delete: Some(TableId::new(1)),
             command_palette: Some(crate::command::CommandPalette::default()),
             column_editor: Some(ColumnEditor {
                 column: 0,
@@ -5854,14 +5753,9 @@ mod tests {
             editing: true,
             ..SpreadsheetState::default()
         };
-        assert_eq!(state.input_mode(), InputMode::ConfirmDelete);
-
-        state.pending_delete = None;
         assert_eq!(state.input_mode(), InputMode::CommandPalette);
+
         state.command_palette = None;
-        state.pending_column_delete = Some(1);
-        assert_eq!(state.input_mode(), InputMode::ConfirmColumnDelete);
-        state.pending_column_delete = None;
         assert_eq!(state.input_mode(), InputMode::ColumnEditor);
         state.column_editor = None;
         assert_eq!(state.input_mode(), InputMode::Renaming);
@@ -5872,17 +5766,6 @@ mod tests {
         assert_eq!(state.input_mode(), InputMode::Editing);
         state.editing = false;
         assert_eq!(state.input_mode(), InputMode::Grid);
-    }
-
-    #[test]
-    fn confirmations_replace_each_other_instead_of_stacking() {
-        let mut state = SpreadsheetState::default();
-        assert_eq!(state.input_mode(), InputMode::Grid);
-
-        state.pending_column_delete = Some(2);
-        assert_eq!(state.input_mode(), InputMode::ConfirmColumnDelete);
-        state.pending_delete = Some(TableId::new(1));
-        assert_eq!(state.input_mode(), InputMode::ConfirmDelete);
     }
 
     #[test]
@@ -6041,8 +5924,7 @@ mod tests {
     #[tokio::test]
     async fn deleting_the_last_table_reseeds_sheet1() -> Result<()> {
         let session = SpreadsheetSession::opened(backend()).await?;
-        session.request_delete();
-        session.confirm_delete().await?;
+        session.delete_table().await?;
 
         let state = session.state();
         assert_eq!(state.tables, vec![summary(1, "Sheet1")]);
@@ -6768,10 +6650,6 @@ mod tests {
         session.cancel_column_editor();
         session.commit_column_editor().await?;
 
-        session.request_delete();
-        session.cancel_delete();
-        session.confirm_delete().await?;
-
         session.start_edit();
         session.push_edit_char('x');
         session.pop_edit_char();
@@ -6794,7 +6672,6 @@ mod tests {
         assert!(state.column_editor.is_none());
         assert!(!state.editing);
         assert!(!state.renaming);
-        assert_eq!(state.pending_delete, None);
         Ok(())
     }
 
@@ -6935,9 +6812,8 @@ mod tests {
         {
             let store = backend();
             let session = SpreadsheetSession::opened(store.clone()).await?;
-            session.request_delete();
             run_with_stale_table(&store, &session, Guard::All, |session| async move {
-                session.confirm_delete().await
+                session.delete_table().await
             })
             .await?;
             assert_eq!(session.state().status, "loading");
@@ -6972,9 +6848,8 @@ mod tests {
             {
                 let mut state = session.state.lock().expect("session state lock");
                 state.table_id = Some(TableId::new(999));
-                state.pending_delete = Some(TableId::new(999));
             }
-            session.confirm_delete().await?;
+            session.delete_table().await?;
             assert!(session.state().status.starts_with("error:"));
         }
         {
@@ -7040,17 +6915,6 @@ mod tests {
     #[tokio::test]
     async fn stale_and_out_of_range_inputs_are_ignored() -> Result<()> {
         let session = SpreadsheetSession::opened(backend()).await?;
-        let active = session.state().table_id.expect("active table");
-
-        {
-            let mut state = session.state.lock().expect("session state lock");
-            state.pending_delete = Some(TableId::new(999));
-        }
-        session.confirm_delete().await?;
-        let state = session.state();
-        assert_eq!(state.table_id, Some(active));
-        assert_eq!(state.pending_delete, None);
-        assert_eq!(state.status, "ready");
 
         session.begin_column_editor(0);
         session
@@ -7407,11 +7271,7 @@ mod tests {
         session.cycle_sort(0).await;
         assert_eq!(store.read().await.list_views(removed).await?.len(), 1);
 
-        {
-            let mut state = session.state.lock().expect("session state lock");
-            state.pending_delete = Some(removed);
-        }
-        session.confirm_delete().await?;
+        session.delete_table().await?;
 
         assert!(store.read().await.list_views(removed).await?.is_empty());
         Ok(())
@@ -9113,28 +8973,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn requesting_and_cancelling_a_column_delete_changes_nothing() -> Result<()> {
+    async fn delete_column_removes_immediately_without_confirmation() -> Result<()> {
         let session = SpreadsheetSession::opened(backend()).await?;
-        session.request_delete();
-        assert_eq!(session.state().input_mode(), InputMode::ConfirmDelete);
-
         session.select_cell(1, 0);
-        session.request_delete_column();
+        session.delete_column().await?;
 
-        // One confirmation at a time: the column request replaces the table request.
+        // No confirmation state: the field is gone and the grid stays in Grid mode.
         let state = session.state();
-        assert_eq!(state.pending_delete, None);
-        assert_eq!(state.pending_column_delete, Some(2));
-        assert_eq!(state.input_mode(), InputMode::ConfirmColumnDelete);
-        assert_eq!(state.cells.len(), 4);
-        assert_eq!(state.column_field_ids, vec![1, 2, 3, 4]);
-
-        session.cancel_delete_column();
-        let state = session.state();
-        assert_eq!(state.pending_column_delete, None);
         assert_eq!(state.input_mode(), InputMode::Grid);
         assert_eq!(state.cells.len(), 4);
-        assert_eq!(state.column_names.len(), 4);
+        assert_eq!(state.column_field_ids, vec![1, 3, 4]);
+        assert_eq!(state.column_names.len(), 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn undoing_a_column_delete_restores_the_field() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.select_cell(1, 0);
+        session.dispatch(Command::DeleteColumn).await?;
+        assert_eq!(session.state().column_field_ids, vec![1, 3, 4]);
+
+        session.dispatch(Command::Undo).await?;
+        assert_eq!(session.state().column_field_ids, vec![1, 2, 3, 4]);
         Ok(())
     }
 
@@ -9152,12 +9013,10 @@ mod tests {
         );
 
         session.select_cell(1, 0);
-        session.request_delete_column();
-        session.confirm_delete_column().await?;
+        session.delete_column().await?;
 
         let state = session.state();
         assert_eq!(state.status, "saved");
-        assert_eq!(state.pending_column_delete, None);
         // The heading, schema, and cells for the column are gone.
         assert!(state.cells.iter().all(|cells| cells.len() == 3));
         assert_eq!(state.column_field_ids, vec![1, 3, 4]);
@@ -9377,8 +9236,7 @@ mod tests {
         let deleted = session.state().column_field_ids[1];
 
         session.select_cell(1, 0);
-        session.request_delete_column();
-        session.confirm_delete_column().await?;
+        session.delete_column().await?;
 
         let reopened =
             SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
@@ -9493,8 +9351,7 @@ mod tests {
         assert_mirror(&store, &options, id).await?;
 
         session.select_cell(1, 0);
-        session.request_delete_column();
-        session.confirm_delete_column().await?;
+        session.delete_column().await?;
         assert_mirror(&store, &options, id).await?;
 
         std::fs::remove_file(path).ok();
@@ -9522,8 +9379,7 @@ mod tests {
             session.select_cell(3, 2);
             session.delete_row().await?;
             session.select_cell(1, 0);
-            session.request_delete_column();
-            session.confirm_delete_column().await?;
+            session.delete_column().await?;
             Ok(())
         }
 
@@ -9635,8 +9491,7 @@ mod tests {
             .await?;
         session.create_view("Q3").await?;
 
-        session.dispatch(Command::RequestDelete).await?;
-        session.dispatch(Command::ConfirmDelete).await?;
+        session.dispatch(Command::DeleteTable).await?;
         assert!(
             session
                 .state()

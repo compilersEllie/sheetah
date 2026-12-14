@@ -2397,16 +2397,33 @@ impl Demo {
             return;
         };
         self._appearance = None;
+        // The shared palette's `accent` token (Tokyo Night blue in Dark,
+        // Latte orange in Light) replaces the neutral primary, so selection,
+        // focus, and primary actions render in accent — the same semantics as
+        // the GPUI/TUI shells.
+        fn with_accent(mut theme: Theme, appearance: Appearance) -> Theme {
+            let (accent, on_accent) = match appearance {
+                Appearance::Light => (0xfe640b_u32, 0x1e1e2e_u32),
+                Appearance::Dark => (0x7aa2f7_u32, 0x1a1b26_u32),
+            };
+            theme.colors.primary = parallax::gpui::rgb(accent).into();
+            theme.colors.primary_foreground = parallax::gpui::rgb(on_accent).into();
+            theme
+        }
         match self.appearance_mode {
             ColorMode::Auto => {
                 self._appearance = Some(Theme::sync_system_appearance(
                     window,
                     cx,
-                    move |appearance| Theme::neutral(appearance, &row),
+                    move |appearance| with_accent(Theme::neutral(appearance, &row), appearance),
                 ));
             }
-            ColorMode::Light => Theme::neutral(Appearance::Light, &row).set(cx),
-            ColorMode::Dark => Theme::neutral(Appearance::Dark, &row).set(cx),
+            ColorMode::Light => {
+                with_accent(Theme::neutral(Appearance::Light, &row), Appearance::Light).set(cx)
+            }
+            ColorMode::Dark => {
+                with_accent(Theme::neutral(Appearance::Dark, &row), Appearance::Dark).set(cx)
+            }
         }
     }
 
@@ -3180,7 +3197,7 @@ impl Demo {
     fn delete_target(&mut self, target: RenameTarget, cx: &mut Context<Self>) {
         match target {
             RenameTarget::Note(name) => {
-                // Select → request → confirm is one worker sequence.
+                // Select → delete is one worker sequence (undoable).
                 let notes = self.notes.clone();
                 let work_name = name.clone();
                 self.run_on_worker(
@@ -3189,8 +3206,7 @@ impl Demo {
                         if let Err(error) = notes.select_note_by_name(&work_name).await {
                             log::error!("delete note: select {work_name} failed: {error}");
                         }
-                        notes.request_delete();
-                        if let Err(error) = notes.confirm_delete().await {
+                        if let Err(error) = notes.delete_note().await {
                             log::error!("delete note {work_name} failed: {error}");
                         }
                     },
@@ -3218,15 +3234,14 @@ impl Demo {
                         .map(|table| table.id)
                 });
                 if let Some(id) = id {
-                    // Select → request-delete → confirm-delete is one worker
-                    // sequence, so the dispatch helper never blocks the UI.
+                    // Select → delete is one worker sequence (undoable), so
+                    // the dispatch helper never blocks the UI.
                     let session = self.session.clone();
                     self.run_on_worker(
                         cx,
                         async move {
                             dispatch(&session, Command::SelectTable(id)).await;
-                            dispatch(&session, Command::RequestDelete).await;
-                            dispatch(&session, Command::ConfirmDelete).await;
+                            dispatch(&session, Command::DeleteTable).await;
                         },
                         move |this, cx, ()| {
                             let mut ix = 0;
@@ -4769,13 +4784,15 @@ impl Demo {
                     .flex_1()
                     .text_center()
                     .text_sm()
+                    .when(c as u32 == selected_col, |cell| cell.bg(muted))
                     .when(editor_column == Some(c as u32), |cell| {
                         cell.bg(primary).text_color(primary_foreground)
                     })
                     .flex()
                     .items_center()
+                    .justify_center()
                     .gap_1()
-                    .child(state.column_names[c].clone())
+                    .child(state.column_heading(c as u32))
                     // The edit pencil shows only on the selected column; the
                     // header itself stays tappable for every column.
                     .when(c as u32 == selected_col, |cell| {
@@ -4852,29 +4869,46 @@ impl Demo {
                         div()
                             .w_8()
                             .text_sm()
+                            .text_color(muted_foreground)
                             .flex()
                             .items_center()
                             .justify_center()
+                            .when(r as u32 == state.selected_row(), |gutter| {
+                                gutter.text_color(primary)
+                            })
                             .child(format!("{}", r + 1)),
                     )
                     .children((0..columns).map(|c| {
                         let text = state.displayed_cell(c as u32, r as u32).to_owned();
-                        div()
+                        let mut cell = div()
                             .flex_1()
                             .h_10()
+                            .px_2()
                             .border_1()
                             .border_color(border)
                             .flex()
                             .items_center()
-                            .justify_center()
                             .when(state.is_selected(c as u32, r as u32), |cell| {
                                 cell.bg(primary).text_color(primary_foreground)
                             })
                             .when(conversion_invalid.contains(&(r, c)), |cell| {
                                 cell.border_color(danger)
                             })
-                            .child(text)
-                            .id(ElementId::named_usize("cell", r * columns + c))
+                            .child(text);
+                        // Align by column kind, as on GPUI: numbers/dates right,
+                        // booleans centred, everything else left. Flex justification
+                        // (not text alignment) moves the cell's text item.
+                        cell = match state.column_schema(c as u32).map(|schema| schema.kind) {
+                            Some(
+                                sheetah_model::frontend::ColumnKind::Number(_)
+                                | sheetah_model::frontend::ColumnKind::Date,
+                            ) => cell.justify_end(),
+                            Some(sheetah_model::frontend::ColumnKind::Bool) => {
+                                cell.justify_center()
+                            }
+                            _ => cell.justify_start(),
+                        };
+                        cell.id(ElementId::named_usize("cell", r * columns + c))
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 this.dispatch_command(
                                     Command::SelectCell {
@@ -5467,11 +5501,8 @@ mod tests {
     #[test]
     fn deleting_a_table_through_the_session_leaves_a_table() {
         let session = session();
-        session.request_delete();
-        assert!(session.state().pending_delete.is_some());
-        pollster::block_on(session.confirm_delete()).expect("delete the table");
+        pollster::block_on(session.delete_table()).expect("delete the table");
         let state = session.state();
-        assert!(state.pending_delete.is_none());
         assert!(
             state.table_id.is_some(),
             "the session seeds a replacement table"

@@ -10,6 +10,8 @@
     "surface.hover": "#45475a",
     "border": "#45475a",
     "selected.background": "#585b70",
+    "accent": "#f9e2af",
+    "accent.foreground": "#1e1e2e",
     "muted.foreground": "#9399b2",
     "danger.background": "#6b1e2a",
     "base.red": "#e81123",

@@ -167,8 +167,6 @@ enum NotesKeyAction {
     Ignore,
     /// A state change that still needs the generic repaint at the end of `handle_key`.
     Notify,
-    ConfirmDelete,
-    CancelDelete,
     CommitEdit,
     CancelEdit,
     Backspace,
@@ -237,11 +235,6 @@ fn notes_key_action(
     }
     let typed = typed_text(key, key_char);
     match state.input_mode() {
-        NotesInputMode::ConfirmDelete => match key {
-            "y" | "enter" => NotesKeyAction::ConfirmDelete,
-            "n" | "escape" => NotesKeyAction::CancelDelete,
-            _ => NotesKeyAction::Ignore,
-        },
         NotesInputMode::Search => match key {
             "enter" => NotesKeyAction::OpenSearchResult,
             "escape" => NotesKeyAction::CancelSearch,
@@ -642,14 +635,15 @@ impl SheetahApp {
         });
     }
 
-    fn confirm_note_delete(&mut self, cx: &mut Context<Self>) {
-        // Close the doomed note's tab first so a neighbour activates immediately.
+    /// Delete the selected note immediately (undo restores it). Closes the
+    /// doomed note's tab first so a neighbour activates immediately.
+    fn delete_selected_note(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.notes.selected_note() {
             self.close_tab_for(&OpenTab::Note(id), cx);
         }
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
-            let _ = notes.confirm_delete().await;
+            let _ = notes.delete_note().await;
         });
     }
 
@@ -665,6 +659,15 @@ impl SheetahApp {
         self.spawn_notes_work(cx, async move {
             let _ = notes.clear_tag_filter().await;
         });
+    }
+
+    fn clear_table_tag_filter(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.clear_tag_filter().await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
     }
 
     /// Open the one unified search (Ctrl+P and Ctrl+F land here).
@@ -740,21 +743,14 @@ impl SheetahApp {
         self.run_command(Command::BeginExportCsv, cx);
     }
 
-    fn request_delete(&mut self, cx: &mut Context<Self>) {
-        self.run_command(Command::RequestDelete, cx);
-    }
-
-    fn cancel_delete(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.run_command(Command::Cancel, cx);
-    }
-
-    fn confirm_delete(&mut self, cx: &mut Context<Self>) {
-        // Close the doomed table's tab first; the replacement table the session seeds gets
-        // its own tab when the command completes (`sync_table_tab`).
-        if let Some(id) = self.session.with_state(|state| state.pending_delete) {
+    /// Delete the active table immediately (undo restores it). Closes the
+    /// doomed table's tab first; the replacement table the session seeds gets
+    /// its own tab when the command completes (`sync_table_tab`).
+    fn delete_active_table(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.session.with_state(|state| state.table_id) {
             self.close_tab_for(&OpenTab::Table(id), cx);
         }
-        self.run_command(Command::ConfirmDelete, cx);
+        self.run_command(Command::DeleteTable, cx);
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -796,11 +792,6 @@ impl SheetahApp {
                 match action {
                     NotesKeyAction::Ignore => return,
                     NotesKeyAction::Notify => {}
-                    NotesKeyAction::ConfirmDelete => {
-                        self.confirm_note_delete(cx);
-                        return;
-                    }
-                    NotesKeyAction::CancelDelete => self.notes.cancel_delete(),
                     NotesKeyAction::CommitEdit => {
                         self.save_note(cx);
                         return;
@@ -860,10 +851,18 @@ impl SheetahApp {
                     }
                     NotesKeyAction::SelectAll => self.notes.select_all(),
                     NotesKeyAction::Undo => {
-                        self.notes.undo();
+                        let notes = self.notes.clone();
+                        self.spawn_notes_work(cx, async move {
+                            notes.undo().await;
+                        });
+                        return;
                     }
                     NotesKeyAction::Redo => {
-                        self.notes.redo();
+                        let notes = self.notes.clone();
+                        self.spawn_notes_work(cx, async move {
+                            notes.redo().await;
+                        });
+                        return;
                     }
                     NotesKeyAction::Paste => {
                         if let Some(item) = cx.read_from_clipboard() {
@@ -1250,16 +1249,8 @@ impl SheetahApp {
         self.run_command(Command::InsertColumnAt, cx);
     }
 
-    fn request_delete_column(&mut self, cx: &mut Context<Self>) {
-        self.run_command(Command::RequestDeleteColumn, cx);
-    }
-
-    fn cancel_delete_column(&mut self, cx: &mut Context<Self>) {
-        self.run_command(Command::Cancel, cx);
-    }
-
-    fn confirm_delete_column(&mut self, cx: &mut Context<Self>) {
-        self.run_command(Command::Commit, cx);
+    fn delete_selected_column(&mut self, cx: &mut Context<Self>) {
+        self.run_command(Command::DeleteColumn, cx);
     }
 
     /// Move the selected column one slot in `delta` direction; a move past the grid edge is
@@ -1595,14 +1586,15 @@ impl SheetahApp {
                     .child(div().flex_1().text_sm().child("Files")),
             );
         if let Some(dir) = &state.workspace_dir {
-            let shown = dir.display().to_string();
-            let shown = if shown.chars().count() > 34 {
-                match dir.file_name() {
-                    Some(name) => format!("…/{}", name.to_string_lossy()),
-                    None => shown,
-                }
+            // Middle-elide long paths so both ends (volume and folder) stay visible.
+            let raw = dir.display().to_string();
+            let chars: Vec<char> = raw.chars().collect();
+            let shown = if chars.len() > 28 {
+                let head: String = chars[..10].iter().collect();
+                let tail: String = chars[chars.len() - 10..].iter().collect();
+                format!("{head}…{tail}")
             } else {
-                shown
+                raw
             };
             drawer = drawer.child(
                 div()
@@ -1611,8 +1603,81 @@ impl SheetahApp {
                     .child(format!("Workspace: {shown}")),
             );
         }
+        // One tag search for both lists: clicking it begins the filter for the
+        // active surface (tables or notes, by tab), and the bar shows that
+        // surface's draft (falling back to the other draft, then to an active
+        // filter, then the placeholder). Applied filters get clearable chips.
+        let notes_active = matches!(self.tabs.get(self.active_tab), Some(OpenTab::Note(_)));
+        let tag_label = {
+            let draft = if notes_active && !notes.tag_filter_draft.is_empty() {
+                notes.tag_filter_draft.clone()
+            } else if !state.tag_filter_draft.is_empty() {
+                state.tag_filter_draft.clone()
+            } else if !notes.tag_filter_draft.is_empty() {
+                notes.tag_filter_draft.clone()
+            } else if let Some(filter) = &state.tag_filter {
+                format!("#{filter}")
+            } else if let Some(filter) = &notes.tag_filter {
+                format!("#{filter}")
+            } else {
+                String::new()
+            };
+            if draft.is_empty() {
+                "Search tags…".to_string()
+            } else {
+                draft
+            }
+        };
+        let mut tag_chips = div().flex().flex_wrap().gap_1();
+        if let Some(filter) = &state.tag_filter {
+            tag_chips = tag_chips.child(
+                div()
+                    .id("tag-chip-table")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.surface_hover))
+                    .on_click(
+                        cx.listener(|this: &mut Self, _, _, cx| this.clear_table_tag_filter(cx)),
+                    )
+                    .child(format!("#{filter}"))
+                    .child("✕"),
+            );
+        }
+        if let Some(filter) = &notes.tag_filter {
+            tag_chips = tag_chips.child(
+                div()
+                    .id("tag-chip-notes")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.surface_hover))
+                    .on_click(
+                        cx.listener(|this: &mut Self, _, _, cx| this.clear_note_tag_filter(cx)),
+                    )
+                    .child(format!("#{filter}"))
+                    .child("✕"),
+            );
+        }
+        let tag_chips =
+            (state.tag_filter.is_some() || notes.tag_filter.is_some()).then_some(tag_chips);
         drawer = drawer
-            .child(section_label(&theme, IconName::Table, "Tables"))
             .child(
                 div()
                     .id("tag-filter")
@@ -1627,15 +1692,18 @@ impl SheetahApp {
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.surface_hover))
                     .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                        this.run_command(Command::BeginTagFilter, cx)
+                        if matches!(this.tabs.get(this.active_tab), Some(OpenTab::Note(_))) {
+                            this.notes.begin_tag_filter();
+                            cx.notify();
+                        } else {
+                            this.run_command(Command::BeginTagFilter, cx);
+                        }
                     }))
                     .child(icon(IconName::Search, theme.muted_foreground, 12.0))
-                    .child(if state.tag_filter_draft.is_empty() {
-                        "Search table tags...".to_string()
-                    } else {
-                        state.tag_filter_draft.clone()
-                    }),
+                    .child(tag_label),
             )
+            .children(tag_chips)
+            .child(section_label(&theme, IconName::Table, "Tables"))
             .children(tree_view.rows().iter().filter_map(|row| {
                 let node = tree.node(&row.id)?;
                 let expanded = tree_view.is_expanded(&row.id);
@@ -1713,7 +1781,7 @@ impl SheetahApp {
                                 .text_sm()
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this: &mut Self, _, _, cx| {
-                                    this.request_delete(cx);
+                                    this.delete_active_table(cx);
                                 }))
                                 .child("✕"),
                         );
@@ -1745,6 +1813,39 @@ impl SheetahApp {
                                     .text_sm()
                                     .child(label),
                             );
+                        // The active view carries its rename/delete actions on its own
+                        // row (like the active table's ✎/✕), instead of a loose text row.
+                        if is_active {
+                            row = row
+                                .child(
+                                    div()
+                                        .id("view-rename")
+                                        .px_1()
+                                        .text_sm()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(
+                                            |this: &mut Self, event, window, cx| {
+                                                cx.stop_propagation();
+                                                this.begin_view_rename(event, window, cx);
+                                            },
+                                        ))
+                                        .child("✎"),
+                                )
+                                .child(
+                                    div()
+                                        .id("view-delete")
+                                        .px_1()
+                                        .text_sm()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(
+                                            |this: &mut Self, event, window, cx| {
+                                                cx.stop_propagation();
+                                                this.delete_view(event, window, cx);
+                                            },
+                                        ))
+                                        .child("✕"),
+                                );
+                        }
                         row = if is_active {
                             row.bg(theme.foreground).text_color(theme.background)
                         } else {
@@ -1755,40 +1856,28 @@ impl SheetahApp {
                     column = column.child(
                         div()
                             .flex()
-                            .flex_wrap()
-                            .gap_2()
+                            .items_center()
+                            .gap_1()
                             .pl(px(20.0 + row.depth as f32 * 16.0))
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .py_1()
                             .child(
                                 div()
                                     .id("view-new")
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
                                     .px_1()
                                     .rounded_sm()
                                     .cursor_pointer()
                                     .hover(|style| style.bg(theme.surface_hover))
                                     .on_click(cx.listener(Self::create_view))
-                                    .child("+ New view"),
-                            )
-                            .child(
-                                div()
-                                    .id("view-rename")
-                                    .px_1()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(theme.surface_hover))
-                                    .on_click(cx.listener(Self::begin_view_rename))
-                                    .child("Rename"),
-                            )
-                            .child(
-                                div()
-                                    .id("view-delete")
-                                    .px_1()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(theme.surface_hover))
-                                    .on_click(cx.listener(Self::delete_view))
-                                    .child("Delete"),
+                                    .child(icon(IconName::Plus, theme.muted_foreground, 12.0))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child("New view"),
+                                    ),
                             ),
                     );
                     if state.renaming_view {
@@ -1829,49 +1918,7 @@ impl SheetahApp {
             );
         }
 
-        drawer = drawer
-            .child(section_label(&theme, IconName::Note, "Notes"))
-            .child(
-                div()
-                    .id("note-tag-filter")
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(theme.border)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.surface_hover))
-                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                        this.notes.begin_tag_filter();
-                        cx.notify();
-                    }))
-                    .child(icon(IconName::Search, theme.muted_foreground, 12.0))
-                    .child(if notes.tag_filter_draft.is_empty() {
-                        "Search note tags...".to_string()
-                    } else {
-                        notes.tag_filter_draft.clone()
-                    }),
-            );
-        if notes.tag_filter.is_some() {
-            drawer = drawer.child(
-                div()
-                    .id("note-clear-filter")
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.surface_hover))
-                    .on_click(
-                        cx.listener(|this: &mut Self, _, _, cx| this.clear_note_tag_filter(cx)),
-                    )
-                    .child("Clear filter"),
-            );
-        }
+        drawer = drawer.child(section_label(&theme, IconName::Note, "Notes"));
         for note in notes.visible_notes() {
             let id = note.id.clone();
             let selected = notes.selected.as_ref() == Some(&note.id);
@@ -1910,8 +1957,7 @@ impl SheetahApp {
                         .text_sm()
                         .cursor_pointer()
                         .on_click(cx.listener(|this: &mut Self, _, _, cx| {
-                            this.notes.request_delete();
-                            cx.notify();
+                            this.delete_selected_note(cx);
                         }))
                         .child("✕"),
                 );
@@ -1973,6 +2019,11 @@ impl SheetahApp {
                 .child(
                     div()
                         .id("drawer-import-csv")
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
                         .px_2()
                         .py_1()
                         .rounded_md()
@@ -1980,11 +2031,17 @@ impl SheetahApp {
                         .hover(|style| style.bg(theme.surface_hover))
                         .cursor_pointer()
                         .on_click(cx.listener(Self::begin_import_csv))
-                        .child("↓"),
+                        .child(icon(IconName::Download, theme.foreground, 14.0))
+                        .child(div().text_sm().child("Import")),
                 )
                 .child(
                     div()
                         .id("drawer-export-csv")
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
                         .px_2()
                         .py_1()
                         .rounded_md()
@@ -1992,7 +2049,8 @@ impl SheetahApp {
                         .hover(|style| style.bg(theme.surface_hover))
                         .cursor_pointer()
                         .on_click(cx.listener(Self::begin_export_csv))
-                        .child("↑"),
+                        .child(icon(IconName::Upload, theme.foreground, 14.0))
+                        .child(div().text_sm().child("Export")),
                 );
         }
         footer = footer.child(
@@ -2029,6 +2087,7 @@ impl SheetahApp {
             let mut segment = div()
                 .id(format!("appearance-mode-{ix}"))
                 .flex_1()
+                .min_w_0()
                 .text_center()
                 .text_sm()
                 .px_2()
@@ -2040,9 +2099,7 @@ impl SheetahApp {
                 }))
                 .child(label);
             segment = if selected {
-                segment
-                    .bg(theme.editor_background)
-                    .text_color(theme.foreground)
+                segment.bg(theme.accent).text_color(theme.accent_foreground)
             } else {
                 segment
                     .text_color(theme.muted_foreground)
@@ -2063,6 +2120,7 @@ impl SheetahApp {
             let mut segment = div()
                 .id(format!("file-picker-mode-{ix}"))
                 .flex_1()
+                .min_w_0()
                 .text_center()
                 .text_sm()
                 .px_2()
@@ -2074,9 +2132,7 @@ impl SheetahApp {
                 }))
                 .child(mode.label());
             segment = if selected {
-                segment
-                    .bg(theme.editor_background)
-                    .text_color(theme.foreground)
+                segment.bg(theme.accent).text_color(theme.accent_foreground)
             } else {
                 segment
                     .text_color(theme.muted_foreground)
@@ -2222,10 +2278,13 @@ impl SheetahApp {
         let column_widths = state.desired_column_widths();
         let editor_column = state.column_editor.as_ref().map(|editor| editor.column);
 
-        // Header row: a gutter corner over the row numbers, then centred plain headings. The
-        // heading's name cycles the sort; the `⊂` chip beside it opens a filter draft for the
-        // column. Sibling targets, so one click cannot trigger both. The edit pencil shows
-        // only on the selected column; the column being edited is inverted.
+        // Header row: a gutter corner over the row numbers, then button-like headings on a
+        // raised surface (the selected column lifts to the hover surface). The heading's name
+        // cycles the sort; the `⊂` chip beside it opens a filter draft for the column. Sibling
+        // targets, so one click cannot trigger both. The edit pencil shows only on the selected
+        // column; the column being edited is inverted. The name renders bold with the effective
+        // type and view markers muted after it, so `Amount · text (manual)` scans as one heading.
+        // Columns flex to fill the grid width, keeping their desired width as the minimum.
         let mut header = div()
             .id("grid-header")
             .flex()
@@ -2239,24 +2298,47 @@ impl SheetahApp {
             } else {
                 theme.muted_foreground
             };
+            let heading = state.column_heading(column_u32);
+            let name = state.column_name(column_u32).into_owned();
+            let type_part = heading
+                .strip_prefix(&name)
+                .unwrap_or(&heading)
+                .trim_start()
+                .to_string();
             let mut header_cell = div()
                 .id(format!("column-{column}"))
-                .w(width)
-                .flex_shrink_0()
+                .flex_1()
+                .min_w(width)
                 .px_2()
                 .py_1()
                 .flex()
                 .items_center()
                 .justify_center()
                 .gap_1()
+                .border_1()
+                .border_color(theme.border)
+                .bg(if state.selected_column() == column_u32 {
+                    theme.surface_hover
+                } else {
+                    theme.surface
+                })
                 .child(
                     div()
                         .id(format!("column-name-{column}"))
+                        .flex()
+                        .items_center()
+                        .gap_1()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                             this.run_command(Command::CycleSortAt(column_u32), cx);
                         }))
-                        .child(div().text_sm().child(state.column_heading(column_u32))),
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::BOLD)
+                                .child(name.clone()),
+                        )
+                        .child(div().text_xs().text_color(chip_color).child(type_part)),
                 )
                 .child(
                     div()
@@ -2302,12 +2384,19 @@ impl SheetahApp {
             header = header.child(header_cell);
         }
 
-        // Body rows: a centred row-number gutter, then bordered cells with centred text; the
-        // selected cell is inverted. `row_order` is the visible row list after sorts and
-        // filters; `displayed_cell` maps each display row back to its stored row.
+        // Body rows: a row-number gutter (the selected row's number takes the foreground
+        // colour), then bordered cells whose columns flex to fill the grid width. Cell text
+        // aligns by column kind (see `grid_cell_alignment`); the selected cell carries the accent.
+        // `row_order` is the visible row list after sorts and filters; `displayed_cell` maps
+        // each display row back to its stored row.
         let mut rows = div().id("grid-rows").flex().flex_col();
         for row in 0..state.row_order.len() {
             let row_u32 = row as u32;
+            let gutter_color = if row_u32 == state.selected_row() {
+                theme.foreground
+            } else {
+                theme.muted_foreground
+            };
             let mut row_element = div().flex().child(
                 div()
                     .w(px(32.))
@@ -2316,7 +2405,7 @@ impl SheetahApp {
                     .items_center()
                     .justify_center()
                     .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .text_color(gutter_color)
                     .child(format!("{}", row + 1)),
             );
             for (column, width_chars) in column_widths.iter().enumerate() {
@@ -2335,24 +2424,40 @@ impl SheetahApp {
                             cx,
                         );
                     }))
-                    .w(width)
-                    .flex_shrink_0()
+                    .flex_1()
+                    .min_w(width)
                     .px_2()
                     .py_1()
                     .border_1()
                     .border_color(theme.border)
                     .flex()
                     .items_center()
-                    .justify_center()
                     .text_sm()
                     .child(markdown_cell_text(state, column_u32, text, &theme));
+                cell = match grid_cell_alignment(
+                    state.column_schema(column_u32).map(|schema| schema.kind),
+                ) {
+                    ColumnAlignment::Right => cell.justify_end(),
+                    ColumnAlignment::Center => cell.justify_center(),
+                    ColumnAlignment::Left | ColumnAlignment::None => cell.justify_start(),
+                };
                 if selected {
-                    cell = cell.bg(theme.foreground).text_color(theme.background);
+                    cell = cell.bg(theme.accent).text_color(theme.accent_foreground);
                 }
                 row_element = row_element.child(cell);
             }
             rows = rows.child(row_element);
         }
+        // An add-row affordance at the grid's own edge, so growing the sheet is discoverable
+        // where the empty space below the last row otherwise reads as dead canvas.
+        rows = rows.child(div().flex().child(div().w(px(32.)).flex_shrink_0()).child(
+            ghost_button(
+                &theme,
+                "grid-add-row",
+                "+ Add row",
+                cx.listener(Self::add_row),
+            ),
+        ));
 
         // The column editor sits directly under the header, as on Parallax: heading, name
         // field, type dropdown, Save/Cancel.
@@ -2413,9 +2518,14 @@ impl SheetahApp {
                         ),
                 );
             if self.column_dropdown_open {
+                // The list scrolls inside a capped height so the editor panel (and its
+                // Save/Cancel row) stays within the window below the toolbar.
                 panel = panel.child(
                     div()
+                        .id("column-type-list")
                         .ml(px(56.))
+                        .max_h(px(176.))
+                        .overflow_y_scroll()
                         .flex()
                         .flex_col()
                         .p_1()
@@ -2449,7 +2559,7 @@ impl SheetahApp {
                                     });
                                 if selected {
                                     option =
-                                        option.bg(theme.foreground).text_color(theme.background);
+                                        option.bg(theme.accent).text_color(theme.accent_foreground);
                                 } else {
                                     option = option.hover(|style| style.bg(theme.surface_hover));
                                 }
@@ -2463,9 +2573,10 @@ impl SheetahApp {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(button(
+                    .child(primary_icon_button(
                         &theme,
                         "Save",
+                        Some(IconName::Save),
                         cx.listener(|this: &mut Self, _, _, cx| this.commit_column_editor(cx)),
                     ))
                     .child(button(
@@ -2479,9 +2590,9 @@ impl SheetahApp {
             panel
         });
 
-        // Bottom stack, Parallax-style: transient lines and confirmations, the primary
-        // structure commands, the quieter structural edits they do not cover, then the
-        // selection address with its navigation pad.
+        // Transient lines (filter draft, rename, path prompt) render above the
+        // toolbar; the toolbar panel itself is built after
+        // them and sits directly above the grid header.
         let mut stack = div().flex().flex_col().gap_2();
         if let Some(line) = filter_draft_line(state) {
             stack = stack.child(
@@ -2551,112 +2662,6 @@ impl SheetahApp {
                     ),
             );
         }
-        if state.pending_delete.is_some() {
-            let name = state.pending_delete_name().unwrap_or_default();
-            stack = stack.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .rounded_md()
-                    .bg(theme.danger_background)
-                    .p_3()
-                    .child(format!("Delete '{name}'?"))
-                    .child(button(
-                        &theme,
-                        "Confirm",
-                        cx.listener(|this: &mut Self, _, _, cx| this.confirm_delete(cx)),
-                    ))
-                    .child(button(&theme, "Cancel", cx.listener(Self::cancel_delete))),
-            );
-        }
-        if state.pending_column_delete.is_some() {
-            let name = state.pending_column_delete_name().unwrap_or_default();
-            stack = stack.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .rounded_md()
-                    .bg(theme.danger_background)
-                    .p_3()
-                    .child(format!("Delete column '{name}'?"))
-                    .child(button(
-                        &theme,
-                        "Confirm",
-                        cx.listener(|this: &mut Self, _, _, cx| this.confirm_delete_column(cx)),
-                    ))
-                    .child(button(
-                        &theme,
-                        "Cancel",
-                        cx.listener(|this: &mut Self, _, _, cx| this.cancel_delete_column(cx)),
-                    )),
-            );
-        }
-        stack = stack
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(button(&theme, "+ Row", cx.listener(Self::add_row)))
-                    .child(button(&theme, "+ Column", cx.listener(Self::add_column)))
-                    .child(button(&theme, "Save", cx.listener(Self::save))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(ghost_button(
-                        &theme,
-                        "insert-row",
-                        "Insert row",
-                        cx.listener(|this: &mut Self, _, _, cx| this.insert_row_at(cx)),
-                    ))
-                    .child(ghost_button(
-                        &theme,
-                        "insert-column",
-                        "Insert column",
-                        cx.listener(|this: &mut Self, _, _, cx| this.insert_column_at(cx)),
-                    ))
-                    .child(ghost_button(
-                        &theme,
-                        "delete-row",
-                        "Delete row",
-                        cx.listener(|this: &mut Self, _, _, cx| this.delete_row(cx)),
-                    ))
-                    .child(ghost_button(
-                        &theme,
-                        "delete-column",
-                        "Delete column",
-                        cx.listener(|this: &mut Self, _, _, cx| this.request_delete_column(cx)),
-                    ))
-                    .child(ghost_button(
-                        &theme,
-                        "move-column-left",
-                        "Col ◀",
-                        cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(-1, cx)),
-                    ))
-                    .child(ghost_button(
-                        &theme,
-                        "move-column-right",
-                        "Col ▶",
-                        cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(1, cx)),
-                    ))
-                    .child(ghost_button(
-                        &theme,
-                        "import-csv",
-                        "Import CSV",
-                        cx.listener(Self::begin_import_csv),
-                    ))
-                    .child(ghost_button(
-                        &theme,
-                        "export-csv",
-                        "Export CSV",
-                        cx.listener(Self::begin_export_csv),
-                    )),
-            );
         let address = selected_cell_address(state);
         let nav_button = |label: &'static str,
                           id: &'static str,
@@ -2679,26 +2684,121 @@ impl SheetahApp {
                 }),
             )
         };
-        stack = stack.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .id("cell-address")
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(theme.surface)
-                        .text_sm()
-                        .child(address),
-                )
-                .child(nav_button("◀", "nav-left", -1, 0, cx))
-                .child(nav_button("▲", "nav-up", 0, -1, cx))
-                .child(nav_button("▼", "nav-down", 0, 1, cx))
-                .child(nav_button("▶", "nav-right", 1, 0, cx)),
-        );
+        // Toolbar panel above the grid: the primary structure commands share their row with
+        // the selection address and its navigation pad (right-aligned, wrapping below on
+        // narrow windows); the quieter structural edits wrap on the second row.
+        let toolbar = div()
+            .id("grid-toolbar")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.editor_background)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(icon_button(
+                        &theme,
+                        "Row",
+                        Some(IconName::RowPlus),
+                        cx.listener(Self::add_row),
+                    ))
+                    .child(icon_button(
+                        &theme,
+                        "Column",
+                        Some(IconName::ColumnPlus),
+                        cx.listener(Self::add_column),
+                    ))
+                    .child(icon_button(
+                        &theme,
+                        "Save",
+                        Some(IconName::Save),
+                        cx.listener(Self::save),
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("cell-address")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(theme.surface)
+                            .text_sm()
+                            .child(address),
+                    )
+                    .child(nav_button("◀", "nav-left", -1, 0, cx))
+                    .child(nav_button("▲", "nav-up", 0, -1, cx))
+                    .child(nav_button("▼", "nav-down", 0, 1, cx))
+                    .child(nav_button("▶", "nav-right", 1, 0, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(ghost_icon_button(
+                        &theme,
+                        "insert-row",
+                        "Insert row",
+                        Some(IconName::RowInsert),
+                        cx.listener(|this: &mut Self, _, _, cx| this.insert_row_at(cx)),
+                    ))
+                    .child(ghost_icon_button(
+                        &theme,
+                        "insert-column",
+                        "Insert column",
+                        Some(IconName::ColumnInsert),
+                        cx.listener(|this: &mut Self, _, _, cx| this.insert_column_at(cx)),
+                    ))
+                    .child(ghost_icon_button(
+                        &theme,
+                        "delete-row",
+                        "Delete row",
+                        Some(IconName::RowDelete),
+                        cx.listener(|this: &mut Self, _, _, cx| this.delete_row(cx)),
+                    ))
+                    .child(ghost_icon_button(
+                        &theme,
+                        "delete-column",
+                        "Delete column",
+                        Some(IconName::ColumnDelete),
+                        cx.listener(|this: &mut Self, _, _, cx| this.delete_selected_column(cx)),
+                    ))
+                    .child(ghost_icon_button(
+                        &theme,
+                        "move-column-left",
+                        "Move col",
+                        Some(IconName::MoveColumnLeft),
+                        cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(-1, cx)),
+                    ))
+                    .child(ghost_icon_button(
+                        &theme,
+                        "move-column-right",
+                        "Move col",
+                        Some(IconName::MoveColumnRight),
+                        cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(1, cx)),
+                    ))
+                    .child(ghost_icon_button(
+                        &theme,
+                        "import-csv",
+                        "Import CSV",
+                        Some(IconName::Download),
+                        cx.listener(Self::begin_import_csv),
+                    ))
+                    .child(ghost_icon_button(
+                        &theme,
+                        "export-csv",
+                        "Export CSV",
+                        Some(IconName::Upload),
+                        cx.listener(Self::begin_export_csv),
+                    )),
+            );
 
         div()
             .id("tables-main")
@@ -2708,18 +2808,22 @@ impl SheetahApp {
             .flex_col()
             .gap_2()
             .p_4()
+            .child(stack)
+            // While the column editor is open it takes the space the toolbar would,
+            // keeping its Save/Cancel row in view instead of pushing it off-window.
+            .children((state.column_editor.is_none()).then_some(toolbar))
             .child(header)
             .children(editor_panel)
             .child(
                 div()
+                    .id("grid-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_hidden()
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .child(rows),
             )
-            .child(stack)
     }
 
     /// The command palette sheet: ranked entries first (scrolling), the query field below
@@ -2786,7 +2890,7 @@ impl SheetahApp {
                             .child(if is_pinned { "★" } else { "☆" }),
                     );
                 row = if index == palette.selected {
-                    row.bg(theme.foreground).text_color(theme.background)
+                    row.bg(theme.accent).text_color(theme.accent_foreground)
                 } else {
                     row.hover(|style| style.bg(theme.surface_hover))
                 };
@@ -2865,7 +2969,7 @@ impl SheetahApp {
                         }))
                         .child(option.label.clone());
                     row = if index == step.selected {
-                        row.bg(theme.foreground).text_color(theme.background)
+                        row.bg(theme.accent).text_color(theme.accent_foreground)
                     } else {
                         row.hover(|style| style.bg(theme.surface_hover))
                     };
@@ -2922,7 +3026,10 @@ impl SheetahApp {
 
     fn notes_main(&self, state: &NotesState, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
-        let mut main = div()
+        // The note reads in a centred measure column (properties card, scrolling
+        // document, and the fixed action bar share its width), so long lines stay
+        // readable and the actions never sit under overflowing content.
+        let main = div()
             .id("notes-main")
             .flex_1()
             .min_h_0()
@@ -2934,61 +3041,50 @@ impl SheetahApp {
                 div()
                     .flex()
                     .flex_col()
+                    .items_center()
                     .flex_1()
                     .min_h_0()
-                    .child(self.note_properties_panel(state, &theme, cx))
-                    .child(self.live_note_pane(state, &theme, cx))
-                    .into_any_element(),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(button(
-                        &theme,
-                        "Save",
-                        cx.listener(|this: &mut Self, _, _, cx| this.save_note(cx)),
-                    ))
-                    .child(button(
-                        &theme,
-                        "Delete",
-                        cx.listener(|this: &mut Self, _, _, cx| {
-                            this.notes.request_delete();
-                            cx.notify();
-                        }),
-                    ))
-                    .child(button(
-                        &theme,
-                        "Search",
-                        cx.listener(|this: &mut Self, _, _, cx| this.begin_search(cx)),
-                    )),
+                    .w_full()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(620.))
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(self.note_properties_panel(state, &theme, cx))
+                            .child(self.live_note_pane(state, &theme, cx))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(primary_icon_button(
+                                        &theme,
+                                        "Save",
+                                        Some(IconName::Save),
+                                        cx.listener(|this: &mut Self, _, _, cx| this.save_note(cx)),
+                                    ))
+                                    .child(icon_button(
+                                        &theme,
+                                        "Delete",
+                                        Some(IconName::Trash),
+                                        cx.listener(|this: &mut Self, _, _, cx| {
+                                            this.delete_selected_note(cx);
+                                        }),
+                                    ))
+                                    .child(icon_button(
+                                        &theme,
+                                        "Search",
+                                        Some(IconName::Search),
+                                        cx.listener(|this: &mut Self, _, _, cx| {
+                                            this.begin_search(cx)
+                                        }),
+                                    )),
+                            ),
+                    ),
             );
-        if state.pending_delete.is_some() {
-            main = main.child(
-                div()
-                    .id("note-delete-confirm")
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .rounded_md()
-                    .bg(theme.danger_background)
-                    .p_3()
-                    .child(format!("Delete '{}'?", state.title()))
-                    .child(button(
-                        &theme,
-                        "Confirm",
-                        cx.listener(|this: &mut Self, _, _, cx| this.confirm_note_delete(cx)),
-                    ))
-                    .child(button(
-                        &theme,
-                        "Cancel",
-                        cx.listener(|this: &mut Self, _, _, cx| {
-                            this.notes.cancel_delete();
-                            cx.notify();
-                        }),
-                    )),
-            );
-        }
         main
     }
 
@@ -3034,7 +3130,7 @@ impl SheetahApp {
                         div()
                             .text_sm()
                             .text_color(if selected {
-                                theme.background
+                                theme.accent_foreground
                             } else {
                                 theme.muted_foreground
                             })
@@ -3042,7 +3138,7 @@ impl SheetahApp {
                     );
                 }
                 row = if selected {
-                    row.bg(theme.foreground).text_color(theme.background)
+                    row.bg(theme.accent).text_color(theme.accent_foreground)
                 } else {
                     row.hover(|style| style.bg(theme.surface_hover))
                 };
@@ -3145,13 +3241,16 @@ impl SheetahApp {
                 lines.push(self.live_line_click(pretty, draft_line, cx));
             }
         }
+        // The document scrolls inside its own region: tall notes (and embeds) can
+        // never overflow onto the properties card or the action bar below.
         div()
-            .id("note-body")
+            .id("note-body-scroll")
             .flex_1()
             .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .children(lines)
+            .child(div().id("note-body").flex().flex_col().children(lines))
     }
 
     /// One raw source line with selection highlight and block cursor;
@@ -3585,6 +3684,17 @@ async fn apply_step_pick(
     })
 }
 
+/// How a grid cell's content aligns, from the column's effective kind: numbers and dates
+/// right (so digit columns scan down their edges), booleans centred, everything else left.
+/// `ColumnAlignment` is the shared vocabulary the Markdown table renderer already uses.
+fn grid_cell_alignment(kind: Option<ColumnKind>) -> ColumnAlignment {
+    match kind {
+        Some(ColumnKind::Number(_) | ColumnKind::Date) => ColumnAlignment::Right,
+        Some(ColumnKind::Bool) => ColumnAlignment::Center,
+        _ => ColumnAlignment::Left,
+    }
+}
+
 /// Sidebar row data for one view of the active table: the element id, the label, and whether it
 /// is the active view.
 fn view_row(state: &SpreadsheetState, view: &ViewDefinition) -> (String, String, bool) {
@@ -3676,17 +3786,63 @@ fn button(
     label: impl Into<String>,
     listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    icon_button(theme, label, None, listener)
+}
+
+/// A `button` with a leading icon for common actions (add row/column, save,
+/// delete, search): the icon is tinted to the surrounding text colour.
+fn icon_button(
+    theme: &Theme,
+    label: impl Into<String>,
+    icon_name: Option<IconName>,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     let label = label.into();
-    div()
+    let mut element = div()
         .id(label.clone())
+        .flex()
+        .items_center()
+        .gap_1()
         .px_3()
         .py_1()
         .rounded_md()
         .bg(theme.surface)
         .hover(|style| style.bg(theme.surface_hover))
         .cursor_pointer()
-        .on_click(listener)
-        .child(label)
+        .on_click(listener);
+    if let Some(name) = icon_name {
+        element = element.child(icon(name, theme.foreground, 14.0));
+    }
+    element.child(label)
+}
+
+/// The primary action in a form: the owned accent fill (see `docs/branding.md`),
+/// reserved for the one button that commits, unlike the quiet `button` chrome,
+/// with a leading icon tinted to the on-accent colour.
+fn primary_icon_button(
+    theme: &Theme,
+    label: impl Into<String>,
+    icon_name: Option<IconName>,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let label = label.into();
+    let mut element = div()
+        .id(label.clone())
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .bg(theme.accent)
+        .text_color(theme.accent_foreground)
+        .font_weight(FontWeight::BOLD)
+        .cursor_pointer()
+        .on_click(listener);
+    if let Some(name) = icon_name {
+        element = element.child(icon(name, theme.accent_foreground, 14.0));
+    }
+    element.child(label)
 }
 
 /// A quiet text button for the sheet's secondary structural row: no fill until hovered.
@@ -3696,8 +3852,22 @@ fn ghost_button(
     label: impl Into<String>,
     listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    div()
+    ghost_icon_button(theme, id, label, None, listener)
+}
+
+/// A `ghost_button` with a leading icon for the secondary structural actions.
+fn ghost_icon_button(
+    theme: &Theme,
+    id: &'static str,
+    label: impl Into<String>,
+    icon_name: Option<IconName>,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let mut element = div()
         .id(id)
+        .flex()
+        .items_center()
+        .gap_1()
         .px_2()
         .py_1()
         .rounded_sm()
@@ -3705,8 +3875,11 @@ fn ghost_button(
         .text_color(theme.muted_foreground)
         .hover(|style| style.bg(theme.surface_hover).text_color(theme.foreground))
         .cursor_pointer()
-        .on_click(listener)
-        .child(label.into())
+        .on_click(listener);
+    if let Some(name) = icon_name {
+        element = element.child(icon(name, theme.muted_foreground, 14.0));
+    }
+    element.child(label.into())
 }
 
 fn field_label(theme: &Theme, label: &'static str) -> impl IntoElement {
@@ -3729,7 +3902,24 @@ impl SheetahApp {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let mut panel = div().id("note-properties").flex().flex_col().gap_1();
+        // Frontmatter renders as a bordered properties card above the body; a
+        // muted pencil at each row's right edge marks it as click-to-edit.
+        let mut panel = div()
+            .id("note-properties")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.editor_background)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("PROPERTIES"),
+            );
         for key in FrontmatterKey::ALL {
             let saved = key.display_value(&state.frontmatter);
             let editing = state.property_edit.as_ref().filter(|edit| edit.key == key);
@@ -3761,12 +3951,19 @@ impl SheetahApp {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_color(if muted {
                                 theme.muted_foreground
                             } else {
                                 theme.foreground
                             })
                             .child(value),
+                    )
+                    .children(
+                        editing
+                            .is_none()
+                            .then(|| icon(IconName::Pencil, theme.muted_foreground, 12.0)),
                     ),
             );
         }
@@ -4228,6 +4425,28 @@ mod tests {
     }
 
     #[test]
+    fn grid_cell_alignment_follows_the_column_kind() {
+        use sheetah_model::frontend::NumberKind;
+        assert_eq!(
+            grid_cell_alignment(Some(ColumnKind::Number(NumberKind::I32))),
+            ColumnAlignment::Right
+        );
+        assert_eq!(
+            grid_cell_alignment(Some(ColumnKind::Date)),
+            ColumnAlignment::Right
+        );
+        assert_eq!(
+            grid_cell_alignment(Some(ColumnKind::Bool)),
+            ColumnAlignment::Center
+        );
+        assert_eq!(
+            grid_cell_alignment(Some(ColumnKind::Text)),
+            ColumnAlignment::Left
+        );
+        assert_eq!(grid_cell_alignment(None), ColumnAlignment::Left);
+    }
+
+    #[test]
     fn grid_column_width_fits_heading_and_values() {
         let mut state = SpreadsheetState {
             cells: vec![vec!["0".to_string(), "hello".to_string()]],
@@ -4449,7 +4668,6 @@ mod tests {
         );
         state.filter_draft = None;
 
-        assert_eq!(state.pending_delete_name(), None);
         assert_eq!(state.path_prompt_label(), None);
         state.path_prompt = Some(PathPrompt::ImportCsv);
         state.path_draft = "leads.csv".to_string();
@@ -4463,25 +4681,6 @@ mod tests {
             Some("Export CSV to: leads.csv")
         );
         state.path_prompt = None;
-        state.pending_delete = Some(TableId::new(1));
-        assert_eq!(state.pending_delete_name().as_deref(), Some("Sheet1"));
-        state.pending_delete = Some(TableId::new(999));
-        assert_eq!(state.pending_delete_name().as_deref(), Some("this table"));
-
-        assert_eq!(state.pending_column_delete_name(), None);
-        state.pending_delete = None;
-        state.pending_column_delete = Some(2);
-        assert_eq!(state.pending_column_delete_name().as_deref(), Some("Note"));
-        state.column_field_ids = vec![2, 3];
-        assert_eq!(
-            state.pending_column_delete_name().as_deref(),
-            Some("Amount")
-        );
-        state.pending_column_delete = Some(99);
-        assert_eq!(
-            state.pending_column_delete_name().as_deref(),
-            Some("this column")
-        );
 
         state.table_id = None;
         state.status = "error: boom".to_string();
@@ -5643,25 +5842,6 @@ mod tests {
         assert_eq!(
             notes_key_action(&state, false, false, false, "t", Some("t")),
             NotesKeyAction::InsertTagFilter("t".to_string())
-        );
-
-        let mut state = notes_state();
-        state.pending_delete = state.selected.clone();
-        assert_eq!(
-            notes_key_action(&state, false, false, false, "y", None),
-            NotesKeyAction::ConfirmDelete
-        );
-        assert_eq!(
-            notes_key_action(&state, false, false, false, "enter", None),
-            NotesKeyAction::ConfirmDelete
-        );
-        assert_eq!(
-            notes_key_action(&state, false, false, false, "n", None),
-            NotesKeyAction::CancelDelete
-        );
-        assert_eq!(
-            notes_key_action(&state, false, false, false, "x", None),
-            NotesKeyAction::Ignore
         );
     }
 

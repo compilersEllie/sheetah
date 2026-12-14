@@ -43,7 +43,7 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | New table | Create the next free `SheetN` and switch to it. |
 | Rename | Open an inline draft of the active table's name. |
 | Enter / Escape (in rename draft) | Commit the name / cancel without changing it. |
-| Delete | Show a confirmation bar; Confirm removes the table, Cancel dismisses it. |
+| Delete | Delete the table immediately; Ctrl+Z restores it. |
 | Click a view beneath the active table | Switch to that view: its sort is restored, the row order is recomputed, and it becomes the table's active view. |
 | New view | Create the next free `ViewN` on the active table and switch to it. |
 | Rename view | Open an inline draft of the active view's name; the rename-draft keys commit or cancel it. |
@@ -70,9 +70,9 @@ actions. The maximize button shows a restore glyph when the window is maximized 
 | Add column | Append an empty column at the right. |
 | Insert row / Insert column | Insert an empty row / column at the selection, shifting the rest down / right. |
 | Delete row | Delete the selected row immediately. |
-| Delete column | Ask for confirmation (a red bar with Confirm and Cancel); confirming deletes the column, its field and schema, its cells, and any stored view sort entries for it. |
+| Delete column | Delete the column immediately (its field, schema, cells, and any stored view sort entries for it); Ctrl+Z restores it. |
 | Col ◀ / Col ▶ | Move the selected column one slot left / right; cell data and stored field ids travel with it. |
-| `x` / `X` | Delete the selected row / request deletion of the selected column. |
+| `x` / `X` | Delete the selected row / delete the selected column. |
 | `A` / `C` | Insert an empty row / column at the selection. |
 | `<` / `>` | Move the selected column one slot left / right. |
 | Save | Flush the backend to disk. |
@@ -189,8 +189,9 @@ Structural edits are persisted through the same mirror-plus-flush storage as cel
 command mutates the backend's in-memory mirror and flushes, so a restart restores the edited grid
 exactly. Deleting a row shifts the stored rows below it up and recomputes the display order, so an
 active sort keeps tracking the same content; the selection clamps to the smaller grid. Deleting a
-column is destructive — the field, its schema, and every cell in it are gone after the one-way
-confirmation — and stored view sort entries referencing the field are dropped rather than erroring.
+column removes the field, its schema, and every cell in it immediately (undo restores them, as it
+does for table deletion), and stored view sort entries referencing the field are dropped rather
+than erroring.
 Inserting at the selection shifts stored rows or columns and the display mapping; unnamed columns
 keep positional spreadsheet labels exactly as a reload assigns them. Moving a column reorders the
 stored column order and moves its cells with it; field ids are never rekeyed, so sorts and names
@@ -204,8 +205,8 @@ follow the moved column to its new position.
   uses a left sidebar with clicks and buttons; the TUI uses a left list and keys.
 - Grid rendering with click selection in GPUI and arrow-key selection in both frontends.
 - Typed cell values (`Text`, `Bool`, `Number`, `Date`) with model-managed inference and manual
-  overrides; row and column growth by append or insert-at-the-selection, row deletion, column
-  deletion behind a confirmation, and column reordering.
+  overrides; row and column growth by append or insert-at-the-selection, row and column
+  deletion, and column reordering.
 - Durable save/load through the SQLite `Backend`: cells live in wide native typed columns and
   metadata is relational, so the database is directly queryable; edits and growth are written on change,
   `Save` (GPUI button / TUI `s`) flushes on demand, and the active table and its grid are restored

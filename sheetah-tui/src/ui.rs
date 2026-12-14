@@ -67,18 +67,6 @@ pub fn draw(
     );
     draw_grid(frame, state, body[1], palette);
 
-    if let Some(prompt) = delete_prompt(state).or_else(|| column_delete_prompt(state)) {
-        let area = Rect {
-            x: body[1].x,
-            y: body[1].bottom().saturating_sub(3),
-            width: body[1].width,
-            height: 1,
-        };
-        frame.render_widget(
-            Paragraph::new(prompt).style(Style::default().fg(palette.danger)),
-            area,
-        );
-    }
     if let Some(prompt) = path_prompt_line(state) {
         let area = Rect {
             x: body[1].x,
@@ -193,8 +181,8 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: P
             let selected = state.is_selected(column as u32, row as u32);
             let cell_style = if selected {
                 Style::default()
-                    .fg(palette.background)
-                    .bg(palette.foreground)
+                    .fg(palette.accent_foreground)
+                    .bg(palette.accent)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
@@ -520,12 +508,6 @@ fn draw_popup(frame: &mut Frame, lines: &[String], title: &str, area: Rect, pale
     );
 }
 
-pub fn delete_prompt(state: &SpreadsheetState) -> Option<String> {
-    state
-        .pending_delete_name()
-        .map(|name| format!("Delete '{name}'? y = confirm, n/Esc = cancel"))
-}
-
 /// Draw the notes tab: the note list with links/backlinks, the rendered note, and chrome.
 pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16, palette: Palette) {
     let vertical = Layout::default()
@@ -589,9 +571,8 @@ pub fn notes_help_line(state: &NotesState) -> &'static str {
         }
         NotesInputMode::TagFilter => "type #tag  Enter apply  Esc cancel",
         NotesInputMode::Search => "type to search  ↑↓ move  Enter open  Esc close",
-        NotesInputMode::ConfirmDelete => "y confirm  n/Esc cancel",
         _ => {
-            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  f follow  d delete  Tab tables  q quit"
+            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  f follow  d delete  Ctrl+Z undo  Tab tables  q quit"
         }
     }
 }
@@ -1040,14 +1021,6 @@ fn split_task_text(text: &str) -> (&str, &str) {
     }
 }
 
-/// The confirmation line for a pending column deletion. The column is identified by its stored
-/// field id, so the prompt follows the column even if the selection moved since the request.
-pub fn column_delete_prompt(state: &SpreadsheetState) -> Option<String> {
-    state
-        .pending_column_delete_name()
-        .map(|name| format!("Delete column '{name}'? y = confirm, n/Esc = cancel"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1294,46 +1267,6 @@ mod tests {
     }
 
     #[test]
-    fn delete_prompt_uses_the_pending_table_name() {
-        let mut state = state();
-        assert_eq!(delete_prompt(&state), None);
-        state.pending_delete = Some(TableId::new(2));
-        assert_eq!(
-            delete_prompt(&state),
-            Some("Delete 'Notes'? y = confirm, n/Esc = cancel".to_string())
-        );
-    }
-
-    #[test]
-    fn delete_prompt_falls_back_for_an_unknown_table() {
-        let mut state = state();
-        state.pending_delete = Some(TableId::new(999));
-        assert_eq!(
-            delete_prompt(&state),
-            Some("Delete 'this table'? y = confirm, n/Esc = cancel".to_string())
-        );
-    }
-
-    #[test]
-    fn column_delete_prompt_names_the_pending_column() {
-        let mut state = state();
-        assert_eq!(column_delete_prompt(&state), None);
-
-        state.pending_column_delete = Some(2);
-        assert_eq!(
-            column_delete_prompt(&state),
-            Some("Delete column 'Note'? y = confirm, n/Esc = cancel".to_string())
-        );
-
-        // A field the state no longer maps still renders a prompt.
-        state.column_field_ids = vec![1];
-        assert_eq!(
-            column_delete_prompt(&state),
-            Some("Delete column 'this column'? y = confirm, n/Esc = cancel".to_string())
-        );
-    }
-
-    #[test]
     fn column_widths_handles_empty_and_minimum_only_grids() {
         let mut empty = state();
         empty.cells.clear();
@@ -1443,27 +1376,17 @@ mod tests {
     }
 
     #[test]
-    fn draw_renders_delete_prompt_and_column_editor_popup() {
+    fn draw_renders_column_editor_popup() {
         let mut state = state();
-        state.pending_delete = Some(TableId::new(999));
         state.column_editor = Some(ColumnEditor {
             column: 0,
             name: "Total".to_string(),
             kind_index: 2,
         });
         let screen = render_text(&state, 80, 24);
-        assert!(screen.contains("Delete 'this table'?"));
         assert!(screen.contains("Column"));
         assert!(screen.contains("Type options:"));
         assert!(screen.contains("Total"));
-    }
-
-    #[test]
-    fn draw_renders_the_column_delete_prompt() {
-        let mut state = state();
-        state.pending_column_delete = Some(1);
-        let screen = render_text(&state, 80, 24);
-        assert!(screen.contains("Delete column 'Amount'?"));
     }
 
     #[test]

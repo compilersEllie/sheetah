@@ -82,9 +82,10 @@ row deletion shifts every stored index >= row: recompute row_order, clamp select
 column deletion removes the field, its schema, and any view sort/filter entries for it
 ```
 
-Column delete is destructive enough to reuse the pending-delete confirmation pattern
-(`request_delete`/`confirm_delete`) or a status-line variant of it; rows can delete
-directly. `ViewSpec` sorts/filters referencing a removed field are dropped, not error.
+Column delete was originally planned behind a pending-delete confirmation pattern; that was
+later superseded — all deletions are now immediate in every shell (`DeleteRow` /
+`DeleteColumn` / `DeleteTable` and undoable note deletion), with undo as the safety net.
+`ViewSpec` sorts/filters referencing a removed field are dropped, not error.
 
 **Slice scope:** delete row/column, insert row/column at the selection, reorder columns by
 a move command (GPUI buttons/keys, TUI keys; update `help_line`). Both backends +

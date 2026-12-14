@@ -27,7 +27,6 @@ use tokio::sync::RwLock;
 /// priority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NotesInputMode {
-    ConfirmDelete,
     Search,
     TagFilter,
     Property,
@@ -98,7 +97,6 @@ pub struct NotesState {
     pub search_query: String,
     pub search_results: Vec<SearchHit>,
     pub search_selected: usize,
-    pub pending_delete: Option<NoteId>,
     /// Parsed frontmatter of the selected note, shown in the properties panel.
     pub frontmatter: Frontmatter,
     /// Inline property edit in progress, if any.
@@ -224,9 +222,7 @@ impl NotesState {
     }
 
     pub fn input_mode(&self) -> NotesInputMode {
-        if self.pending_delete.is_some() {
-            NotesInputMode::ConfirmDelete
-        } else if self.search_mode.is_some() {
+        if self.search_mode.is_some() {
             NotesInputMode::Search
         } else if self.tag_filter_editing {
             NotesInputMode::TagFilter
@@ -251,7 +247,7 @@ impl NotesState {
 
     /// Lazily refresh every cached [`NoteId`] label in visible state from the note list: a note
     /// renamed outside this session (or by it) keeps its uid, and holders of its id — selection,
-    /// pending delete, backlinks, search hits, transclusions — pick up the new name here instead
+    /// backlinks, search hits, transclusions — pick up the new name here instead
     /// of matching on a stale slug. Uids with no list entry keep their last known label.
     fn refresh_labels(&mut self) {
         fn fresh<'a>(notes: &'a [NoteSummary], id: &NoteId) -> Option<&'a NoteSummary> {
@@ -262,11 +258,6 @@ impl NotesState {
             && let Some(summary) = fresh(&self.notes, selected)
         {
             *selected = summary.id.clone();
-        }
-        if let Some(pending) = &mut self.pending_delete
-            && let Some(summary) = fresh(&self.notes, pending)
-        {
-            *pending = summary.id.clone();
         }
         for backlink in &mut self.backlinks {
             if let Some(summary) = fresh(&self.notes, &backlink.id) {
@@ -361,6 +352,11 @@ pub struct NotesSession<S: NoteStore> {
     version: Arc<Mutex<u64>>,
     undo_stack: Arc<Mutex<VecDeque<EditorSnapshot>>>,
     redo_stack: Arc<Mutex<VecDeque<EditorSnapshot>>>,
+    /// Deleted notes kept for undo (most recent last), with their full source
+    /// so undo restores the identical file under the same uid.
+    deleted_notes: Arc<Mutex<VecDeque<DeletedNote>>>,
+    /// Notes restored by undo, kept so redo can delete them again.
+    deleted_redo: Arc<Mutex<VecDeque<DeletedNote>>>,
     /// Lazily built body-search index over the loaded summaries (document
     /// id = summary position), rebuilt only on invalidation — never per
     /// keystroke. See `ensure_search_cache`.
@@ -371,6 +367,13 @@ pub struct NotesSession<S: NoteStore> {
 struct SearchCache {
     index: crate::search_index::TextSearchIndex,
     summaries: Vec<NoteSummary>,
+}
+
+/// A deleted note kept for undo/redo: its identity and full source at deletion.
+#[derive(Clone)]
+struct DeletedNote {
+    id: NoteId,
+    source: String,
 }
 
 /// One restorable point of an edit session.
@@ -414,6 +417,15 @@ fn push_undo(
     redo.lock().expect("redo lock").clear();
 }
 
+/// Push a deleted note onto an undo/redo stack, bounded like editor history.
+fn push_deleted(stack: &Mutex<VecDeque<DeletedNote>>, deleted: DeletedNote) {
+    let mut stack = stack.lock().expect("deleted notes lock");
+    if stack.len() == HISTORY_LIMIT {
+        stack.pop_front();
+    }
+    stack.push_back(deleted);
+}
+
 impl<S: NoteStore> Clone for NotesSession<S> {
     fn clone(&self) -> Self {
         Self {
@@ -422,6 +434,8 @@ impl<S: NoteStore> Clone for NotesSession<S> {
             version: Arc::clone(&self.version),
             undo_stack: Arc::clone(&self.undo_stack),
             redo_stack: Arc::clone(&self.redo_stack),
+            deleted_notes: Arc::clone(&self.deleted_notes),
+            deleted_redo: Arc::clone(&self.deleted_redo),
             search_cache: Arc::clone(&self.search_cache),
         }
     }
@@ -440,6 +454,8 @@ impl<S: NoteStore> NotesSession<S> {
             version: Arc::new(Mutex::new(0)),
             undo_stack: Arc::new(Mutex::new(VecDeque::new())),
             redo_stack: Arc::new(Mutex::new(VecDeque::new())),
+            deleted_notes: Arc::new(Mutex::new(VecDeque::new())),
+            deleted_redo: Arc::new(Mutex::new(VecDeque::new())),
             search_cache: Arc::new(Mutex::new(None)),
         }
     }
@@ -960,8 +976,50 @@ impl<S: NoteStore> NotesSession<S> {
         state.selection_anchor = None;
     }
 
-    /// Step back through this edit session's history. Returns whether anything changed.
-    pub fn undo(&self) -> bool {
+    /// Step back through this edit session's history. A deleted note is
+    /// restored first (the most recent destructive action wins); otherwise
+    /// the last text edit is undone. Returns whether anything changed.
+    pub async fn undo(&self) -> bool {
+        // Scope the guard so it drops before any await (the future must stay Send).
+        let deleted = self
+            .deleted_notes
+            .lock()
+            .expect("deleted notes lock")
+            .pop_back();
+        if let Some(deleted) = deleted {
+            return if self.restore_deleted(&deleted).await {
+                push_deleted(&self.deleted_redo, deleted);
+                true
+            } else {
+                push_deleted(&self.deleted_notes, deleted);
+                false
+            };
+        }
+        self.undo_editor()
+    }
+
+    /// Step forward through this edit session's history. A note restored by
+    /// undo is deleted again first; otherwise the last undone text edit is
+    /// reapplied. Returns whether anything changed.
+    pub async fn redo(&self) -> bool {
+        let deleted = self
+            .deleted_redo
+            .lock()
+            .expect("deleted notes lock")
+            .pop_back();
+        if let Some(deleted) = deleted {
+            return if self.redelete(&deleted).await {
+                push_deleted(&self.deleted_notes, deleted);
+                true
+            } else {
+                push_deleted(&self.deleted_redo, deleted);
+                false
+            };
+        }
+        self.redo_editor()
+    }
+
+    fn undo_editor(&self) -> bool {
         let mut state = self.state.lock().expect("notes state lock");
         if !state.editing {
             return false;
@@ -978,8 +1036,7 @@ impl<S: NoteStore> NotesSession<S> {
         true
     }
 
-    /// Step forward through this edit session's history. Returns whether anything changed.
-    pub fn redo(&self) -> bool {
+    fn redo_editor(&self) -> bool {
         let mut state = self.state.lock().expect("notes state lock");
         if !state.editing {
             return false;
@@ -994,6 +1051,84 @@ impl<S: NoteStore> NotesSession<S> {
             .expect("undo lock")
             .push_back(current);
         true
+    }
+
+    /// Restore a deleted note from the store under its original uid and select it.
+    async fn restore_deleted(&self, deleted: &DeletedNote) -> bool {
+        self.invalidate_search_cache();
+        let expected = self.bump();
+        let store = Arc::clone(&self.store);
+        let id = deleted.id.clone();
+        let source = deleted.source.clone();
+        let result = async move {
+            let mut store = store.write().await;
+            let note = store.put_note(&id, source).await?;
+            let notes = store.list_notes().await?;
+            let report = store.identity_report();
+            let view = load_note_view(&*store, &note).await?;
+            Ok::<_, SheetahError>((notes, note, view, report))
+        }
+        .await;
+        match result {
+            Ok((notes, note, view, report)) => {
+                self.try_apply(expected, |state| {
+                    state.replace_notes(notes);
+                    state.load_note(&note, view);
+                    state.identity_report = report;
+                    state.status = "restored".to_owned();
+                });
+                self.clear_history();
+                true
+            }
+            Err(error) => {
+                self.apply_error(expected, &error);
+                false
+            }
+        }
+    }
+
+    /// Delete a previously restored note again (the redo of a deletion).
+    async fn redelete(&self, deleted: &DeletedNote) -> bool {
+        self.invalidate_search_cache();
+        let expected = self.bump();
+        let store = Arc::clone(&self.store);
+        let uid = deleted.id.uid;
+        let result = async move {
+            let mut store = store.write().await;
+            store.remove_note(&uid).await?;
+            let notes = store.list_notes().await?;
+            let report = store.identity_report();
+            let next = notes.first().map(|note| note.id.clone());
+            let (note, view) = match &next {
+                Some(next) => {
+                    let note = store.get_note(&next.uid).await?;
+                    let view = load_note_view(&*store, &note).await?;
+                    (Some(note), view)
+                }
+                None => (None, NoteView::default()),
+            };
+            Ok::<_, SheetahError>((notes, note, view, report))
+        }
+        .await;
+        match result {
+            Ok((notes, note, view, report)) => {
+                self.try_apply(expected, |state| {
+                    state.replace_notes(notes);
+                    match &note {
+                        Some(note) => state.load_note(note, view),
+                        None => state.clear_note(),
+                    }
+                    state.identity_report = report;
+                    state.status = "saved".to_owned();
+                });
+                self.clear_history();
+                true
+            }
+            Err(error) => {
+                self.apply_error(expected, &error);
+                false
+            }
+        }
     }
 
     /// Discard the draft and invalidate any in-flight save.
@@ -1252,30 +1387,6 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Ask for confirmation before deleting the selected note.
-    pub fn request_delete(&self) {
-        let mut state = self.state.lock().expect("notes state lock");
-        state.pending_delete = state.selected.clone();
-    }
-
-    pub fn cancel_delete(&self) {
-        self.state.lock().expect("notes state lock").pending_delete = None;
-    }
-
-    /// Delete the note confirmed by [`NotesSession::request_delete`].
-    pub async fn confirm_delete(&self) -> Result<()> {
-        {
-            let mut state = self.state.lock().expect("notes state lock");
-            let Some(pending) = state.pending_delete.clone() else {
-                return Ok(());
-            };
-            state.pending_delete = None;
-            if state.selected.as_ref() != Some(&pending) {
-                return Ok(());
-            }
-        }
-        self.delete_note().await
-    }
-
     /// Persist the editor draft and refresh the list title and backlinks.
     pub async fn commit_edit(&self) -> Result<()> {
         let (id, source) = {
@@ -1446,17 +1557,22 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
-    /// Delete the selected note and select the next one in list order.
+    /// Delete the selected note immediately and select the next one in list
+    /// order. No confirmation: the deletion is stashed first-class so undo
+    /// (see [`NotesSession::undo`]) restores the note under the same uid.
     pub async fn delete_note(&self) -> Result<()> {
         self.invalidate_search_cache();
-        let Some(id) = self
-            .state
-            .lock()
-            .expect("notes state lock")
-            .selected
-            .clone()
-        else {
-            return Ok(());
+        let (id, stash) = {
+            let state = self.state.lock().expect("notes state lock");
+            let Some(id) = state.selected.clone() else {
+                return Ok(());
+            };
+            let source = if state.editing {
+                state.draft.clone()
+            } else {
+                state.source.clone()
+            };
+            (id.clone(), DeletedNote { id, source })
         };
         let expected = self.bump();
         let store = Arc::clone(&self.store);
@@ -1487,10 +1603,14 @@ impl<S: NoteStore> NotesSession<S> {
                         Some(note) => state.load_note(note, view),
                         None => state.clear_note(),
                     }
-                    state.pending_delete = None;
                     state.identity_report = report;
                     state.status = "saved".to_owned();
                 });
+                push_deleted(&self.deleted_notes, stash);
+                self.deleted_redo
+                    .lock()
+                    .expect("deleted notes lock")
+                    .clear();
                 Ok(())
             }
             Err(error) => {

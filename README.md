@@ -15,7 +15,7 @@
 [![GitHub Sponsors](https://img.shields.io/badge/GitHub%20Sponsors-Support-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/compilersEllie)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buymeacoffee&logoColor=black)](https://www.buymeacoffee.com/compilersEllie)
 
-[![Sheetah desktop shell with the table grid and file tree](docs/screenshots/multi-table.png)](docs/screenshots.md)
+[![Sheetah desktop shell with the table grid and file tree](docs/screenshots/multi-table.png)](docs/gallery.md)
 
 Sheetah is a local-first alternative to the spreadsheet/notes stack you would otherwise split
 across apps like Excel, Google Sheets, Obsidian, and Logseq. There is no server: tables, notes, and
@@ -110,7 +110,8 @@ backup/restore. See [`docs/feature_status.md`](docs/feature_status.md) and the
 - [`docs/table_roadmap.md`](docs/table_roadmap.md) - table roadmap
 - [`docs/commands.md`](docs/commands.md) - the shared command layer
 - [`docs/settings.md`](docs/settings.md) - settings files and keybindings
-- [`docs/screenshots.md`](docs/screenshots.md) - screenshot gallery and regeneration
+- [`docs/gallery.md`](docs/gallery.md) - every interface in one place: desktop goldens, terminal, and Android (or open [`docs/gallery.html`](docs/gallery.html) in a browser)
+- [`docs/screenshots.md`](docs/screenshots.md) - screenshot captions in depth and regeneration commands
 - [`docs/release.md`](docs/release.md) - release pipeline
 - [`docs/implementation_plan_v1.0.md`](docs/implementation_plan_v1.0.md) and
   [`docs/ui_plan_v1.0.md`](docs/ui_plan_v1.0.md) - v1 plans and UI specification

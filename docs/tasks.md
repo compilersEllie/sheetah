@@ -14,8 +14,7 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 
 ### 1.1 Parallax (Android) gaps vs GPUI/TUI
 
-- [ ] Structural edits: delete/insert/move rows and columns, column delete
-      confirmation.
+- [ ] Structural edits: delete/insert/move rows and columns.
 - [ ] Sort/filter chrome: header sort affordance, filter draft UI
       (palette entries exist; drafts have nowhere to be typed).
 - [ ] Tag filter UI: chips/draft (palette entry exists, no draft surface).

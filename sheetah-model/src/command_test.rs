@@ -95,7 +95,7 @@ fn grid_keys_map_to_semantic_commands() {
     );
     assert_eq!(
         command_for_key(&state, &Key::char('d')),
-        Some(Command::RequestDelete)
+        Some(Command::DeleteTable)
     );
     assert_eq!(
         command_for_key(&state, &Key::char('a')),
@@ -127,40 +127,6 @@ fn grid_keys_map_to_semantic_commands() {
     );
     assert_eq!(command_for_key(&state, &Key::char('?')), None);
     assert_eq!(command_for_key(&state, &Key::Tab), None);
-}
-
-#[test]
-fn confirm_delete_keys_confirm_cancel_or_quit() {
-    let mut state = crate::session::SpreadsheetState {
-        pending_delete: Some(crate::table::TableId::new(1)),
-        ..Default::default()
-    };
-    assert_eq!(
-        command_for_key(&state, &Key::char('y')),
-        Some(Command::ConfirmDelete)
-    );
-    assert_eq!(
-        command_for_key(&state, &Key::Enter),
-        Some(Command::ConfirmDelete)
-    );
-    assert_eq!(
-        command_for_key(&state, &Key::char('N')),
-        Some(Command::Cancel)
-    );
-    assert_eq!(command_for_key(&state, &Key::Escape), Some(Command::Cancel));
-    assert_eq!(
-        command_for_key(&state, &Key::char('q')),
-        Some(Command::Quit)
-    );
-    assert_eq!(command_for_key(&state, &Key::Tab), None);
-
-    // The confirmation outranks every other mode, so a pending delete owns the keymap.
-    state.editing = true;
-    state.renaming = true;
-    assert_eq!(
-        command_for_key(&state, &Key::char('y')),
-        Some(Command::ConfirmDelete)
-    );
 }
 
 #[test]
@@ -868,19 +834,16 @@ async fn dispatch_routes_cancel_by_mode() -> Result<()> {
 }
 
 #[tokio::test]
-async fn dispatch_confirms_and_cancels_delete() -> Result<()> {
+async fn dispatch_delete_table_is_immediate_and_undoable() -> Result<()> {
     let session = opened_session().await?;
     session.dispatch(Command::CreateTable).await?;
     assert_eq!(session.state().tables.len(), 2);
 
-    session.dispatch(Command::RequestDelete).await?;
-    assert!(session.state().pending_delete.is_some());
-    session.dispatch(Command::Cancel).await?;
-    assert!(session.state().pending_delete.is_none());
-
-    session.dispatch(Command::RequestDelete).await?;
-    session.dispatch(Command::ConfirmDelete).await?;
+    session.dispatch(Command::DeleteTable).await?;
     assert_eq!(session.state().tables.len(), 1);
+
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(session.state().tables.len(), 2);
     Ok(())
 }
 
@@ -1084,13 +1047,11 @@ async fn dispatch_opens_the_palette_only_from_the_grid() -> Result<()> {
 }
 
 #[tokio::test]
-async fn dispatch_commits_the_delete_confirmation() -> Result<()> {
+async fn dispatch_delete_table_runs_immediately() -> Result<()> {
     let session = opened_session().await?;
     session.dispatch(Command::CreateTable).await?;
 
-    session.dispatch(Command::RequestDelete).await?;
-    // Enter in the confirmation maps to ConfirmDelete; Commit runs it too.
-    session.dispatch(Command::Commit).await?;
+    session.dispatch(Command::DeleteTable).await?;
     assert_eq!(session.state().tables.len(), 1);
     Ok(())
 }
@@ -1663,8 +1624,7 @@ async fn dispatch_undo_delete_table_restores_views_tags_and_cells() -> Result<()
         .await?;
     session.create_view("Q3").await?;
 
-    session.dispatch(Command::RequestDelete).await?;
-    session.dispatch(Command::ConfirmDelete).await?;
+    session.dispatch(Command::DeleteTable).await?;
     assert!(
         session
             .state()

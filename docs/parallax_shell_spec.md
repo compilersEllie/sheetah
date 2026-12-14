@@ -150,9 +150,9 @@ guide note's "tap a column header to edit its schema" is true again.
 - **Rename + delete are shared in the drawer**: every tree row has ✎
   (rename) and ✕ (delete); per-kind routing in `rename_target_for_label`.
   Notes rename through `NotesSession::rename_note` / delete through
-  `NotesSession::request_delete` + `confirm_delete`; sheets rename
-  through `rename_sheet_to` / delete through `Command::RequestDelete` +
-  `ConfirmDelete`; directories/files rewrite loaded paths
+  `NotesSession::delete_note`; sheets rename
+  through `rename_sheet_to` / delete through `Command::DeleteTable`;
+  directories/files rewrite loaded paths
   (`rename_path_prefix`, remembered across refreshes); created + loaded
   entries under a directory are removed on directory delete. Open tabs
   for deleted notes/sheets close. The custom sheet-tab rename/delete
@@ -217,9 +217,8 @@ for preview only.
   `Command::SelectAdjacentTable` (test:
   `shell_table_switch_dispatch_cycles_tables`).
 - Table rename + delete live in the shared drawer, not sheet-tab
-  buttons; delete is one-click (`Demo::delete_target` dispatches
-  `Command::RequestDelete` + `Command::ConfirmDelete` for sheets; no
-  separate confirmation panel). Session-level tests:
+  buttons; delete is one-click and undoable (`Demo::delete_target` dispatches
+  `Command::DeleteTable` for sheets). Session-level tests:
   `renaming_a_table_writes_it_through_the_session`,
   `deleting_a_table_through_the_session_leaves_a_table`. Table rename
   also from palette `table.rename`.

@@ -25,7 +25,9 @@ are historical/future targets; the shipped thin slice is described in
   [`cross_surface_notes_tables.md`](cross_surface_notes_tables.md) §5. `notes_session` owns note
   selection, editing, links/backlinks, tag filtering, the find overlays, media-embed path
   resolution against the vault root, one-level note transclusion, task-checkbox toggling, and
-  frontmatter property editing; every frontend calls `refresh()` when entering the notes surface
+  frontmatter property editing, and immediate note deletion that undo/redo restores by uid
+  (no confirmation step anywhere: table, column, and note deletes are all undoable); every
+  frontend calls `refresh()` when entering the notes surface
   so external edits/renames resync by uid, and GPUI/TUI also watch the vault (debounced
   `refresh()` off the UI thread, PR #148). `note_search` ranks fuzzy quick-switch matches and full-text body
   hits.
@@ -65,7 +67,8 @@ are historical/future targets; the shipped thin slice is described in
 - `sheetah-gpui`: the GPUI desktop shell (`main.rs`, `fonts.rs`, `icons.rs`, `theme.rs`). It maps
   input to `SpreadsheetSession` and `NotesSession`, and follows the Parallax shell layout: a
   document tab strip (tables/notes/Settings), a toggleable Files drawer (including the shared
-  workspace tree), the table grid with its bottom control stack, the notes pane, bottom-sheet
+  workspace tree), the table grid with its toolbar panel above it (columns fill the width and
+  align by kind), the notes pane, bottom-sheet
   command palette/steps and quick-switch/find sheets, a Settings tab (appearance, file picker,
   storage), one shared bottom bar, and the titlebar. Its `theme.rs` maps the shared model
   palette (`ThemePalette`, themes in `assets/themes/`) onto GPUI colors. It hosts the opt-in

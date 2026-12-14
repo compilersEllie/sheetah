@@ -373,8 +373,7 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
         }
         CliCommand::Delete { table } => {
             select(&session, Some(&table)).await?;
-            session.dispatch(Command::RequestDelete).await?;
-            session.dispatch(Command::ConfirmDelete).await?;
+            session.dispatch(Command::DeleteTable).await?;
         }
         CliCommand::Import { csv } => {
             session.dispatch(Command::BeginImportCsv).await?;

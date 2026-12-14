@@ -715,7 +715,7 @@ async fn exposes_parsed_links_of_selected_note() {
 }
 
 #[tokio::test]
-async fn input_mode_reflects_pending_delete_tag_filter_and_editing() {
+async fn input_mode_reflects_search_tag_filter_and_editing() {
     let store = store_with_trip_and_packing().await;
     let session = NotesSession::opened(Arc::clone(&store))
         .await
@@ -735,41 +735,37 @@ async fn input_mode_reflects_pending_delete_tag_filter_and_editing() {
     session.start_edit();
     assert_eq!(session.state().input_mode(), NotesInputMode::Editing);
     session.cancel_edit();
-
-    session.request_delete();
-    assert_eq!(session.state().input_mode(), NotesInputMode::ConfirmDelete);
-    session.cancel_delete();
     assert_eq!(session.state().input_mode(), NotesInputMode::List);
 }
 
 #[tokio::test]
-async fn delete_requires_confirmation_and_cancels_cleanly() {
+async fn delete_is_immediate_and_undo_restores_the_note() {
     let store = store_with_trip_and_packing().await;
     let session = NotesSession::opened(Arc::clone(&store))
         .await
         .expect("session opens");
     let packing = note_id("Packing");
 
-    session.request_delete();
-    assert_eq!(session.state().pending_delete, Some(packing.clone()));
+    session
+        .delete_note()
+        .await
+        .expect("delete runs immediately");
+    let state = session.state();
+    assert_eq!(state.selected, Some(note_id("Trip")));
+    assert!(store.read().await.get_note(&packing.uid).await.is_err());
 
-    session.cancel_delete();
-    assert_eq!(session.state().pending_delete, None);
+    // Undo restores the note under its original uid and selects it.
+    assert!(session.undo().await);
+    let state = session.state();
+    assert_eq!(state.selected, Some(packing.clone()));
+    assert_eq!(state.status, "restored");
     assert!(store.read().await.get_note(&packing.uid).await.is_ok());
 
-    session.request_delete();
-    session.confirm_delete().await.expect("delete confirms");
-    let state = session.state();
-    assert_eq!(state.pending_delete, None);
-    assert_eq!(state.selected, Some(note_id("Trip")));
-    assert!(
-        store
-            .read()
-            .await
-            .get_note(&note_id("Packing").uid)
-            .await
-            .is_err()
-    );
+    // Redo deletes it again, and a second undo restores it again.
+    assert!(session.redo().await);
+    assert!(store.read().await.get_note(&packing.uid).await.is_err());
+    assert!(session.undo().await);
+    assert!(store.read().await.get_note(&packing.uid).await.is_ok());
 }
 
 #[tokio::test]
@@ -1049,10 +1045,10 @@ async fn editing_starts_with_a_clean_cursor_and_clears_history() {
     assert_eq!(session.state().selection_anchor, None);
 
     session.insert_text("Hello");
-    session.undo();
+    session.undo().await;
     session.start_edit();
     // A fresh edit session discards the previous undo history.
-    session.redo();
+    session.redo().await;
     assert_eq!(
         session.state().draft,
         "---\ntitle: Packing\n---\n\nSee [[Trip]].\n"
@@ -1079,16 +1075,16 @@ async fn typed_text_advances_the_cursor_and_undoes_and_redoes() {
     assert_eq!(state.cursor, Cursor { line: 6, column: 8 });
     assert!(state.is_dirty());
 
-    session.undo();
+    session.undo().await;
     assert_eq!(
         session.state().draft,
         "---\ntitle: Packing\n---\n\nSee [[Trip]].\n"
     );
-    session.undo();
+    session.undo().await;
     // The empty history is a no-op.
-    session.undo();
+    session.undo().await;
 
-    session.redo();
+    session.redo().await;
     assert_eq!(
         session.state().draft,
         "---\ntitle: Packing\n---\n\nSee [[Trip]].\n\nline two"
@@ -1142,7 +1138,7 @@ async fn selection_extends_with_movement_and_backspace_deletes_it() {
     assert_eq!(state.cursor, Cursor { line: 0, column: 6 });
     assert_eq!(state.selection_anchor, None);
 
-    session.undo();
+    session.undo().await;
     assert_eq!(session.state().draft, "hello world");
 }
 
@@ -1393,10 +1389,10 @@ async fn history_at_capacity_discards_oldest_snapshot() -> Result<()> {
         session.insert_text("x");
     }
     for _ in 0..100 {
-        assert!(session.undo());
+        assert!(session.undo().await);
     }
     assert_eq!(session.state().draft, "x");
-    assert!(!session.undo());
+    assert!(!session.undo().await);
     Ok(())
 }
 
@@ -1634,8 +1630,8 @@ async fn guard_clauses_no_op_on_an_empty_session() {
         .await
         .expect("nothing to select");
 
-    assert!(!session.undo());
-    assert!(!session.redo());
+    assert!(!session.undo().await);
+    assert!(!session.redo().await);
     session.insert_text("x");
     session.backspace();
     session.move_cursor(CursorMovement::Right, false);
@@ -1658,7 +1654,7 @@ async fn guard_clauses_no_op_on_an_empty_session() {
         .await
         .expect("no result");
 
-    session.confirm_delete().await.expect("nothing pending");
+    session.delete_note().await.expect("nothing selected");
     session.commit_edit().await.expect("not editing");
     session.toggle_task(0).await.expect("no note");
     session
