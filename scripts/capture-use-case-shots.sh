@@ -152,4 +152,24 @@ card = im.crop((0, 0, im.width, crop_h)).resize((1200, 630), Image.LANCZOS)
 card.save(dst, "JPEG", quality=88, optimize=True, progressive=True)
 print(f"Saved og card: {dst}")
 OG
+
+    # The pages embed these PNGs at ~520px CSS width, so store them at
+    # 1096x644 (2x the largest slot) instead of the 2720x1600 render —
+    # a ~58% byte cut for identical visible sharpness. The og card above
+    # crops from the full-res render before this downscale.
+    python3 - "$out/$slug-table.png" "$out/$slug-notes.png" <<'SCALE' || exit 1
+import sys
+
+try:
+    from PIL import Image
+except ImportError:
+    sys.exit("downscaling needs Pillow (python3 -m pip install Pillow)")
+
+for path in sys.argv[1:]:
+    im = Image.open(path)
+    if im.size == (1096, 644):
+        continue
+    im.resize((1096, 644), Image.LANCZOS).save(path, optimize=True)
+    print(f"Downscaled: {path}")
+SCALE
 done
