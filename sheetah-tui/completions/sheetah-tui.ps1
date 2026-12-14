@@ -2,6 +2,7 @@
 
 $script:SheetahTuiCommands = @(
     'commands',
+    'workspace',
     'backends',
     'tables',
     'show',
@@ -62,6 +63,12 @@ Register-ArgumentCompleter -Native -CommandName 'sheetah-tui' -ScriptBlock {
         'export' {
             if ($tokens.Count -eq 2) { Complete-Tables }
             elseif ($tokens.Count -eq 3) { [System.Management.Automation.CompletionCompleters]::CompleteFilename($prefix) }
+        }
+        'workspace' {
+            if ($tokens.Count -eq 2) { Complete-Values @('show', 'create', 'switch') }
+            elseif ($tokens.Count -eq 3 -and ($tokens[2] -eq 'create' -or $tokens[2] -eq 'switch')) {
+                [System.Management.Automation.CompletionCompleters]::CompleteFilename($prefix)
+            }
         }
         'completions' {
             if ($tokens.Count -eq 2) { Complete-Values @('bash', 'zsh', 'fish', 'powershell') }

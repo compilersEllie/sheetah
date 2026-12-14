@@ -26,6 +26,9 @@ Global options (before the command):
 
 Commands:
   commands              List the commands shared by the palette and the CLI
+  workspace [show]      Show the active workspace and recent workspaces
+  workspace create DIR  Create a workspace directory and its config
+  workspace switch DIR  Switch the active workspace (records it globally)
   backends              List workspace backends with table counts
   backends add KIND NAME [PATH]
                       Add a backend (persisted to the workspace config)
@@ -93,6 +96,13 @@ pub enum CliCommand {
         name: String,
         destroy: bool,
         yes: bool,
+    },
+    WorkspaceShow,
+    WorkspaceCreate {
+        dir: String,
+    },
+    WorkspaceSwitch {
+        dir: String,
     },
     Completions {
         shell: CompletionShell,
@@ -167,6 +177,7 @@ pub fn parse(args: &[String]) -> Result<CliCommand, String> {
         "undo" => no_args(rest, CliCommand::Undo),
         "redo" => no_args(rest, CliCommand::Redo),
         "notes" => parse_notes(rest),
+        "workspace" => parse_workspace(rest),
         "backends" => parse_backends(rest),
         "completions" => match rest {
             [shell] => CompletionShell::parse(shell)
@@ -206,6 +217,24 @@ fn parse_notes(rest: &[String]) -> Result<CliCommand, String> {
         }
         [other, ..] => Err(format!(
             "unknown notes subcommand '{other}'; expected list, show, search, links, or backlinks"
+        )),
+    }
+}
+
+fn parse_workspace(rest: &[String]) -> Result<CliCommand, String> {
+    let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+    match rest.as_slice() {
+        [] | ["show"] => Ok(CliCommand::WorkspaceShow),
+        ["create", dir] => Ok(CliCommand::WorkspaceCreate {
+            dir: dir.to_string(),
+        }),
+        ["create", ..] => Err("workspace create takes exactly one directory".to_string()),
+        ["switch", dir] => Ok(CliCommand::WorkspaceSwitch {
+            dir: dir.to_string(),
+        }),
+        ["switch", ..] => Err("workspace switch takes exactly one directory".to_string()),
+        [other, ..] => Err(format!(
+            "unknown workspace subcommand '{other}'; expected show, create, or switch"
         )),
     }
 }
@@ -311,6 +340,14 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
     }
     if matches!(
         command,
+        CliCommand::WorkspaceShow
+            | CliCommand::WorkspaceCreate { .. }
+            | CliCommand::WorkspaceSwitch { .. }
+    ) {
+        return run_workspace_in(command, workspace).await;
+    }
+    if matches!(
+        command,
         CliCommand::NotesList
             | CliCommand::NotesShow { .. }
             | CliCommand::NotesSearch { .. }
@@ -399,6 +436,7 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
             session.dispatch(Command::Redo).await?;
             println!("{}", session.state().status);
         }
+        _ => unreachable!("handled before opening the spreadsheet session"),
     }
     Ok(())
 }
@@ -494,6 +532,64 @@ async fn run_notes_in(
             }
         }
         _ => unreachable!("run_notes only handles notes commands"),
+    }
+    Ok(())
+}
+
+/// Show, create, or switch the active workspace (the workspace config and
+/// global recents). Create/switch record the workspace in global settings so
+/// the next launch and other shells see it.
+async fn run_workspace_in(
+    command: CliCommand,
+    workspace: Option<PathBuf>,
+) -> Result<(), Box<dyn Error>> {
+    let settings = Settings::load().unwrap_or_default();
+    let active = workspace
+        .clone()
+        .or_else(|| settings.chosen_workspace())
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    match command {
+        CliCommand::WorkspaceShow => {
+            let active = active.canonicalize().unwrap_or(active);
+            println!("workspace\t{}", active.display());
+            println!("config\t{}", active.join(WORKSPACE_CONFIG_FILE).display());
+            let config = WorkspaceConfig::load_or_default(&active.join(WORKSPACE_CONFIG_FILE))?;
+            if config.backends.is_empty() {
+                println!("backends\t1 (default)");
+            } else {
+                for backend in &config.backends {
+                    println!(
+                        "backend\t{}\t{}\t{}",
+                        backend.name,
+                        backend.kind,
+                        backend.relative_path.display()
+                    );
+                }
+            }
+            let recents = Settings::global_path()
+                .and_then(|path| Settings::load_from(Some(&path), None).ok())
+                .map(|s| s.recent_workspaces)
+                .unwrap_or_default();
+            for dir in recents {
+                let marker = if dir == active { " (active)" } else { "" };
+                println!("recent\t{}{marker}", dir.display());
+            }
+        }
+        CliCommand::WorkspaceCreate { dir } | CliCommand::WorkspaceSwitch { dir } => {
+            let dir = PathBuf::from(&dir);
+            std::fs::create_dir_all(&dir)?;
+            let dir = dir.canonicalize().unwrap_or(dir);
+            let config_path = dir.join(WORKSPACE_CONFIG_FILE);
+            let _config = WorkspaceConfig::load_or_default(&config_path)?;
+            // Ensure a config file exists so the workspace is discoverable.
+            if !config_path.exists() {
+                WorkspaceConfig::default().write_to(&config_path)?;
+            }
+            Settings::record_workspace_in_global(&dir)?;
+            println!("workspace\t{}", dir.display());
+            println!("config\t{}", config_path.display());
+        }
+        _ => unreachable!("run_workspace_in only handles workspace commands"),
     }
     Ok(())
 }
@@ -715,6 +811,30 @@ mod tests {
             split_vault_flag(&args(&["--vault"])),
             (None, args(&["--vault"]))
         );
+    }
+
+    #[test]
+    fn parses_workspace_commands() {
+        assert_eq!(parse(&args(&["workspace"])), Ok(CliCommand::WorkspaceShow));
+        assert_eq!(
+            parse(&args(&["workspace", "show"])),
+            Ok(CliCommand::WorkspaceShow)
+        );
+        assert_eq!(
+            parse(&args(&["workspace", "create", "/tmp/ws"])),
+            Ok(CliCommand::WorkspaceCreate {
+                dir: "/tmp/ws".to_string()
+            })
+        );
+        assert_eq!(
+            parse(&args(&["workspace", "switch", "/tmp/ws"])),
+            Ok(CliCommand::WorkspaceSwitch {
+                dir: "/tmp/ws".to_string()
+            })
+        );
+        assert!(parse(&args(&["workspace", "nope"])).is_err());
+        assert!(parse(&args(&["workspace", "create"])).is_err());
+        assert!(parse(&args(&["workspace", "switch"])).is_err());
     }
 
     #[test]
