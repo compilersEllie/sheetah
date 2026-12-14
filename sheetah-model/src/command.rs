@@ -114,6 +114,8 @@ pub enum Command {
     /// Open a filter draft for an absolute column; see [`Command::CycleSortAt`].
     BeginFilterAt(u32),
     BeginTagFilter,
+    /// Clear the active table tag filter.
+    ClearTagFilter,
     CreateTable,
     BeginRename,
     BeginImportCsv,
@@ -194,6 +196,8 @@ pub enum CommandContext {
     UndoAvailable,
     /// The session's redo history is non-empty.
     RedoAvailable,
+    /// A table tag filter is active.
+    TagFilterActive,
 }
 
 impl CommandContext {
@@ -212,6 +216,7 @@ impl CommandContext {
             Self::WorkspaceAttached => state.workspace_attached,
             Self::UndoAvailable => state.can_undo,
             Self::RedoAvailable => state.can_redo,
+            Self::TagFilterActive => state.tag_filter.is_some(),
         }
     }
 }
@@ -243,7 +248,7 @@ impl PaletteEntry {
 pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
     use CommandContext::{
         ActiveTable, ActiveTableWithColumns, Always, AnyTable, MultipleBackends, MultipleTables,
-        RedoAvailable, UndoAvailable, WorkspaceAttached,
+        RedoAvailable, TagFilterActive, UndoAvailable, WorkspaceAttached,
     };
     let entries = vec![
         PaletteEntry {
@@ -401,6 +406,18 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             label: "Filter by tag",
             command: Command::BeginTagFilter,
             context: AnyTable,
+        },
+        PaletteEntry {
+            id: "tag.clear-filter",
+            label: "Clear tag filter",
+            command: Command::ClearTagFilter,
+            context: TagFilterActive,
+        },
+        PaletteEntry {
+            id: "tag.clear-filter",
+            label: "Clear tag filter",
+            command: Command::ClearTagFilter,
+            context: TagFilterActive,
         },
         PaletteEntry {
             id: "edit.undo",
