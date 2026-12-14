@@ -158,4 +158,6 @@ The pattern is the same: anything with a status column, a queue, or a count want
 
 <p class="hero-cta"><a class="btn btn-primary" href="../install.md">Install Sheetah</a> <a class="btn" href="../roadmap.md">What's next</a></p>
 
+<p class="muted">Your workflow isn't here yet? <a href="https://discord.gg/sRyBUerCc6">Tell us in the Discord</a> — the next use-case page starts as a conversation.</p>
+
 </section>

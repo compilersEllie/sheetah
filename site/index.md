@@ -243,4 +243,6 @@ cargo run -p sheetah-tui -- show Papers
 
 <p class="hero-cta"><a class="btn btn-primary" href="install.md">Install Sheetah</a> <a class="btn" href="../docs/gallery.html">See every screen</a></p>
 
+<p class="muted">Questions, ideas, or a workflow we should add? <a href="https://discord.gg/sRyBUerCc6">Join the Discord</a>.</p>
+
 </section>

@@ -52,6 +52,9 @@ REPO_SLUG = "compilersEllie/sheetah"
 # www (CNAME) at GitHub Pages before this is deployed.
 SITE_DOMAIN = "mimir.systems"
 SITE_URL = f"https://{SITE_DOMAIN}"
+
+# The invite the README badge and support section already use.
+DISCORD_URL = "https://discord.gg/sRyBUerCc6"
 BLOB_BASE = f"https://github.com/{REPO_SLUG}/blob/main"
 
 # User-facing docs published to the site, grouped for the docs index.
@@ -117,6 +120,7 @@ NAV = [
     ("Install", "install"),
     ("Docs", "docs"),
     ("Features", "feature_status"),
+    ("Discord", DISCORD_URL),
 ]
 
 
