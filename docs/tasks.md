@@ -130,6 +130,67 @@ UUID note identity (step 1) has landed; the rest has not.
       [`loro_adoption_plan.md`](loro_adoption_plan.md)); the CRDT
       alternatives comparison is PR-open separately.
 
+## 9. Primary-PKM readiness (Obsidian replacement)
+
+Compiled from the 2026-12-14 review of using Sheetah as a primary PKM app
+instead of Obsidian ([`feature_status.md`](feature_status.md) is the evidence
+base). Slices are numbered in priority order; where a dependency forces a
+later slice earlier, the dependency is named. Existing items in §§1/3–7 are
+prerequisites, not duplicates — each slice below links the section that owns
+its detail. The desktop markdown-notes workflow already works (vault files,
+watcher resync, unified search, backlinks, live-preview editing); these
+slices close what still blocks primary, multi-device, attachment-rich use.
+
+1. [ ] **Persistence completion.** Before anything is backed up or synced,
+       the state itself must persist completely and uniformly: directories,
+       links and file ids across launches (§4 slice 8), notes behind the
+       `Backend` like tables (§5 `BackendNoteStore`), and a real vault
+       choice on Parallax instead of config-file/app-private defaults
+       (§1.1, §3 vault row). Backup of shell-local or launch-volatile state
+       does not count.
+2. [ ] **Backup/restore (Borg, encrypted repos).** Data safety before
+       primary use; also the prerequisite for trusting any later sync.
+       Depends on slice 1: back up the persisted, uniform state, not
+       per-shell ephemera. (§6: Borg backup/restore, encryption at rest.)
+3. [ ] **Attachment preview (image/PDF) + media parity groundwork.**
+       PDFs/images/audio as first-class vault citizens; today the
+       `attachment-preview` capability is unclaimed in every shell.
+       Depends on: workspace-tree slice 4 attachment content store
+       (§4 `[~]`, store exists — shell preview UI is the missing half).
+4. [ ] **Rich rendering parity (slice D remainder, §3 `[~]`).** Media
+       embeds, transclusion and task checkboxes render in GPUI/TUI/Parallax
+       "to different degrees" and the properties panel is GPUI-only; lift
+       the panel into shared model presentation so all shells render it.
+       Depends on slice 3 for media rendering parity.
+5. [ ] **Tree/node organization completion.** Node create/rename/delete/
+       move (`node-crud` mostly ⏳/🚧), TUI tree CRUD keys, and GPUI
+       tree entity-subscription polish (§4 slices 5/6 remainders; slice 8
+       persistence itself is slice 1 above).
+6. [ ] **Parallax as a primary device (§1.1).** Quick switcher and
+       full-text search, and file launching via Android intents/share
+       sheet (the `open_external_*` scaffolds are dead code pending intent
+       routing). Depends on slices 1 and 5: the shared-model tree renderer
+       (§4 slice 7) replaces today's shell-local synthetic tree, and the
+       file-picker capability already ships on desktop shells.
+7. [ ] **Templates and daily notes.** Independent small slice — note
+       creation and the shared next-name helper already ship; needs a
+       templates setting plus a "today" note command/palette entry.
+8. [ ] **Graph view (§3, post-MVP).** Depends on the `node-links`
+       capability being claimed and on slice 1's persisted link entities;
+       the link/backlink data already exists model-side.
+9. [ ] **Query console (§7)** — Dataview-style queries over notes/tables.
+       Depends on §5: reference types between notes and tables and
+       `BackendNoteStore` (slice 1) must land before queries can span
+       surfaces.
+10. [ ] **Sync (Loro).** Depends on: the adoption gates in
+       [`loro_adoption_plan.md`](loro_adoption_plan.md) passing, slice 1
+       (`BackendNoteStore`), and slice 2 (no sync without a restore path).
+       The CRDT comparison and spikes are the input, not the deliverable.
+11. [ ] **Plugin/extensibility API.** Depends on §2 contract phases 3–4
+        (shared key-script conformance, golden snapshots) so third-party
+        extensions target a stable facade. Last: every slice above is
+        usable without it.
+
 ## Recently landed (prune next cycle)
 
 - [x] Absolute-column `CycleSortAt`/`BeginFilterAt` commands (model + GPUI
