@@ -2697,6 +2697,7 @@ impl Demo {
     /// editor), switch to that table's tab and flag the field for seeding
     /// in render; otherwise resync the cell field on the next render.
     fn finish_palette_run(&mut self, cx: &mut Context<Self>) {
+        self.sync_notes_workspace(cx);
         self.refresh_tree(cx);
         let (renaming, has_column_editor, active_table) = self.session.with_state(|state| {
             (
@@ -2722,6 +2723,40 @@ impl Demo {
         }
         cx.notify();
     }
+
+    /// When the spreadsheet session switched workspace (palette flow), point
+    /// the notes session at the new workspace's vault and record the switch.
+    #[cfg(feature = "backend-sqlite")]
+    fn sync_notes_workspace(&mut self, cx: &mut Context<Self>) {
+        let (workspace_dir, notes_vault_path) = self
+            .session
+            .with_state(|state| (state.workspace_dir.clone(), state.notes_vault_path.clone()));
+        if workspace_dir == self.persistent_dir {
+            return;
+        }
+        self.persistent_dir = workspace_dir.clone();
+        if let Some(dir) = &workspace_dir {
+            let _ = Settings::record_workspace_in_global(dir);
+        }
+        let Some(vault) = notes_vault_path else {
+            return;
+        };
+        self.notes = frontend::local_notes(vault);
+        let notes = self.notes.clone();
+        self.run_on_worker(
+            cx,
+            async move {
+                let _ = notes.open().await;
+            },
+            |this, cx, ()| {
+                this.refresh_tree(cx);
+                cx.notify();
+            },
+        );
+    }
+
+    #[cfg(not(feature = "backend-sqlite"))]
+    fn sync_notes_workspace(&mut self, _cx: &mut Context<Self>) {}
 
     /// Show the selected cell's value in the editing field.
     fn sync_cell_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
