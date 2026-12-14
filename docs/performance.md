@@ -157,8 +157,20 @@ after `set_cell`'s single-row UPDATE fast path (`session.rs:2310`).
   criterion, same machine): `sqlite flush after set_data one cell (4 tables
   x 1k rows)` 29.9ms → 6.7ms (−77%; the remaining cost is rewriting the one
   touched table). Failed flushes restore the dirty marks (snapshot, not take).
-- [ ] Delta-based undo (inverse cell/spec changes) instead of whole-table
+- [x] Delta-based undo (inverse cell/spec changes) instead of whole-table
   captures, and a byte cap on history (today: 100 captures × whole table).
+  Landed 2026-12-13 for cell commits (the per-keystroke path):
+  `HistoryKind::CellEdit` captures one cell + table metadata instead of
+  the whole grid twice per commit; undo restores the cell, any schemas
+  the edit widened, and recalcs dependents (redo recaptures a delta the
+  same way). Structural commands keep whole-table captures. History now
+  also has a 64MiB combined byte cap (per-entry size estimates,
+  oldest-first eviction) on top of the 100-entry count cap. Bench
+  (memory session, 1k rows): cell commit 331µs → 37µs on the rebased base. Note the capture
+  must clone via `as_ref()` (trait-object dispatch) — cloning the
+  `Box<dyn Value>` itself double-boxes and silently breaks later
+  `downcast` inference; a latent instance of that pattern in the
+  wholesale restore path was fixed alongside.
 
 Gate: full `sheetah-model` suite incl. SQLite persistence/undo tests, a
 flush bench over a seeded multi-table database, and an unchanged on-disk
