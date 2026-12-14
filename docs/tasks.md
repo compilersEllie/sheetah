@@ -113,7 +113,9 @@ UUID note identity (step 1) has landed; the rest has not.
       (slice 3 step 1: dirty-tracked per-table rewrites, flush bench
       29.9ms → 6.7ms) landed 2026-12-14; incremental notes vault (slice 4
       step 1: own-write cache updates, vault bench 4.27ms → 1.14ms) landed
-      2026-12-14; the rest of slice 4 and virtualization remain queued
+      2026-12-14; the rest of slice 4 (external-edit reuse, indexes, incremental search,
+      watcher paths, Arc markdown) landed 2026-12-14; GPUI/Parallax
+      virtualization remains queued
       there, each gated on benches plus the touched crates' tests.
 - [ ] Autosave coalescing: one worker job + task per keystroke on
       Parallax; collapse to latest-value if the backend lags.

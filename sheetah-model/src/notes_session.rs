@@ -14,7 +14,7 @@ use crate::note::{
     set_frontmatter_property,
 };
 use crate::note_search::{SearchHit, body_hits_from_index, unified_search_hits};
-use crate::note_store::NoteStore;
+use crate::note_store::{NoteStore, is_markdown_path};
 use crate::search_index::{SearchQuery, TextSearchIndex, parse_search_query};
 use crate::session::{CowGuard, error_status};
 use crate::tags::parse_tag_query;
@@ -831,6 +831,96 @@ impl<S: NoteStore> NotesSession<S> {
                 Err(error)
             }
         }
+    }
+
+    /// Refresh only what the given vault paths changed, for watcher-driven
+    /// updates. Paths outside the vault root (the store scan is
+    /// root-level) and non-note files are ignored; a change set that
+    /// alters no summary and not the selected note's source — the common
+    /// own-save echo — point-updates cached search bodies and leaves
+    /// state (including status) untouched. Anything structural (summary
+    /// changes, a changed selected note) escalates to a full [`refresh`].
+    /// Stores without a filesystem root fall back to [`refresh`] outright.
+    pub async fn refresh_changed(&self, changed_paths: &[PathBuf]) -> Result<()> {
+        let root = {
+            let store = self.store.read().await;
+            store.media_root()
+        };
+        let Some(root) = root else {
+            return self.refresh().await;
+        };
+        let relevant: Vec<PathBuf> = changed_paths
+            .iter()
+            .filter(|path| {
+                path.parent() == Some(root.as_path())
+                    && is_markdown_path(path)
+                    && path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .is_some_and(|stem| normalize_note_id(stem).is_some())
+            })
+            .cloned()
+            .collect();
+        if relevant.is_empty() {
+            return Ok(());
+        }
+
+        let notes = {
+            let store = self.store.read().await;
+            store.list_notes().await?
+        };
+        let (summaries_changed, guarded, search_open, selected_uid, selected_source) = {
+            let state = self.state_mut();
+            (
+                notes != state.notes,
+                state.editing || state.property_edit.is_some(),
+                state.search_mode.is_some(),
+                state.selected.as_ref().map(|id| id.uid),
+                state.source.clone(),
+            )
+        };
+        if summaries_changed {
+            return self.refresh().await;
+        }
+
+        let changed_uids: Vec<NoteUid> = {
+            let state = self.state_mut();
+            let mut uids: Vec<NoteUid> = Vec::new();
+            for path in &relevant {
+                if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+                    && let Some(id) = state.note_id_for_name(stem)
+                    && !uids.contains(&id.uid)
+                {
+                    uids.push(id.uid);
+                }
+            }
+            uids
+        };
+
+        if !guarded && selected_uid.is_some_and(|uid| changed_uids.contains(&uid)) {
+            let store = self.store.read().await;
+            match store.get_note(&selected_uid.expect("checked above")).await {
+                Ok(note) if note.source == selected_source => {}
+                _ => {
+                    drop(store);
+                    return self.refresh().await;
+                }
+            }
+        }
+
+        if !changed_uids.is_empty() {
+            let bodies = {
+                let store = self.store.read().await;
+                store.bodies_for(&changed_uids).await
+            };
+            for (uid, body) in bodies {
+                self.update_search_cache_note(uid, body);
+            }
+            if search_open {
+                self.run_search().await?;
+            }
+        }
+        Ok(())
     }
 
     /// Move to the next or previous visible note, wrapping around. Note navigation is shared

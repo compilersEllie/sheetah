@@ -185,16 +185,40 @@ deep-clone every note. `load_note_view` multiplies this per embed
   `check_bench_regression.py`: 10ms dev ceiling + ≤2× warm-cache ratio.
   Per-file reuse on external edits, and snapshot name/backlink indexes,
   remain below.
-- [ ] Incremental search index (per-uid add/remove) instead of total rebuild
+  Remainder landed 2026-12-14: rebuilds reuse parsed notes for
+  stamp-unchanged files (identity repair runs over the combined set
+  unchanged) and build by-uid/by-name/links-by-target indexes plus
+  cached summaries once per snapshot; stamp scans stat concurrently.
+  Bench (200-note vault, short-sample): listing after one external edit
+  ~47.6ms → 922µs; warm listing 586µs and after-put 760µs stay within
+  the regression gates above (≤2× warm ratio, 10ms dev ceiling).
+- [x] Incremental search index (per-uid add/remove) instead of total rebuild
   after any save/refresh; build from one snapshot, not N `get_note` calls.
-- [ ] Watcher passes changed paths; refresh diffs and updates only those,
+  Landed 2026-12-14: `TextSearchIndex` tracks per-document trigram sets
+  (replace-one-doc bench 2.7µs after, was 7.2µs with scan-all removal);
+  `NoteStore::bodies_for` fetches bodies in one snapshot pass;
+  `save_source` point-updates the saved note's cached body (unified
+  search test asserts zero store loads after a save). Create/delete/
+  rename/refresh still invalidate (positions shift).
+- [x] Watcher passes changed paths; refresh diffs and updates only those,
   suppressing echoes of own writes.
-- [ ] Markdown cache returns `Arc<MarkdownDocument>` with LRU eviction
+  Landed 2026-12-14: `NotesSession::refresh_changed` filters to
+  root-level note files, escalates to full refresh only when summaries
+  or the selected source actually changed, otherwise point-updates
+  search bodies (re-running an open search) leaving status untouched.
+  GPUI/TUI watchers carry coalesced path lists; the TUI banks paths in
+  Tables view and applies them on entering Notes.
+- [x] Markdown cache returns `Arc<MarkdownDocument>` with LRU eviction
   instead of deep-clone-on-hit with clear-all at 256 (`markdown.rs:255`).
+  Landed 2026-12-14 as `Arc` hits with FIFO eviction (hit bench
+  ~490ns on a ~2.8KB document, was ~5.6µs deep clone under lock).
 
 Gate: notes session/store/search test suites, a vault bench (seeded temp
 vault: save one note, backlinks for a hub note with embeds, search after
 one edit), identity-repair behaviour unchanged.
+Landed gate: model 729 incl. identity-repair, search-cache, and new
+`refresh_changed` suites; workspace suites green, clippy clean, GPUI
+goldens unchanged.
 
 ## Slice 5 — Viewport slicing / virtualization (large, high risk)
 

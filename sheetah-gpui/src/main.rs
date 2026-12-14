@@ -533,13 +533,18 @@ impl SheetahApp {
     /// filesystem scan; refresh itself applies epoch-guarded state only.
     fn watch_vault(&mut self, vault: PathBuf, cx: &mut Context<Self>) {
         let _ = std::fs::create_dir_all(&vault);
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<PathBuf>>();
         let mut watcher = match notify::RecommendedWatcher::new(
             move |event: notify::Result<notify::Event>| {
                 let Ok(event) = event else { return };
-                let markdown = event.paths.iter().any(|path| is_markdown_path(path));
-                if markdown {
-                    let _ = tx.send(());
+                let markdown: Vec<PathBuf> = event
+                    .paths
+                    .iter()
+                    .filter(|path| is_markdown_path(path))
+                    .cloned()
+                    .collect();
+                if !markdown.is_empty() {
+                    let _ = tx.send(markdown);
                 }
             },
             notify::Config::default(),
@@ -557,14 +562,18 @@ impl SheetahApp {
         self.vault_watcher = Some(watcher);
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
-            while rx.recv().await.is_some() {
+            while let Some(first) = rx.recv().await {
                 // Coalesce a burst (editor rename-over, multi-file saves)
-                // into one refresh after a short quiet period.
-                while tokio::time::timeout(std::time::Duration::from_millis(250), rx.recv())
-                    .await
-                    .is_ok()
-                {}
-                let _ = notes.refresh().await;
+                // into one incremental refresh after a short quiet period.
+                let mut paths = first;
+                while let Ok(Some(more)) =
+                    tokio::time::timeout(std::time::Duration::from_millis(250), rx.recv()).await
+                {
+                    paths.extend(more);
+                }
+                paths.sort();
+                paths.dedup();
+                let _ = notes.refresh_changed(&paths).await;
             }
         });
     }

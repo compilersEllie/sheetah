@@ -43,6 +43,9 @@ struct App {
     workspace_dir: Option<PathBuf>,
     /// Control channel for the vault watcher thread (re-watch on switch).
     vault_watch: Option<std::sync::mpsc::Sender<WatchCommand>>,
+    /// Vault paths changed while the spreadsheet view was showing;
+    /// applied incrementally on entering the notes view.
+    pending_vault_changes: Vec<PathBuf>,
     notes_scroll: u16,
     /// Vim-mode `g` prefix pending in the notes list (`gg`/`gf` sequences).
     notes_pending_g: bool,
@@ -58,9 +61,11 @@ struct App {
 /// Events driving the interactive loop: terminal input and debounced
 /// vault-change ticks from the file watcher thread. Neither blocks the loop:
 /// the watcher runs on its own thread and only sends coalesced ticks.
+#[derive(Debug)]
 enum AppEvent {
     Term(Event),
-    VaultChanged,
+    /// Debounced vault change with the coalesced changed paths.
+    VaultChanged(Vec<PathBuf>),
 }
 
 /// Commands understood by the vault watcher thread.
@@ -166,6 +171,7 @@ async fn run_tui(
         // session's vault, discarding a `--vault` override's session.
         workspace_dir: Some(workspace_dir.clone()),
         vault_watch: None,
+        pending_vault_changes: Vec::new(),
         tree,
         tree_view,
         palette: theme::Palette::load(&settings.appearance),
@@ -245,16 +251,30 @@ fn spawn_vault_watcher(
             }
             match notify_rx.recv_timeout(std::time::Duration::from_millis(50)) {
                 Ok(Ok(event)) => {
-                    let markdown = event.paths.iter().any(|path| is_markdown_path(path));
-                    if !markdown {
+                    let mut paths: Vec<std::path::PathBuf> = event
+                        .paths
+                        .iter()
+                        .filter(|path| is_markdown_path(path))
+                        .cloned()
+                        .collect();
+                    if paths.is_empty() {
                         continue;
                     }
-                    // Coalesce a burst into one tick after a quiet period.
-                    while notify_rx
-                        .recv_timeout(std::time::Duration::from_millis(250))
-                        .is_ok()
-                    {}
-                    if events.send(AppEvent::VaultChanged).is_err() {
+                    // Coalesce a burst into one tick after a quiet period,
+                    // carrying every changed path for incremental refresh.
+                    while let Ok(Ok(more)) =
+                        notify_rx.recv_timeout(std::time::Duration::from_millis(250))
+                    {
+                        paths.extend(
+                            more.paths
+                                .iter()
+                                .filter(|path| is_markdown_path(path))
+                                .cloned(),
+                        );
+                    }
+                    paths.sort();
+                    paths.dedup();
+                    if events.send(AppEvent::VaultChanged(paths)).is_err() {
                         break;
                     }
                 }
@@ -303,9 +323,15 @@ async fn run_loop(
                 }
             }
             AppEvent::Term(_) => {}
-            AppEvent::VaultChanged => {
-                if let Err(error) = app.notes.refresh().await {
-                    eprintln!("sheetah: notes refresh failed: {error}");
+            AppEvent::VaultChanged(paths) => {
+                if app.view == View::Notes {
+                    if let Err(error) = app.notes.refresh_changed(&paths).await {
+                        eprintln!("sheetah: notes refresh failed: {error}");
+                    }
+                } else {
+                    // Not looking at notes: bank the paths and apply them
+                    // when the notes view is entered.
+                    app.pending_vault_changes.extend(paths);
                 }
             }
         }
@@ -333,8 +359,15 @@ async fn handle_app_key(
                         app.pane = Pane::Grid;
                         app.view = View::Notes;
                         app.notes_scroll = 0;
-                        // Entering the notes surface resyncs from the store (edits/renames).
-                        let _ = app.notes.refresh().await;
+                        // Entering the notes surface resyncs from the store
+                        // (edits/renames): apply banked watcher paths
+                        // incrementally when there are any, else full refresh.
+                        if app.pending_vault_changes.is_empty() {
+                            let _ = app.notes.refresh().await;
+                        } else {
+                            let pending = std::mem::take(&mut app.pending_vault_changes);
+                            let _ = app.notes.refresh_changed(&pending).await;
+                        }
                     }
                 }
             }
@@ -386,6 +419,8 @@ async fn sync_workspace_notes(app: &mut App) {
     if let Some(vault) = notes_vault_path.clone() {
         app.notes = sheetah_model::frontend::local_notes(vault.clone());
         let _ = app.notes.open().await;
+        // Banked paths belong to the previous vault.
+        app.pending_vault_changes.clear();
         if let Some(tx) = &app.vault_watch {
             let _ = tx.send(WatchCommand::Watch(vault));
         }
@@ -1304,6 +1339,7 @@ mod tests {
                 notes_pending_g: false,
                 workspace_dir: None,
                 vault_watch: None,
+                pending_vault_changes: Vec::new(),
                 tree,
                 tree_view,
                 palette: crate::theme::Palette::default(),
@@ -1400,6 +1436,7 @@ mod tests {
             notes_pending_g: false,
             workspace_dir: None,
             vault_watch: None,
+            pending_vault_changes: Vec::new(),
             tree: WorkspaceTree::new(),
             tree_view: TreeView::new(&WorkspaceTree::new()),
             palette: crate::theme::Palette::default(),
@@ -1704,7 +1741,10 @@ mod tests {
         let tick = rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("markdown change ticks");
-        assert!(matches!(tick, AppEvent::VaultChanged));
+        assert!(
+            matches!(&tick, AppEvent::VaultChanged(paths) if paths.iter().any(|p| p.ends_with("alpha.md"))),
+            "tick carries the changed paths: {tick:?}"
+        );
 
         std::fs::remove_dir_all(&vault).ok();
     }
