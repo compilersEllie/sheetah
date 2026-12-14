@@ -2099,6 +2099,12 @@ impl SpreadsheetSession {
         state.tag_filter_draft.push(ch);
     }
 
+    pub fn set_tag_filter_draft(&self, text: impl Into<String>) {
+        let mut state = self.state_mut();
+        state.tag_filter_editing = true;
+        state.tag_filter_draft = text.into();
+    }
+
     pub fn pop_tag_filter_char(&self) {
         let mut state = self.state_mut();
         state.tag_filter_draft.pop();
@@ -4375,6 +4381,7 @@ impl SpreadsheetSession {
             }
             Command::BeginFilterAt(column) => self.begin_filter(column),
             Command::BeginTagFilter => self.begin_tag_filter(),
+            Command::ClearTagFilter => self.clear_tag_filter().await?,
             Command::CreateTable => self.create_table().await?,
             Command::BeginRename => self.begin_rename(),
             Command::BeginImportCsv => self.begin_import_csv(),
