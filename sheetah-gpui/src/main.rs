@@ -4920,22 +4920,122 @@ mod tests {
         }
     }
 
+    /// Capture knobs for [`render_screenshot_state_with`]: a seeded notes
+    /// vault to point the notes states at, the note to open there, and the
+    /// headless window size.
+    #[derive(Clone, Debug)]
+    struct CaptureOptions {
+        notes_root: Option<PathBuf>,
+        note_name: String,
+        size: (f32, f32),
+    }
+
+    impl CaptureOptions {
+        /// The fixed defaults the golden test is pinned to: exported capture
+        /// variables cannot drift it.
+        fn goldens() -> Self {
+            Self {
+                notes_root: None,
+                note_name: "Spring Trip".to_string(),
+                size: (900., 560.),
+            }
+        }
+
+        /// The opt-in capture test's knobs, from the `SHEETAH_SCREENSHOT_*`
+        /// variables (see `scripts/capture-use-case-shots.sh`).
+        fn from_env() -> Self {
+            let number = |name: &str, default: f32| {
+                std::env::var(name)
+                    .ok()
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(default)
+            };
+            Self {
+                notes_root: std::env::var_os("SHEETAH_SCREENSHOT_NOTES_ROOT").map(PathBuf::from),
+                note_name: std::env::var("SHEETAH_SCREENSHOT_NOTE")
+                    .unwrap_or_else(|_| "Spring Trip".to_string()),
+                size: (
+                    number("SHEETAH_SCREENSHOT_WIDTH", 900.),
+                    number("SHEETAH_SCREENSHOT_HEIGHT", 560.),
+                ),
+            }
+        }
+    }
+
+    /// Switch to the notes view, open `note_name`, and wait until it is really
+    /// selected: a late-completing notes `open()` can reset the selection to the
+    /// first note, and `run_until_parked` does not wait for Tokio wall-time, so
+    /// poll (with brief sleeps) until it sticks.
+    fn select_note_for_capture(
+        cx: &mut gpui::HeadlessAppContext,
+        window: &gpui::WindowHandle<SheetahApp>,
+        note_name: &str,
+    ) {
+        let app = window.entity(cx).expect("screenshot entity");
+        app.update(cx, |this, cx| {
+            this.view = AppView::Notes;
+            let notes = this.notes.clone();
+            let wanted = note_name.to_string();
+            this.spawn_notes_work(cx, async move {
+                let _ = notes.select_note_by_name(&wanted).await;
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // A missing vault or a mistyped note title would otherwise render an
+        // empty panel and quietly produce a bad capture; assert instead.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let app = window.entity(cx).expect("screenshot entity");
+            let mut settled = false;
+            app.update(cx, |this, cx| {
+                let wanted_note = this
+                    .notes
+                    .state()
+                    .notes
+                    .iter()
+                    .find(|note| note.title == note_name)
+                    .map(|note| note.id.clone());
+                settled = wanted_note
+                    .as_ref()
+                    .map(|id| this.notes.state().selected.as_ref() == Some(id))
+                    .unwrap_or(false);
+                if !settled {
+                    if let Some(id) = wanted_note {
+                        this.select_note(id, cx);
+                    }
+                }
+            });
+            cx.run_until_parked();
+            if settled {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "note {note_name:?} never became selected for the capture"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// Render one prepared screenshot state in a fresh headless window (900x560) and return
     /// the capture. Shared by the opt-in capture test below and the golden tests.
     fn render_screenshot_state(prepared: ScreenshotState) -> image::RgbaImage {
-        render_screenshot_state_with(prepared, None, "Spring Trip", (900., 560.))
+        render_screenshot_state_with(prepared, CaptureOptions::goldens())
     }
 
-    /// The capture variant of [`render_screenshot_state`]: a caller may point the notes states
-    /// at a seeded vault (kept, not deleted) and choose the note and window size. Goldens use
-    /// the fixed defaults above so an exported capture variable cannot drift them.
+    /// The capture variant of [`render_screenshot_state`]: the options may
+    /// point the notes states at a seeded vault (kept, not deleted) and
+    /// choose the note and window size.
     fn render_screenshot_state_with(
         prepared: ScreenshotState,
-        fixture_notes: Option<PathBuf>,
-        note_name: &str,
-        (width, height): (f32, f32),
+        capture: CaptureOptions,
     ) -> image::RgbaImage {
-        let note_name = note_name.to_string();
+        let CaptureOptions {
+            notes_root: fixture_notes,
+            note_name,
+            size: (width, height),
+        } = capture;
         let remove_notes_root = fixture_notes.is_none();
         let notes_root = matches!(
             prepared,
@@ -4995,102 +5095,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         match prepared {
-            ScreenshotState::Editor => {
-                let spreadsheet = window.entity(&cx).expect("screenshot entity");
-                spreadsheet.update(&mut cx, |this, cx| {
-                    this.begin_column_editor(0, cx);
-                    this.session.set_column_editor_name("Amount");
-                    this.session.select_column_editor_kind(0);
-                    this.column_dropdown_open = true;
-                    cx.notify();
-                });
-                cx.run_until_parked();
-            }
             ScreenshotState::Notes => {
-                let app = window.entity(&cx).expect("screenshot entity");
-                app.update(&mut cx, |this, cx| {
-                    this.view = AppView::Notes;
-                    let notes = this.notes.clone();
-                    let wanted = note_name.clone();
-                    this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note_by_name(&wanted).await;
-                    });
-                    cx.notify();
-                });
-                cx.run_until_parked();
-                // A late-completing notes `open()` can reset the selection to the first
-                // note, and `run_until_parked` does not wait for Tokio wall-time; poll
-                // (with brief sleeps) until the requested note is actually selected.
-                for _attempt in 0..50 {
-                    let app = window.entity(&cx).expect("screenshot entity");
-                    let mut settled = false;
-                    app.update(&mut cx, |this, cx| {
-                        let wanted_note = this
-                            .notes
-                            .state()
-                            .notes
-                            .iter()
-                            .find(|note| note.title == note_name)
-                            .map(|note| note.id.clone());
-                        settled = wanted_note
-                            .as_ref()
-                            .map(|id| this.notes.state().selected.as_ref() == Some(id))
-                            .unwrap_or(false);
-                        if !settled {
-                            if let Some(id) = wanted_note {
-                                this.select_note(id, cx);
-                            }
-                        }
-                    });
-                    cx.run_until_parked();
-                    if settled {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
+                select_note_for_capture(&mut cx, &window, &note_name);
             }
             ScreenshotState::NotesEditing => {
-                let app = window.entity(&cx).expect("screenshot entity");
-                app.update(&mut cx, |this, cx| {
-                    this.view = AppView::Notes;
-                    let notes = this.notes.clone();
-                    let wanted = note_name.clone();
-                    this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note_by_name(&wanted).await;
-                    });
-                    cx.notify();
-                });
-                cx.run_until_parked();
-                // A late-completing notes `open()` can reset the selection to the first
-                // note, and `run_until_parked` does not wait for Tokio wall-time; poll
-                // (with brief sleeps) until the requested note is actually selected.
-                for _attempt in 0..50 {
-                    let app = window.entity(&cx).expect("screenshot entity");
-                    let mut settled = false;
-                    app.update(&mut cx, |this, cx| {
-                        let wanted_note = this
-                            .notes
-                            .state()
-                            .notes
-                            .iter()
-                            .find(|note| note.title == note_name)
-                            .map(|note| note.id.clone());
-                        settled = wanted_note
-                            .as_ref()
-                            .map(|id| this.notes.state().selected.as_ref() == Some(id))
-                            .unwrap_or(false);
-                        if !settled {
-                            if let Some(id) = wanted_note {
-                                this.select_note(id, cx);
-                            }
-                        }
-                    });
-                    cx.run_until_parked();
-                    if settled {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
+                select_note_for_capture(&mut cx, &window, &note_name);
                 // Open the editor, type a sentence, and select its last word so the capture
                 // shows the block cursor, the selection background, and the "edited" status.
                 let app = window.entity(&cx).expect("screenshot entity");
@@ -5106,47 +5115,7 @@ mod tests {
                 cx.run_until_parked();
             }
             ScreenshotState::NotesQuickSwitch => {
-                let app = window.entity(&cx).expect("screenshot entity");
-                app.update(&mut cx, |this, cx| {
-                    this.view = AppView::Notes;
-                    let notes = this.notes.clone();
-                    let wanted = note_name.clone();
-                    this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note_by_name(&wanted).await;
-                    });
-                    cx.notify();
-                });
-                cx.run_until_parked();
-                // A late-completing notes `open()` can reset the selection to the first
-                // note, and `run_until_parked` does not wait for Tokio wall-time; poll
-                // (with brief sleeps) until the requested note is actually selected.
-                for _attempt in 0..50 {
-                    let app = window.entity(&cx).expect("screenshot entity");
-                    let mut settled = false;
-                    app.update(&mut cx, |this, cx| {
-                        let wanted_note = this
-                            .notes
-                            .state()
-                            .notes
-                            .iter()
-                            .find(|note| note.title == note_name)
-                            .map(|note| note.id.clone());
-                        settled = wanted_note
-                            .as_ref()
-                            .map(|id| this.notes.state().selected.as_ref() == Some(id))
-                            .unwrap_or(false);
-                        if !settled {
-                            if let Some(id) = wanted_note {
-                                this.select_note(id, cx);
-                            }
-                        }
-                    });
-                    cx.run_until_parked();
-                    if settled {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
+                select_note_for_capture(&mut cx, &window, &note_name);
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
                     this.notes.begin_quick_switch();
@@ -5177,47 +5146,7 @@ mod tests {
                 }
             }
             ScreenshotState::NotesSearch => {
-                let app = window.entity(&cx).expect("screenshot entity");
-                app.update(&mut cx, |this, cx| {
-                    this.view = AppView::Notes;
-                    let notes = this.notes.clone();
-                    let wanted = note_name.clone();
-                    this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note_by_name(&wanted).await;
-                    });
-                    cx.notify();
-                });
-                cx.run_until_parked();
-                // A late-completing notes `open()` can reset the selection to the first
-                // note, and `run_until_parked` does not wait for Tokio wall-time; poll
-                // (with brief sleeps) until the requested note is actually selected.
-                for _attempt in 0..50 {
-                    let app = window.entity(&cx).expect("screenshot entity");
-                    let mut settled = false;
-                    app.update(&mut cx, |this, cx| {
-                        let wanted_note = this
-                            .notes
-                            .state()
-                            .notes
-                            .iter()
-                            .find(|note| note.title == note_name)
-                            .map(|note| note.id.clone());
-                        settled = wanted_note
-                            .as_ref()
-                            .map(|id| this.notes.state().selected.as_ref() == Some(id))
-                            .unwrap_or(false);
-                        if !settled {
-                            if let Some(id) = wanted_note {
-                                this.select_note(id, cx);
-                            }
-                        }
-                    });
-                    cx.run_until_parked();
-                    if settled {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
+                select_note_for_capture(&mut cx, &window, &note_name);
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
                     this.notes.begin_full_text_search();
@@ -5246,6 +5175,17 @@ mod tests {
                     cx.run_until_parked();
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
+            }
+            ScreenshotState::Editor => {
+                let spreadsheet = window.entity(&cx).expect("screenshot entity");
+                spreadsheet.update(&mut cx, |this, cx| {
+                    this.begin_column_editor(0, cx);
+                    this.session.set_column_editor_name("Amount");
+                    this.session.select_column_editor_kind(0);
+                    this.column_dropdown_open = true;
+                    cx.notify();
+                });
+                cx.run_until_parked();
             }
             ScreenshotState::SortAscending | ScreenshotState::SortDescending => {
                 let cycles = match prepared {
@@ -5500,20 +5440,7 @@ mod tests {
             std::env::var("SHEETAH_SCREENSHOT_NAME").unwrap_or_else(|_| "sheetah.png".to_string());
         let state =
             std::env::var("SHEETAH_SCREENSHOT_STATE").unwrap_or_else(|_| "default".to_string());
-        let fixture_notes = std::env::var_os("SHEETAH_SCREENSHOT_NOTES_ROOT").map(PathBuf::from);
-        let note_name =
-            std::env::var("SHEETAH_SCREENSHOT_NOTE").unwrap_or_else(|_| "Spring Trip".to_string());
-        let number = |name: &str, default: f32| {
-            std::env::var(name)
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(default)
-        };
-        let size = (
-            number("SHEETAH_SCREENSHOT_WIDTH", 900.),
-            number("SHEETAH_SCREENSHOT_HEIGHT", 560.),
-        );
-        render_screenshot_state_with(screenshot_state(&state), fixture_notes, &note_name, size)
+        render_screenshot_state_with(screenshot_state(&state), CaptureOptions::from_env())
             .save(std::path::Path::new(&directory).join(name))
             .expect("save screenshot");
     }
