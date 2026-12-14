@@ -185,9 +185,62 @@ fn visible_range(selected: usize, total: usize, visible: usize) -> (usize, usize
     (start, (start + visible).min(total))
 }
 
+/// The `[start, end)` window of columns to build for an `available`-width
+/// viewport keeping `selected` in view. Walks left from the selected column
+/// (mirroring row windowing) then extends right to fill remaining space, so
+/// building is O(visible columns) for wide tables.
+fn visible_column_range(selected: usize, widths: &[u16], available: u16) -> (usize, usize) {
+    let total = widths.len();
+    if total == 0 || available == 0 {
+        return (0, 0);
+    }
+    let selected = selected.min(total - 1);
+    let mut start = selected;
+    let mut used = widths[selected];
+    while start > 0 {
+        let next = widths[start - 1];
+        if used.saturating_add(next) > available && start <= selected {
+            // Always keep the selected column; stop once we'd overflow.
+            if used >= available {
+                break;
+            }
+            // Allow adding if it still fits.
+        }
+        if used.saturating_add(next) > available {
+            break;
+        }
+        start -= 1;
+        used = used.saturating_add(next);
+    }
+    let mut end = selected + 1;
+    while end < total {
+        let next = widths[end];
+        if used.saturating_add(next) > available {
+            break;
+        }
+        end += 1;
+        used = used.saturating_add(next);
+    }
+    // Ensure the selected column is always included even if wider than available.
+    if end <= start {
+        return (selected, selected + 1);
+    }
+    (start, end)
+}
+
 fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: Palette) {
-    let columns = state.cells.first().map_or(0, Vec::len);
-    let header = Row::new((0..columns).map(|column| {
+    let available_width = area.width.saturating_sub(2);
+    let all_widths = state
+        .desired_column_widths()
+        .into_iter()
+        .map(|width| width as u16)
+        .collect::<Vec<_>>();
+    let (start_col, end_col) = visible_column_range(
+        state.selected_column() as usize,
+        &all_widths,
+        available_width,
+    );
+    let header = Row::new((start_col..end_col).map(|column| {
         let cell = Cell::from(state.column_heading(column as u32));
         if state.selected_column() == column as u32 {
             cell.style(
@@ -211,7 +264,7 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: P
         area.height.saturating_sub(3) as usize,
     );
     let rows = (start_row..end_row).map(|row| {
-        Row::new((0..columns).map(|column| {
+        Row::new((start_col..end_col).map(|column| {
             let text = state.displayed_cell(column as u32, row as u32);
             let selected = state.is_selected(column as u32, row as u32);
             let cell_style = if selected {
@@ -226,7 +279,16 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: P
             Cell::from(content).style(cell_style)
         }))
     });
-    let widths = column_widths(state, area.width.saturating_sub(2))
+    let visible_widths = if start_col < end_col {
+        all_widths[start_col..end_col].to_vec()
+    } else {
+        Vec::new()
+    };
+    let excess = visible_widths
+        .iter()
+        .sum::<u16>()
+        .saturating_sub(available_width);
+    let widths = shrink_column_widths(visible_widths, 1, excess)
         .into_iter()
         .map(Constraint::Length);
     let table = Table::new(rows, widths).header(header).block(
@@ -245,6 +307,7 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: P
 /// Desired column widths: wide enough for the heading or the largest cell, capped so one long value
 /// cannot hide every other column. If the total exceeds the available width, shrink the widest
 /// columns first down to a one-character minimum (scrollbars will be added separately).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn column_widths(state: &SpreadsheetState, available: u16) -> Vec<u16> {
     let columns = state.cells.first().map_or(0, Vec::len);
     if columns == 0 {
@@ -1487,6 +1550,21 @@ mod tests {
         assert_eq!(visible_range(0, 0, 10), (0, 0));
         assert_eq!(visible_range(3, 100, 0), (0, 0));
         assert_eq!(visible_range(0, 100, 1), (0, 1));
+    }
+
+    #[test]
+    fn visible_column_range_keeps_selection_visible() {
+        let widths = vec![10, 10, 10, 10, 10];
+        // Everything fits.
+        assert_eq!(visible_column_range(0, &widths, 100), (0, 5));
+        // Window around selection, preferring leftward context.
+        assert_eq!(visible_column_range(4, &widths, 20), (3, 5));
+        assert_eq!(visible_column_range(2, &widths, 20), (1, 3));
+        // Selection wider than available still shows it.
+        assert_eq!(visible_column_range(1, &[10, 50, 10], 20), (1, 2));
+        // Degenerate.
+        assert_eq!(visible_column_range(0, &[], 20), (0, 0));
+        assert_eq!(visible_column_range(0, &widths, 0), (0, 0));
     }
 
     #[test]

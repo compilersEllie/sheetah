@@ -8,11 +8,12 @@ mod theme;
 use crate::icons::{app_icon, icon, Assets, IconName};
 use crate::theme::{ActiveTheme, Theme};
 use gpui::{
-    div, img, prelude::*, px, size, AnyElement, App, Bounds, ClickEvent, Context, Decorations, Div,
-    FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Render, Stateful, StyledText, TitlebarOptions, Window,
-    WindowBounds, WindowButton, WindowButtonLayout, WindowControlArea, WindowControls,
-    WindowDecorations, WindowOptions, MAX_BUTTONS_PER_SIDE,
+    div, img, prelude::*, px, size, uniform_list, AnyElement, App, Bounds, ClickEvent, Context,
+    Decorations, Div, FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, ScrollStrategy, Stateful,
+    StyledText, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowButton,
+    WindowButtonLayout, WindowControlArea, WindowControls, WindowDecorations, WindowOptions,
+    MAX_BUTTONS_PER_SIDE,
 };
 use gpui_platform::application;
 use notify::Watcher as _;
@@ -117,6 +118,8 @@ struct SheetahApp {
     /// Uid of the selected note as last recorded in the global settings
     /// (`notes.last_opened`); render-time diffs record changes when they differ.
     last_recorded_note: Option<String>,
+    /// Scroll handle for the virtualized grid rows.
+    grid_scroll_handle: UniformListScrollHandle,
     focus_handle: FocusHandle,
 }
 
@@ -355,6 +358,7 @@ impl SheetahApp {
             pinned_commands: Vec::new(),
             recent_commands: Vec::new(),
             last_recorded_note,
+            grid_scroll_handle: UniformListScrollHandle::default(),
             focus_handle: cx.focus_handle(),
         };
         let session = this.session.clone();
@@ -1329,7 +1333,7 @@ impl Render for SheetahApp {
             root = root.child(titlebar(window, cx));
         }
         let main = match self.view {
-            AppView::Tables => self.tables_main(&spreadsheet, cx),
+            AppView::Tables => self.tables_main(spreadsheet.clone(), cx),
             AppView::Notes => self.notes_main(&notes, cx),
             AppView::Settings => self.settings_main(&spreadsheet, cx),
         };
@@ -2227,14 +2231,29 @@ impl SheetahApp {
         cx.notify();
     }
 
-    fn tables_main(&self, state: &SpreadsheetState, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn tables_main(&self, state: Arc<SpreadsheetState>, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
-        let column_widths = state.desired_column_widths();
+        let all_column_widths = state.desired_column_widths();
         let editor_column = state.column_editor.as_ref().map(|editor| editor.column);
+        // Horizontal window: render only columns around the selection so wide
+        // tables don't build thousands of elements. Budget is in character
+        // widths (same unit as desired_column_widths).
+        let column_budget: u16 = 160;
+        let (start_col, end_col) = visible_column_range(
+            state.selected_column() as usize,
+            &all_column_widths
+                .iter()
+                .map(|w| *w as u16)
+                .collect::<Vec<_>>(),
+            column_budget,
+        );
+        let column_widths: Vec<(usize, usize)> = (start_col..end_col)
+            .map(|c| (c, all_column_widths.get(c).copied().unwrap_or(8)))
+            .collect();
 
         // Header row: a gutter corner over the row numbers, then button-like headings on a
         // raised surface (the selected column lifts to the hover surface). The heading's name
-        // cycles the sort; the `▽` chip beside it opens a filter draft for the column. Sibling
+        // cycles the sort; the `⊂` chip beside it opens a filter draft for the column. Sibling
         // targets, so one click cannot trigger both. The edit pencil shows only on the selected
         // column; the column being edited is inverted. The name renders bold with the effective
         // type and view markers muted after it, so `Amount · text (manual)` scans as one heading.
@@ -2243,7 +2262,8 @@ impl SheetahApp {
             .id("grid-header")
             .flex()
             .child(div().w(px(32.)).flex_shrink_0());
-        for (column, width_chars) in column_widths.iter().enumerate() {
+        for (column, width_chars) in &column_widths {
+            let column = *column;
             let column_u32 = column as u32;
             let width = px(*width_chars as f32 * self.settings.editor.column_width_per_char);
             let editing = editor_column == Some(column_u32);
@@ -2303,7 +2323,7 @@ impl SheetahApp {
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                             this.run_command(Command::BeginFilterAt(column_u32), cx);
                         }))
-                        .child("▽"),
+                        .child("⊂"),
                 );
             if state.selected_column() == column_u32 {
                 // The edit pencil shows only on the selected column.
@@ -2338,80 +2358,116 @@ impl SheetahApp {
             header = header.child(header_cell);
         }
 
-        // Body rows: a row-number gutter (the selected row's number takes the foreground
-        // colour), then bordered cells whose columns flex to fill the grid width. Cell text
-        // aligns by column kind (see `grid_cell_alignment`); the selected cell is inverted.
-        // `row_order` is the visible row list after sorts and filters; `displayed_cell` maps
-        // each display row back to its stored row.
-        let mut rows = div().id("grid-rows").flex().flex_col();
-        for row in 0..state.row_order.len() {
-            let row_u32 = row as u32;
-            let gutter_color = if row_u32 == state.selected_row() {
-                theme.foreground
-            } else {
-                theme.muted_foreground
-            };
-            let mut row_element = div().flex().child(
-                div()
-                    .w(px(32.))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .text_color(gutter_color)
-                    .child(format!("{}", row + 1)),
-            );
-            for (column, width_chars) in column_widths.iter().enumerate() {
-                let column_u32 = column as u32;
-                let width = px(*width_chars as f32 * self.settings.editor.column_width_per_char);
-                let selected = state.is_selected(column_u32, row_u32);
-                let text = state.displayed_cell(column_u32, row_u32);
-                let mut cell = div()
-                    .id(format!("cell-{column}-{row}"))
-                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                        this.run_command(
-                            Command::SelectCell {
-                                column: column_u32,
-                                row: row_u32,
-                            },
-                            cx,
+        // Body rows: virtualized vertically (uniform_list) and windowed
+        // horizontally to the selected column, so huge tables stay responsive.
+        // `row_order` is the list of visible rows after sorts and filters;
+        // `displayed_cell` maps each display row back to its stored row.
+        let total_rows = state.row_order.len();
+        let selected_row = state.selected_row() as usize;
+        self.grid_scroll_handle.scroll_to_item(
+            selected_row.min(total_rows.saturating_sub(1)),
+            ScrollStrategy::Nearest,
+        );
+
+        let grid_state = state.clone();
+        let grid_theme = theme.clone();
+        let grid_columns = column_widths.clone();
+        let char_w = self.settings.editor.column_width_per_char;
+        let rows_list = uniform_list(
+            "grid-rows",
+            total_rows,
+            cx.processor(move |_this, range: std::ops::Range<usize>, _window, _cx| {
+                range
+                    .map(|row| {
+                        let row_u32 = row as u32;
+                        let gutter_color = if row_u32 == grid_state.selected_row() {
+                            grid_theme.foreground
+                        } else {
+                            grid_theme.muted_foreground
+                        };
+                        let mut row_element = div().flex().child(
+                            div()
+                                .w(px(32.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_sm()
+                                .text_color(gutter_color)
+                                .child(format!("{}", row + 1)),
                         );
-                    }))
-                    .flex_1()
-                    .min_w(width)
-                    .px_2()
-                    .py_1()
-                    .border_1()
-                    .border_color(theme.border)
-                    .flex()
-                    .items_center()
-                    .text_sm()
-                    .child(markdown_cell_text(state, column_u32, text, &theme));
-                cell = match grid_cell_alignment(
-                    state.column_schema(column_u32).map(|schema| schema.kind),
-                ) {
-                    ColumnAlignment::Right => cell.justify_end(),
-                    ColumnAlignment::Center => cell.justify_center(),
-                    ColumnAlignment::Left | ColumnAlignment::None => cell.justify_start(),
-                };
-                if selected {
-                    cell = cell.bg(theme.foreground).text_color(theme.background);
-                }
-                row_element = row_element.child(cell);
-            }
-            rows = rows.child(row_element);
-        }
+                        for (column, width_chars) in &grid_columns {
+                            let column_u32 = *column as u32;
+                            let width = px(*width_chars as f32 * char_w);
+                            let selected = grid_state.is_selected(column_u32, row_u32);
+                            let text = grid_state.displayed_cell(column_u32, row_u32);
+                            let mut cell = div()
+                                .id(format!("cell-{column}-{row}"))
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    _cx.listener(move |this: &mut Self, _, _, cx| {
+                                        this.run_command(
+                                            Command::SelectCell {
+                                                column: column_u32,
+                                                row: row_u32,
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .flex_1()
+                                .min_w(width)
+                                .px_2()
+                                .py_1()
+                                .border_1()
+                                .border_color(grid_theme.border)
+                                .flex()
+                                .items_center()
+                                .text_sm()
+                                .child(markdown_cell_text(
+                                    grid_state.as_ref(),
+                                    column_u32,
+                                    text,
+                                    &grid_theme,
+                                ));
+                            cell = match grid_cell_alignment(
+                                grid_state
+                                    .column_schema(column_u32)
+                                    .map(|schema| schema.kind),
+                            ) {
+                                ColumnAlignment::Right => cell.justify_end(),
+                                ColumnAlignment::Center => cell.justify_center(),
+                                ColumnAlignment::Left | ColumnAlignment::None => {
+                                    cell.justify_start()
+                                }
+                            };
+                            if selected {
+                                cell = cell
+                                    .bg(grid_theme.foreground)
+                                    .text_color(grid_theme.background);
+                            }
+                            row_element = row_element.child(cell);
+                        }
+                        row_element
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&self.grid_scroll_handle)
+        .flex_1()
+        .min_h_0();
+
         // An add-row affordance at the grid's own edge, so growing the sheet is discoverable
         // where the empty space below the last row otherwise reads as dead canvas.
-        rows = rows.child(div().flex().child(div().w(px(32.)).flex_shrink_0()).child(
-            ghost_button(
+        let add_row = div()
+            .flex()
+            .child(div().w(px(32.)).flex_shrink_0())
+            .child(ghost_button(
                 &theme,
                 "grid-add-row",
                 "+ Add row",
                 cx.listener(Self::add_row),
-            ),
-        ));
+            ));
 
         // The column editor sits directly under the header, as on Parallax: heading, name
         // field, type dropdown, Save/Cancel.
@@ -2427,7 +2483,11 @@ impl SheetahApp {
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.editor_background)
-                .child(div().text_sm().child(column_editor_heading(state, &editor)))
+                .child(
+                    div()
+                        .text_sm()
+                        .child(column_editor_heading(state.as_ref(), &editor)),
+                )
                 .child(
                     div()
                         .flex()
@@ -2547,7 +2607,7 @@ impl SheetahApp {
         // confirmations) render above the toolbar; the toolbar panel itself is built after
         // them and sits directly above the grid header.
         let mut stack = div().flex().flex_col().gap_2();
-        if let Some(line) = filter_draft_line(state) {
+        if let Some(line) = filter_draft_line(state.as_ref()) {
             stack = stack.child(
                 div()
                     .text_sm()
@@ -2657,7 +2717,7 @@ impl SheetahApp {
                     )),
             );
         }
-        let address = selected_cell_address(state);
+        let address = selected_cell_address(state.as_ref());
         let nav_button = |label: &'static str,
                           id: &'static str,
                           columns: i32,
@@ -2786,16 +2846,8 @@ impl SheetahApp {
             .children((state.column_editor.is_none()).then_some(toolbar))
             .child(header)
             .children(editor_panel)
-            .child(
-                div()
-                    .id("grid-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .child(rows),
-            )
+            .child(rows_list)
+            .child(add_row)
     }
 
     /// The command palette sheet: ranked entries first (scrolling), the query field below
@@ -3665,6 +3717,35 @@ async fn apply_step_pick(
 /// How a grid cell's content aligns, from the column's effective kind: numbers and dates
 /// right (so digit columns scan down their edges), booleans centred, everything else left.
 /// `ColumnAlignment` is the shared vocabulary the Markdown table renderer already uses.
+/// Visible column window around `selected`, using character widths as the budget unit.
+fn visible_column_range(selected: usize, widths: &[u16], available: u16) -> (usize, usize) {
+    let total = widths.len();
+    if total == 0 || available == 0 {
+        return (0, 0);
+    }
+    let selected = selected.min(total - 1);
+    let mut start = selected;
+    let mut used = widths[selected];
+    while start > 0 {
+        let next = widths[start - 1];
+        if used.saturating_add(next) > available {
+            break;
+        }
+        start -= 1;
+        used = used.saturating_add(next);
+    }
+    let mut end = selected + 1;
+    while end < total {
+        let next = widths[end];
+        if used.saturating_add(next) > available {
+            break;
+        }
+        end += 1;
+        used = used.saturating_add(next);
+    }
+    (start, end)
+}
+
 fn grid_cell_alignment(kind: Option<ColumnKind>) -> ColumnAlignment {
     match kind {
         Some(ColumnKind::Number(_) | ColumnKind::Date) => ColumnAlignment::Right,
