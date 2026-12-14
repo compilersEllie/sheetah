@@ -4923,6 +4923,20 @@ mod tests {
     /// Render one prepared screenshot state in a fresh headless window (900x560) and return
     /// the capture. Shared by the opt-in capture test below and the golden tests.
     fn render_screenshot_state(prepared: ScreenshotState) -> image::RgbaImage {
+        render_screenshot_state_with(prepared, None, "Spring Trip", (900., 560.))
+    }
+
+    /// The capture variant of [`render_screenshot_state`]: a caller may point the notes states
+    /// at a seeded vault (kept, not deleted) and choose the note and window size. Goldens use
+    /// the fixed defaults above so an exported capture variable cannot drift them.
+    fn render_screenshot_state_with(
+        prepared: ScreenshotState,
+        fixture_notes: Option<PathBuf>,
+        note_name: &str,
+        (width, height): (f32, f32),
+    ) -> image::RgbaImage {
+        let note_name = note_name.to_string();
+        let remove_notes_root = fixture_notes.is_none();
         let notes_root = matches!(
             prepared,
             ScreenshotState::Notes
@@ -4930,7 +4944,7 @@ mod tests {
                 | ScreenshotState::NotesQuickSwitch
                 | ScreenshotState::NotesSearch
         )
-        .then(seed_notes_screenshot_dir);
+        .then(|| fixture_notes.unwrap_or_else(seed_notes_screenshot_dir));
 
         let mut cx = gpui::HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
@@ -4944,7 +4958,7 @@ mod tests {
 
         let bounds = Bounds {
             origin: gpui::point(px(0.), px(0.)),
-            size: size(px(900.), px(560.)),
+            size: size(px(width), px(height)),
         };
         let window = cx
             .update(|app| {
@@ -4988,32 +5002,33 @@ mod tests {
                 app.update(&mut cx, |this, cx| {
                     this.view = AppView::Notes;
                     let notes = this.notes.clone();
+                    let wanted = note_name.clone();
                     this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note_by_name("Spring Trip").await;
+                        let _ = notes.select_note_by_name(&wanted).await;
                     });
                     cx.notify();
                 });
                 cx.run_until_parked();
                 // A late-completing notes `open()` can reset the selection to the first
                 // note, and `run_until_parked` does not wait for Tokio wall-time; poll
-                // (with brief sleeps) until Spring Trip is actually selected.
+                // (with brief sleeps) until the requested note is actually selected.
                 for _attempt in 0..50 {
                     let app = window.entity(&cx).expect("screenshot entity");
                     let mut settled = false;
                     app.update(&mut cx, |this, cx| {
-                        let spring_trip = this
+                        let wanted_note = this
                             .notes
                             .state()
                             .notes
                             .iter()
-                            .find(|note| note.title == "Spring Trip")
+                            .find(|note| note.title == note_name)
                             .map(|note| note.id.clone());
-                        settled = spring_trip
+                        settled = wanted_note
                             .as_ref()
                             .map(|id| this.notes.state().selected.as_ref() == Some(id))
                             .unwrap_or(false);
                         if !settled {
-                            if let Some(id) = spring_trip {
+                            if let Some(id) = wanted_note {
                                 this.select_note(id, cx);
                             }
                         }
@@ -5030,32 +5045,33 @@ mod tests {
                 app.update(&mut cx, |this, cx| {
                     this.view = AppView::Notes;
                     let notes = this.notes.clone();
+                    let wanted = note_name.clone();
                     this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note_by_name("Spring Trip").await;
+                        let _ = notes.select_note_by_name(&wanted).await;
                     });
                     cx.notify();
                 });
                 cx.run_until_parked();
                 // A late-completing notes `open()` can reset the selection to the first
                 // note, and `run_until_parked` does not wait for Tokio wall-time; poll
-                // (with brief sleeps) until Spring Trip is actually selected.
+                // (with brief sleeps) until the requested note is actually selected.
                 for _attempt in 0..50 {
                     let app = window.entity(&cx).expect("screenshot entity");
                     let mut settled = false;
                     app.update(&mut cx, |this, cx| {
-                        let spring_trip = this
+                        let wanted_note = this
                             .notes
                             .state()
                             .notes
                             .iter()
-                            .find(|note| note.title == "Spring Trip")
+                            .find(|note| note.title == note_name)
                             .map(|note| note.id.clone());
-                        settled = spring_trip
+                        settled = wanted_note
                             .as_ref()
                             .map(|id| this.notes.state().selected.as_ref() == Some(id))
                             .unwrap_or(false);
                         if !settled {
-                            if let Some(id) = spring_trip {
+                            if let Some(id) = wanted_note {
                                 this.select_note(id, cx);
                             }
                         }
@@ -5085,32 +5101,33 @@ mod tests {
                 app.update(&mut cx, |this, cx| {
                     this.view = AppView::Notes;
                     let notes = this.notes.clone();
+                    let wanted = note_name.clone();
                     this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note_by_name("Spring Trip").await;
+                        let _ = notes.select_note_by_name(&wanted).await;
                     });
                     cx.notify();
                 });
                 cx.run_until_parked();
                 // A late-completing notes `open()` can reset the selection to the first
                 // note, and `run_until_parked` does not wait for Tokio wall-time; poll
-                // (with brief sleeps) until Spring Trip is actually selected.
+                // (with brief sleeps) until the requested note is actually selected.
                 for _attempt in 0..50 {
                     let app = window.entity(&cx).expect("screenshot entity");
                     let mut settled = false;
                     app.update(&mut cx, |this, cx| {
-                        let spring_trip = this
+                        let wanted_note = this
                             .notes
                             .state()
                             .notes
                             .iter()
-                            .find(|note| note.title == "Spring Trip")
+                            .find(|note| note.title == note_name)
                             .map(|note| note.id.clone());
-                        settled = spring_trip
+                        settled = wanted_note
                             .as_ref()
                             .map(|id| this.notes.state().selected.as_ref() == Some(id))
                             .unwrap_or(false);
                         if !settled {
-                            if let Some(id) = spring_trip {
+                            if let Some(id) = wanted_note {
                                 this.select_note(id, cx);
                             }
                         }
@@ -5155,32 +5172,33 @@ mod tests {
                 app.update(&mut cx, |this, cx| {
                     this.view = AppView::Notes;
                     let notes = this.notes.clone();
+                    let wanted = note_name.clone();
                     this.spawn_notes_work(cx, async move {
-                        let _ = notes.select_note_by_name("Spring Trip").await;
+                        let _ = notes.select_note_by_name(&wanted).await;
                     });
                     cx.notify();
                 });
                 cx.run_until_parked();
                 // A late-completing notes `open()` can reset the selection to the first
                 // note, and `run_until_parked` does not wait for Tokio wall-time; poll
-                // (with brief sleeps) until Spring Trip is actually selected.
+                // (with brief sleeps) until the requested note is actually selected.
                 for _attempt in 0..50 {
                     let app = window.entity(&cx).expect("screenshot entity");
                     let mut settled = false;
                     app.update(&mut cx, |this, cx| {
-                        let spring_trip = this
+                        let wanted_note = this
                             .notes
                             .state()
                             .notes
                             .iter()
-                            .find(|note| note.title == "Spring Trip")
+                            .find(|note| note.title == note_name)
                             .map(|note| note.id.clone());
-                        settled = spring_trip
+                        settled = wanted_note
                             .as_ref()
                             .map(|id| this.notes.state().selected.as_ref() == Some(id))
                             .unwrap_or(false);
                         if !settled {
-                            if let Some(id) = spring_trip {
+                            if let Some(id) = wanted_note {
                                 this.select_note(id, cx);
                             }
                         }
@@ -5455,8 +5473,10 @@ mod tests {
             .capture_screenshot(window.into())
             .expect("render screenshot");
 
-        if let Some(root) = notes_root {
-            let _ = std::fs::remove_dir_all(root);
+        if remove_notes_root {
+            if let Some(root) = notes_root {
+                let _ = std::fs::remove_dir_all(root);
+            }
         }
         screenshot
     }
@@ -5471,7 +5491,20 @@ mod tests {
             std::env::var("SHEETAH_SCREENSHOT_NAME").unwrap_or_else(|_| "sheetah.png".to_string());
         let state =
             std::env::var("SHEETAH_SCREENSHOT_STATE").unwrap_or_else(|_| "default".to_string());
-        render_screenshot_state(screenshot_state(&state))
+        let fixture_notes = std::env::var_os("SHEETAH_SCREENSHOT_NOTES_ROOT").map(PathBuf::from);
+        let note_name =
+            std::env::var("SHEETAH_SCREENSHOT_NOTE").unwrap_or_else(|_| "Spring Trip".to_string());
+        let number = |name: &str, default: f32| {
+            std::env::var(name)
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(default)
+        };
+        let size = (
+            number("SHEETAH_SCREENSHOT_WIDTH", 900.),
+            number("SHEETAH_SCREENSHOT_HEIGHT", 560.),
+        );
+        render_screenshot_state_with(screenshot_state(&state), fixture_notes, &note_name, size)
             .save(std::path::Path::new(&directory).join(name))
             .expect("save screenshot");
     }
