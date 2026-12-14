@@ -414,12 +414,6 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             context: TagFilterActive,
         },
         PaletteEntry {
-            id: "tag.clear-filter",
-            label: "Clear tag filter",
-            command: Command::ClearTagFilter,
-            context: TagFilterActive,
-        },
-        PaletteEntry {
             id: "edit.undo",
             label: "Undo",
             command: Command::Undo,

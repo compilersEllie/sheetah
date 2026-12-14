@@ -4147,7 +4147,6 @@ impl SpreadsheetSession {
             Command::BeginFilterAt(column) => self.begin_filter(column),
             Command::BeginTagFilter => self.begin_tag_filter(),
             Command::ClearTagFilter => self.clear_tag_filter().await?,
-            Command::ClearTagFilter => self.clear_tag_filter().await?,
             Command::CreateTable => self.create_table().await?,
             Command::BeginRename => self.begin_rename(),
             Command::BeginImportCsv => self.begin_import_csv(),
