@@ -3,6 +3,8 @@
 
 Site shape (one showcase, no duplicates):
   /            marketing home page      (site/index.md)
+  /robots.txt   crawler rules (search page excluded, sitemap listed)
+  /sitemap.xml  every indexable page, lastmod from git
   /use-cases/  workflow story index     (site/use-cases/index.md)
   /use-cases/<slug>/
                one workflow, table half + notebook half
@@ -39,6 +41,7 @@ import json
 import posixpath
 import re
 import shutil
+import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -55,6 +58,11 @@ SITE_URL = f"https://{SITE_DOMAIN}"
 
 # The invite the README badge and support section already use.
 DISCORD_URL = "https://discord.gg/sRyBUerCc6"
+
+# The home <title>/og:title: the site name plus the settled tagline from
+# docs/branding.md ("A fast, local-first sheet for notes and data.").
+HOME_DOC_TITLE = "Sheetah — a fast, local-first sheet for notes and data"
+
 BLOB_BASE = f"https://github.com/{REPO_SLUG}/blob/main"
 
 # User-facing docs published to the site, grouped for the docs index.
@@ -151,9 +159,10 @@ def meta_description(body, limit=160):
     return text[: limit - 1].rstrip() + "…" if len(text) > limit else text
 
 
-def social_metas(title, description, path):
+def social_metas(title, description, path, image=None):
     url = SITE_URL + "/" + path
-    image = SITE_URL + "/assets/social-preview.png"
+    # Every preview (global card and per-page og crops) is 1200x630.
+    image = image or SITE_URL + "/assets/social-preview.png"
     esc = lambda value: html.escape(value, quote=True)  # noqa: E731
     return (
         f'<meta name="description" content="{esc(description)}">\n'
@@ -161,7 +170,11 @@ def social_metas(title, description, path):
         f'<meta property="og:description" content="{esc(description)}">\n'
         '<meta property="og:type" content="website">\n'
         f'<meta property="og:url" content="{esc(url)}">\n'
+        '<meta property="og:site_name" content="Sheetah">\n'
+        '<meta property="og:locale" content="en">\n'
         f'<meta property="og:image" content="{esc(image)}">\n'
+        '<meta property="og:image:width" content="1200">\n'
+        '<meta property="og:image:height" content="630">\n'
         '<meta name="twitter:card" content="summary_large_image">\n'
         f'<meta name="twitter:title" content="{esc(title)}">\n'
         f'<meta name="twitter:description" content="{esc(description)}">\n'
@@ -214,6 +227,18 @@ def rel_url(from_dir, to_path):
     """URL of site path to_path (dir or file) relative to a page dir."""
     rel = posixpath.relpath(to_path or ".", from_dir or ".")
     return "./" if rel == "." else rel
+
+
+def git_lastmod(repo_rel):
+    """Commit date of a page's source file, for sitemap <lastmod> ("": none)."""
+    try:
+        stamp = subprocess.run(
+            ["git", "log", "-1", "--format=%cI", "--", repo_rel],
+            cwd=ROOT, capture_output=True, text=True, timeout=10,
+        ).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return f"<lastmod>{stamp}</lastmod>" if stamp else ""
 
 
 def site_asset_path(repo_rel):
@@ -381,25 +406,34 @@ class SiteBuilder:
     def layout(
         self, title, body, site_dir, source=None, landing=False,
         absolute=False, description=None, marketing=False,
+        og_image=None, noindex=False,
     ):
         icon = (
             f"{SITE_URL}/assets/icons/sheetah.svg"
             if absolute
             else rel_url(site_dir, "assets/icons/sheetah.svg")
         )
-        # Home page's title is already the site name; don't duplicate it.
-        doc_title = (
-            "Sheetah" if title == "Sheetah" else f"{title.rstrip('.')} — Sheetah"
-        )
+        # The home page's display title is the site name; its document title
+        # adds the settled tagline so the most-linked page carries keywords.
+        # The 404 reuses site_dir "" with absolute=True; it keeps the plain
+        # form (and never a canonical, which would claim the home URL).
+        if title == "Sheetah" and site_dir == "" and not absolute:
+            doc_title = HOME_DOC_TITLE
+        elif title == "Sheetah":
+            doc_title = "Sheetah"
+        else:
+            doc_title = f"{title.rstrip('.')} — Sheetah"
         if description is None:
             description = meta_description(body)
         path = f"{site_dir}/" if site_dir else ""
         page_title = "" if landing else f'<h1 class="page-title">{html.escape(title)}</h1>\n'
+        canonical = "" if absolute else f'<link rel="canonical" href="{SITE_URL}/{path}">\n'
+        robots = '<meta name="robots" content="noindex">\n' if noindex else ""
         return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(doc_title)}</title>
-{social_metas(doc_title, description, path)}
+{robots}{canonical}{social_metas(doc_title, description, path, image=og_image)}
 <link rel="icon" href="{icon}">
 <style>{CSS}</style></head><body{' class="marketing"' if marketing else ''}>
 {self.site_header(site_dir, absolute=absolute)}
@@ -446,6 +480,16 @@ class SiteBuilder:
         page, count = re.subn(r"<footer>.*?</footer>", footer, page, count=1, flags=re.S)
         if not count:
             self.broken.append("gallery: own <footer> not found for replacement")
+        # The gallery page carries its own <head>; give it the canonical the
+        # site pages get from layout(), right after its <title>.
+        page, count = re.subn(
+            r"(</title>)",
+            r'\1<link rel="canonical" href="' + SITE_URL + '/gallery/">',
+            page,
+            count=1,
+        )
+        if not count:
+            self.broken.append("gallery: own <title> not found for canonical")
         # The capture-recipe deep dives live in the repo on GitHub now
         # (screenshots.md is not a site page, to avoid duplicating the
         # gallery), so detail links point at the matching GitHub anchors.
@@ -556,8 +600,21 @@ class SiteBuilder:
         for site_dir, (title, body, source, landing, marketing) in rendered.items():
             dest_dir = self.out / site_dir if site_dir else self.out
             dest_dir.mkdir(parents=True, exist_ok=True)
+            # Use-case pages share their own capture as the social preview
+            # card instead of the generic one.
+            og_image = None
+            if re.fullmatch(r"use-cases/[^/]+", site_dir):
+                slug = site_dir.partition("/")[2]
+                og_rel = f"site/images/og/{slug}.jpg"
+                if (ROOT / og_rel).is_file():
+                    self.assets[og_rel] = site_asset_path(og_rel)
+                    og_image = f"{SITE_URL}/{site_asset_path(og_rel)}"
             page = self.layout(
-                title, body, site_dir, source, landing=landing, marketing=marketing
+                title, body, site_dir, source, landing=landing, marketing=marketing,
+                og_image=og_image,
+                # The client-side search page's ?q= variants would be
+                # near-duplicate URLs; keep it out of the index.
+                noindex=site_dir == "search",
             )
             (dest_dir / "index.html").write_text(page, encoding="utf-8")
 
@@ -603,6 +660,32 @@ class SiteBuilder:
             description="Page not found — Sheetah documentation, gallery, and install guides.",
         )
         (self.out / "404.html").write_text(not_found, encoding="utf-8")
+
+        # Crawler surface: every indexable page in a sitemap (lastmod from
+        # the source file's last commit), robots.txt pointing at it, the
+        # search page excluded on both.
+        sources = {d: src for d, (_, _, src, _, _) in rendered.items()}
+        sitemap_dirs = [""] + sorted(
+            d for d in list(rendered) + ["gallery"] if d and d != "search"
+        )
+        lines = [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        ]
+        for d in sitemap_dirs:
+            loc = f"{SITE_URL}/{d + '/' if d else ''}"
+            source = (
+                ROOT / "docs/gallery.md" if d == "gallery" else sources.get(d)
+            )
+            lastmod = git_lastmod(str(source.relative_to(ROOT))) if source else ""
+            lines.append(f"<url><loc>{html.escape(loc)}</loc>{lastmod}</url>")
+        lines.append("</urlset>")
+        (self.out / "sitemap.xml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (self.out / "robots.txt").write_text(
+            "User-agent: *\nDisallow: /search/\n\n"
+            f"Sitemap: {SITE_URL}/sitemap.xml\n",
+            encoding="utf-8",
+        )
 
         # Copy referenced assets.
         for repo_rel, site_path in sorted(self.assets.items()):
