@@ -1048,6 +1048,26 @@ async fn dispatch_commits_filter_and_tag_filter_drafts() -> Result<()> {
 }
 
 #[tokio::test]
+async fn dispatch_clears_an_active_tag_filter() -> Result<()> {
+    let session = opened_session().await?;
+
+    session.dispatch(Command::BeginTagFilter).await?;
+    session
+        .dispatch(Command::InsertText("#sales".to_string()))
+        .await?;
+    session.dispatch(Command::Commit).await?;
+    assert_eq!(session.state().tag_filter, Some("sales".to_string()));
+
+    session.dispatch(Command::ClearTagFilter).await?;
+    let state = session.state();
+    assert_eq!(state.tag_filter, None);
+    assert!(state.tag_results.is_empty());
+    assert!(!state.tag_filter_editing);
+    assert!(state.tag_filter_draft.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn dispatch_opens_the_palette_only_from_the_grid() -> Result<()> {
     let session = opened_session().await?;
 

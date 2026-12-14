@@ -1134,6 +1134,7 @@ struct Demo {
     rename_field: Entity<TextField>,
     column_field: Entity<TextField>,
     palette_field: Entity<TextField>,
+    tag_filter_field: Entity<TextField>,
     new_folder_field: Entity<TextField>,
     /// Loaded tree entries (the loader's last snapshot); `tree` derives from
     /// these plus `extra_dirs` and `moved_files`.
@@ -1160,11 +1161,14 @@ struct Demo {
     conversion_error_cursor: usize,
     /// Clear `palette_field` on next render (needs `window`).
     pending_palette_clear: bool,
+    /// Clear `tag_filter_field` on next render (needs `window`).
+    pending_tag_filter_clear: bool,
 
     /// Set when a palette run opened the rename/column form; consumed in
     /// `render` (which has the window needed to seed the field).
     seed_rename_field: bool,
     seed_column_field: bool,
+    seed_tag_filter_field: bool,
     /// Set by worker completions that changed the selection/table; consumed
     /// in `render` to resync the cell field (which needs a window).
     pending_cell_sync: bool,
@@ -1606,11 +1610,18 @@ impl Demo {
     where
         Done: FnOnce(&mut Self, &mut Context<Self>) + Send + 'static,
     {
+        let opens_tag_filter = command == Command::BeginTagFilter;
         let session = self.session.clone();
         self.run_on_worker(
             cx,
             async move { dispatch(&session, command).await },
-            move |this, cx, ()| on_done(this, cx),
+            move |this, cx, ()| {
+                if opens_tag_filter {
+                    this.show_menu = true;
+                    this.seed_tag_filter_field = true;
+                }
+                on_done(this, cx)
+            },
         );
     }
 
@@ -2027,6 +2038,9 @@ impl Demo {
         let palette_field = cx.new(|cx| {
             TextField::new("palette", cx).configuration(ime_configuration(FieldKind::Palette))
         });
+        let tag_filter_field = cx.new(|cx| {
+            TextField::new("tag-filter", cx).configuration(ime_configuration(FieldKind::Palette))
+        });
         let new_folder_field = cx.new(|cx| {
             TextField::new("new-folder", cx).configuration(ime_configuration(FieldKind::NewFolder))
         });
@@ -2051,6 +2065,7 @@ impl Demo {
             rename_field,
             column_field,
             palette_field,
+            tag_filter_field,
             new_folder_field,
             files: Vec::new(),
             extra_dirs: Vec::new(),
@@ -2066,8 +2081,10 @@ impl Demo {
             next_conversion_id: 0,
             conversion_error_cursor: 0,
             pending_palette_clear: false,
+            pending_tag_filter_clear: false,
             seed_rename_field: false,
             seed_column_field: false,
+            seed_tag_filter_field: false,
             pending_cell_sync: false,
             starting: true,
             dialog_notice: None,
@@ -2210,6 +2227,24 @@ impl Demo {
                 _ => {}
             },
         );
+        let tag_filter_sub = cx.subscribe(
+            &demo.tag_filter_field,
+            |this, field, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::Change => {
+                    let text = field.read(cx).text().to_string();
+                    this.session.set_tag_filter_draft(text);
+                    cx.notify();
+                }
+                TextFieldEvent::Submit => {
+                    this.dispatch_command(Command::Commit, cx, |this, cx| {
+                        this.pending_tag_filter_clear = true;
+                        this.seed_tag_filter_field = false;
+                        cx.notify();
+                    });
+                }
+                _ => {}
+            },
+        );
         let folder_sub = cx.subscribe(
             &demo.new_folder_field,
             |this, _, event: &TextFieldEvent, cx| {
@@ -2232,6 +2267,7 @@ impl Demo {
             rename_sub,
             column_sub,
             palette_sub,
+            tag_filter_sub,
             folder_sub,
             tree_rename_sub,
         ];
@@ -4240,6 +4276,15 @@ impl Demo {
         let conversion_errors = self.conversion_errors();
         let primary = cx.theme().colors.primary;
         let primary_foreground = cx.theme().colors.primary_foreground;
+        let (tag_filter_editing, tag_filter_draft, tag_filter_active, tag_results) =
+            self.session.with_state(|state| {
+                (
+                    state.tag_filter_editing,
+                    state.tag_filter_draft.clone(),
+                    state.tag_filter.clone(),
+                    state.tag_results.clone(),
+                )
+            });
 
         let tree: Vec<AnyElement> = rows
             .into_iter()
@@ -4391,6 +4436,107 @@ impl Demo {
                     .gap_2()
                     .child(rising_bars(28.))
                     .child(div().flex_1().text_sm().child("Files")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().text_sm().child("Table tags"))
+                            .child(
+                                Button::new("tag-filter-open")
+                                    .size(ControlSize::Small)
+                                    .child("Filter")
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.seed_tag_filter_field = true;
+                                        this.dispatch_command(Command::BeginTagFilter, cx, |this, cx| {
+                                            this.show_menu = true;
+                                            cx.notify();
+                                        });
+                                    })),
+                            )
+                            .when(tag_filter_active.is_some(), |row| {
+                                row.child(
+                                    Button::new("tag-filter-clear")
+                                        .size(ControlSize::Small)
+                                        .child("Clear")
+                                        .on_click(cx.listener(|this, _, _window, cx| {
+                                            this.dispatch_command(
+                                                Command::ClearTagFilter,
+                                                cx,
+                                                |this, cx| {
+                                                    this.pending_tag_filter_clear = true;
+                                                    cx.notify();
+                                                },
+                                            );
+                                        })),
+                                )
+                            }),
+                    )
+                    .when(tag_filter_editing, |block| {
+                        block.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().flex_1().child(self.tag_filter_field.clone()))
+                                .child(
+                                    Button::new("tag-filter-apply")
+                                        .variant(ButtonVariant::Primary)
+                                        .size(ControlSize::Small)
+                                        .child("Apply")
+                                        .on_click(cx.listener(|this, _, _window, cx| {
+                                            this.dispatch_command(Command::Commit, cx, |this, cx| {
+                                                this.pending_tag_filter_clear = true;
+                                                this.seed_tag_filter_field = false;
+                                                cx.notify();
+                                            });
+                                        })),
+                                )
+                                .child(
+                                    Button::new("tag-filter-cancel")
+                                        .size(ControlSize::Small)
+                                        .child(glyph("✕"))
+                                        .on_click(cx.listener(|this, _, _window, cx| {
+                                            this.dispatch_command(Command::Cancel, cx, |this, cx| {
+                                                this.pending_tag_filter_clear = true;
+                                                this.seed_tag_filter_field = false;
+                                                cx.notify();
+                                            });
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(tag_filter_active.is_some(), |block| {
+                        let label = tag_filter_active
+                            .as_ref()
+                            .map(|tag| format!("Active: #{tag}"))
+                            .unwrap_or_default();
+                        block.child(div().text_sm().child(label))
+                    })
+                    .children(tag_results.iter().enumerate().map(|(ix, table)| {
+                        let id = table.id;
+                        let name = table.name.clone();
+                        div()
+                            .text_sm()
+                            .px_1()
+                            .py_1()
+                            .rounded_sm()
+                            .child(format!("# {name}"))
+                            .id(ElementId::named_usize("tag-result", ix))
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                cx.stop_propagation();
+                                this.open_tab(Pane::Sheet(id), cx);
+                                this.show_menu = false;
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    })),
             )
             .child(
                 ScrollView::new("file-tree")
@@ -5202,6 +5348,14 @@ impl Render for Demo {
             self.palette_field
                 .update(cx, |field, cx| field.set_text("", window, cx));
         }
+        if self.pending_tag_filter_clear {
+            self.pending_tag_filter_clear = false;
+            let draft = self
+                .session
+                .with_state(|state| state.tag_filter_draft.clone());
+            self.tag_filter_field
+                .update(cx, |field, cx| field.set_text(&draft, window, cx));
+        }
         if self.seed_rename_field {
             self.seed_rename_field = false;
             let draft = self.session.state().rename_draft;
@@ -5214,6 +5368,14 @@ impl Render for Demo {
                 self.column_field
                     .update(cx, |field, cx| field.set_text(&editor.name, window, cx));
             }
+        }
+        if self.seed_tag_filter_field {
+            self.seed_tag_filter_field = false;
+            let draft = self
+                .session
+                .with_state(|state| state.tag_filter_draft.clone());
+            self.tag_filter_field
+                .update(cx, |field, cx| field.set_text(&draft, window, cx));
         }
         if self.pending_cell_sync {
             self.pending_cell_sync = false;
@@ -6456,6 +6618,24 @@ mod tests {
             2
         );
         assert!(filtered_options(&options, "zzz", |o| &o.label, |o| &o.value).is_empty());
+    }
+
+    #[test]
+    fn table_tag_filter_dispatches_begin_commit_and_clear() {
+        let session = session();
+        pollster::block_on(async {
+            dispatch(&session, Command::BeginTagFilter).await;
+            assert!(session.state().tag_filter_editing);
+            session.set_tag_filter_draft("#sales");
+            dispatch(&session, Command::Commit).await;
+            assert_eq!(session.state().tag_filter.as_deref(), Some("sales"));
+
+            dispatch(&session, Command::ClearTagFilter).await;
+            let state = session.state();
+            assert_eq!(state.tag_filter, None);
+            assert!(state.tag_results.is_empty());
+            assert!(!state.tag_filter_editing);
+        });
     }
 
     #[test]
