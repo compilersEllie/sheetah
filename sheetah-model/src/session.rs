@@ -55,6 +55,10 @@ pub struct ColumnFilterDraft {
     pub text: String,
 }
 
+/// Memoized [`SpreadsheetState::desired_column_widths`] cache (see the
+/// `widths_cache` field).
+pub type WidthsCache = Arc<std::sync::Mutex<Option<(String, Vec<usize>)>>>;
+
 /// All state a frontend needs in order to render the spreadsheet and handle input.
 #[derive(Clone, Debug, Default)]
 pub struct SpreadsheetState {
@@ -144,6 +148,11 @@ pub struct SpreadsheetState {
     /// Whether an undone spreadsheet mutation can be redone. Mirrors the redo
     /// stack, like `can_undo`.
     pub can_redo: bool,
+    /// Memoized [`SpreadsheetState::desired_column_widths`] result for this
+    /// snapshot, keyed by everything the widths depend on. Interior-mutable
+    /// because snapshots are shared `Arc`s and width calculation takes
+    /// `&self`; a post-mutation snapshot starts with an empty cache.
+    pub widths_cache: WidthsCache,
 }
 
 /// One table in one workspace backend.
@@ -374,7 +383,45 @@ impl SpreadsheetState {
     }
 
     /// Desired widths for every column in one scan of the displayed cells.
+    /// Cache key for [`SpreadsheetState::desired_column_widths`]: every
+    /// input that can change a width — cells version, active table,
+    /// sort/filters (which rows display), headings (names/schemas), and
+    /// a hash of the row order itself.
+    fn widths_cache_key(&self) -> String {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for row in &self.row_order {
+            hash ^= (*row as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!(
+            "{:?}|{}|{}x{}|{hash:x}|{:?}|{:?}|{:?}|{:?}",
+            self.table_id,
+            self.cells_version,
+            self.cells.first().map_or(0, Vec::len),
+            self.cells.len(),
+            self.sort,
+            self.filters,
+            self.column_names,
+            self.column_schemas
+        )
+    }
+
     pub fn desired_column_widths(&self) -> Vec<usize> {
+        let key = self.widths_cache_key();
+        {
+            let cache = self.widths_cache.lock().expect("widths cache lock");
+            if let Some((cached_key, widths)) = &*cache
+                && *cached_key == key
+            {
+                return widths.clone();
+            }
+        }
+        let widths = self.compute_desired_column_widths();
+        *self.widths_cache.lock().expect("widths cache lock") = Some((key, widths.clone()));
+        widths
+    }
+
+    fn compute_desired_column_widths(&self) -> Vec<usize> {
         let columns = self.cells.first().map_or(0, Vec::len);
         let rows = self.cells.len();
         let mut value_widths = vec![0usize; columns];
@@ -805,6 +852,7 @@ impl SpreadsheetSession {
                 workspace_tables: Vec::new(),
                 can_undo: false,
                 can_redo: false,
+                widths_cache: Arc::new(Mutex::new(None)),
             }))),
             epochs: Arc::new(Mutex::new(Epochs::default())),
             workspace: Arc::new(Mutex::new(None)),
@@ -5847,6 +5895,44 @@ mod tests {
             .collect::<Vec<_>>();
         let actual = state.desired_column_widths();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn desired_column_widths_cache_tracks_version_and_view() {
+        let mut state = SpreadsheetState {
+            cells: vec![
+                vec!["short".to_string(), "x".to_string()],
+                vec!["a much longer cell value here".to_string(), "y".to_string()],
+            ],
+            column_names: vec!["A".to_string(), "B".to_string()],
+            column_schemas: vec![ColumnSchema::default(), ColumnSchema::default()],
+            row_order: vec![0, 1],
+            ..SpreadsheetState::default()
+        };
+        let initial = state.desired_column_widths();
+        assert_eq!(
+            state.desired_column_widths(),
+            initial,
+            "second call hits cache"
+        );
+
+        // A cell edit bumps cells_version: widths recompute (widest cell
+        // now clamps at 32).
+        state.cells[0][0] = "z".repeat(40);
+        state.cells_version += 1;
+        let after_edit = state.desired_column_widths();
+        assert_eq!(after_edit[0], 32, "edit recomputed widths: {after_edit:?}");
+
+        // Hiding the long row via the view changes widths without a
+        // cells_version bump (the key covers sort/filters/row order):
+        // only row 1 (29 chars) displays now.
+        state.row_order = vec![1];
+        let filtered = state.desired_column_widths();
+        assert!(
+            filtered[0] < after_edit[0],
+            "filtered widths shrink: {filtered:?} vs {after_edit:?}"
+        );
+        assert_eq!(state.desired_column_widths(), filtered);
     }
 
     #[test]
