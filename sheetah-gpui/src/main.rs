@@ -4974,7 +4974,7 @@ mod tests {
 
     #[test]
     fn task_marker_is_stripped_from_rendered_task_lines() {
-        let mut line = render_markdown_cached("- [x] done\n").lines.remove(0);
+        let mut line = render_markdown_cached("- [x] done\n").lines[0].clone();
         assert_eq!(
             line.task,
             Some(TaskMarker {
