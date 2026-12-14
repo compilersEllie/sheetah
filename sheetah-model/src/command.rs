@@ -414,7 +414,6 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             context: TagFilterActive,
         },
         PaletteEntry {
->>>>>>> cda7ef6 (fix(sheetah-model): wire ClearTagFilter command and context)
             id: "edit.undo",
             label: "Undo",
             command: Command::Undo,
