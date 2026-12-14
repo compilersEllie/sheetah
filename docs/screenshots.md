@@ -310,10 +310,17 @@ match the fixture's frontmatter `title:`. Unlike the docs harness, the
 capture script keeps its fixture roots; each capture uses an isolated
 `XDG_CONFIG_HOME`, so a real `active_workspace` cannot leak in.
 
+The pages embed these PNGs at ~520px CSS width, so the script downscales
+the 2720x1600 render to 1096x644 (2x the largest slot) before committing
+them — a ~58% byte cut for identical visible sharpness.
+
 The PNGs live under `site/images/` rather than `docs/screenshots/`, so the
-gallery manifest does not need entries for them. Refresh the page captions
-by eye when the data changes, then rebuild the site with
-`python3 scripts/build-site.py`.
+gallery manifest does not need entries for them. Each run also writes a
+1200x630 JPEG `og:` card per use case (the table shot, top-cropped from
+the full-res render, before the downscale) to
+`site/images/og/<slug>.jpg`; `build-site.py` picks that up as the page's
+social preview. Refresh the page captions by eye when the data changes,
+then rebuild the site with `python3 scripts/build-site.py`.
 
 ## Golden tests (CI)
 

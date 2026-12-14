@@ -40,7 +40,7 @@ jobs:
     name: Version + release PR
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           # Optional PAT secret: makes release-PR checks run + auto-merge reliably.

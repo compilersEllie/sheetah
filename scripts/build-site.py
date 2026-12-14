@@ -3,6 +3,8 @@
 
 Site shape (one showcase, no duplicates):
   /            marketing home page      (site/index.md)
+  /robots.txt   crawler rules (search page excluded, sitemap listed)
+  /sitemap.xml  every indexable page, lastmod from git
   /use-cases/  workflow story index     (site/use-cases/index.md)
   /use-cases/<slug>/
                one workflow, table half + notebook half
@@ -34,15 +36,17 @@ pages workflow installs it). Usage:
 
 import argparse
 import html
+from enum import Enum
 import importlib.util
 import json
 import posixpath
 import re
 import shutil
+import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO_SLUG = "compilersEllie/sheetah"
@@ -55,6 +59,15 @@ SITE_URL = f"https://{SITE_DOMAIN}"
 
 # The invite the README badge and support section already use.
 DISCORD_URL = "https://discord.gg/sRyBUerCc6"
+
+# The settled tagline from docs/branding.md, verbatim; the home <title> below
+# carries it mid-sentence, lowercased.
+TAGLINE = "A fast, local-first sheet for notes and data."
+
+# The home <title>/og:title: the site name plus the tagline from
+# docs/branding.md.
+HOME_DOC_TITLE = "Sheetah — a fast, local-first sheet for notes and data"
+
 BLOB_BASE = f"https://github.com/{REPO_SLUG}/blob/main"
 
 # User-facing docs published to the site, grouped for the docs index.
@@ -124,11 +137,50 @@ NAV = [
 ]
 
 
+class PageKind(Enum):
+    """How a built page is laid out and skinned."""
+
+    STORY = "story"  # home + use cases: the page's own H1 is the hero
+    MARKETING = "marketing"  # install/roadmap: warm chrome over a prose body
+    DOC = "doc"  # everything else: the shared docs chrome
+
+    @property
+    def hero(self):
+        """Story pages open with their own H1, so no page-title is added."""
+        return self is PageKind.STORY
+
+    @property
+    def marketing(self):
+        """Every page but the docs chrome wears the warm marketing skin."""
+        return self is not PageKind.DOC
+
+
+def page_kind(site_dir):
+    """The layout kind for one built site directory."""
+    if site_dir == "" or site_dir.startswith("use-cases"):
+        return PageKind.STORY
+    if site_dir in ("install", "roadmap"):
+        return PageKind.MARKETING
+    return PageKind.DOC
+
+
 def plain_text(markup):
-    """Visible text of an HTML fragment, whitespace-collapsed."""
+    """Visible text of an HTML fragment, whitespace-collapsed.
+
+    Tag stripping turns `backed by <code>x</code>.` into "x ." — the
+    punctuation cleanup keeps descriptions and search snippets tidy.
+    """
     text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", markup, flags=re.S)
     text = re.sub(r"<[^>]*>", " ", text)
-    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+    text = re.sub(r"\s+", " ", html.unescape(text)).strip()
+    return re.sub(r"\s+([.,;:!?])", r"\1", text)
+
+
+# Paragraphs classed with these are chrome (eyebrows, labels, pull quotes),
+# not summaries; the meta description skips them.
+NON_SUMMARY_CLASSES = {"eyebrow", "kicker", "label", "hero-note", "pull"}
+# Shorter than this, a first paragraph carries too little to index.
+MIN_SUMMARY_CHARS = 40
 
 
 def meta_description(body, limit=160):
@@ -137,7 +189,7 @@ def meta_description(body, limit=160):
     Marketing heroes open with an eyebrow/label paragraph that is not a
     summary, so those classed paragraphs are skipped.
     """
-    skip = {"eyebrow", "kicker", "label", "hero-note", "pull"}
+    skip = NON_SUMMARY_CLASSES
     for match in re.finditer(r"<p([^>]*)>(.*?)</p>", body, flags=re.S):
         attrs, inner = match.groups()
         found = re.search(r'class="([^"]*)"', attrs)
@@ -145,15 +197,16 @@ def meta_description(body, limit=160):
         if classes & skip:
             continue
         text = plain_text(inner)
-        if len(text) >= 40:
+        if len(text) >= MIN_SUMMARY_CHARS:
             return text[: limit - 1].rstrip() + "…" if len(text) > limit else text
     text = plain_text(body)
     return text[: limit - 1].rstrip() + "…" if len(text) > limit else text
 
 
-def social_metas(title, description, path):
+def social_metas(title, description, path, image=None):
     url = SITE_URL + "/" + path
-    image = SITE_URL + "/assets/social-preview.png"
+    # Every preview (global card and per-page og crops) is 1200x630.
+    image = image or SITE_URL + "/assets/social-preview.png"
     esc = lambda value: html.escape(value, quote=True)  # noqa: E731
     return (
         f'<meta name="description" content="{esc(description)}">\n'
@@ -161,12 +214,81 @@ def social_metas(title, description, path):
         f'<meta property="og:description" content="{esc(description)}">\n'
         '<meta property="og:type" content="website">\n'
         f'<meta property="og:url" content="{esc(url)}">\n'
+        '<meta property="og:site_name" content="Sheetah">\n'
+        '<meta property="og:locale" content="en">\n'
         f'<meta property="og:image" content="{esc(image)}">\n'
+        '<meta property="og:image:width" content="1200">\n'
+        '<meta property="og:image:height" content="630">\n'
         '<meta name="twitter:card" content="summary_large_image">\n'
         f'<meta name="twitter:title" content="{esc(title)}">\n'
         f'<meta name="twitter:description" content="{esc(description)}">\n'
         f'<meta name="twitter:image" content="{esc(image)}">'
     )
+
+
+def structured_data(site_dir, absolute, title, description):
+    """JSON-LD for one page: software identity on the home page, the
+    use-case trail on use-case pages, nothing elsewhere (the search page
+    is noindexed; the docs are ordinary pages)."""
+    if absolute:  # the 404, whose path is arbitrary
+        return ""
+    if site_dir == "":
+        blocks = [
+            {
+                "@context": "https://schema.org",
+                "@type": "SoftwareApplication",
+                "name": "Sheetah",
+                "description": description,
+                "applicationCategory": "ProductivityApplication",
+                "operatingSystem": "Linux, Android",
+                "url": SITE_URL + "/",
+                "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+                "sameAs": [f"https://github.com/{REPO_SLUG}", DISCORD_URL],
+            },
+            {
+                "@context": "https://schema.org",
+                "@type": "WebSite",
+                "name": "Sheetah",
+                "url": SITE_URL + "/",
+                "potentialAction": {
+                    "@type": "SearchAction",
+                    "target": {
+                        "@type": "EntryPoint",
+                        "urlTemplate": f"{SITE_URL}/search/?q={{search_term_string}}",
+                    },
+                    "query-input": "required name=search_term_string",
+                },
+            },
+        ]
+    elif re.fullmatch(r"use-cases/[^/]+", site_dir):
+        blocks = [
+            {
+                "@context": "https://schema.org",
+                "@type": "BreadcrumbList",
+                "itemListElement": [
+                    {
+                        "@type": "ListItem",
+                        "position": 1,
+                        "name": "Home",
+                        "item": SITE_URL + "/",
+                    },
+                    {
+                        "@type": "ListItem",
+                        "position": 2,
+                        "name": "Use cases",
+                        "item": SITE_URL + "/use-cases/",
+                    },
+                    # The current page; a name without a URL is valid here.
+                    {"@type": "ListItem", "position": 3, "name": title},
+                ],
+            }
+        ]
+    else:
+        return ""
+    payload = "".join(
+        json.dumps(block, ensure_ascii=False, separators=(",", ":")) for block in blocks
+    )
+    return f'<script type="application/ld+json">{payload}</script>\n'
 
 
 def slugify(heading):
@@ -211,9 +333,26 @@ def page_title(source, rendered):
 
 
 def rel_url(from_dir, to_path):
-    """URL of site path to_path (dir or file) relative to a page dir."""
+    """URL of site path to_path (dir or file) relative to a page dir.
+
+    Spaces in target names ("Daily log.csv") are percent-encoded here, once,
+    instead of at every href/src call site.
+    """
     rel = posixpath.relpath(to_path or ".", from_dir or ".")
-    return "./" if rel == "." else rel
+    url = "./" if rel == "." else rel
+    return quote(url, safe="/")
+
+
+def git_lastmod(repo_rel):
+    """Commit date of a page's source file, for sitemap <lastmod> ("": none)."""
+    try:
+        stamp = subprocess.run(
+            ["git", "log", "-1", "--format=%cI", "--", repo_rel],
+            cwd=ROOT, capture_output=True, text=True, timeout=10,
+        ).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return f"<lastmod>{stamp}</lastmod>" if stamp else ""
 
 
 def site_asset_path(repo_rel):
@@ -268,15 +407,13 @@ class SiteBuilder:
             url = rel_url(page_dir, target_dir)
             if target_dir:
                 url = url.rstrip("/") + "/"
-            return url.replace(" ", "%20") + (f"#{frag}" if frag else "")
+            return url + (f"#{frag}" if frag else "")
         # Only media files become site assets; source/config files stay
         # readable in context on GitHub via the blob fallback below.
         if resolved.is_file() and resolved.suffix.lower() in ASSET_SUFFIXES:
             site_path = site_asset_path(repo_rel)
             self.assets[repo_rel] = site_path
-            return rel_url(page_dir, site_path).replace(" ", "%20") + (
-                f"#{frag}" if frag else ""
-            )
+            return rel_url(page_dir, site_path) + (f"#{frag}" if frag else "")
         if (
             not resolved.exists()
             and repo_rel.startswith(("docs/", "sheetah-parallax/"))
@@ -362,7 +499,7 @@ class SiteBuilder:
         return (
             f'<header class="site-header"><a class="brand" '
             f'href="{url_for("")}"><img src="{icon}" alt="" '
-            f'width="28" height="28"> Sheetah</a>\n'
+            f'width="28" height="28"> sheetah</a>\n'
             f'<nav aria-label="Site">{nav}</nav>{search}</header>'
         )
 
@@ -373,34 +510,49 @@ class SiteBuilder:
                 f' · <a href="{BLOB_BASE}/{self.repo_rel(source)}">Edit this page on GitHub</a>'
             )
         return (
-            f'<footer class="site-footer">Generated by <code>scripts/build-site.py</code> '
+            '<footer class="site-footer">'
+            f'<p class="tagline">{html.escape(TAGLINE)}</p>'
+            '<p>Generated by <code>scripts/build-site.py</code> '
             f"from the repo’s Markdown{edit} · "
-            f'<a href="https://github.com/{REPO_SLUG}">github.com/{REPO_SLUG}</a></footer>'
+            f'<a href="https://github.com/{REPO_SLUG}">github.com/{REPO_SLUG}</a></p>'
+            "</footer>"
         )
 
     def layout(
         self, title, body, site_dir, source=None, landing=False,
         absolute=False, description=None, marketing=False,
+        og_image=None, noindex=False,
     ):
         icon = (
             f"{SITE_URL}/assets/icons/sheetah.svg"
             if absolute
             else rel_url(site_dir, "assets/icons/sheetah.svg")
         )
-        # Home page's title is already the site name; don't duplicate it.
-        doc_title = (
-            "Sheetah" if title == "Sheetah" else f"{title.rstrip('.')} — Sheetah"
-        )
+        # The home page's display title is the site name; its document title
+        # adds the settled tagline so the most-linked page carries keywords.
+        # The 404 reuses site_dir "" with absolute=True; it keeps the plain
+        # form (and never a canonical, which would claim the home URL).
+        if title == "Sheetah" and site_dir == "" and not absolute:
+            doc_title = HOME_DOC_TITLE
+        elif title == "Sheetah":
+            doc_title = "Sheetah"
+        else:
+            # "Pick the work you're doing." is the only page title that ends
+            # a sentence; document titles do not carry the period.
+            doc_title = f"{title.rstrip('.')} — Sheetah"
         if description is None:
             description = meta_description(body)
         path = f"{site_dir}/" if site_dir else ""
         page_title = "" if landing else f'<h1 class="page-title">{html.escape(title)}</h1>\n'
+        canonical = "" if absolute else f'<link rel="canonical" href="{SITE_URL}/{path}">\n'
+        robots = '<meta name="robots" content="noindex">\n' if noindex else ""
+        json_ld = structured_data(site_dir, absolute, title, description)
         return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(doc_title)}</title>
-{social_metas(doc_title, description, path)}
-<link rel="icon" href="{icon}">
+{robots}{canonical}{social_metas(doc_title, description, path, image=og_image)}
+{json_ld}<link rel="icon" href="{icon}">
 <style>{CSS}</style></head><body{' class="marketing"' if marketing else ''}>
 {self.site_header(site_dir, absolute=absolute)}
 <main>{page_title}{body}</main>
@@ -428,6 +580,70 @@ class SiteBuilder:
             '<a href="../install/">installing Sheetah</a>.</p>' + "".join(sections)
         )
 
+    @staticmethod
+    def png_size(path):
+        """Intrinsic size of a PNG from its IHDR chunk (no Pillow needed)."""
+        try:
+            with open(path, "rb") as fh:
+                head = fh.read(24)
+            if head[12:16] == b"IHDR":
+                return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+        except OSError:
+            pass
+        return None
+
+    def add_image_attrs(self, markup, dest_dir):
+        """Give <img> tags intrinsic width/height and lazy-loading.
+
+        Width/height attributes let the browser reserve the right box
+        before the file arrives, so late images do not shift layout; the
+        PNG sizes come straight from the IHDR header of the repo file
+        the src URL was rewritten from. The first two body images stay
+        eager (the marketing hero pair / the lead figure is the
+        largest-contentful-paint candidate); everything after them loads
+        lazily. Tags that already carry dimensions (the header icon) are
+        left alone.
+        """
+        # Assets are copied into the output only after pages render, so the
+        # src URL is resolved back to its repo file for the size lookup.
+        asset_sources = {
+            site_path: ROOT / repo_rel
+            for repo_rel, site_path in self.assets.items()
+        }
+        eager_left = 2
+
+        def sub(match):
+            nonlocal eager_left
+            tag = match.group(0)
+            if "width=" in tag or "loading=" in tag:
+                return tag
+            src = re.search(r'src="([^"]+)"', tag)
+            if not src:
+                return tag
+            target = Path(
+                posixpath.normpath(str(dest_dir / unquote(src.group(1))))
+            )
+            size = None
+            try:
+                rel_out = str(target.relative_to(self.out))
+            except ValueError:
+                rel_out = ""
+            if rel_out and target.suffix.lower() == ".png":
+                repo_file = asset_sources.get(rel_out)
+                if repo_file is not None:
+                    size = self.png_size(repo_file)
+            attrs = []
+            if size:
+                attrs.append(f'width="{size[0]}" height="{size[1]}"')
+            if eager_left > 0:
+                eager_left -= 1
+            else:
+                attrs.append('loading="lazy"')
+            attrs.append('decoding="async"')
+            return tag.replace("<img ", "<img " + " ".join(attrs) + " ", 1)
+
+        return re.sub(r"<img [^>]*>", sub, markup)
+
     def integrated_gallery(self, gallery):
         """The one gallery page: build-gallery output in site chrome.
 
@@ -446,6 +662,16 @@ class SiteBuilder:
         page, count = re.subn(r"<footer>.*?</footer>", footer, page, count=1, flags=re.S)
         if not count:
             self.broken.append("gallery: own <footer> not found for replacement")
+        # The gallery page carries its own <head>; give it the canonical the
+        # site pages get from layout(), right after its <title>.
+        page, count = re.subn(
+            r"(</title>)",
+            r'\1<link rel="canonical" href="' + SITE_URL + '/gallery/">',
+            page,
+            count=1,
+        )
+        if not count:
+            self.broken.append("gallery: own <title> not found for canonical")
         # The capture-recipe deep dives live in the repo on GitHub now
         # (screenshots.md is not a site page, to avoid duplicating the
         # gallery), so detail links point at the matching GitHub anchors.
@@ -459,10 +685,11 @@ class SiteBuilder:
             if old not in page:
                 self.broken.append(f"gallery: expected pattern not found: {old}")
             page = page.replace(old, new)
-        # Site chrome styles after the gallery's own, so equal-specificity
-        # rules (e.g. the sticky filter bar offset) win where intended.
+        # The shared chrome (class selectors, so stylesheet order is
+        # irrelevant) plus the gallery's own fit rules, which must come
+        # after build-gallery's stylesheet to adjust its sticky bar.
         page = page.replace(
-            "</head>", f"<style>{SITE_CHROME_CSS}</style></head>", 1
+            "</head>", f"<style>{CHROME_CSS}{GALLERY_FIT_CSS}</style></head>", 1
         )
         # Social/search metadata (the standalone render already carries a
         # description meta; replace it with the site-canonical set).
@@ -506,15 +733,14 @@ class SiteBuilder:
         for source, site_dir in self.pages:
             if source is None:
                 continue
-            hero_page = site_dir == "" or site_dir.startswith("use-cases")
-            marketing = hero_page or site_dir in {"install", "roadmap"}
+            kind = page_kind(site_dir)
             title, body = self.render_markdown_page(
-                source, site_dir, strip_first_h1=not hero_page
+                source, site_dir, strip_first_h1=not kind.hero
             )
-            if marketing and not hero_page:
+            if kind is PageKind.MARKETING:
                 body = f'<div class="marketing-prose">{body}</div>'
             titled.append((source, site_dir, title))
-            rendered[site_dir] = (title, body, source, hero_page, marketing)
+            rendered[site_dir] = (title, body, source, kind)
             headings = [
                 {"text": plain_text(inner), "id": hid}
                 for hid, inner in re.findall(
@@ -524,8 +750,11 @@ class SiteBuilder:
             section = group_of.get(source.stem.lower())
             if section is None:
                 section = (
-                    "Use cases" if site_dir.startswith("use-cases")
-                    else "Home" if hero_page else "Site"
+                    "Use cases"
+                    if site_dir.startswith("use-cases")
+                    else "Home"
+                    if kind is PageKind.STORY
+                    else "Site"
                 )
             search_entries.append(
                 {
@@ -540,7 +769,7 @@ class SiteBuilder:
         # User documentation index (docs/).
         index_body = self.docs_index_body(titled)
         index_body = self.add_heading_ids(index_body)
-        rendered["docs"] = ("Documentation", index_body, None, False, False)
+        rendered["docs"] = ("Documentation", index_body, None, PageKind.DOC)
         search_entries.append(
             {
                 "title": "Documentation",
@@ -551,19 +780,37 @@ class SiteBuilder:
             }
         )
         # Search page (client-side over search-index.json, written below).
-        rendered["search"] = ("Search", SEARCH_BODY, None, False, False)
+        rendered["search"] = ("Search", SEARCH_BODY, None, PageKind.DOC)
 
-        for site_dir, (title, body, source, landing, marketing) in rendered.items():
+        for site_dir, (title, body, source, kind) in rendered.items():
             dest_dir = self.out / site_dir if site_dir else self.out
             dest_dir.mkdir(parents=True, exist_ok=True)
+            # Use-case pages share their own capture as the social preview
+            # card instead of the generic one.
+            og_image = None
+            if re.fullmatch(r"use-cases/[^/]+", site_dir):
+                slug = site_dir.partition("/")[2]
+                og_rel = f"site/images/og/{slug}.jpg"
+                if (ROOT / og_rel).is_file():
+                    self.assets[og_rel] = site_asset_path(og_rel)
+                    og_image = f"{SITE_URL}/{site_asset_path(og_rel)}"
             page = self.layout(
-                title, body, site_dir, source, landing=landing, marketing=marketing
+                title, body, site_dir, source, landing=kind.hero,
+                marketing=kind.marketing,
+                og_image=og_image,
+                # The client-side search page's ?q= variants would be
+                # near-duplicate URLs; keep it out of the index.
+                noindex=site_dir == "search",
             )
+            page = self.add_image_attrs(page, dest_dir)
             (dest_dir / "index.html").write_text(page, encoding="utf-8")
 
         # The gallery, integrated into the site chrome at /gallery/.
         gallery_dir = self.out / "gallery"
         gallery_dir.mkdir(parents=True, exist_ok=True)
+        # build-gallery already lazy-loads the gallery's card images and the
+        # cards are CSS-sized (fixed 13rem, object-fit), so it needs no
+        # attribute pass.
         (gallery_dir / "index.html").write_text(
             self.integrated_gallery(gallery), encoding="utf-8"
         )
@@ -603,6 +850,32 @@ class SiteBuilder:
             description="Page not found — Sheetah documentation, gallery, and install guides.",
         )
         (self.out / "404.html").write_text(not_found, encoding="utf-8")
+
+        # Crawler surface: every indexable page in a sitemap (lastmod from
+        # the source file's last commit), robots.txt pointing at it, the
+        # search page excluded on both.
+        sources = {d: src for d, (_, _, src, _) in rendered.items()}
+        sitemap_dirs = [""] + sorted(
+            d for d in list(rendered) + ["gallery"] if d and d != "search"
+        )
+        lines = [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        ]
+        for d in sitemap_dirs:
+            loc = f"{SITE_URL}/{d + '/' if d else ''}"
+            source = (
+                ROOT / "docs/gallery.md" if d == "gallery" else sources.get(d)
+            )
+            lastmod = git_lastmod(str(source.relative_to(ROOT))) if source else ""
+            lines.append(f"<url><loc>{html.escape(loc)}</loc>{lastmod}</url>")
+        lines.append("</urlset>")
+        (self.out / "sitemap.xml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (self.out / "robots.txt").write_text(
+            "User-agent: *\nDisallow: /search/\n\n"
+            f"Sitemap: {SITE_URL}/sitemap.xml\n",
+            encoding="utf-8",
+        )
 
         # Copy referenced assets.
         for repo_rel, site_path in sorted(self.assets.items()):
@@ -672,15 +945,31 @@ class SiteBuilder:
         return problems
 
 
-CSS = """
-:root{color-scheme:light dark;--bg:#f6f6fa;--panel:#fff;--ink:#1e1e2e;--muted:#6c6f85;--accent:#b45a1b;--line:#dcdce6;--code:#ececf4}
-@media (prefers-color-scheme:dark){:root{--bg:#181825;--panel:#1e1e2e;--ink:#cdd6f4;--muted:#a6adc8;--accent:#fab387;--line:#313244;--code:#313244}}
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);line-height:1.65}
-.site-header{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);display:flex;gap:1rem;align-items:center;flex-wrap:wrap;padding:.6rem 1rem;z-index:5}
+# Shared site chrome: the header, nav, search, and footer rules every page
+# wears. This is the ONE copy — CSS below interpolates it for site pages,
+# and integrated_gallery() injects it over build-gallery's own stylesheet,
+# where the class selectors outrank that stylesheet's element rules
+# regardless of order. The class-scoped footer selectors matter for exactly
+# that reason: an element rule could be outranked by the gallery's own
+# `footer{...}`.
+CHROME_CSS = """
+.site-header{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);display:flex;gap:1rem;align-items:center;flex-wrap:wrap;padding:.6rem 1rem;z-index:6;text-align:left}
 .site-header .brand{display:flex;gap:.5rem;align-items:center;font-weight:800;font-size:1.15rem;color:var(--ink);text-decoration:none}
 .site-header nav{display:flex;gap:.2rem;flex-wrap:wrap;margin-left:auto}
 .site-header nav a{color:var(--ink);text-decoration:none;padding:.3rem .6rem;border-radius:.5rem}
 .site-header nav a:hover{background:var(--code)}
+.site-search{display:flex}
+.site-search input{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:.35rem .8rem;font:inherit;min-width:9rem}
+footer.site-footer{border-top:1px solid var(--line);color:var(--muted);text-align:center;padding:1.5rem 1rem;font-size:.9rem}
+footer.site-footer .tagline{margin:0 0 .4rem;font-size:1.02rem;color:var(--ink)}
+footer.site-footer a{color:var(--accent)}
+"""
+
+CSS = """
+:root{color-scheme:light dark;--bg:#f6f6fa;--panel:#fff;--ink:#1e1e2e;--muted:#6c6f85;--accent:#b45a1b;--line:#dcdce6;--code:#ececf4}
+@media (prefers-color-scheme:dark){:root{--bg:#181825;--panel:#1e1e2e;--ink:#cdd6f4;--muted:#a6adc8;--accent:#fab387;--line:#313244;--code:#313244}}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);line-height:1.65}
+""" + CHROME_CSS + """
 main{max-width:54rem;margin:0 auto;padding:1.5rem 1rem 3rem;background:transparent}
 .page-title{margin-top:.2rem}
 main a{color:var(--accent)}main img{max-width:100%;height:auto}
@@ -690,10 +979,6 @@ main pre{background:var(--code);padding:.8rem;border-radius:.5rem;overflow-x:aut
 main code{background:var(--code);padding:.1rem .3rem;border-radius:.3rem;font-size:.92em}
 main pre code{background:none;padding:0}
 main blockquote{border-left:4px solid var(--line);margin-left:0;padding-left:1rem;color:var(--muted)}
-footer{border-top:1px solid var(--line);color:var(--muted);text-align:center;padding:1.5rem 1rem;font-size:.9rem}
-footer a{color:var(--accent)}
-.site-search{display:flex}
-.site-search input{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:.35rem .8rem;font:inherit;min-width:9rem}
 main .site-search{margin:1rem 0}
 #results li{margin:.7rem 0}
 .muted{color:var(--muted)}
@@ -757,6 +1042,7 @@ body.marketing .site-header nav a:hover{background:var(--mk-soft)}
 body.marketing .site-search input{background:var(--mk-panel);border-color:var(--mk-line);color:var(--mk-ink)}
 body.marketing main a{color:var(--mk-accent)}
 body.marketing .site-footer{border-top-color:var(--mk-line);color:var(--mk-muted)}
+body.marketing footer.site-footer .tagline{color:var(--mk-ink)}
 body.marketing .eyebrow{color:var(--mk-accent);font-weight:750;letter-spacing:.12em;text-transform:uppercase;font-size:.74rem;margin:0 0 .5rem}
 body.marketing .hero{display:grid;grid-template-columns:minmax(0,1.02fr) minmax(0,.98fr);gap:clamp(1.5rem,4vw,3.4rem);align-items:center;text-align:left;max-width:none;margin:2.4rem auto 3.6rem}
 body.marketing .hero h1{font-size:clamp(2.65rem,5.6vw,4.5rem);line-height:1.02;margin:.35rem 0 1.1rem;letter-spacing:-.035em;max-width:13ch}
@@ -841,21 +1127,15 @@ body.marketing .marketing-prose > p:first-child{font-size:1.1rem;color:var(--mk-
 @media print{.site-header{display:none}main{max-width:none}}
 """
 
-# Chrome styles layered over the gallery app's own stylesheet on /gallery/:
-# same sticky header/footer as the rest of the site, and the gallery's
-# sticky filter bar must clear the site header height.
-SITE_CHROME_CSS = """
-.site-header{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);display:flex;gap:1rem;align-items:center;flex-wrap:wrap;padding:.6rem 1rem;z-index:6;text-align:left}
-.site-header .brand{display:flex;gap:.5rem;align-items:center;font-weight:800;font-size:1.15rem;color:var(--ink);text-decoration:none}
-.site-header nav{display:flex;gap:.2rem;flex-wrap:wrap;margin-left:auto}
-.site-header nav a{color:var(--ink);text-decoration:none;padding:.3rem .6rem;border-radius:.5rem}
-.site-header nav a:hover{background:var(--panel)}
+# Gallery-only fit rules: build-gallery's own stylesheet positions its
+# sticky filter bar (.controls) and lede for a page without the site
+# header; these two adjustments clear the header CHROME_CSS adds. The
+# chrome itself is NOT repeated here — /gallery/ injects CHROME_CSS, the
+# same stylesheet every other page interpolates, so the two can never
+# drift apart.
+GALLERY_FIT_CSS = """
 .controls{top:3.25rem}
 .lede{color:var(--muted);max-width:48rem}
-footer.site-footer{border-top:1px solid var(--line);color:var(--muted);text-align:center;padding:1.5rem 1rem;font-size:.9rem}
-footer.site-footer a{color:var(--accent)}
-.site-search{display:flex}
-.site-search input{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:.35rem .8rem;font:inherit;min-width:9rem}
 """
 
 SEARCH_JS = """
