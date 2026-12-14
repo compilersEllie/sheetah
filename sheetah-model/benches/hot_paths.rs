@@ -298,6 +298,24 @@ fn hot_paths(c: &mut Criterion) {
             })
         });
     });
+    // External-edit path: one file changes behind the store's back (the
+    // watcher-refresh case). Per-file reuse should re-read only that file.
+    let mut edit_counter = 0usize;
+    c.bench_function("vault list_notes after one external edit (200 notes)", |b| {
+        b.iter(|| {
+            edit_counter += 1;
+            let edited = format!(
+                "---\nuid: {}\ntitle: Note 0\ntags: [bench]\n---\n# Note 0\nExternally edited {}. {}\n",
+                seed_id.uid,
+                edit_counter,
+                "x".repeat(edit_counter % 64)
+            );
+            std::fs::write(vault_dir.join("note-000.md"), &edited).expect("external edit");
+            runtime.block_on(async {
+                black_box(store.list_notes().await.expect("list notes"))
+            })
+        });
+    });
     let _ = std::fs::remove_dir_all(&vault_dir);
 }
 
