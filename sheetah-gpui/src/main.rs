@@ -4975,14 +4975,23 @@ mod tests {
 
         // Wait for the startup attach/open to settle (it runs on Tokio-backed IO that
         // `run_until_parked` does not wait out): capturing earlier shows the pre-open
-        // state (no seeded table tab, unsynced tree), which made captures flaky.
+        // state (no seeded table tab, unsynced tree), which made captures flaky. The
+        // deadline matches `wait_for_settled_open`: a contended CI runner can take
+        // seconds where a parked loop alone returns in milliseconds, and the old
+        // fixed 50x10ms budget gave up silently and captured mid-load
+        // ("Untitled — loading", a palette with no matching commands).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let app = window.entity(&cx).expect("screenshot entity");
-        for _attempt in 0..50 {
+        loop {
             cx.run_until_parked();
             let settled = app.update(&mut cx, |this, _| this.session.state().table_id.is_some());
             if settled {
                 break;
             }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "startup open did not settle for screenshot capture"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         match prepared {
