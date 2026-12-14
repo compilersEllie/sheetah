@@ -459,6 +459,10 @@ enum Guard {
 /// history without bound, and the oldest entries are discarded first. The
 /// history is per-session only and is never persisted across restarts.
 const HISTORY_LIMIT: usize = 100;
+/// Combined byte budget for captured restore points across both history
+/// stacks. The count cap alone lets 100 whole-table captures of a large
+/// sheet pin gigabytes; the byte cap evicts oldest-first past this.
+const HISTORY_BYTE_LIMIT: usize = 64 * 1024 * 1024;
 
 /// The full state of one table, captured before a mutating command runs so
 /// undo can restore it wholesale: table metadata (`Backend::get`), typed cell
@@ -520,7 +524,7 @@ impl RestorePoint {
 }
 
 /// What undo restores for one history entry.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum RestoreData {
     /// A table that existed before the command: undo re-inserts this capture.
     Existing(Box<RestorePoint>),
@@ -531,6 +535,68 @@ enum RestoreData {
         created_id: Option<TableId>,
         active_before: Option<TableId>,
     },
+    /// A single-cell commit: undo restores the one cell, any column
+    /// schemas the edit widened, and recalcs dependents. `before_table`
+    /// is metadata only (shape/schemas), never cell data.
+    CellEdit {
+        table_id: TableId,
+        pos: Pos,
+        before_value: Box<dyn Value>,
+        before_table: Table,
+    },
+}
+
+impl Clone for RestoreData {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Existing(point) => Self::Existing(point.clone()),
+            Self::Created {
+                created_id,
+                active_before,
+            } => Self::Created {
+                created_id: *created_id,
+                active_before: *active_before,
+            },
+            Self::CellEdit {
+                table_id,
+                pos,
+                before_value,
+                before_table,
+            } => Self::CellEdit {
+                table_id: *table_id,
+                pos: *pos,
+                before_value: before_value.as_ref().cloned(),
+                before_table: before_table.clone(),
+            },
+        }
+    }
+}
+
+/// One captured cell-edit restore point (see [`RestoreData::CellEdit`]).
+struct CellEditCapture {
+    table_id: TableId,
+    pos: Pos,
+    value: Box<dyn Value>,
+    table: Table,
+}
+
+impl CellEditCapture {
+    fn into_restore(self) -> RestoreData {
+        RestoreData::CellEdit {
+            table_id: self.table_id,
+            pos: self.pos,
+            before_value: self.value,
+            before_table: self.table,
+        }
+    }
+
+    /// Whether two captures from the same position describe the same
+    /// cell and table metadata (the record/skip decision).
+    fn same_as(&self, other: &Self) -> bool {
+        self.table == other.table
+            && self.value.name() == other.value.name()
+            && self.value.bytes() == other.value.bytes()
+    }
 }
 
 /// The table a history entry is about, independent of the restore data a
@@ -622,8 +688,41 @@ struct HistoryEntry {
     replay: ReplayAction,
     target: HistoryTarget,
     restore: Option<RestoreData>,
+    /// Estimated bytes held by `restore` (for the history byte cap).
+    restore_bytes: usize,
     backend_name: Option<String>,
     workspace_dir: Option<PathBuf>,
+}
+
+/// Estimate the bytes a restore point holds, for the history byte cap:
+/// typed-value bytes (transiently allocated here, once per capture) plus
+/// a metadata allowance. Whole-table captures of large sheets are the
+/// entries this exists to bound.
+fn restore_estimate(restore: &RestoreData) -> usize {
+    match restore {
+        RestoreData::Existing(point) => {
+            point
+                .values
+                .iter()
+                .map(|value| value.bytes().len() + 16)
+                .sum::<usize>()
+                + point.views.len() * 256
+                + point.tags.iter().map(|tag| tag.len() + 16).sum::<usize>()
+                + 1024
+        }
+        RestoreData::Created { .. } => 64,
+        RestoreData::CellEdit { before_value, .. } => before_value.bytes().len() + 16 + 1024,
+    }
+}
+
+/// Evict oldest entries until the stack's estimated restore bytes fit
+/// [`HISTORY_BYTE_LIMIT`] (always keeping at least the newest entry).
+fn evict_to_byte_cap(stack: &mut std::collections::VecDeque<HistoryEntry>) {
+    let mut total: usize = stack.iter().map(|entry| entry.restore_bytes).sum();
+    while stack.len() > 1 && total > HISTORY_BYTE_LIMIT {
+        let evicted = stack.pop_front().expect("len > 1");
+        total -= evicted.restore_bytes;
+    }
 }
 
 /// Reloaded table state handed from a restore back into the session state.
@@ -650,12 +749,17 @@ enum HistoryKind {
     Existing(TableId),
     /// The command creates a new active table; undo removes it instead.
     Created { active_before: Option<TableId> },
+    /// A cell commit at a stored position: undo restores one cell (plus
+    /// any schema it widened) instead of the whole table.
+    CellEdit { table_id: TableId, pos: Pos },
 }
 
 impl HistoryKind {
     fn target(&self) -> HistoryTarget {
         match self {
-            Self::Existing(id) => HistoryTarget::Existing(*id),
+            Self::Existing(id) | Self::CellEdit { table_id: id, .. } => {
+                HistoryTarget::Existing(*id)
+            }
             Self::Created { .. } => HistoryTarget::Created,
         }
     }
@@ -3426,6 +3530,14 @@ impl SpreadsheetSession {
         capture_restore_point_from(&*guard, table_id).await.ok()
     }
 
+    /// Capture the one-cell restore point for a cell commit at `pos`
+    /// (stored coordinates): the cell's typed value plus table metadata.
+    async fn capture_cell_edit(&self, table_id: TableId, pos: Pos) -> Option<CellEditCapture> {
+        let backend = self.backend().await;
+        let guard = backend.read().await;
+        capture_cell_edit_from(&*guard, table_id, pos).await.ok()
+    }
+
     /// Mirror stack emptiness into the render snapshot's `can_undo` /
     /// `can_redo` flags so palette contexts can gate on them.
     fn refresh_history_flags(&self) {
@@ -3453,6 +3565,7 @@ impl SpreadsheetSession {
             undo.pop_front();
         }
         undo.push_back(entry);
+        evict_to_byte_cap(&mut undo);
         drop(undo);
         self.refresh_history_flags();
     }
@@ -3464,6 +3577,7 @@ impl SpreadsheetSession {
             redo.pop_front();
         }
         redo.push_back(entry);
+        evict_to_byte_cap(&mut redo);
         drop(redo);
         self.refresh_history_flags();
     }
@@ -3503,8 +3617,11 @@ impl SpreadsheetSession {
                 }
                 guard.insert(point.table_id, point.table.clone()).await?;
                 if point.columns.raw() > 0 && point.rows.raw() > 0 {
-                    let values: Vec<Box<dyn Value>> =
-                        point.values.iter().map(|value| value.cloned()).collect();
+                    let values: Vec<Box<dyn Value>> = point
+                        .values
+                        .iter()
+                        .map(|value| value.as_ref().cloned())
+                        .collect();
                     guard
                         .set_data(
                             point.table_id,
@@ -3537,6 +3654,31 @@ impl SpreadsheetSession {
                     .unwrap_or(point.table_id);
                 guard.set_active_table(Some(target)).await?;
                 target
+            }
+            RestoreData::CellEdit {
+                table_id,
+                pos,
+                before_value,
+                before_table,
+            } => {
+                // One cell back, schemas the edit widened back with it,
+                // dependents recalced (their caches follow the value).
+                guard
+                    .set_cell(*table_id, pos, before_value.as_ref().cloned())
+                    .await?;
+                let current = guard.get(table_id).await?.clone();
+                for field in current.shape.fields() {
+                    if let Some(before) = before_table.shape.field(*field.id())
+                        && before.schema() != field.schema()
+                    {
+                        guard
+                            .set_column_schema(*table_id, *field.id(), before.schema())
+                            .await?;
+                    }
+                }
+                recalculate(&mut *guard, *table_id).await?;
+                guard.flush().await?;
+                *table_id
             }
             RestoreData::Created {
                 created_id,
@@ -3605,6 +3747,7 @@ impl SpreadsheetSession {
                     replay: entry.replay.clone(),
                     target: entry.target,
                     restore: None,
+                    restore_bytes: 0,
                     backend_name: entry.backend_name.clone(),
                     workspace_dir: entry.workspace_dir.clone(),
                 });
@@ -3643,14 +3786,37 @@ impl SpreadsheetSession {
             return Ok(());
         }
         let (fresh_restore, select_first) = match entry.target {
-            HistoryTarget::Existing(id) => match self.capture_restore_point(id).await {
-                Some(point) => (RestoreData::Existing(Box::new(point)), Some(id)),
-                None => {
-                    self.push_redo_entry(entry);
-                    self.set_status("error: cannot redo: table no longer exists");
-                    return Ok(());
+            HistoryTarget::Existing(id) => {
+                // Cell-edit redos recapture a one-cell delta, like the
+                // original recording; everything else stays wholesale.
+                let cell_pos = match &entry.replay {
+                    ReplayAction::CommitEdit {
+                        column, stored_row, ..
+                    } => Some(Pos {
+                        column: Index::new(*column),
+                        row: Index::new(*stored_row),
+                    }),
+                    _ => None,
+                };
+                let captured = match cell_pos {
+                    Some(pos) => self
+                        .capture_cell_edit(id, pos)
+                        .await
+                        .map(CellEditCapture::into_restore),
+                    None => self
+                        .capture_restore_point(id)
+                        .await
+                        .map(|point| RestoreData::Existing(Box::new(point))),
+                };
+                match captured {
+                    Some(restore) => (restore, Some(id)),
+                    None => {
+                        self.push_redo_entry(entry);
+                        self.set_status("error: cannot redo: table no longer exists");
+                        return Ok(());
+                    }
                 }
-            },
+            }
             HistoryTarget::Created => {
                 let active_before = self.state_mut().table_id;
                 (
@@ -3683,6 +3849,26 @@ impl SpreadsheetSession {
                     _ => None,
                 }
             }
+            (
+                RestoreData::CellEdit {
+                    table_id,
+                    pos,
+                    before_value,
+                    before_table,
+                },
+                Ok(()),
+            ) => {
+                let before = CellEditCapture {
+                    table_id,
+                    pos,
+                    value: before_value,
+                    table: before_table,
+                };
+                match self.capture_cell_edit(table_id, pos).await {
+                    Some(after) if !before.same_as(&after) => Some(before.into_restore()),
+                    _ => None,
+                }
+            }
             (RestoreData::Created { active_before, .. }, Ok(())) => {
                 let state = self.state_mut();
                 state
@@ -3701,8 +3887,10 @@ impl SpreadsheetSession {
             (Ok(()), Some(restore)) => {
                 let target = match &restore {
                     RestoreData::Existing(point) => HistoryTarget::Existing(point.table_id),
+                    RestoreData::CellEdit { table_id, .. } => HistoryTarget::Existing(*table_id),
                     RestoreData::Created { .. } => HistoryTarget::Created,
                 };
+                let restore_bytes = restore_estimate(&restore);
                 let (backend_name, workspace_dir) = {
                     let state = self.state_mut();
                     (state.selected_backend.clone(), state.workspace_dir.clone())
@@ -3712,6 +3900,7 @@ impl SpreadsheetSession {
                     replay: entry.replay.clone(),
                     target,
                     restore: Some(restore),
+                    restore_bytes,
                     backend_name,
                     workspace_dir,
                 });
@@ -3869,6 +4058,12 @@ impl SpreadsheetSession {
                 // history existed, rather than failing it here.
                 None => return self.dispatch_one(command).await,
             },
+            HistoryKind::CellEdit { table_id, pos } => {
+                match self.capture_cell_edit(*table_id, *pos).await {
+                    Some(capture) => Some(capture.into_restore()),
+                    None => return self.dispatch_one(command).await,
+                }
+            }
             HistoryKind::Created { active_before } => Some(RestoreData::Created {
                 created_id: None,
                 active_before: *active_before,
@@ -3893,6 +4088,25 @@ impl SpreadsheetSession {
                     _ => None,
                 }
             }
+            (
+                HistoryKind::CellEdit { table_id, pos },
+                Some(RestoreData::CellEdit {
+                    before_value,
+                    before_table,
+                    ..
+                }),
+            ) => {
+                let before = CellEditCapture {
+                    table_id: *table_id,
+                    pos: *pos,
+                    value: before_value,
+                    table: before_table,
+                };
+                match self.capture_cell_edit(*table_id, *pos).await {
+                    Some(after) if !before.same_as(&after) => Some(before.into_restore()),
+                    _ => None,
+                }
+            }
             (HistoryKind::Created { active_before }, _) => {
                 let state = self.state_mut();
                 state
@@ -3909,11 +4123,13 @@ impl SpreadsheetSession {
             _ => None,
         };
         if let Some(restore) = record_restore {
+            let restore_bytes = restore_estimate(&restore);
             self.record_history(HistoryEntry {
                 command,
                 replay: plan.replay.clone(),
                 target: plan.kind.target(),
                 restore: Some(restore),
+                restore_bytes,
                 backend_name,
                 workspace_dir,
             });
@@ -4173,6 +4389,37 @@ impl SpreadsheetSession {
     }
 }
 
+/// Capture a one-cell restore point from a backend: table metadata via
+/// `get` and the single typed value at `pos` via a 1×1 `get_data` view.
+async fn capture_cell_edit_from(
+    backend: &dyn Backend,
+    table_id: TableId,
+    pos: Pos,
+) -> Result<CellEditCapture> {
+    let table = backend.get(&table_id).await?.clone();
+    let view = View {
+        table: table_id,
+        cursor: pos,
+        window: Rect {
+            start: pos,
+            columns: Index::new(1),
+            rows: Index::new(1),
+        },
+        text_start: 0,
+        text_length: 0,
+        selected: Vec::new(),
+        shape: Default::default(),
+    };
+    let data = backend.get_data(&view).await?;
+    let value = data.get(Index::new(0), Index::new(0)).cloned();
+    Ok(CellEditCapture {
+        table_id,
+        pos,
+        value,
+        table,
+    })
+}
+
 /// Capture one table's full restore point from a backend: metadata via
 /// `get`, typed cells via `get_data` over the full rect, stored views via
 /// `list_views`, the active view, tags, and the backend's active table id.
@@ -4311,15 +4558,22 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
         ),
         Command::DeleteView(id) => existing(ReplayAction::DeleteView { id: *id }, Guard::All, 1),
         Command::Commit => match state.input_mode() {
-            InputMode::Editing => existing(
-                ReplayAction::CommitEdit {
+            InputMode::Editing => Some(HistoryPlan {
+                replay: ReplayAction::CommitEdit {
                     column: state.selected.column.raw(),
                     stored_row: state.stored_row(state.selected.row.raw()),
                     text: state.draft.clone(),
                 },
-                Guard::Data,
-                1,
-            ),
+                kind: HistoryKind::CellEdit {
+                    table_id,
+                    pos: Pos {
+                        column: Index::new(state.selected.column.raw()),
+                        row: Index::new(state.stored_row(state.selected.row.raw())),
+                    },
+                },
+                guard: Guard::Data,
+                epoch_delta: 1,
+            }),
             InputMode::Renaming => existing(
                 ReplayAction::RenameTable {
                     table_id,
@@ -5528,6 +5782,98 @@ mod tests {
         empty.select_adjacent_table(1).await?;
         assert!(empty.state().tables.is_empty());
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn delta_undo_restores_value_and_widened_schema_and_redo_reapplies() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        // Widening edit: 9999999999 does not fit the seeded I32 column.
+        session.start_edit();
+        session.set_edit_draft("9999999999");
+        session.dispatch(Command::Commit).await?;
+        {
+            let state = session.state();
+            assert_eq!(state.cells[0][0], "9999999999");
+            assert_eq!(
+                state.column_schemas[0].kind,
+                ColumnKind::Number(NumberKind::I64)
+            );
+        }
+        session.dispatch(Command::Undo).await?;
+        {
+            let state = session.state();
+            assert_eq!(state.cells[0][0], "0", "undo restores the cell");
+            assert_eq!(
+                state.column_schemas[0].kind,
+                ColumnKind::Number(NumberKind::I32),
+                "undo restores the pre-edit schema"
+            );
+        }
+        session.dispatch(Command::Redo).await?;
+        {
+            let state = session.state();
+            assert_eq!(state.cells[0][0], "9999999999", "redo reapplies");
+            assert_eq!(
+                state.column_schemas[0].kind,
+                ColumnKind::Number(NumberKind::I64)
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn delta_undo_recalculates_formula_dependents() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        // B1 = A1 + 1, then edit A1: B's cache follows both ways.
+        session.select_cell(1, 0);
+        session.start_edit();
+        session.set_edit_draft("=A1+1");
+        session.dispatch(Command::Commit).await?;
+        assert_eq!(session.state().cells[0][1], "1");
+        session.select_cell(0, 0);
+        session.start_edit();
+        session.set_edit_draft("5");
+        session.dispatch(Command::Commit).await?;
+        assert_eq!(session.state().cells[0][1], "6");
+        session.dispatch(Command::Undo).await?;
+        {
+            let state = session.state();
+            assert_eq!(state.cells[0][0], "0");
+            assert_eq!(state.cells[0][1], "1", "dependent recalculated on undo");
+        }
+        session.dispatch(Command::Redo).await?;
+        {
+            let state = session.state();
+            assert_eq!(state.cells[0][0], "5");
+            assert_eq!(state.cells[0][1], "6", "dependent recalculated on redo");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn history_byte_cap_evicts_oldest_entries() {
+        let session = SpreadsheetSession::new(backend());
+        let entry = |restore_bytes: usize| HistoryEntry {
+            command: Command::AddRow,
+            replay: ReplayAction::AddRow,
+            target: HistoryTarget::Created,
+            restore: None,
+            restore_bytes,
+            backend_name: None,
+            workspace_dir: None,
+        };
+        session.push_undo_entry(entry(HISTORY_BYTE_LIMIT / 2));
+        session.push_undo_entry(entry(HISTORY_BYTE_LIMIT / 2));
+        assert_eq!(session.undo_stack.lock().expect("undo lock").len(), 2);
+        // A third half-cap entry pushes the total past the cap: the oldest
+        // is evicted, the newest two remain.
+        session.push_undo_entry(entry(HISTORY_BYTE_LIMIT / 2));
+        let undo = session.undo_stack.lock().expect("undo lock");
+        assert_eq!(undo.len(), 2);
+        assert_eq!(
+            undo.iter().map(|e| e.restore_bytes).sum::<usize>(),
+            HISTORY_BYTE_LIMIT
+        );
     }
 
     #[tokio::test]
