@@ -285,6 +285,36 @@ the app applies the state at startup (see `apply_screenshot_state` in
 States: `notes`, `notes-guide`, `sheet`, `files`, `palette`, `settings`, `column-editor`,
 `rename`, `renamed`.
 
+## Marketing use-case captures
+
+The Pages site's [use-case pages](../site/use-cases/index.md) show two
+seeded screenshots each: the table half in the GPUI grid and the notebook
+half in the notes view. They are not gallery entries and not CI goldens —
+the point is realistic sample data, so the fixture lives with the page.
+
+The fixtures and captures are regenerated together:
+
+```bash
+scripts/capture-use-case-shots.sh            # all eight workflows
+scripts/capture-use-case-shots.sh --only research
+```
+
+For each slug under `site/use-cases/<slug>/`, the script imports the
+starter CSV into a throwaway workspace, copies the matching `notes/*.md`
+vault in, and renders two GPUI states into `site/images/use-cases/`.
+`SHEETAH_SCREENSHOT_NOTES_ROOT` points the harness at that vault,
+`SHEETAH_SCREENSHOT_NOTE` selects the note to open, and
+`SHEETAH_SCREENSHOT_WIDTH` / `SHEETAH_SCREENSHOT_HEIGHT` set the client
+size (1360x800 here, so the pair crops well in cards). The note title must
+match the fixture's frontmatter `title:`. Unlike the docs harness, the
+capture script keeps its fixture roots; each capture uses an isolated
+`XDG_CONFIG_HOME`, so a real `active_workspace` cannot leak in.
+
+The PNGs live under `site/images/` rather than `docs/screenshots/`, so the
+gallery manifest does not need entries for them. Refresh the page captions
+by eye when the data changes, then rebuild the site with
+`python3 scripts/build-site.py`.
+
 ## Golden tests (CI)
 
 The committed GPUI PNGs in this directory are goldens. The test

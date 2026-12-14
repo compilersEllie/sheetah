@@ -1,0 +1,8 @@
+SKU,Item,On hand,Reorder at,Supplier,Unit cost
+NW-100,Espresso beans 1 kg,18,12,Northwind,22.50
+NW-210,Oat milk 1 L,42,24,Northwind,2.10
+CB-050,Paper cups 8 oz,6,10,Canopy,0.08
+CB-051,Lids 8 oz,9,10,Canopy,0.04
+PK-300,Kraft bags,120,80,Packwell,0.12
+PK-410,Stickers,35,50,Packwell,0.03
+HW-900,Cleaning tablets,14,8,Halcyon,6.40

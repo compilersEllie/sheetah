@@ -1,0 +1,7 @@
+Task,Status,Priority,Due,Owner
+Ship workspace switcher,Done,High,2026-03-01,me
+Write migration notes,Doing,High,2026-03-06,me
+Fix import edge cases,Todo,Medium,2026-03-08,me
+Record demo video,Todo,Low,2026-03-12,me
+Triage issue 214,Done,Medium,2026-03-02,me
+Plan 0.5 release,Doing,High,2026-03-10,me

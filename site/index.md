@@ -1,116 +1,246 @@
 <div class="hero" markdown="1">
 
-<p class="eyebrow">Local-first · Desktop, terminal &amp; Android · Pre-alpha</p>
+<div class="hero-copy" markdown="1">
 
-# Spreadsheets and notes, one workspace on your machine
+<p class="eyebrow">Local-first · tables + notes · pre-alpha</p>
 
-Sheetah combines an editable spreadsheet grid with linked Markdown notes — no server, no account, no sync subscription. Your tables, notes, and settings live in local files you own, and the same workspace opens the same way everywhere.
+# Your tables and notes. Finally on the same page.
 
-<p class="hero-cta"><a class="btn btn-primary" href="../docs/gallery.html">See it in action</a> <a class="btn" href="install.md">Install Sheetah</a></p>
+Every real project has a structured half and a thinking half: the list you track, and the notes you think in. Sheetah keeps both in one local workspace — a typed table, a Markdown notebook, and files you own. No account, no cloud, no sync subscription.
 
-<a href="../docs/gallery.html#multi-table"><img src="../docs/screenshots/multi-table.png" alt="Sheetah desktop shell with the table grid and Files drawer"></a>
+<p class="hero-cta"><a class="btn btn-primary" href="use-cases/index.md">Find your use case</a> <a class="btn" href="install.md">Install Sheetah</a></p>
 
-</div>
-
-## Everything in one place
-
-<div class="feature-grid" markdown="1">
-
-<div class="feature-card" markdown="1">
-
-### Spreadsheets that behave
-
-Typed columns with inferred or manual schemas, formulas (`=SUM(A1:A4)`), per-view sorting and filters, named views, table tags, and CSV import/export. Invalid input is caught in the cell — it's never silently committed.
-
-<a href="../docs/gallery.html#formulas">Formulas in the gallery →</a>
+<p class="hero-note">Pre-alpha · Linux desktop, terminal, CLI, and an experimental Android shell</p>
 
 </div>
 
-<div class="feature-card" markdown="1">
+<div class="hero-pair" markdown="1">
 
-### Notes that connect
+<figure markdown="1">
+<img src="images/use-cases/research-table.png" alt="A papers table in the Sheetah desktop grid, with the notes list in the Files drawer">
+<figcaption><span>The table</span> State you can sort, filter, and trust.</figcaption>
+</figure>
 
-Markdown notes with frontmatter, wiki links and backlinks, embeds and transclusion, task checklists you can tick in place, a fuzzy quick-switcher (Ctrl+P), and full-text search (Ctrl+F).
-
-<a href="../docs/gallery.html#notes-view">Notes in the gallery →</a>
-
-</div>
-
-<div class="feature-card" markdown="1">
-
-### One command system, everywhere
-
-Press `:` and every action — new table, import CSV, sort, settings — is one fuzzy search away. The same command registry drives the desktop, terminal, Android, and CLI shells, and your shortcuts and pins carry across.
-
-<a href="../docs/gallery.html#gpui-command-palette">The palette in the gallery →</a>
-
-</div>
-
-<div class="feature-card" markdown="1">
-
-### Yours, offline
-
-Tables live in a local SQLite database; settings are plain JSON in `~/.config/sheetah/` and your workspace. Nothing phones home, and most of the app works with the network unplugged — because there is no network.
-
-<a href="../docs/gallery.html#gpui-settings">Settings &amp; storage →</a>
-
-</div>
-
-<div class="feature-card" markdown="1">
-
-### Every screen you use
-
-A native desktop shell, a keyboard-first terminal UI, a touch Android shell, and a headless CLI for scripts — all over one shared Rust model, so a table looks and behaves the same everywhere.
-
-<a href="../docs/gallery.html#tui">The terminal UI →</a>
-
-</div>
-
-<div class="feature-card" markdown="1">
-
-### Fast, honest grids
-
-Numbers sort numerically, text sorts naturally (`item2` before `item10`), blanks always last. Column types are validated as you type, and sorting/filtering is a view — your stored row order is never touched.
-
-<a href="../docs/gallery.html#gpui-sort-ascending">Sorting in the gallery →</a>
+<figure markdown="1">
+<img src="images/use-cases/research-notes.png" alt="A paper note in the Sheetah notes view, with tags, wiki links, and backlinks">
+<figcaption><span>The notebook</span> The why, the sources, the open questions.</figcaption>
+</figure>
 
 </div>
 
 </div>
 
-## See it in action
+<section class="prose-pair" markdown="1">
 
-<div class="showcase">
+## The problem isn't your spreadsheet. It's the gap.
 
-<figure><a href="../docs/gallery.html#formulas"><img src="../docs/screenshots/formulas.png" alt="Grid with =SUM(A1:A4) showing 100"></a><figcaption>Formulas recalculate in dependency order.</figcaption></figure>
+The table holds the state: papers, leads, stock, tasks. The notebook holds the reason: what you learned, who you talked to, what you decided not to do. Keeping them in two apps means two search boxes, two ideas of "the current version," and a trail of links between them that only you can follow.
 
-<figure><a href="../docs/gallery.html#notes-editing"><img src="../docs/screenshots/notes-editing.png" alt="Notes editor with live preview, cursor, and selection"></a><figcaption>Notes stay pretty-rendered — except the line you're editing.</figcaption></figure>
+Sheetah puts both halves in one workspace. The table is a real grid with typed columns, formulas, views, and CSV import. The notebook is a real Markdown vault with wiki links, backlinks, and full-text search. They sit beside each other, in the same local workspace.
 
-<figure><a href="../docs/gallery.html#sheet-dark"><img src="../sheetah-parallax/docs/screenshots/sheet-dark.png" alt="Sheetah spreadsheet grid on Android"></a><figcaption>Same workspace, thumb-sized: the Android shell.</figcaption></figure>
+<p class="pull">One workspace. Two halves. Nothing leaves your machine.</p>
+
+</section>
+
+<section markdown="1">
+
+## Pick the work you're doing
+
+<div class="story-grid" markdown="1">
+
+<div class="story-card" markdown="1">
+
+[<img src="images/use-cases/research-table.png" alt="Papers table with title, year, venue, status, and rating columns">](use-cases/research/index.md)
+
+<p class="kicker">Research &amp; lit review</p>
+
+### [A reading queue you can trust](use-cases/research/index.md)
+
+One row per paper, one note per paper you finish. Track the queue, keep the thinking.
+
+<p class="card-more"><a href="use-cases/research/index.md">Read the workflow →</a></p>
 
 </div>
 
-<p style="text-align:center"><a class="btn btn-primary" href="../docs/gallery.html">Browse the full gallery</a></p>
+<div class="story-card" markdown="1">
 
-## Quick start
+[<img src="images/use-cases/job-search-notes.png" alt="Interview note for a platform engineer role with links and backlinks">](use-cases/job-search/index.md)
 
-From the workspace root, both shells open the same local database:
+<p class="kicker">Job search · personal CRM</p>
+
+### [A job search that remembers people](use-cases/job-search/index.md)
+
+A leads table for stage and next step; a note for every conversation and every follow-up.
+
+<p class="card-more"><a href="use-cases/job-search/index.md">Read the workflow →</a></p>
+
+</div>
+
+<div class="story-card" markdown="1">
+
+[<img src="images/use-cases/tabletop-table.png" alt="NPC roster table with faction, role, location, and disposition columns">](use-cases/tabletop/index.md)
+
+<p class="kicker">Tabletop campaign</p>
+
+### [A campaign that survives the week](use-cases/tabletop/index.md)
+
+The cast list in a table, the recaps and clocks in notes. The prep survives the session.
+
+<p class="card-more"><a href="use-cases/tabletop/index.md">Read the workflow →</a></p>
+
+</div>
+
+<div class="story-card" markdown="1">
+
+[<img src="images/use-cases/inventory-table.png" alt="Stock table with SKU, item, on hand, reorder point, supplier, and unit cost">](use-cases/inventory/index.md)
+
+<p class="kicker">Small-business inventory</p>
+
+### [Stock counts plus the supplier brain](use-cases/inventory/index.md)
+
+Stock counts in a typed table, supplier terms and reorder steps in the notebook.
+
+<p class="card-more"><a href="use-cases/inventory/index.md">Read the workflow →</a></p>
+
+</div>
+
+</div>
+
+<p class="center"><a class="btn" href="use-cases/index.md">All eight use cases →</a></p>
+
+</section>
+
+<section markdown="1">
+
+## Two halves, one workspace
+
+<div class="halves" markdown="1">
+
+<div class="half" markdown="1">
+
+<p class="label">The table</p>
+
+### Structure that holds
+
+- Typed columns, inferred or set by hand
+- Formulas, named views, sorting, and filters
+- Table tags and cell search
+- CSV import and export
+- Multiple tables in one local SQLite database
+- Undo and redo across structural edits
+
+</div>
+
+<div class="half" markdown="1">
+
+<p class="label">The notebook</p>
+
+### Thinking that connects
+
+- Markdown notes with frontmatter title, tags, and aliases
+- Wiki links, backlinks, and tag filters
+- Markdown previews with headings, tables, and links
+- A fuzzy quick switcher and full-text search
+- A vault of plain files you can open anywhere
+- A command palette, keymap, and CLI over one command layer
+
+</div>
+
+</div>
+
+<p class="center"><a class="btn" href="install.md">Install and open both →</a></p>
+
+</section>
+
+<section markdown="1">
+
+## Built for the work between
+
+<div class="lanes" markdown="1">
+
+<div class="lane" markdown="1">
+
+### PKM & notes people
+
+You already live in Markdown. Sheetah adds a real table for the parts a note is bad at: reading queues, inventories, logs, and anything with a status column.
+
+</div>
+
+<div class="lane" markdown="1">
+
+### Spreadsheet power users
+
+You want typed data and local files without a cloud account. Sheetah gives you the grid, the views, and the formulas, then gets out of the way.
+
+</div>
+
+<div class="lane" markdown="1">
+
+### Researchers & academics
+
+Keep the papers table and the reading notes together. Link the note to its sources, mark the claims to check, and search the whole vault later.
+
+</div>
+
+<div class="lane" markdown="1">
+
+### Small business & ops
+
+Counts, suppliers, and costs in a table. Terms, incidents, and the reorder procedure in a note that the next person can actually find.
+
+</div>
+
+</div>
+
+</section>
+
+<section markdown="1">
+
+## What works today, what comes next
+
+<div class="status-band" markdown="1">
+
+<div class="status-today" markdown="1">
+
+<p class="label">Today</p>
+
+A desktop shell, a terminal UI, a headless CLI, and an experimental Android shell. A local SQLite grid with typed columns, formulas, views, and CSV. A local Markdown vault with links, backlinks, tags, and search.
+
+</div>
+
+<div class="status-next" markdown="1">
+
+<p class="label">Next</p>
+
+Direct table ↔ note links, charts, forms, a query console, and a graph view. Postgres, Borg backup/restore, encryption at rest, and sync are further out. Nothing here is promised until it ships.
+
+</div>
+
+</div>
+
+<p class="muted">Sheetah is pre-alpha (0.x): features land incrementally and the storage format may still change. The honest per-shell matrix lives in <a href="../docs/feature_status.md">Features &amp; status</a>; the plan lives on the <a href="roadmap.md">roadmap</a>.</p>
+
+</section>
+
+<section markdown="1">
+
+## Start in two minutes
+
+From the workspace root, both shells open the same local database and the same notes vault:
 
 ```bash
 cargo run -p sheetah-gpui   # desktop shell
 cargo run -p sheetah-tui    # terminal UI
 ```
 
-The terminal binary doubles as a headless CLI:
+The terminal binary also works as a headless CLI:
 
 ```bash
 cargo run -p sheetah-tui -- tables
-cargo run -p sheetah-tui -- show Sheet1
-cargo run -p sheetah-tui -- import leads.csv
+cargo run -p sheetah-tui -- import Papers.csv
+cargo run -p sheetah-tui -- show Papers
 ```
 
-[Install options & quick-start guide →](install.md)
+<p class="hero-cta"><a class="btn btn-primary" href="install.md">Install Sheetah</a> <a class="btn" href="../docs/gallery.html">See every screen</a></p>
 
-## Honest by design
-
-Sheetah is **pre-alpha (0.x)**: features land incrementally and the storage format may still change. Charts, forms, and backup/restore are planned, not promised. Today's per-shell feature table is kept current in [Features & status](../docs/feature_status.md), and [Project status](../docs/current_state.md) snapshots what is actually implemented.
+</section>
