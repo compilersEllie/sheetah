@@ -6,6 +6,7 @@
 //! Formula/fuzzy helpers are reached through the `test-support` re-exports
 //! so the shipped frontend contract stays unchanged.
 
+use criterion::async_executor::FuturesExecutor;
 use criterion::{Criterion, criterion_group, criterion_main};
 use sheetah_model::frontend::{
     Command, FileNoteStore, NoteId, NoteStore, NoteUid, SpreadsheetState, TextSearchIndex, memory,
@@ -230,6 +231,29 @@ fn hot_paths(c: &mut Criterion) {
     c.bench_function("fuzzy_score (title match)", |b| {
         b.iter(|| fuzzy_score(black_box("quickbrown"), black_box("The Quick Brown Fox")));
     });
+
+    // Slice 3c measure: a cell commit on a 1k-row memory-backed table.
+    // Undo recording used to capture the whole grid twice per commit.
+    {
+        let session = futures::executor::block_on(async {
+            let session = memory();
+            session.open().await.expect("memory session opens");
+            for _ in 0..ROWS {
+                session.dispatch(Command::AddRow).await.expect("seed row");
+            }
+            session
+        });
+        c.bench_function("memory cell commit (1k rows, undo capture)", |b| {
+            b.to_async(FuturesExecutor).iter(|| {
+                let session = &session;
+                async move {
+                    session.start_edit();
+                    session.set_edit_draft("42");
+                    session.dispatch(Command::Commit).await.expect("commit");
+                }
+            });
+        });
+    }
 
     // Perf slice 3 measure: flush after touching one cell of one table.
     // Whole-database rewrites scale with every table; dirty-tracked flush
