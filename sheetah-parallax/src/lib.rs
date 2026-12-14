@@ -161,6 +161,29 @@ async fn dispatch_add_column(session: &SpreadsheetSession) {
     dispatch(session, Command::AddColumn).await;
 }
 
+async fn dispatch_delete_row(session: &SpreadsheetSession) {
+    dispatch(session, Command::DeleteRow).await;
+}
+
+async fn dispatch_insert_row_at(session: &SpreadsheetSession) {
+    dispatch(session, Command::InsertRowAt).await;
+}
+
+async fn dispatch_insert_column_at(session: &SpreadsheetSession) {
+    dispatch(session, Command::InsertColumnAt).await;
+}
+
+async fn dispatch_delete_column(session: &SpreadsheetSession) {
+    // Main still models column delete as request+confirm; chain both so touch
+    // dispatch is immediate like the existing table-delete path.
+    dispatch(session, Command::RequestDeleteColumn).await;
+    dispatch(session, Command::Commit).await;
+}
+
+async fn dispatch_move_column(session: &SpreadsheetSession, delta: i32) {
+    dispatch(session, Command::MoveColumn(delta)).await;
+}
+
 /// Autosave one cell-field change: replace the draft and commit it through
 /// the session in one step (no Save button). A programmatic echo of the
 /// already-displayed value is skipped.
@@ -2983,6 +3006,51 @@ impl Demo {
         );
     }
 
+    fn delete_row(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { dispatch_delete_row(&session).await },
+            |this, cx, ()| this.after_table_command(cx),
+        );
+    }
+
+    fn insert_row_at(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { dispatch_insert_row_at(&session).await },
+            |this, cx, ()| this.after_table_command(cx),
+        );
+    }
+
+    fn insert_column_at(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { dispatch_insert_column_at(&session).await },
+            |this, cx, ()| this.after_table_command(cx),
+        );
+    }
+
+    fn delete_column(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { dispatch_delete_column(&session).await },
+            |this, cx, ()| this.after_table_command(cx),
+        );
+    }
+
+    fn move_column(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { dispatch_move_column(&session, delta).await },
+            |this, cx, ()| this.after_table_command(cx),
+        );
+    }
+
     /// Open a multi-step palette flow: pick what to move, then where.
     fn open_folder_move_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // If an item in the file system was last tapped, it's the thing to
@@ -4276,10 +4344,11 @@ impl Demo {
         let conversion_errors = self.conversion_errors();
         let primary = cx.theme().colors.primary;
         let primary_foreground = cx.theme().colors.primary_foreground;
-        let (tag_filter_editing, tag_filter_active, tag_results) =
+        let (tag_filter_editing, tag_filter_draft, tag_filter_active, tag_results) =
             self.session.with_state(|state| {
                 (
                     state.tag_filter_editing,
+                    state.tag_filter_draft.clone(),
                     state.tag_filter.clone(),
                     state.tag_results.clone(),
                 )
@@ -4523,6 +4592,18 @@ impl Demo {
                                 ),
                         )
                     })
+                    .when(
+                        !tag_filter_editing && tag_filter_active.is_none(),
+                        |block| {
+                            let label = if tag_filter_draft.is_empty() {
+                                "No tag filter".to_string()
+                            } else {
+                                format!("Draft: {}", tag_filter_draft)
+                            };
+                            let _ = label;
+                            block
+                        },
+                    )
                     .when(tag_filter_active.is_some(), |block| {
                         let label = tag_filter_active
                             .as_ref()
@@ -5276,9 +5357,39 @@ impl Demo {
                             .on_click(cx.listener(|this, _, _window, cx| this.add_row(cx))),
                     )
                     .child(
+                        Button::new("insert-row")
+                            .child("Ins Row")
+                            .on_click(cx.listener(|this, _, _window, cx| this.insert_row_at(cx))),
+                    )
+                    .child(
+                        Button::new("delete-row")
+                            .child("Del Row")
+                            .on_click(cx.listener(|this, _, _window, cx| this.delete_row(cx))),
+                    )
+                    .child(
                         Button::new("add-column")
                             .child("+ Column")
                             .on_click(cx.listener(|this, _, _window, cx| this.add_column(cx))),
+                    )
+                    .child(
+                        Button::new("insert-column").child("Ins Col").on_click(
+                            cx.listener(|this, _, _window, cx| this.insert_column_at(cx)),
+                        ),
+                    )
+                    .child(
+                        Button::new("delete-column")
+                            .child("Del Col")
+                            .on_click(cx.listener(|this, _, _window, cx| this.delete_column(cx))),
+                    )
+                    .child(
+                        Button::new("move-column-left")
+                            .child("◀ Col")
+                            .on_click(cx.listener(|this, _, _window, cx| this.move_column(-1, cx))),
+                    )
+                    .child(
+                        Button::new("move-column-right")
+                            .child("Col ▶")
+                            .on_click(cx.listener(|this, _, _window, cx| this.move_column(1, cx))),
                     ),
             )
             // What is selected, and how to move the selection.
@@ -6013,6 +6124,34 @@ mod tests {
         let before = session.state().column_names.len();
         pollster::block_on(dispatch_add_column(&session));
         assert_eq!(session.state().column_names.len(), before + 1);
+    }
+
+    #[test]
+    fn structural_edit_dispatches_delete_insert_and_move() {
+        let session = session();
+
+        let before_rows = session.state().cells.len();
+        pollster::block_on(dispatch_insert_row_at(&session));
+        assert_eq!(session.state().cells.len(), before_rows + 1);
+        pollster::block_on(dispatch_delete_row(&session));
+        assert_eq!(session.state().cells.len(), before_rows);
+
+        let before_cols = session.state().column_names.len();
+        pollster::block_on(dispatch_insert_column_at(&session));
+        assert_eq!(session.state().column_names.len(), before_cols + 1);
+        pollster::block_on(dispatch_delete_column(&session));
+        assert_eq!(session.state().column_names.len(), before_cols);
+    }
+
+    #[test]
+    fn structural_edit_dispatches_move_column() {
+        let session = session();
+        let before_cols = session.state().column_names.len();
+        pollster::block_on(dispatch_move_column(&session, 1));
+        let state = session.state();
+        assert_eq!(state.column_names.len(), before_cols);
+        // Move dispatch ran through the command layer; selection follows.
+        assert_eq!(state.selected_column(), 1);
     }
 
     #[test]
