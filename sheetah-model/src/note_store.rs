@@ -466,7 +466,6 @@ impl FileNoteStore {
     ) -> Result<CachedNotes> {
         struct Raw {
             path: PathBuf,
-            created: Option<SystemTime>,
             source: String,
             name: String,
             status: UidStatus,
@@ -525,7 +524,6 @@ impl FileNoteStore {
                     let status = frontmatter_uid_status(&source);
                     EntryKind::Fresh(Raw {
                         path: path.clone(),
-                        created: stamp.created,
                         source,
                         name: stem.to_owned(),
                         status,
@@ -610,7 +608,6 @@ impl FileNoteStore {
                                 .to_owned();
                             Raw {
                                 path: entry.path.clone(),
-                                created: entry.created,
                                 source,
                                 name: stem,
                                 status,
