@@ -170,6 +170,21 @@ fn draw_tree(
     frame.render_widget(list, area);
 }
 
+/// The `[start, end)` window of `total` rows to build for a `visible`-row
+/// viewport keeping `selected` in view. Mirrors ratatui's offset-0
+/// `TableState`/`ListState` behavior (fresh state each frame scrolls the
+/// selection to the last visible row once past the first page), so
+/// slicing construction to this window is visually identical while
+/// making row building O(visible) instead of O(total).
+fn visible_range(selected: usize, total: usize, visible: usize) -> (usize, usize) {
+    if total == 0 || visible == 0 {
+        return (0, 0);
+    }
+    let selected = selected.min(total - 1);
+    let start = selected.saturating_sub(visible - 1);
+    (start, (start + visible).min(total))
+}
+
 fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: Palette) {
     let columns = state.cells.first().map_or(0, Vec::len);
     let header = Row::new((0..columns).map(|column| {
@@ -186,8 +201,16 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: P
         }
     }));
     // `row_order` is the list of visible rows after sorts and filters, so hidden rows are never
-    // rendered; `displayed_cell` maps each display row back to its stored row.
-    let rows = (0..state.row_order.len()).map(|row| {
+    // rendered; `displayed_cell` maps each display row back to its stored row. Only the
+    // viewport window around the selection is built (borders + header take 3 rows).
+    let total_rows = state.row_order.len();
+    let selected_row = state.selected_row() as usize;
+    let (start_row, end_row) = visible_range(
+        selected_row,
+        total_rows,
+        area.height.saturating_sub(3) as usize,
+    );
+    let rows = (start_row..end_row).map(|row| {
         Row::new((0..columns).map(|column| {
             let text = state.displayed_cell(column as u32, row as u32);
             let selected = state.is_selected(column as u32, row as u32);
@@ -213,7 +236,9 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: P
             .border_style(Style::default().fg(palette.border)),
     );
     let mut table_state = TableState::default();
-    table_state.select(Some(state.selected_row() as usize));
+    if total_rows > 0 {
+        table_state.select(Some(selected_row.min(total_rows - 1) - start_row));
+    }
     frame.render_stateful_widget(table, area, &mut table_state);
 }
 
@@ -610,7 +635,17 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
         .split(area);
 
     let visible = state.visible_notes();
-    let items: Vec<ListItem> = visible
+    let selected_index = state
+        .selected
+        .as_ref()
+        .and_then(|id| visible.iter().position(|note| &note.id == id));
+    // Only the viewport window of items is built (borders take 2 rows).
+    let (start, end) = visible_range(
+        selected_index.unwrap_or(0),
+        visible.len(),
+        chunks[0].height.saturating_sub(2) as usize,
+    );
+    let items: Vec<ListItem> = visible[start..end]
         .iter()
         .map(|note| {
             let selected = state.selected.as_ref() == Some(&note.id);
@@ -624,12 +659,8 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
             })
         })
         .collect();
-    let selected_index = state
-        .selected
-        .as_ref()
-        .and_then(|id| visible.iter().position(|note| &note.id == id));
     let mut list_state = ListState::default();
-    list_state.select(selected_index);
+    list_state.select(selected_index.map(|index| index - start));
     frame.render_stateful_widget(
         List::new(items).block(
             Block::default()
@@ -641,9 +672,13 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
         &mut list_state,
     );
 
+    // Links/backlinks lists have no selection: the widget shows the first
+    // windowful, so building more than that is pure waste.
+    let links_visible = chunks[1].height.saturating_sub(2) as usize;
     let links: Vec<ListItem> = state
         .links
         .iter()
+        .take(links_visible)
         .map(|link| {
             let label = link.display_text();
             let marker = if link.embed { "!" } else { "→" };
@@ -660,9 +695,11 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
         chunks[1],
     );
 
+    let backlinks_visible = chunks[2].height.saturating_sub(2) as usize;
     let backlinks: Vec<ListItem> = state
         .backlinks
         .iter()
+        .take(backlinks_visible)
         .map(|note| ListItem::new(format!("← {}", note.title)))
         .collect();
     frame.render_widget(
@@ -1431,6 +1468,25 @@ mod tests {
         state.command_palette = Some(CommandPalette::open(&state));
         let screen = render_text(&state, 30, 6);
         assert!(!screen.contains("Commands"));
+    }
+
+    #[test]
+    fn visible_range_windows_around_the_selection() {
+        // Everything fits.
+        assert_eq!(visible_range(0, 5, 10), (0, 5));
+        assert_eq!(visible_range(4, 5, 10), (0, 5));
+        // Past the first page the selection lands on the last visible row
+        // (ratatui offset-0 behavior).
+        assert_eq!(visible_range(9, 100, 10), (0, 10));
+        assert_eq!(visible_range(10, 100, 10), (1, 11));
+        assert_eq!(visible_range(50, 100, 10), (41, 51));
+        assert_eq!(visible_range(99, 100, 10), (90, 100));
+        // Out-of-range selection clamps to the last row.
+        assert_eq!(visible_range(500, 100, 10), (90, 100));
+        // Degenerate viewports build nothing.
+        assert_eq!(visible_range(0, 0, 10), (0, 0));
+        assert_eq!(visible_range(3, 100, 0), (0, 0));
+        assert_eq!(visible_range(0, 100, 1), (0, 1));
     }
 
     #[test]
