@@ -685,10 +685,11 @@ class SiteBuilder:
             if old not in page:
                 self.broken.append(f"gallery: expected pattern not found: {old}")
             page = page.replace(old, new)
-        # Site chrome styles after the gallery's own, so equal-specificity
-        # rules (e.g. the sticky filter bar offset) win where intended.
+        # The shared chrome (class selectors, so stylesheet order is
+        # irrelevant) plus the gallery's own fit rules, which must come
+        # after build-gallery's stylesheet to adjust its sticky bar.
         page = page.replace(
-            "</head>", f"<style>{SITE_CHROME_CSS}</style></head>", 1
+            "</head>", f"<style>{CHROME_CSS}{GALLERY_FIT_CSS}</style></head>", 1
         )
         # Social/search metadata (the standalone render already carries a
         # description meta; replace it with the site-canonical set).
@@ -944,15 +945,31 @@ class SiteBuilder:
         return problems
 
 
-CSS = """
-:root{color-scheme:light dark;--bg:#f6f6fa;--panel:#fff;--ink:#1e1e2e;--muted:#6c6f85;--accent:#b45a1b;--line:#dcdce6;--code:#ececf4}
-@media (prefers-color-scheme:dark){:root{--bg:#181825;--panel:#1e1e2e;--ink:#cdd6f4;--muted:#a6adc8;--accent:#fab387;--line:#313244;--code:#313244}}
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);line-height:1.65}
-.site-header{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);display:flex;gap:1rem;align-items:center;flex-wrap:wrap;padding:.6rem 1rem;z-index:5}
+# Shared site chrome: the header, nav, search, and footer rules every page
+# wears. This is the ONE copy — CSS below interpolates it for site pages,
+# and integrated_gallery() injects it over build-gallery's own stylesheet,
+# where the class selectors outrank that stylesheet's element rules
+# regardless of order. The class-scoped footer selectors matter for exactly
+# that reason: an element rule could be outranked by the gallery's own
+# `footer{...}`.
+CHROME_CSS = """
+.site-header{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);display:flex;gap:1rem;align-items:center;flex-wrap:wrap;padding:.6rem 1rem;z-index:6;text-align:left}
 .site-header .brand{display:flex;gap:.5rem;align-items:center;font-weight:800;font-size:1.15rem;color:var(--ink);text-decoration:none}
 .site-header nav{display:flex;gap:.2rem;flex-wrap:wrap;margin-left:auto}
 .site-header nav a{color:var(--ink);text-decoration:none;padding:.3rem .6rem;border-radius:.5rem}
 .site-header nav a:hover{background:var(--code)}
+.site-search{display:flex}
+.site-search input{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:.35rem .8rem;font:inherit;min-width:9rem}
+footer.site-footer{border-top:1px solid var(--line);color:var(--muted);text-align:center;padding:1.5rem 1rem;font-size:.9rem}
+footer.site-footer .tagline{margin:0 0 .4rem;font-size:1.02rem;color:var(--ink)}
+footer.site-footer a{color:var(--accent)}
+"""
+
+CSS = """
+:root{color-scheme:light dark;--bg:#f6f6fa;--panel:#fff;--ink:#1e1e2e;--muted:#6c6f85;--accent:#b45a1b;--line:#dcdce6;--code:#ececf4}
+@media (prefers-color-scheme:dark){:root{--bg:#181825;--panel:#1e1e2e;--ink:#cdd6f4;--muted:#a6adc8;--accent:#fab387;--line:#313244;--code:#313244}}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);line-height:1.65}
+""" + CHROME_CSS + """
 main{max-width:54rem;margin:0 auto;padding:1.5rem 1rem 3rem;background:transparent}
 .page-title{margin-top:.2rem}
 main a{color:var(--accent)}main img{max-width:100%;height:auto}
@@ -962,11 +979,6 @@ main pre{background:var(--code);padding:.8rem;border-radius:.5rem;overflow-x:aut
 main code{background:var(--code);padding:.1rem .3rem;border-radius:.3rem;font-size:.92em}
 main pre code{background:none;padding:0}
 main blockquote{border-left:4px solid var(--line);margin-left:0;padding-left:1rem;color:var(--muted)}
-footer{border-top:1px solid var(--line);color:var(--muted);text-align:center;padding:1.5rem 1rem;font-size:.9rem}
-footer .tagline{margin:0 0 .4rem;font-size:1.02rem;color:var(--ink)}
-footer a{color:var(--accent)}
-.site-search{display:flex}
-.site-search input{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:.35rem .8rem;font:inherit;min-width:9rem}
 main .site-search{margin:1rem 0}
 #results li{margin:.7rem 0}
 .muted{color:var(--muted)}
@@ -1030,7 +1042,7 @@ body.marketing .site-header nav a:hover{background:var(--mk-soft)}
 body.marketing .site-search input{background:var(--mk-panel);border-color:var(--mk-line);color:var(--mk-ink)}
 body.marketing main a{color:var(--mk-accent)}
 body.marketing .site-footer{border-top-color:var(--mk-line);color:var(--mk-muted)}
-body.marketing footer .tagline{color:var(--mk-ink)}
+body.marketing footer.site-footer .tagline{color:var(--mk-ink)}
 body.marketing .eyebrow{color:var(--mk-accent);font-weight:750;letter-spacing:.12em;text-transform:uppercase;font-size:.74rem;margin:0 0 .5rem}
 body.marketing .hero{display:grid;grid-template-columns:minmax(0,1.02fr) minmax(0,.98fr);gap:clamp(1.5rem,4vw,3.4rem);align-items:center;text-align:left;max-width:none;margin:2.4rem auto 3.6rem}
 body.marketing .hero h1{font-size:clamp(2.65rem,5.6vw,4.5rem);line-height:1.02;margin:.35rem 0 1.1rem;letter-spacing:-.035em;max-width:13ch}
@@ -1115,23 +1127,15 @@ body.marketing .marketing-prose > p:first-child{font-size:1.1rem;color:var(--mk-
 @media print{.site-header{display:none}main{max-width:none}}
 """
 
-# Chrome styles layered over the gallery app's own stylesheet on /gallery/:
-# same sticky header/footer as the rest of the site, and the gallery's
-# sticky filter bar must clear the site header height.
-SITE_CHROME_CSS = """
-.site-header{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);display:flex;gap:1rem;align-items:center;flex-wrap:wrap;padding:.6rem 1rem;z-index:6;text-align:left}
-.site-header .brand{display:flex;gap:.5rem;align-items:center;font-weight:800;font-size:1.15rem;color:var(--ink);text-decoration:none}
-.site-header nav{display:flex;gap:.2rem;flex-wrap:wrap;margin-left:auto}
-.site-header nav a{color:var(--ink);text-decoration:none;padding:.3rem .6rem;border-radius:.5rem}
-.site-header nav a:hover{background:var(--panel)}
+# Gallery-only fit rules: build-gallery's own stylesheet positions its
+# sticky filter bar (.controls) and lede for a page without the site
+# header; these two adjustments clear the header CHROME_CSS adds. The
+# chrome itself is NOT repeated here — /gallery/ injects CHROME_CSS, the
+# same stylesheet every other page interpolates, so the two can never
+# drift apart.
+GALLERY_FIT_CSS = """
 .controls{top:3.25rem}
 .lede{color:var(--muted);max-width:48rem}
-footer.site-footer{border-top:1px solid var(--line);color:var(--muted);text-align:center;padding:1.5rem 1rem;font-size:.9rem}
-footer.site-footer .tagline{margin:0 0 .4rem;font-size:1.02rem;color:var(--ink)}
-body.marketing footer.site-footer .tagline{color:var(--mk-ink)}
-footer.site-footer a{color:var(--accent)}
-.site-search{display:flex}
-.site-search input{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:.35rem .8rem;font:inherit;min-width:9rem}
 """
 
 SEARCH_JS = """
