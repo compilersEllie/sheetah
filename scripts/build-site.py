@@ -226,6 +226,71 @@ def social_metas(title, description, path, image=None):
     )
 
 
+def structured_data(site_dir, absolute, title, description):
+    """JSON-LD for one page: software identity on the home page, the
+    use-case trail on use-case pages, nothing elsewhere (the search page
+    is noindexed; the docs are ordinary pages)."""
+    if absolute:  # the 404, whose path is arbitrary
+        return ""
+    if site_dir == "":
+        blocks = [
+            {
+                "@context": "https://schema.org",
+                "@type": "SoftwareApplication",
+                "name": "Sheetah",
+                "description": description,
+                "applicationCategory": "ProductivityApplication",
+                "operatingSystem": "Linux, Android",
+                "url": SITE_URL + "/",
+                "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+                "sameAs": [f"https://github.com/{REPO_SLUG}", DISCORD_URL],
+            },
+            {
+                "@context": "https://schema.org",
+                "@type": "WebSite",
+                "name": "Sheetah",
+                "url": SITE_URL + "/",
+                "potentialAction": {
+                    "@type": "SearchAction",
+                    "target": {
+                        "@type": "EntryPoint",
+                        "urlTemplate": f"{SITE_URL}/search/?q={{search_term_string}}",
+                    },
+                    "query-input": "required name=search_term_string",
+                },
+            },
+        ]
+    elif re.fullmatch(r"use-cases/[^/]+", site_dir):
+        blocks = [
+            {
+                "@context": "https://schema.org",
+                "@type": "BreadcrumbList",
+                "itemListElement": [
+                    {
+                        "@type": "ListItem",
+                        "position": 1,
+                        "name": "Home",
+                        "item": SITE_URL + "/",
+                    },
+                    {
+                        "@type": "ListItem",
+                        "position": 2,
+                        "name": "Use cases",
+                        "item": SITE_URL + "/use-cases/",
+                    },
+                    # The current page; a name without a URL is valid here.
+                    {"@type": "ListItem", "position": 3, "name": title},
+                ],
+            }
+        ]
+    else:
+        return ""
+    payload = "".join(
+        json.dumps(block, ensure_ascii=False, separators=(",", ":")) for block in blocks
+    )
+    return f'<script type="application/ld+json">{payload}</script>\n'
+
+
 def slugify(heading):
     """GitHub-style anchor slug, mirroring scripts/check_links.py."""
     text = re.sub(r"</?[a-zA-Z][^>]*>", "", heading)
@@ -481,12 +546,13 @@ class SiteBuilder:
         page_title = "" if landing else f'<h1 class="page-title">{html.escape(title)}</h1>\n'
         canonical = "" if absolute else f'<link rel="canonical" href="{SITE_URL}/{path}">\n'
         robots = '<meta name="robots" content="noindex">\n' if noindex else ""
+        json_ld = structured_data(site_dir, absolute, title, description)
         return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(doc_title)}</title>
 {robots}{canonical}{social_metas(doc_title, description, path, image=og_image)}
-<link rel="icon" href="{icon}">
+{json_ld}<link rel="icon" href="{icon}">
 <style>{CSS}</style></head><body{' class="marketing"' if marketing else ''}>
 {self.site_header(site_dir, absolute=absolute)}
 <main>{page_title}{body}</main>
