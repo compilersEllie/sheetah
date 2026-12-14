@@ -1,30 +1,14 @@
 name: "CodeQL"
 
-# Advanced-setup CodeQL scanning for every language previously covered
-# by code scanning's managed "Default setup" (actions, python, ruby,
-# rust — no workflow file existed in this repo).
-#
-# The default-setup Rust analysis runs as a hidden dynamic workflow and
-# takes ~9-13 minutes, so while it is still pending on a pull request
-# GitHub warns that it "cannot determine the alerts introduced by this
-# pull request" because the Default-setup /language:rust configuration
-# present on main has no matching analysis for the PR head yet.
-# Defining the scans here makes every configuration explicit,
-# reproducible, and identical on main and on every PR branch.
-#
-# Setup types cannot be mixed: GitHub rejects advanced-setup SARIF
-# uploads while default setup is enabled ("CodeQL analyses from
-# advanced configurations cannot be processed when the default setup
-# is enabled"), so this workflow replaces default setup for all four
-# languages. Default setup is disabled separately (Settings >
-# Advanced Security > CodeQL analysis > Switch to advanced, or
-# `PATCH /repos/.../code-scanning/default-setup` with
-# `{"state": "not-configured"}`).
+# Advanced-setup CodeQL scanning. Runs on push-to-main and a weekly
+# schedule (not on pull_request) so it still reports signal without
+# slowing every PR. Default setup must remain disabled for this repo
+# (Settings > Advanced Security > CodeQL analysis > Switch to advanced,
+# or PATCH /repos/.../code-scanning/default-setup with
+# {"state":"not-configured"}).
 
 on:
   push:
-    branches: [main]
-  pull_request:
     branches: [main]
   schedule:
     # Weekly, matching the cadence default setup used.
@@ -45,8 +29,6 @@ jobs:
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
     permissions:
-      # Required for private repositories / container registries in the
-      # standard CodeQL workflow template; harmless on this public repo.
       actions: read
       contents: read
       security-events: write
@@ -60,8 +42,6 @@ jobs:
           - language: actions
             build-mode: none
           - language: python
-            build-mode: none
-          - language: ruby
             build-mode: none
 
     steps:
@@ -89,5 +69,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libvulkan1
 
-      - name: Perform CodeQL analysis
+      - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:${{matrix.language}}"

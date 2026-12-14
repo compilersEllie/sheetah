@@ -170,6 +170,12 @@ jobs:
         path: /tmp/sheetah-golden-dbg-*.png
         if-no-files-found: ignore
 
+    # Build the default binaries before the feature-matrix below switches
+    # feature sets (which would invalidate the default-feature target cache).
+    - name: Build
+      if: steps.changes.outputs.code == 'true'
+      run: cargo build --locked
+
     # Backend feature matrix (contract plan Phase 1c): each backend feature
     # set must compile/pass on its own; workspace feature unification must not
     # hide a broken platform set (e.g. Parallax memory-only on Android).
@@ -180,22 +186,3 @@ jobs:
         cargo test -p sheetah-model --no-default-features --features backend-sqlite --locked
         cargo check -p sheetah-model --no-default-features --features backend-csv --locked
         cargo test -p sheetah-parallax --no-default-features --features backend-memory --locked
-
-    # Wall-clock benches are noisy on shared runners, so this gate checks
-    # machine-independent invariants (see the script) instead of absolute
-    # timings. Criterion's bencher output is machine-readable, and the dev
-    # profile reuses the test build.
-    - name: Benchmark regression check
-      if: steps.changes.outputs.code == 'true'
-      run: |
-        # rust-cache can restore a partial criterion baseline; start clean so
-        # criterion never tries to compare against missing sample files.
-        rm -rf target/criterion
-        cargo bench -p sheetah-model --bench executor --profile dev -- --output-format bencher --noplot | tee bench.out
-        cargo bench -p sheetah-model --bench tree --profile dev -- --output-format bencher --noplot | tee -a bench.out
-        cargo bench -p sheetah-model --features test-support --bench hot_paths --profile dev -- --output-format bencher --noplot | tee -a bench.out
-        python3 scripts/check_bench_regression.py bench.out
-
-    - name: Build
-      if: steps.changes.outputs.code == 'true'
-      run: cargo build --locked

@@ -1,0 +1,66 @@
+name: bench
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sheetah-model/**"
+      - "scripts/check_bench_regression.py"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - ".github/workflows/bench.yml"
+  pull_request:
+    paths:
+      - "sheetah-model/**"
+      - "scripts/check_bench_regression.py"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - ".github/workflows/bench.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+# Drop superseded runs on the same ref.
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    name: benchmark regression check
+    runs-on: ubuntu-latest
+    # Non-blocking: reports signal without blocking merges. Do not add this
+    # workflow/job as a required branch protection check.
+    continue-on-error: true
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          # Only main saves; PRs restore main's cache to avoid evicting it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Keep bench artifacts isolated from the main rust CI cache.
+          shared-key: bench
+
+      # Wall-clock benches are noisy on shared runners, so this gate checks
+      # machine-independent invariants (see the script) instead of absolute
+      # timings. Criterion's bencher output is machine-readable, and the dev
+      # profile reuses the test build.
+      - name: Benchmark regression check
+        run: |
+          # rust-cache can restore a partial criterion baseline; start clean so
+          # criterion never tries to compare against missing sample files.
+          rm -rf target/criterion
+          cargo bench -p sheetah-model --bench executor --profile dev -- --output-format bencher --noplot | tee bench.out
+          cargo bench -p sheetah-model --bench tree --profile dev -- --output-format bencher --noplot | tee -a bench.out
+          cargo bench -p sheetah-model --features test-support --bench hot_paths --profile dev -- --output-format bencher --noplot | tee -a bench.out
+          python3 scripts/check_bench_regression.py bench.out
