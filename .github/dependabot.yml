@@ -1,0 +1,22 @@
+# Keep GitHub Actions versions current (codeql-action@v4, checkout@v6, …)
+# across every workflow in .github/workflows/.
+#
+# Rust dependencies are deliberately not covered here: they are pinned by
+# Cargo.lock and rust-toolchain.toml, and the `cargo audit` step in
+# rust.yml gates known advisories on every PR.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "ci"
+      include: "scope"
