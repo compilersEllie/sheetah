@@ -242,9 +242,26 @@ window (GPUI `uniform_list` for the fixed-height grid; windowed rows/lines
 elsewhere), memoize column widths by `cells_version`, and take only the
 markdown-cache hit path for visible cells.
 
+- [x] Memoize column widths by `cells_version` (model, all shells benefit).
+  Landed 2026-12-14: `SpreadsheetState` carries an interior-mutable cache
+  keyed by cells version, table, dimensions, sort/filters, headings, and
+  a row-order hash. Steady-state bench (1k×8): ~63µs → 1.2µs per frame.
+- [x] TUI viewport slicing (stateless). Landed 2026-12-14: grid and notes
+  sidebar build only the visible window (`visible_range`, mirroring
+  ratatui's offset-0 scroll behavior exactly, so small-table rendering is
+  unchanged); links/backlinks lists take only the visible count. Unit
+  test pins the windowing; existing draw tests pass unchanged.
+- [ ] GPUI grid (`uniform_list` + scroll state) and Parallax grid
+  windowing. GPUI row heights are content-derived and the grid pane's
+  pixel height is only known at layout time, so correct slicing needs
+  scroll-state work (`uniform_list`), not an estimate — deferred as the
+  large/high-risk remainder. Parallax's `ScrollView` hides its offset
+  from app code the same way.
+
 Gate: golden screenshots regenerated only where intended, keyboard
 navigation into unrendered rows exercised by shell tests, frame-cost bench
 or screenshot harness timing at 10k rows recorded in the commit.
+Widths/TUI items above: goldens unchanged, shell suites green.
 
 ## Tracking
 
