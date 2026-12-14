@@ -1911,7 +1911,6 @@ impl SpreadsheetSession {
         state.tag_filter_editing = true;
         state.tag_filter_draft = text.into();
     }
-
     pub fn pop_tag_filter_char(&self) {
         let mut state = self.state.lock().expect("session state lock");
         state.tag_filter_draft.pop();
