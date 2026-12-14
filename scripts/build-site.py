@@ -462,6 +462,70 @@ class SiteBuilder:
             '<a href="../install/">installing Sheetah</a>.</p>' + "".join(sections)
         )
 
+    @staticmethod
+    def png_size(path):
+        """Intrinsic size of a PNG from its IHDR chunk (no Pillow needed)."""
+        try:
+            with open(path, "rb") as fh:
+                head = fh.read(24)
+            if head[12:16] == b"IHDR":
+                return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+        except OSError:
+            pass
+        return None
+
+    def add_image_attrs(self, markup, dest_dir):
+        """Give <img> tags intrinsic width/height and lazy-loading.
+
+        Width/height attributes let the browser reserve the right box
+        before the file arrives, so late images do not shift layout; the
+        PNG sizes come straight from the IHDR header of the repo file
+        the src URL was rewritten from. The first two body images stay
+        eager (the marketing hero pair / the lead figure is the
+        largest-contentful-paint candidate); everything after them loads
+        lazily. Tags that already carry dimensions (the header icon) are
+        left alone.
+        """
+        # Assets are copied into the output only after pages render, so the
+        # src URL is resolved back to its repo file for the size lookup.
+        asset_sources = {
+            site_path: ROOT / repo_rel
+            for repo_rel, site_path in self.assets.items()
+        }
+        eager_left = 2
+
+        def sub(match):
+            nonlocal eager_left
+            tag = match.group(0)
+            if "width=" in tag or "loading=" in tag:
+                return tag
+            src = re.search(r'src="([^"]+)"', tag)
+            if not src:
+                return tag
+            target = Path(
+                posixpath.normpath(str(dest_dir / unquote(src.group(1))))
+            )
+            size = None
+            try:
+                rel_out = str(target.relative_to(self.out))
+            except ValueError:
+                rel_out = ""
+            if rel_out and target.suffix.lower() == ".png":
+                repo_file = asset_sources.get(rel_out)
+                if repo_file is not None:
+                    size = self.png_size(repo_file)
+            attrs = []
+            if size:
+                attrs.append(f'width="{size[0]}" height="{size[1]}"')
+            if eager_left > 0:
+                eager_left -= 1
+            else:
+                attrs.append('loading="lazy"')
+            attrs.append('decoding="async"')
+            return tag.replace("<img ", "<img " + " ".join(attrs) + " ", 1)
+
+        return re.sub(r"<img [^>]*>", sub, markup)
+
     def integrated_gallery(self, gallery):
         """The one gallery page: build-gallery output in site chrome.
 
@@ -616,11 +680,15 @@ class SiteBuilder:
                 # near-duplicate URLs; keep it out of the index.
                 noindex=site_dir == "search",
             )
+            page = self.add_image_attrs(page, dest_dir)
             (dest_dir / "index.html").write_text(page, encoding="utf-8")
 
         # The gallery, integrated into the site chrome at /gallery/.
         gallery_dir = self.out / "gallery"
         gallery_dir.mkdir(parents=True, exist_ok=True)
+        # build-gallery already lazy-loads the gallery's card images and the
+        # cards are CSS-sized (fixed 13rem, object-fit), so it needs no
+        # attribute pass.
         (gallery_dir / "index.html").write_text(
             self.integrated_gallery(gallery), encoding="utf-8"
         )
