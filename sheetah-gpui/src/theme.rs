@@ -1,7 +1,7 @@
 //! Theme registry in the gpui-starter pattern.
 //!
-//! Themes are JSON files (see `assets/themes/catppuccin-mocha.json`): a name, a mode, and a
-//! `colors` map of palette tokens. The embedded Catppuccin Mocha file is the default; at startup
+//! Themes are JSON files (see `assets/themes/tokyo-night.json`): a name, a mode, and a
+//! `colors` map of palette tokens. The embedded Tokyo Night file is the dark default; at startup
 //! any `*.json` in the workspace `assets/themes/` directory is preferred, so a palette can be
 //! edited without a rebuild. Missing tokens inherit from the default palette.
 //!
@@ -35,10 +35,12 @@ pub struct Theme {
     pub border: Hsla,
     /// Selected list items (surface 2).
     pub selected: Hsla,
+    /// The owned accent: transient selection/focus and primary actions.
+    pub accent: Hsla,
+    /// Text drawn on top of `accent`.
+    pub accent_foreground: Hsla,
     /// Secondary labels (overlay 0).
     pub muted_foreground: Hsla,
-    /// Delete-confirmation background.
-    pub danger_background: Hsla,
     /// Destructive accents, e.g. the close-button hover.
     pub danger: Hsla,
     /// Markdown link underline.
@@ -76,8 +78,9 @@ impl Theme {
             surface_hover: packed_color(palette.surface_hover),
             border: packed_color(palette.border),
             selected: packed_color(palette.selected),
+            accent: packed_color(palette.accent),
+            accent_foreground: packed_color(palette.accent_foreground),
             muted_foreground: packed_color(palette.muted_foreground),
-            danger_background: packed_color(palette.danger_background),
             danger: packed_color(palette.danger),
             link: packed_color(palette.link),
             code_background: packed_color(palette.code_background),
@@ -91,9 +94,9 @@ impl Theme {
         ThemePalette::from_json_str(source).map(|palette| Self::from_palette(&palette))
     }
 
-    /// The embedded default theme: the shipped Catppuccin Mocha JSON.
+    /// The embedded default theme: the shipped Tokyo Night JSON.
     pub fn default_theme() -> Self {
-        Self::from_palette(&ThemePalette::catppuccin_mocha())
+        Self::from_palette(&ThemePalette::tokyo_night())
     }
 }
 
@@ -157,19 +160,20 @@ mod tests {
     #[test]
     fn default_theme_matches_the_shipped_json() {
         let theme = Theme::default_theme();
-        assert_eq!(theme.name, "Catppuccin Mocha");
+        assert_eq!(theme.name, "Tokyo Night");
         assert_eq!(theme.mode, ColorMode::Dark);
-        assert_eq!(theme.background, color(0x1e1e2e));
-        assert_eq!(theme.foreground, color(0xcdd6f4));
-        assert_eq!(theme.panel_background, color(0x11111b));
-        assert_eq!(theme.editor_background, color(0x181825));
-        assert_eq!(theme.surface, color(0x313244));
-        assert_eq!(theme.surface_hover, color(0x45475a));
-        assert_eq!(theme.border, color(0x45475a));
-        assert_eq!(theme.selected, color(0x585b70));
-        assert_eq!(theme.muted_foreground, color(0x9399b2));
-        assert_eq!(theme.danger_background, color(0x6b1e2a));
-        assert_eq!(theme.danger, color(0xe81123));
+        assert_eq!(theme.background, color(0x1a1b26));
+        assert_eq!(theme.foreground, color(0xc0caf5));
+        assert_eq!(theme.panel_background, color(0x16161e));
+        assert_eq!(theme.editor_background, color(0x1f2335));
+        assert_eq!(theme.surface, color(0x24283b));
+        assert_eq!(theme.surface_hover, color(0x292e42));
+        assert_eq!(theme.border, color(0x414868));
+        assert_eq!(theme.selected, color(0x283457));
+        assert_eq!(theme.accent, color(0x7aa2f7));
+        assert_eq!(theme.accent_foreground, color(0x1a1b26));
+        assert_eq!(theme.muted_foreground, color(0x737aa2));
+        assert_eq!(theme.danger, color(0xf7768e));
     }
 
     #[test]

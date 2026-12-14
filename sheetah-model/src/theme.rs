@@ -1,5 +1,6 @@
 //! Shared theme palette: the platform-neutral form of the JSON themes in
-//! `assets/themes/` (Catppuccin Mocha/Latte and any user-supplied files).
+//! `assets/themes/` (Tokyo Night, the dark default; Catppuccin Mocha/Latte
+//! and any user-supplied files).
 //!
 //! GPUI maps these tokens to `Hsla`, the TUI to truecolor `Rgb`; parsing,
 //! fallback inheritance, and directory selection live here once so every
@@ -12,7 +13,9 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// The embedded Catppuccin Mocha theme (the shipped default).
+/// The embedded Tokyo Night theme (the shipped dark default).
+pub const TOKYO_NIGHT_JSON: &str = include_str!("../../assets/themes/tokyo-night.json");
+/// The embedded Catppuccin Mocha theme (alternate dark palette).
 pub const CATPPUCCIN_MOCHA_JSON: &str = include_str!("../../assets/themes/catppuccin-mocha.json");
 /// The embedded Catppuccin Latte theme (light counterpart).
 pub const CATPPUCCIN_LATTE_JSON: &str = include_str!("../../assets/themes/catppuccin-latte.json");
@@ -46,6 +49,13 @@ pub struct ThemePalette {
     pub border: ThemeColor,
     /// Selected list items (surface 2).
     pub selected: ThemeColor,
+    /// The owned accent (Catppuccin orange/peach): transient selection and focus —
+    /// the selected cell, palette/search highlights, primary actions — as opposed
+    /// to `selected`, which marks persistent places (active tab, drawer rows).
+    /// See `docs/branding.md`.
+    pub accent: ThemeColor,
+    /// Text drawn on top of [`Self::accent`].
+    pub accent_foreground: ThemeColor,
     /// Secondary labels (overlay 0).
     pub muted_foreground: ThemeColor,
     /// Delete-confirmation background.
@@ -61,28 +71,35 @@ pub struct ThemePalette {
 impl ThemePalette {
     /// The hard-coded palette behind everything: used when an embedded JSON
     /// cannot be read and as the base every custom theme's missing tokens
-    /// inherit from. Values match the shipped Catppuccin Mocha JSON.
+    /// inherit from. Values match the shipped Tokyo Night JSON.
     pub fn fallback() -> Self {
         Self {
-            name: "Catppuccin Mocha".to_owned(),
+            name: "Tokyo Night".to_owned(),
             mode: ColorMode::Dark,
-            background: rgba(0x1e1e2e, 0xff),
-            foreground: rgba(0xcdd6f4, 0xff),
-            panel_background: rgba(0x11111b, 0xff),
-            editor_background: rgba(0x181825, 0xff),
-            surface: rgba(0x313244, 0xff),
-            surface_hover: rgba(0x45475a, 0xff),
-            border: rgba(0x45475a, 0xff),
-            selected: rgba(0x585b70, 0xff),
-            muted_foreground: rgba(0x9399b2, 0xff),
-            danger_background: rgba(0x6b1e2a, 0xff),
-            danger: rgba(0xe81123, 0xff),
-            link: rgba(0x4799eb, 0xff),
+            background: rgba(0x1a1b26, 0xff),
+            foreground: rgba(0xc0caf5, 0xff),
+            panel_background: rgba(0x16161e, 0xff),
+            editor_background: rgba(0x1f2335, 0xff),
+            surface: rgba(0x24283b, 0xff),
+            surface_hover: rgba(0x292e42, 0xff),
+            border: rgba(0x414868, 0xff),
+            selected: rgba(0x283457, 0xff),
+            accent: rgba(0x7aa2f7, 0xff),
+            accent_foreground: rgba(0x1a1b26, 0xff),
+            muted_foreground: rgba(0x737aa2, 0xff),
+            danger_background: rgba(0x4d2a33, 0xff),
+            danger: rgba(0xf7768e, 0xff),
+            link: rgba(0x7aa2f7, 0xff),
             code_background: rgba(0xffffff, 0x14),
         }
     }
 
-    /// The embedded default theme, Catppuccin Mocha.
+    /// The embedded default dark theme, Tokyo Night.
+    pub fn tokyo_night() -> Self {
+        Self::from_json_str(TOKYO_NIGHT_JSON).unwrap_or_else(|_| Self::fallback())
+    }
+
+    /// The embedded alternate dark theme, Catppuccin Mocha.
     pub fn catppuccin_mocha() -> Self {
         Self::from_json_str(CATPPUCCIN_MOCHA_JSON).unwrap_or_else(|_| Self::fallback())
     }
@@ -98,6 +115,18 @@ impl ThemePalette {
     /// — frontends following this helper do no OS-appearance detection).
     pub fn embedded_for_appearance(appearance: &AppearanceSettings) -> Self {
         if let Some(requested) = &appearance.theme {
+            let tokyo = Self::tokyo_night();
+            if requested.eq_ignore_ascii_case("tokyo-night")
+                || requested.eq_ignore_ascii_case(&tokyo.name)
+            {
+                return tokyo;
+            }
+            let mocha = Self::catppuccin_mocha();
+            if requested.eq_ignore_ascii_case("catppuccin-mocha")
+                || requested.eq_ignore_ascii_case(&mocha.name)
+            {
+                return mocha;
+            }
             let latte = Self::catppuccin_latte();
             if requested.eq_ignore_ascii_case("catppuccin-latte")
                 || requested.eq_ignore_ascii_case(&latte.name)
@@ -107,7 +136,7 @@ impl ThemePalette {
         }
         match appearance.color_mode {
             ColorMode::Light => Self::catppuccin_latte(),
-            ColorMode::Auto | ColorMode::Dark => Self::catppuccin_mocha(),
+            ColorMode::Auto | ColorMode::Dark => Self::tokyo_night(),
         }
     }
 
@@ -132,6 +161,8 @@ impl ThemePalette {
                 "surface.hover" => theme.surface_hover = parsed,
                 "border" => theme.border = parsed,
                 "selected.background" => theme.selected = parsed,
+                "accent" => theme.accent = parsed,
+                "accent.foreground" => theme.accent_foreground = parsed,
                 "muted.foreground" => theme.muted_foreground = parsed,
                 "danger.background" => theme.danger_background = parsed,
                 "base.red" => theme.danger = parsed,
@@ -144,10 +175,11 @@ impl ThemePalette {
     }
 
     /// Pick a theme from `dir` for `appearance`: an explicitly requested
-    /// theme name (or file stem) wins, otherwise the first alphabetically
-    /// sorted theme matching the light/dark mode, otherwise the first
-    /// parseable theme at all. Auto resolves to Dark (no OS-appearance
-    /// detection is available through this path).
+    /// theme name (or file stem) wins, otherwise the preferred default for
+    /// the mode (`tokyo-night` for Dark, `catppuccin-latte` for Light),
+    /// otherwise the first alphabetically sorted theme matching the mode,
+    /// otherwise the first parseable theme at all. Auto resolves to Dark
+    /// (no OS-appearance detection is available through this path).
     pub fn from_dir(dir: &Path, appearance: &AppearanceSettings) -> Option<Self> {
         let mut entries: Vec<_> = std::fs::read_dir(dir)
             .ok()?
@@ -177,6 +209,16 @@ impl ThemePalette {
             ColorMode::Auto => ColorMode::Dark,
             mode => mode,
         };
+        let preferred_stem = match wanted {
+            ColorMode::Light => "catppuccin-latte",
+            _ => "tokyo-night",
+        };
+        if let Some((_, theme)) = themes
+            .iter()
+            .find(|(stem, _)| stem.eq_ignore_ascii_case(preferred_stem))
+        {
+            return Some(theme.clone());
+        }
         if let Some((_, theme)) = themes.iter().find(|(_, theme)| theme.mode == wanted) {
             return Some(theme.clone());
         }
@@ -204,4 +246,45 @@ pub fn parse_hex_color(value: &str) -> Option<ThemeColor> {
     } else {
         parsed
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accent_tokens_parse_from_json() {
+        let theme = ThemePalette::from_json_str(
+            r##"{ "name": "T", "mode": "dark", "colors": { "accent": "#f9e2af", "accent.foreground": "#1e1e2e" } }"##,
+        )
+        .expect("theme should parse");
+        assert_eq!(theme.accent, rgba(0xf9e2af, 0xff));
+        assert_eq!(theme.accent_foreground, rgba(0x1e1e2e, 0xff));
+    }
+
+    #[test]
+    fn missing_accent_tokens_inherit_from_fallback() {
+        let theme = ThemePalette::from_json_str(
+            r##"{ "name": "T", "mode": "dark", "colors": { "background": "#000000" } }"##,
+        )
+        .expect("theme should parse");
+        assert_eq!(theme.accent, ThemePalette::fallback().accent);
+        assert_eq!(
+            theme.accent_foreground,
+            ThemePalette::fallback().accent_foreground
+        );
+    }
+
+    #[test]
+    fn embedded_themes_carry_their_accent() {
+        assert_eq!(ThemePalette::tokyo_night().accent, rgba(0x7aa2f7, 0xff));
+        assert_eq!(
+            ThemePalette::catppuccin_mocha().accent,
+            rgba(0xf9e2af, 0xff)
+        );
+        assert_eq!(
+            ThemePalette::catppuccin_latte().accent,
+            rgba(0xfe640b, 0xff)
+        );
+    }
 }

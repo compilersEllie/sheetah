@@ -95,7 +95,7 @@ fn grid_keys_map_to_semantic_commands() {
     );
     assert_eq!(
         command_for_key(&state, &Key::char('d')),
-        Some(Command::RequestDelete)
+        Some(Command::DeleteTable)
     );
     assert_eq!(
         command_for_key(&state, &Key::char('a')),
@@ -127,40 +127,6 @@ fn grid_keys_map_to_semantic_commands() {
     );
     assert_eq!(command_for_key(&state, &Key::char('?')), None);
     assert_eq!(command_for_key(&state, &Key::Tab), None);
-}
-
-#[test]
-fn confirm_delete_keys_confirm_cancel_or_quit() {
-    let mut state = crate::session::SpreadsheetState {
-        pending_delete: Some(crate::table::TableId::new(1)),
-        ..Default::default()
-    };
-    assert_eq!(
-        command_for_key(&state, &Key::char('y')),
-        Some(Command::ConfirmDelete)
-    );
-    assert_eq!(
-        command_for_key(&state, &Key::Enter),
-        Some(Command::ConfirmDelete)
-    );
-    assert_eq!(
-        command_for_key(&state, &Key::char('N')),
-        Some(Command::Cancel)
-    );
-    assert_eq!(command_for_key(&state, &Key::Escape), Some(Command::Cancel));
-    assert_eq!(
-        command_for_key(&state, &Key::char('q')),
-        Some(Command::Quit)
-    );
-    assert_eq!(command_for_key(&state, &Key::Tab), None);
-
-    // The confirmation outranks every other mode, so a pending delete owns the keymap.
-    state.editing = true;
-    state.renaming = true;
-    assert_eq!(
-        command_for_key(&state, &Key::char('y')),
-        Some(Command::ConfirmDelete)
-    );
 }
 
 #[test]
@@ -734,7 +700,6 @@ async fn dispatch_runs_palette_entry_at_absolute_index() -> Result<()> {
     let index = session
         .state()
         .command_palette
-        .clone()
         .expect("palette open")
         .entries
         .iter()
@@ -766,7 +731,7 @@ async fn dispatch_runs_command_step_option_at_absolute_index() -> Result<()> {
     session
         .dispatch(Command::BeginMultiStep("table.switch"))
         .await?;
-    let step = session.state().command_step.clone().expect("step open");
+    let step = session.state().command_step.expect("step open");
     let index = step
         .filtered_options()
         .iter()
@@ -795,7 +760,6 @@ async fn dispatch_selects_column_editor_kind_at_absolute_index() -> Result<()> {
     let before = session
         .state()
         .column_editor
-        .clone()
         .expect("column editor")
         .kind_index;
 
@@ -806,7 +770,6 @@ async fn dispatch_selects_column_editor_kind_at_absolute_index() -> Result<()> {
         session
             .state()
             .column_editor
-            .clone()
             .expect("column editor")
             .kind_index,
         before + 2
@@ -821,7 +784,6 @@ async fn dispatch_selects_column_editor_kind_at_absolute_index() -> Result<()> {
         session
             .state()
             .column_editor
-            .clone()
             .expect("column editor")
             .kind_index,
         before + 2
@@ -840,7 +802,7 @@ async fn dispatch_runs_the_selected_palette_command() -> Result<()> {
         .dispatch(Command::InsertText("add row".to_string()))
         .await?;
     let state = session.state();
-    let palette = state.command_palette.clone().expect("palette open");
+    let palette = state.command_palette.expect("palette open");
     assert_eq!(
         palette.selected_entry().map(|entry| entry.id),
         Some("row.add")
@@ -887,19 +849,16 @@ async fn dispatch_routes_cancel_by_mode() -> Result<()> {
 }
 
 #[tokio::test]
-async fn dispatch_confirms_and_cancels_delete() -> Result<()> {
+async fn dispatch_delete_table_is_immediate_and_undoable() -> Result<()> {
     let session = opened_session().await?;
     session.dispatch(Command::CreateTable).await?;
     assert_eq!(session.state().tables.len(), 2);
 
-    session.dispatch(Command::RequestDelete).await?;
-    assert!(session.state().pending_delete.is_some());
-    session.dispatch(Command::Cancel).await?;
-    assert!(session.state().pending_delete.is_none());
-
-    session.dispatch(Command::RequestDelete).await?;
-    session.dispatch(Command::ConfirmDelete).await?;
+    session.dispatch(Command::DeleteTable).await?;
     assert_eq!(session.state().tables.len(), 1);
+
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(session.state().tables.len(), 2);
     Ok(())
 }
 
@@ -954,11 +913,7 @@ async fn dispatch_edits_the_palette_query_and_selection() -> Result<()> {
         .dispatch(Command::InsertText("x".to_string()))
         .await?;
     session.dispatch(Command::Backspace).await?;
-    let palette = session
-        .state()
-        .command_palette
-        .clone()
-        .expect("palette open");
+    let palette = session.state().command_palette.expect("palette open");
     assert_eq!(palette.query, "csv");
     assert_eq!(
         palette.selected_entry().map(|entry| entry.id),
@@ -970,7 +925,6 @@ async fn dispatch_edits_the_palette_query_and_selection() -> Result<()> {
         session
             .state()
             .command_palette
-            .clone()
             .expect("palette open")
             .selected_entry()
             .map(|entry| entry.id),
@@ -981,7 +935,6 @@ async fn dispatch_edits_the_palette_query_and_selection() -> Result<()> {
         session
             .state()
             .command_palette
-            .clone()
             .expect("palette open")
             .selected_entry()
             .map(|entry| entry.id),
@@ -1023,7 +976,6 @@ async fn dispatch_routes_text_into_every_draft_mode() -> Result<()> {
         session
             .state()
             .column_editor
-            .clone()
             .expect("column editor")
             .name
             .ends_with('Z')
@@ -1037,12 +989,7 @@ async fn dispatch_routes_text_into_every_draft_mode() -> Result<()> {
         .dispatch(Command::InsertText("9".to_string()))
         .await?;
     assert_eq!(
-        session
-            .state()
-            .filter_draft
-            .clone()
-            .expect("filter draft")
-            .text,
+        session.state().filter_draft.expect("filter draft").text,
         "9"
     );
     session.dispatch(Command::Cancel).await?;
@@ -1115,13 +1062,11 @@ async fn dispatch_opens_the_palette_only_from_the_grid() -> Result<()> {
 }
 
 #[tokio::test]
-async fn dispatch_commits_the_delete_confirmation() -> Result<()> {
+async fn dispatch_delete_table_runs_immediately() -> Result<()> {
     let session = opened_session().await?;
     session.dispatch(Command::CreateTable).await?;
 
-    session.dispatch(Command::RequestDelete).await?;
-    // Enter in the confirmation maps to ConfirmDelete; Commit runs it too.
-    session.dispatch(Command::Commit).await?;
+    session.dispatch(Command::DeleteTable).await?;
     assert_eq!(session.state().tables.len(), 1);
     Ok(())
 }
@@ -1139,7 +1084,6 @@ async fn dispatch_commit_with_no_palette_match_just_closes_it() -> Result<()> {
         session
             .state()
             .command_palette
-            .clone()
             .expect("palette open")
             .entries
             .is_empty()
@@ -1202,7 +1146,7 @@ async fn multi_step_new_named_table_asks_then_creates() -> Result<()> {
         .await?;
     let state = session.state();
     assert_eq!(state.input_mode(), InputMode::CommandStep);
-    let step = state.command_step.clone().expect("step open");
+    let step = state.command_step.expect("step open");
     assert!(step.free_text);
     assert_eq!(step.prompt, "Table name");
 
@@ -1266,7 +1210,7 @@ async fn multi_step_export_asks_table_then_path() -> Result<()> {
         .await?;
     session.dispatch(Command::Commit).await?;
     // The second step asks for the destination path.
-    let step = session.state().command_step.clone().expect("path step");
+    let step = session.state().command_step.expect("path step");
     assert!(step.free_text);
     assert_eq!(step.prompt, "Export path");
     assert_eq!(step.answers.len(), 1);
@@ -1298,7 +1242,6 @@ async fn palette_selection_can_start_a_multi_step_flow() -> Result<()> {
     let entry = session
         .state()
         .command_palette
-        .clone()
         .expect("palette open")
         .selected_entry()
         .expect("switch entry")
@@ -1309,7 +1252,7 @@ async fn palette_selection_can_start_a_multi_step_flow() -> Result<()> {
     let state = session.state();
     assert_eq!(state.input_mode(), InputMode::CommandStep);
     assert_eq!(
-        state.command_step.clone().expect("step open").flow_id,
+        state.command_step.expect("step open").flow_id,
         "table.switch"
     );
     session.dispatch(Command::Cancel).await?;
@@ -1454,7 +1397,7 @@ async fn backend_switch_flow_changes_the_active_backend() -> Result<()> {
     session
         .dispatch(Command::BeginMultiStep("backend.switch"))
         .await?;
-    let ix = step_option_index(&session.state().command_step.clone().expect("step"), "beta");
+    let ix = step_option_index(&session.state().command_step.expect("step"), "beta");
     session.select_command_step_option(ix);
     session.dispatch(Command::Commit).await?;
     assert_eq!(session.active_backend_name().as_deref(), Some("beta"));
@@ -1469,18 +1412,13 @@ async fn backend_add_flow_memory_kind_skips_the_path_step() -> Result<()> {
         .dispatch(Command::BeginMultiStep("backend.add"))
         .await?;
     let ix = step_option_index(
-        &session.state().command_step.clone().expect("kind step"),
+        &session.state().command_step.expect("kind step"),
         "In Memory (volatile)",
     );
     session.select_command_step_option(ix);
     session.dispatch(Command::Commit).await?;
     assert_eq!(
-        session
-            .state()
-            .command_step
-            .clone()
-            .expect("name step")
-            .prompt,
+        session.state().command_step.expect("name step").prompt,
         "Backend name"
     );
     session
@@ -1500,13 +1438,10 @@ async fn backend_remove_flow_confirms_and_switches_away_from_active() -> Result<
     session
         .dispatch(Command::BeginMultiStep("backend.remove"))
         .await?;
-    let ix = step_option_index(
-        &session.state().command_step.clone().expect("step"),
-        "alpha",
-    );
+    let ix = step_option_index(&session.state().command_step.expect("step"), "alpha");
     session.select_command_step_option(ix);
     session.dispatch(Command::Commit).await?;
-    let confirm = session.state().command_step.clone().expect("confirm step");
+    let confirm = session.state().command_step.expect("confirm step");
     assert_eq!(confirm.prompt, "Remove this backend?");
     let destroy_ix = step_option_index(&confirm, "destroy");
     session.select_command_step_option(destroy_ix);
@@ -1526,16 +1461,11 @@ async fn import_flow_targets_the_chosen_backend() -> Result<()> {
     session
         .dispatch(Command::BeginMultiStep("table.import"))
         .await?;
-    let ix = step_option_index(&session.state().command_step.clone().expect("step"), "beta");
+    let ix = step_option_index(&session.state().command_step.expect("step"), "beta");
     session.select_command_step_option(ix);
     session.dispatch(Command::Commit).await?;
     assert_eq!(
-        session
-            .state()
-            .command_step
-            .clone()
-            .expect("path step")
-            .prompt,
+        session.state().command_step.expect("path step").prompt,
         "Import path"
     );
     session
@@ -1571,7 +1501,7 @@ async fn export_flow_reads_a_table_from_another_backend() -> Result<()> {
     session
         .dispatch(Command::BeginMultiStep("table.export"))
         .await?;
-    let step = session.state().command_step.clone().expect("choose step");
+    let step = session.state().command_step.expect("choose step");
     let ix = step
         .filtered_options()
         .iter()
@@ -1709,8 +1639,7 @@ async fn dispatch_undo_delete_table_restores_views_tags_and_cells() -> Result<()
         .await?;
     session.create_view("Q3").await?;
 
-    session.dispatch(Command::RequestDelete).await?;
-    session.dispatch(Command::ConfirmDelete).await?;
+    session.dispatch(Command::DeleteTable).await?;
     assert!(
         session
             .state()
@@ -1838,7 +1767,6 @@ async fn palette_offers_undo_and_redo_only_when_history_allows() -> Result<()> {
     let entry = session
         .state()
         .command_palette
-        .clone()
         .expect("palette open")
         .selected_entry()
         .expect("undo entry")
@@ -1882,22 +1810,12 @@ async fn select_palette_entry_ignores_out_of_range_indices() -> Result<()> {
 
     session.select_palette_entry(1);
     assert_eq!(
-        session
-            .state()
-            .command_palette
-            .clone()
-            .expect("palette")
-            .selected,
+        session.state().command_palette.expect("palette").selected,
         1
     );
     session.select_palette_entry(999);
     assert_eq!(
-        session
-            .state()
-            .command_palette
-            .clone()
-            .expect("palette")
-            .selected,
+        session.state().command_palette.expect("palette").selected,
         1
     );
     Ok(())

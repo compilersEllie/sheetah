@@ -395,7 +395,7 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
             }
         }
         CliCommand::Tables => {
-            for table in session.tables() {
+            for table in session.state().tables {
                 println!("{}\t{}", table.id.raw(), table.name);
             }
         }
@@ -410,8 +410,7 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
         }
         CliCommand::Delete { table } => {
             select(&session, Some(&table)).await?;
-            session.dispatch(Command::RequestDelete).await?;
-            session.dispatch(Command::ConfirmDelete).await?;
+            session.dispatch(Command::DeleteTable).await?;
         }
         CliCommand::Import { csv } => {
             session.dispatch(Command::BeginImportCsv).await?;
@@ -484,7 +483,7 @@ async fn run_notes_in(
         CliCommand::NotesShow { name } => {
             session.select_note_by_name(&name).await?;
             let state = session.state();
-            let id = state.selected.clone().expect("show selected a note");
+            let id = state.selected.expect("show selected a note");
             print!("{}", session.note_source(&id).await?);
         }
         CliCommand::NotesSearch { query } => {

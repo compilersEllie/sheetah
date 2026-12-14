@@ -16,24 +16,26 @@ fn parse_hex_color_parses_six_and_eight_digit_forms() {
 }
 
 #[test]
-fn fallback_matches_the_embedded_mocha_tokens() {
-    let theme = ThemePalette::catppuccin_mocha();
+fn fallback_matches_the_embedded_tokyo_night_tokens() {
+    let theme = ThemePalette::tokyo_night();
     let fallback = ThemePalette::fallback();
     assert_eq!(theme, fallback);
-    assert_eq!(theme.name, "Catppuccin Mocha");
+    assert_eq!(theme.name, "Tokyo Night");
     assert_eq!(theme.mode, ColorMode::Dark);
-    assert_eq!(theme.background, rgba(0x1e1e2e, 0xff));
-    assert_eq!(theme.foreground, rgba(0xcdd6f4, 0xff));
-    assert_eq!(theme.panel_background, rgba(0x11111b, 0xff));
-    assert_eq!(theme.editor_background, rgba(0x181825, 0xff));
-    assert_eq!(theme.surface, rgba(0x313244, 0xff));
-    assert_eq!(theme.surface_hover, rgba(0x45475a, 0xff));
-    assert_eq!(theme.border, rgba(0x45475a, 0xff));
-    assert_eq!(theme.selected, rgba(0x585b70, 0xff));
-    assert_eq!(theme.muted_foreground, rgba(0x9399b2, 0xff));
-    assert_eq!(theme.danger_background, rgba(0x6b1e2a, 0xff));
-    assert_eq!(theme.danger, rgba(0xe81123, 0xff));
-    assert_eq!(theme.link, rgba(0x4799eb, 0xff));
+    assert_eq!(theme.background, rgba(0x1a1b26, 0xff));
+    assert_eq!(theme.foreground, rgba(0xc0caf5, 0xff));
+    assert_eq!(theme.panel_background, rgba(0x16161e, 0xff));
+    assert_eq!(theme.editor_background, rgba(0x1f2335, 0xff));
+    assert_eq!(theme.surface, rgba(0x24283b, 0xff));
+    assert_eq!(theme.surface_hover, rgba(0x292e42, 0xff));
+    assert_eq!(theme.border, rgba(0x414868, 0xff));
+    assert_eq!(theme.selected, rgba(0x283457, 0xff));
+    assert_eq!(theme.accent, rgba(0x7aa2f7, 0xff));
+    assert_eq!(theme.accent_foreground, rgba(0x1a1b26, 0xff));
+    assert_eq!(theme.muted_foreground, rgba(0x737aa2, 0xff));
+    assert_eq!(theme.danger_background, rgba(0x4d2a33, 0xff));
+    assert_eq!(theme.danger, rgba(0xf7768e, 0xff));
+    assert_eq!(theme.link, rgba(0x7aa2f7, 0xff));
     assert_eq!(theme.code_background, 0xffffff14);
 }
 
@@ -66,13 +68,24 @@ fn embedded_for_appearance_prefers_the_named_theme_then_the_mode() {
         ColorMode::Light
     );
 
-    // Auto has no OS detection through this path; it falls back to Dark.
+    // Auto has no OS detection through this path; it falls back to Dark,
+    // whose embedded default is Tokyo Night.
     let auto = AppearanceSettings {
         theme: None,
         color_mode: ColorMode::Auto,
     };
     assert_eq!(
         ThemePalette::embedded_for_appearance(&auto).name,
+        "Tokyo Night"
+    );
+
+    // An explicitly named alternate dark palette wins over the dark default.
+    let mocha = AppearanceSettings {
+        theme: Some("catppuccin-mocha".to_owned()),
+        color_mode: ColorMode::Dark,
+    };
+    assert_eq!(
+        ThemePalette::embedded_for_appearance(&mocha).name,
         "Catppuccin Mocha"
     );
 }
@@ -213,6 +226,35 @@ fn from_dir_selection_follows_color_mode_then_explicit_name() {
             .expect("fallback theme")
             .name,
         "Dark One"
+    );
+
+    std::fs::remove_dir_all(&root).expect("clean theme dir");
+}
+
+#[test]
+fn from_dir_prefers_tokyo_night_for_dark_over_alphabetical() {
+    let root = temp_theme_dir("theme-preferred");
+    // Alphabetically first, but not the preferred dark default.
+    std::fs::write(
+        root.join("aaa-dark.json"),
+        r##"{ "name": "Dark One", "mode": "dark", "colors": {} }"##,
+    )
+    .expect("write dark theme");
+    std::fs::write(
+        root.join("tokyo-night.json"),
+        r##"{ "name": "Tokyo Night", "mode": "dark", "colors": {} }"##,
+    )
+    .expect("write preferred theme");
+
+    let dark = AppearanceSettings {
+        theme: None,
+        color_mode: ColorMode::Dark,
+    };
+    assert_eq!(
+        ThemePalette::from_dir(&root, &dark)
+            .expect("dark theme")
+            .name,
+        "Tokyo Night"
     );
 
     std::fs::remove_dir_all(&root).expect("clean theme dir");

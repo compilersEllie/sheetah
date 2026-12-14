@@ -7,10 +7,6 @@
 //! `NotesSession`; the vault tree is loaded from the sessions (see
 //! `load_tree_files`) until the workspace filesystem backends land.
 
-// Named `capability`, not `frontend`: the model facade is aliased as
-// `frontend` below and throughout this file.
-mod capability;
-
 use markdown_editor::{cell_plain, invalid_cells_for_kind, is_table_divider};
 use parallax::gpui::{
     Autocapitalize, FontWeight, InteractiveElement, PathPromptOptions, Subscription,
@@ -377,7 +373,7 @@ fn render_markdown_table(
     let colors = cx.theme().colors;
     let document = render_markdown_cached(block);
     let mut grid: Vec<AnyElement> = Vec::new();
-    for line in &document.lines {
+    for line in document.lines.iter().cloned() {
         if !matches!(line.kind, MarkdownLineKind::TableRow) {
             continue;
         }
@@ -2402,16 +2398,33 @@ impl Demo {
             return;
         };
         self._appearance = None;
+        // The shared palette's `accent` token (Tokyo Night blue in Dark,
+        // Latte orange in Light) replaces the neutral primary, so selection,
+        // focus, and primary actions render in accent — the same semantics as
+        // the GPUI/TUI shells.
+        fn with_accent(mut theme: Theme, appearance: Appearance) -> Theme {
+            let (accent, on_accent) = match appearance {
+                Appearance::Light => (0xfe640b_u32, 0x1e1e2e_u32),
+                Appearance::Dark => (0x7aa2f7_u32, 0x1a1b26_u32),
+            };
+            theme.colors.primary = parallax::gpui::rgb(accent).into();
+            theme.colors.primary_foreground = parallax::gpui::rgb(on_accent).into();
+            theme
+        }
         match self.appearance_mode {
             ColorMode::Auto => {
                 self._appearance = Some(Theme::sync_system_appearance(
                     window,
                     cx,
-                    move |appearance| Theme::neutral(appearance, &row),
+                    move |appearance| with_accent(Theme::neutral(appearance, &row), appearance),
                 ));
             }
-            ColorMode::Light => Theme::neutral(Appearance::Light, &row).set(cx),
-            ColorMode::Dark => Theme::neutral(Appearance::Dark, &row).set(cx),
+            ColorMode::Light => {
+                with_accent(Theme::neutral(Appearance::Light, &row), Appearance::Light).set(cx)
+            }
+            ColorMode::Dark => {
+                with_accent(Theme::neutral(Appearance::Dark, &row), Appearance::Dark).set(cx)
+            }
         }
     }
 
@@ -3220,7 +3233,7 @@ impl Demo {
     fn delete_target(&mut self, target: RenameTarget, cx: &mut Context<Self>) {
         match target {
             RenameTarget::Note(name) => {
-                // Select → request → confirm is one worker sequence.
+                // Select → delete is one worker sequence (undoable).
                 let notes = self.notes.clone();
                 let work_name = name.clone();
                 self.run_on_worker(
@@ -3229,8 +3242,7 @@ impl Demo {
                         if let Err(error) = notes.select_note_by_name(&work_name).await {
                             log::error!("delete note: select {work_name} failed: {error}");
                         }
-                        notes.request_delete();
-                        if let Err(error) = notes.confirm_delete().await {
+                        if let Err(error) = notes.delete_note().await {
                             log::error!("delete note {work_name} failed: {error}");
                         }
                     },
@@ -3258,15 +3270,14 @@ impl Demo {
                         .map(|table| table.id)
                 });
                 if let Some(id) = id {
-                    // Select → request-delete → confirm-delete is one worker
-                    // sequence, so the dispatch helper never blocks the UI.
+                    // Select → delete is one worker sequence (undoable), so
+                    // the dispatch helper never blocks the UI.
                     let session = self.session.clone();
                     self.run_on_worker(
                         cx,
                         async move {
                             dispatch(&session, Command::SelectTable(id)).await;
-                            dispatch(&session, Command::RequestDelete).await;
-                            dispatch(&session, Command::ConfirmDelete).await;
+                            dispatch(&session, Command::DeleteTable).await;
                         },
                         move |this, cx, ()| {
                             let mut ix = 0;
@@ -4053,10 +4064,10 @@ impl Demo {
         if self.palette_flow.is_some() {
             return self.render_palette_flow(cx);
         }
-        if self.session.has_command_step() {
+        if self.session.state().command_step.is_some() {
             return self.render_command_step(cx);
         }
-        let Some(palette) = self.session.state().command_palette.clone() else {
+        let Some(palette) = self.session.state().command_palette else {
             return div().into_any_element();
         };
         let primary = cx.theme().colors.primary;
@@ -5193,13 +5204,13 @@ impl Render for Demo {
         }
         if self.seed_rename_field {
             self.seed_rename_field = false;
-            let draft = self.session.with_state(|state| state.rename_draft.clone());
+            let draft = self.session.state().rename_draft;
             self.rename_field
                 .update(cx, |field, cx| field.set_text(&draft, window, cx));
         }
         if self.seed_column_field {
             self.seed_column_field = false;
-            if let Some(editor) = self.session.column_editor() {
+            if let Some(editor) = self.session.state().column_editor {
                 self.column_field
                     .update(cx, |field, cx| field.set_text(&editor.name, window, cx));
             }
@@ -5211,7 +5222,9 @@ impl Render for Demo {
         let colors = cx.theme().colors;
         let insets = window.insets().effective();
         let note_active = matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_)));
-        let palette_open = self.session.palette_or_step_open() || self.palette_flow.is_some();
+        let palette_open = self.session.state().command_palette.is_some()
+            || self.session.state().command_step.is_some()
+            || self.palette_flow.is_some();
         let note_status = if note_active {
             let source = self.notes.state().displayed_source().to_string();
             let (chars, line_count) = note_counts(&source);
@@ -5542,14 +5555,12 @@ mod tests {
         let before = session
             .state()
             .column_editor
-            .clone()
             .expect("open editor")
             .kind_index;
         pollster::block_on(cycle_column_kind(&session, 1));
         let after = session
             .state()
             .column_editor
-            .clone()
             .expect("open editor")
             .kind_index;
         assert_eq!(after, (before + 1) % ColumnKind::OPTIONS.len());
@@ -5571,11 +5582,8 @@ mod tests {
     #[test]
     fn deleting_a_table_through_the_session_leaves_a_table() {
         let session = session();
-        session.request_delete();
-        assert!(session.state().pending_delete.is_some());
-        pollster::block_on(session.confirm_delete()).expect("delete the table");
+        pollster::block_on(session.delete_table()).expect("delete the table");
         let state = session.state();
-        assert!(state.pending_delete.is_none());
         assert!(
             state.table_id.is_some(),
             "the session seeds a replacement table"
@@ -6286,14 +6294,11 @@ mod tests {
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("inbox", "# Inbox")).expect("create");
         pollster::block_on(notes.select_note_by_name("inbox")).expect("select");
-        let uid_before = notes.state().selected.clone().expect("selected").uid;
+        let uid_before = notes.state().selected.expect("selected").uid;
         let new_slug = pollster::block_on(rename_note_to(&notes, "groceries")).expect("rename");
         assert_eq!(new_slug, "groceries");
         let state = notes.state();
-        assert_eq!(
-            state.selected.clone().expect("still selected").uid,
-            uid_before
-        );
+        assert_eq!(state.selected.expect("still selected").uid, uid_before);
         assert!(state.notes.iter().any(|n| n.id.as_str() == "groceries"));
     }
 
@@ -6308,7 +6313,7 @@ mod tests {
 
         pollster::block_on(follow_link_to(&notes, "n1"));
         let state = notes.state();
-        assert_eq!(state.selected.clone().expect("selected").as_str(), "n1");
+        assert_eq!(state.selected.expect("selected").as_str(), "n1");
         assert!(
             state
                 .backlinks
@@ -6325,17 +6330,11 @@ mod tests {
             .clone();
 
         pollster::block_on(open_note_by_id(&notes, &inbox_id));
-        assert_eq!(
-            notes.state().selected.clone().expect("selected").as_str(),
-            "inbox"
-        );
+        assert_eq!(notes.state().selected.expect("selected").as_str(), "inbox");
 
         // Following an unresolved link creates the target note.
         pollster::block_on(follow_link_to(&notes, "Fresh"));
-        assert_eq!(
-            notes.state().selected.clone().expect("selected").as_str(),
-            "fresh"
-        );
+        assert_eq!(notes.state().selected.expect("selected").as_str(), "fresh");
     }
 
     #[test]
@@ -6474,14 +6473,12 @@ mod tests {
         let before = session
             .state()
             .column_editor
-            .clone()
             .expect("open editor")
             .kind_index;
         session.cycle_column_editor_kind(1);
         let after = session
             .state()
             .column_editor
-            .clone()
             .expect("open editor")
             .kind_index;
         assert_eq!(after, (before + 1) % ColumnKind::OPTIONS.len());

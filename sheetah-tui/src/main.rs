@@ -43,9 +43,6 @@ struct App {
     workspace_dir: Option<PathBuf>,
     /// Control channel for the vault watcher thread (re-watch on switch).
     vault_watch: Option<std::sync::mpsc::Sender<WatchCommand>>,
-    /// Vault paths changed while the spreadsheet view was showing;
-    /// applied incrementally on entering the notes view.
-    pending_vault_changes: Vec<PathBuf>,
     notes_scroll: u16,
     /// Vim-mode `g` prefix pending in the notes list (`gg`/`gf` sequences).
     notes_pending_g: bool,
@@ -61,11 +58,9 @@ struct App {
 /// Events driving the interactive loop: terminal input and debounced
 /// vault-change ticks from the file watcher thread. Neither blocks the loop:
 /// the watcher runs on its own thread and only sends coalesced ticks.
-#[derive(Debug)]
 enum AppEvent {
     Term(Event),
-    /// Debounced vault change with the coalesced changed paths.
-    VaultChanged(Vec<PathBuf>),
+    VaultChanged,
 }
 
 /// Commands understood by the vault watcher thread.
@@ -171,7 +166,6 @@ async fn run_tui(
         // session's vault, discarding a `--vault` override's session.
         workspace_dir: Some(workspace_dir.clone()),
         vault_watch: None,
-        pending_vault_changes: Vec::new(),
         tree,
         tree_view,
         palette: theme::Palette::load(&settings.appearance),
@@ -251,30 +245,16 @@ fn spawn_vault_watcher(
             }
             match notify_rx.recv_timeout(std::time::Duration::from_millis(50)) {
                 Ok(Ok(event)) => {
-                    let mut paths: Vec<std::path::PathBuf> = event
-                        .paths
-                        .iter()
-                        .filter(|path| is_markdown_path(path))
-                        .cloned()
-                        .collect();
-                    if paths.is_empty() {
+                    let markdown = event.paths.iter().any(|path| is_markdown_path(path));
+                    if !markdown {
                         continue;
                     }
-                    // Coalesce a burst into one tick after a quiet period,
-                    // carrying every changed path for incremental refresh.
-                    while let Ok(Ok(more)) =
-                        notify_rx.recv_timeout(std::time::Duration::from_millis(250))
-                    {
-                        paths.extend(
-                            more.paths
-                                .iter()
-                                .filter(|path| is_markdown_path(path))
-                                .cloned(),
-                        );
-                    }
-                    paths.sort();
-                    paths.dedup();
-                    if events.send(AppEvent::VaultChanged(paths)).is_err() {
+                    // Coalesce a burst into one tick after a quiet period.
+                    while notify_rx
+                        .recv_timeout(std::time::Duration::from_millis(250))
+                        .is_ok()
+                    {}
+                    if events.send(AppEvent::VaultChanged).is_err() {
                         break;
                     }
                 }
@@ -323,15 +303,9 @@ async fn run_loop(
                 }
             }
             AppEvent::Term(_) => {}
-            AppEvent::VaultChanged(paths) => {
-                if app.view == View::Notes {
-                    if let Err(error) = app.notes.refresh_changed(&paths).await {
-                        eprintln!("sheetah: notes refresh failed: {error}");
-                    }
-                } else {
-                    // Not looking at notes: bank the paths and apply them
-                    // when the notes view is entered.
-                    app.pending_vault_changes.extend(paths);
+            AppEvent::VaultChanged => {
+                if let Err(error) = app.notes.refresh().await {
+                    eprintln!("sheetah: notes refresh failed: {error}");
                 }
             }
         }
@@ -359,15 +333,8 @@ async fn handle_app_key(
                         app.pane = Pane::Grid;
                         app.view = View::Notes;
                         app.notes_scroll = 0;
-                        // Entering the notes surface resyncs from the store
-                        // (edits/renames): apply banked watcher paths
-                        // incrementally when there are any, else full refresh.
-                        if app.pending_vault_changes.is_empty() {
-                            let _ = app.notes.refresh().await;
-                        } else {
-                            let pending = std::mem::take(&mut app.pending_vault_changes);
-                            let _ = app.notes.refresh_changed(&pending).await;
-                        }
+                        // Entering the notes surface resyncs from the store (edits/renames).
+                        let _ = app.notes.refresh().await;
                     }
                 }
             }
@@ -419,8 +386,6 @@ async fn sync_workspace_notes(app: &mut App) {
     if let Some(vault) = notes_vault_path.clone() {
         app.notes = sheetah_model::frontend::local_notes(vault.clone());
         let _ = app.notes.open().await;
-        // Banked paths belong to the previous vault.
-        app.pending_vault_changes.clear();
         if let Some(tx) = &app.vault_watch {
             let _ = tx.send(WatchCommand::Watch(vault));
         }
@@ -522,10 +487,10 @@ async fn handle_notes_key(
             match key.code {
                 KeyCode::Char('s') => app.notes.commit_edit().await?,
                 KeyCode::Char('z') => {
-                    app.notes.undo();
+                    app.notes.undo().await;
                 }
                 KeyCode::Char('y') => {
-                    app.notes.redo();
+                    app.notes.redo().await;
                 }
                 KeyCode::Char('a') => {
                     app.notes.select_all();
@@ -536,6 +501,14 @@ async fn handle_notes_key(
             match key.code {
                 KeyCode::Char('p') => app.notes.begin_quick_switch(),
                 KeyCode::Char('f') => app.notes.begin_full_text_search(),
+                // Undo/redo in list mode too, so a just-deleted note can be
+                // restored without re-entering the editor.
+                KeyCode::Char('z') => {
+                    app.notes.undo().await;
+                }
+                KeyCode::Char('y') => {
+                    app.notes.redo().await;
+                }
                 _ => {}
             }
         }
@@ -560,12 +533,6 @@ async fn handle_notes_key(
     }
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     match mode {
-        NotesInputMode::ConfirmDelete => match key.code {
-            KeyCode::Char('q') => return Ok(true),
-            KeyCode::Char('y') | KeyCode::Char('Y') => app.notes.confirm_delete().await?,
-            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => app.notes.cancel_delete(),
-            _ => {}
-        },
         NotesInputMode::TagFilter => match key.code {
             KeyCode::Enter => app.notes.apply_tag_filter().await?,
             KeyCode::Esc => app.notes.cancel_tag_filter(),
@@ -630,7 +597,7 @@ async fn handle_notes_key(
                 let source = format!("---\ntitle: {name}\n---\n\n");
                 app.notes.create_note(&name, source).await?;
             }
-            KeyCode::Char('d') => app.notes.request_delete(),
+            KeyCode::Char('d') => app.notes.delete_note().await?,
             KeyCode::Char('q') => return Ok(true),
             _ => {}
         },
@@ -819,11 +786,6 @@ mod tests {
         assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
         assert!(!session.state().renaming);
 
-        assert!(!handle_key(&session, key(KeyCode::Char('d'))).await?);
-        assert!(session.state().pending_delete.is_some());
-        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
-        assert!(session.state().pending_delete.is_none());
-
         let rows = session.state().cells.len();
         let columns = session.state().cells[0].len();
         assert!(!handle_key(&session, key(KeyCode::Char('a'))).await?);
@@ -844,21 +806,15 @@ mod tests {
 
         // '/' opens a filter draft for the selected column.
         assert!(!handle_key(&session, key(KeyCode::Char('/'))).await?);
-        let draft = session.state().filter_draft.clone().expect("filter draft");
+        let draft = session.state().filter_draft.expect("filter draft");
         assert_eq!(draft.column, session.state().selected_column());
         assert_eq!(draft.text, "");
 
         // Typed characters and backspace edit the draft.
         assert!(!handle_key(&session, key(KeyCode::Char('9'))).await?);
-        assert_eq!(
-            session.state().filter_draft.clone().expect("draft").text,
-            "9"
-        );
+        assert_eq!(session.state().filter_draft.expect("draft").text, "9");
         assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
-        assert_eq!(
-            session.state().filter_draft.clone().expect("draft").text,
-            ""
-        );
+        assert_eq!(session.state().filter_draft.expect("draft").text, "");
 
         // Enter applies: every seeded cell is "0", so "9" hides every row.
         assert!(!handle_key(&session, key(KeyCode::Char('9'))).await?);
@@ -870,10 +826,7 @@ mod tests {
 
         // '/' again seeds the draft with the current filter; emptying it and applying clears.
         assert!(!handle_key(&session, key(KeyCode::Char('/'))).await?);
-        assert_eq!(
-            session.state().filter_draft.clone().expect("draft").text,
-            "9"
-        );
+        assert_eq!(session.state().filter_draft.expect("draft").text, "9");
         assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
         assert!(!handle_key(&session, key(KeyCode::Enter)).await?);
         let state = session.state();
@@ -923,26 +876,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn confirm_delete_keys_cancel_confirm_and_quit() -> Result<(), Box<dyn Error>> {
+    async fn delete_key_deletes_immediately_and_undo_restores() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
-
-        session.request_delete();
-        assert!(!handle_key(&session, key(KeyCode::Char('n'))).await?);
-        assert!(session.state().pending_delete.is_none());
-
-        session.request_delete();
-        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
-        assert!(session.state().pending_delete.is_none());
 
         session.create_table().await?;
         assert_eq!(session.state().tables.len(), 2);
         let original = session.state().table_id.expect("original table");
-        session.request_delete();
-        assert!(!handle_key(&session, key(KeyCode::Char('y'))).await?);
+
+        // d deletes with no confirmation; undo brings the table back.
+        assert!(!handle_key(&session, key(KeyCode::Char('d'))).await?);
         assert_eq!(session.state().tables.len(), 1);
         assert_ne!(session.state().table_id, Some(original));
 
-        session.request_delete();
+        session
+            .dispatch(sheetah_model::frontend::Command::Undo)
+            .await?;
+        assert_eq!(session.state().tables.len(), 2);
+        assert_eq!(session.state().table_id, Some(original));
+
         assert!(handle_key(&session, key(KeyCode::Char('q'))).await?);
         Ok(())
     }
@@ -1005,34 +956,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn confirm_column_delete_keys_cancel_confirm_and_quit() -> Result<(), Box<dyn Error>> {
+    async fn column_delete_key_deletes_immediately_and_undo_restores() -> Result<(), Box<dyn Error>>
+    {
         let (session, _db) = opened_session().await?;
 
-        // X asks for confirmation; n and Esc cancel without changing the grid.
+        // X deletes the selected column immediately, with no confirmation.
         session.select_cell(1, 0);
         assert!(!handle_key(&session, key(KeyCode::Char('X'))).await?);
-        assert_eq!(session.state().input_mode(), InputMode::ConfirmColumnDelete);
-        assert!(!handle_key(&session, key(KeyCode::Char('n'))).await?);
-        assert!(session.state().pending_column_delete.is_none());
-        assert_eq!(session.state().cells[0].len(), 4);
-
-        assert!(!handle_key(&session, key(KeyCode::Char('X'))).await?);
-        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
-        assert!(session.state().pending_column_delete.is_none());
-
-        // y confirms and the column is gone.
-        assert!(!handle_key(&session, key(KeyCode::Char('X'))).await?);
-        assert!(!handle_key(&session, key(KeyCode::Char('y'))).await?);
         let state = session.state();
+        assert_eq!(state.input_mode(), InputMode::Grid);
         assert!(state.cells.iter().all(|cells| cells.len() == 3));
         // Unnamed columns keep positional labels, so the survivors relabel like a reload.
         assert_eq!(state.column_names, vec!["A", "B", "C"]);
         assert_eq!(state.status, "saved");
 
-        // q still quits from the confirmation mode.
-        session.select_cell(0, 0);
-        assert!(!handle_key(&session, key(KeyCode::Char('X'))).await?);
-        assert!(handle_key(&session, key(KeyCode::Char('q'))).await?);
+        session
+            .dispatch(sheetah_model::frontend::Command::Undo)
+            .await?;
+        assert_eq!(session.state().cells[0].len(), 4);
         Ok(())
     }
 
@@ -1041,42 +982,27 @@ mod tests {
         let (session, _db) = opened_session().await?;
 
         session.begin_column_editor(0);
-        let original = session.state().column_editor.clone().expect("editor").name;
+        let original = session.state().column_editor.expect("editor").name;
         assert!(!handle_key(&session, key(KeyCode::Char('!'))).await?);
         assert_eq!(
-            session.state().column_editor.clone().expect("editor").name,
+            session.state().column_editor.expect("editor").name,
             format!("{original}!")
         );
         assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
         assert_eq!(
-            session.state().column_editor.clone().expect("editor").name,
+            session.state().column_editor.expect("editor").name,
             original
         );
 
-        let kind_index = session
-            .state()
-            .column_editor
-            .clone()
-            .expect("editor")
-            .kind_index;
+        let kind_index = session.state().column_editor.expect("editor").kind_index;
         assert!(!handle_key(&session, key(KeyCode::Up)).await?);
         assert_ne!(
-            session
-                .state()
-                .column_editor
-                .clone()
-                .expect("editor")
-                .kind_index,
+            session.state().column_editor.expect("editor").kind_index,
             kind_index
         );
         assert!(!handle_key(&session, key(KeyCode::Down)).await?);
         assert_eq!(
-            session
-                .state()
-                .column_editor
-                .clone()
-                .expect("editor")
-                .kind_index,
+            session.state().column_editor.expect("editor").kind_index,
             kind_index
         );
 
@@ -1199,30 +1125,15 @@ mod tests {
         assert_eq!(session.state().input_mode(), InputMode::CommandPalette);
 
         // Down/Up move the highlight while the full registry is listed.
-        let selected = session
-            .state()
-            .command_palette
-            .clone()
-            .expect("palette")
-            .selected;
+        let selected = session.state().command_palette.expect("palette").selected;
         assert!(!handle_key(&session, key(KeyCode::Down)).await?);
         assert_ne!(
-            session
-                .state()
-                .command_palette
-                .clone()
-                .expect("palette")
-                .selected,
+            session.state().command_palette.expect("palette").selected,
             selected
         );
         assert!(!handle_key(&session, key(KeyCode::Up)).await?);
         assert_eq!(
-            session
-                .state()
-                .command_palette
-                .clone()
-                .expect("palette")
-                .selected,
+            session.state().command_palette.expect("palette").selected,
             selected
         );
 
@@ -1230,24 +1141,14 @@ mod tests {
             assert!(!handle_key(&session, key(KeyCode::Char(character))).await?);
         }
         assert_eq!(
-            session
-                .state()
-                .command_palette
-                .clone()
-                .expect("palette")
-                .query,
+            session.state().command_palette.expect("palette").query,
             "add row"
         );
 
         // Backspace edits the query.
         assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
         assert_eq!(
-            session
-                .state()
-                .command_palette
-                .clone()
-                .expect("palette")
-                .query,
+            session.state().command_palette.expect("palette").query,
             "add ro"
         );
 
@@ -1283,16 +1184,6 @@ mod tests {
         let unsupported = key(KeyCode::F(1));
 
         assert!(!handle_key(&session, unsupported).await?);
-
-        session.request_delete();
-        assert!(!handle_key(&session, unsupported).await?);
-        assert!(session.state().pending_delete.is_some());
-        session.cancel_delete();
-
-        session.request_delete_column();
-        assert!(!handle_key(&session, unsupported).await?);
-        assert!(session.state().pending_column_delete.is_some());
-        session.cancel_delete_column();
 
         session.begin_rename();
         assert!(!handle_key(&session, unsupported).await?);
@@ -1339,7 +1230,6 @@ mod tests {
                 notes_pending_g: false,
                 workspace_dir: None,
                 vault_watch: None,
-                pending_vault_changes: Vec::new(),
                 tree,
                 tree_view,
                 palette: crate::theme::Palette::default(),
@@ -1436,19 +1326,12 @@ mod tests {
             notes_pending_g: false,
             workspace_dir: None,
             vault_watch: None,
-            pending_vault_changes: Vec::new(),
             tree: WorkspaceTree::new(),
             tree_view: TreeView::new(&WorkspaceTree::new()),
             palette: crate::theme::Palette::default(),
             last_recorded_note: None,
         };
-        let alpha_uid = app
-            .notes
-            .state()
-            .selected
-            .clone()
-            .expect("alpha selected")
-            .uid;
+        let alpha_uid = app.notes.state().selected.expect("alpha selected").uid;
 
         // Rename the note behind the session's back, then enter the notes tab.
         let alpha_id = note_id("Alpha");
@@ -1529,14 +1412,11 @@ mod tests {
         assert_eq!(app.notes.state().tag_filter.as_deref(), Some("travel"));
         assert_eq!(app.notes.state().visible_notes().len(), 1);
 
+        // d deletes immediately; undo restores the note.
         handle_app_key(&mut app, key(KeyCode::Char('d'))).await?;
-        assert!(app.notes.state().pending_delete.is_some());
-        handle_app_key(&mut app, key(KeyCode::Char('n'))).await?;
-        assert!(app.notes.state().pending_delete.is_none());
-
-        handle_app_key(&mut app, key(KeyCode::Char('d'))).await?;
-        handle_app_key(&mut app, key(KeyCode::Char('y'))).await?;
         assert_eq!(app.notes.state().notes.len(), 1);
+        assert!(app.notes.undo().await);
+        assert_eq!(app.notes.state().notes.len(), 2);
         Ok(())
     }
 
@@ -1562,7 +1442,7 @@ mod tests {
         // Non-vim follow binding: `f` in the list (Enter still edits).
         handle_app_key(&mut app, key(KeyCode::Char('f'))).await?;
         assert_eq!(
-            app.notes.selected_note().map(|id| id.as_str().to_string()),
+            app.notes.state().selected.map(|id| id.as_str().to_string()),
             Some("beta".to_string())
         );
         Ok(())
@@ -1590,7 +1470,7 @@ mod tests {
         ) -> Result<bool, Box<dyn Error>> {
             super::handle_app_key(app, key(code), vim).await
         }
-        let selected = |app: &App| app.notes.selected_note().map(|id| id.as_str().to_string());
+        let selected = |app: &App| app.notes.state().selected.map(|id| id.as_str().to_string());
 
         press(&mut app, KeyCode::Char('j'), &vim).await?;
         assert_eq!(selected(&app).as_deref(), Some("beta"));
@@ -1741,10 +1621,7 @@ mod tests {
         let tick = rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("markdown change ticks");
-        assert!(
-            matches!(&tick, AppEvent::VaultChanged(paths) if paths.iter().any(|p| p.ends_with("alpha.md"))),
-            "tick carries the changed paths: {tick:?}"
-        );
+        assert!(matches!(tick, AppEvent::VaultChanged));
 
         std::fs::remove_dir_all(&vault).ok();
     }
