@@ -4765,10 +4765,52 @@ impl Demo {
             .children(view_chips);
 
         let editor_column = state.column_editor.as_ref().map(|editor| editor.column);
+        let all_widths: Vec<u16> = state
+            .desired_column_widths()
+            .into_iter()
+            .map(|w| w as u16)
+            .collect();
+        let (start_col, end_col) = {
+            let selected = selected_col as usize;
+            let total = all_widths.len();
+            if total == 0 {
+                (0, 0)
+            } else {
+                let selected = selected.min(total - 1);
+                let mut start = selected;
+                let mut used = all_widths[selected];
+                let available: u16 = 140;
+                while start > 0 {
+                    let next = all_widths[start - 1];
+                    if used.saturating_add(next) > available {
+                        break;
+                    }
+                    start -= 1;
+                    used = used.saturating_add(next);
+                }
+                let mut end = selected + 1;
+                while end < total {
+                    let next = all_widths[end];
+                    if used.saturating_add(next) > available {
+                        break;
+                    }
+                    end += 1;
+                    used = used.saturating_add(next);
+                }
+                (start, end)
+            }
+        };
+        let total_rows = state.row_order.len();
+        let selected_row = state.selected_row() as usize;
+        let row_window: usize = 200;
+        let row_start = selected_row
+            .saturating_sub(row_window / 2)
+            .min(total_rows.saturating_sub(row_window));
+        let row_end = (row_start + row_window).min(total_rows);
         let header = div()
             .flex()
             .child(div().w_8())
-            .children((0..columns).map(|c| {
+            .children((start_col..end_col).map(|c| {
                 div()
                     .flex_1()
                     .text_center()
@@ -4850,7 +4892,7 @@ impl Demo {
                 )
         });
 
-        let rows: Vec<AnyElement> = (0..state.row_order.len())
+        let rows: Vec<AnyElement> = (row_start..row_end)
             .map(|r| {
                 div()
                     .flex()
@@ -4867,7 +4909,7 @@ impl Demo {
                             })
                             .child(format!("{}", r + 1)),
                     )
-                    .children((0..columns).map(|c| {
+                    .children((start_col..end_col).map(|c| {
                         let text = state.displayed_cell(c as u32, r as u32).to_owned();
                         let mut cell = div()
                             .flex_1()
