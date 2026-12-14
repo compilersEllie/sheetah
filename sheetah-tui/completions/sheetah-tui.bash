@@ -4,7 +4,7 @@ _sheetah_tui() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
     command="${COMP_WORDS[1]:-}"
-    commands="commands backends tables show new delete import export undo redo notes completions help"
+    commands="commands workspace backends tables show new delete import export undo redo notes completions help"
 
     COMPREPLY=()
     if (( COMP_CWORD == 1 )); then
@@ -53,6 +53,21 @@ _sheetah_tui() {
                 else
                     mapfile -t COMPREPLY < <(compgen -f -- "${cur}")
                 fi
+            fi
+            ;;
+        workspace)
+            if (( COMP_CWORD == 2 )); then
+                mapfile -t COMPREPLY < <(compgen -W "show create switch" -- "${cur}")
+            elif (( COMP_CWORD == 3 )); then
+                case "${prev}" in
+                    create|switch)
+                        if declare -F _filedir >/dev/null; then
+                            _filedir -d
+                        else
+                            mapfile -t COMPREPLY < <(compgen -d -- "${cur}")
+                        fi
+                        ;;
+                esac
             fi
             ;;
         completions)
