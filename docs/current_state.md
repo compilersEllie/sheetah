@@ -151,6 +151,22 @@ llvm` when `ptrace` is unavailable. Test counts change as tests are added; list 
 `SHEETAH_SCREENSHOT_NAME` and `scripts/capture-screenshot.sh NAME`; the TUI screenshot is
 regenerated with `scripts/capture-tui-screenshot.sh`. See [`screenshots.md`](screenshots.md).
 
+Code scanning is **advanced setup**, defined in-repo in
+[`codeql.yml`](../.github/workflows/codeql.yml): a language matrix over actions, python,
+ruby, and rust, all `build-mode: none` (the only mode CodeQL supports for Rust), on push/PR
+to `main` plus a weekly Monday schedule. It replaced the managed Default setup (now disabled
+repo-side, `state: not-configured`): the two cannot be mixed — GitHub rejects advanced-setup
+SARIF uploads while default setup is enabled — and default setup's hidden dynamic-workflow
+Rust scan took ~10 minutes, so PRs showed "cannot determine the alerts introduced …
+/language:rust" warnings while it was pending. A transitional version of that warning may
+still appear on PRs opened across the switch, because the rust-only intermediate
+configuration from the first advanced-setup commit remains in `main`'s recent analysis set
+until it ages out; the scans themselves upload and pass either way. GitHub Actions versions
+(`codeql-action@v4`, `actions/checkout@v6`, …) are kept current by
+[`dependabot.yml`](../.github/dependabot.yml) (weekly, grouped minor/patch, majors as
+individual PRs); Rust dependencies are not Dependabot-managed — `Cargo.lock` plus the
+`cargo audit` step in `rust.yml` cover them. Verified 2026-12-14.
+
 ## `TableId` caveat
 
 `Table::id()` is a content-derived stable hash of the table's name, dependencies, derivation, and
