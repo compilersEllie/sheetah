@@ -67,18 +67,6 @@ pub fn draw(
     );
     draw_grid(frame, state, body[1], palette);
 
-    if let Some(prompt) = delete_prompt(state).or_else(|| column_delete_prompt(state)) {
-        let area = Rect {
-            x: body[1].x,
-            y: body[1].bottom().saturating_sub(3),
-            width: body[1].width,
-            height: 1,
-        };
-        frame.render_widget(
-            Paragraph::new(prompt).style(Style::default().fg(palette.danger)),
-            area,
-        );
-    }
     if let Some(prompt) = path_prompt_line(state) {
         let area = Rect {
             x: body[1].x,
@@ -269,8 +257,8 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: P
             let selected = state.is_selected(column as u32, row as u32);
             let cell_style = if selected {
                 Style::default()
-                    .fg(palette.background)
-                    .bg(palette.foreground)
+                    .fg(palette.accent_foreground)
+                    .bg(palette.accent)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
@@ -298,9 +286,7 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: P
             .border_style(Style::default().fg(palette.border)),
     );
     let mut table_state = TableState::default();
-    if total_rows > 0 {
-        table_state.select(Some(selected_row.min(total_rows - 1) - start_row));
-    }
+    table_state.select(Some(state.selected_row() as usize));
     frame.render_stateful_widget(table, area, &mut table_state);
 }
 
@@ -609,12 +595,6 @@ fn draw_popup(frame: &mut Frame, lines: &[String], title: &str, area: Rect, pale
     );
 }
 
-pub fn delete_prompt(state: &SpreadsheetState) -> Option<String> {
-    state
-        .pending_delete_name()
-        .map(|name| format!("Delete '{name}'? y = confirm, n/Esc = cancel"))
-}
-
 /// Draw the notes tab: the note list with links/backlinks, the rendered note, and chrome.
 pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16, palette: Palette) {
     let vertical = Layout::default()
@@ -678,9 +658,8 @@ pub fn notes_help_line(state: &NotesState) -> &'static str {
         }
         NotesInputMode::TagFilter => "type #tag  Enter apply  Esc cancel",
         NotesInputMode::Search => "type to search  ↑↓ move  Enter open  Esc close",
-        NotesInputMode::ConfirmDelete => "y confirm  n/Esc cancel",
         _ => {
-            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  f follow  d delete  Tab tables  q quit"
+            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  f follow  d delete  Ctrl+Z undo  Tab tables  q quit"
         }
     }
 }
@@ -698,17 +677,7 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
         .split(area);
 
     let visible = state.visible_notes();
-    let selected_index = state
-        .selected
-        .as_ref()
-        .and_then(|id| visible.iter().position(|note| &note.id == id));
-    // Only the viewport window of items is built (borders take 2 rows).
-    let (start, end) = visible_range(
-        selected_index.unwrap_or(0),
-        visible.len(),
-        chunks[0].height.saturating_sub(2) as usize,
-    );
-    let items: Vec<ListItem> = visible[start..end]
+    let items: Vec<ListItem> = visible
         .iter()
         .map(|note| {
             let selected = state.selected.as_ref() == Some(&note.id);
@@ -722,8 +691,12 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
             })
         })
         .collect();
+    let selected_index = state
+        .selected
+        .as_ref()
+        .and_then(|id| visible.iter().position(|note| &note.id == id));
     let mut list_state = ListState::default();
-    list_state.select(selected_index.map(|index| index - start));
+    list_state.select(selected_index);
     frame.render_stateful_widget(
         List::new(items).block(
             Block::default()
@@ -735,13 +708,9 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
         &mut list_state,
     );
 
-    // Links/backlinks lists have no selection: the widget shows the first
-    // windowful, so building more than that is pure waste.
-    let links_visible = chunks[1].height.saturating_sub(2) as usize;
     let links: Vec<ListItem> = state
         .links
         .iter()
-        .take(links_visible)
         .map(|link| {
             let label = link.display_text();
             let marker = if link.embed { "!" } else { "→" };
@@ -758,11 +727,9 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
         chunks[1],
     );
 
-    let backlinks_visible = chunks[2].height.saturating_sub(2) as usize;
     let backlinks: Vec<ListItem> = state
         .backlinks
         .iter()
-        .take(backlinks_visible)
         .map(|note| ListItem::new(format!("← {}", note.title)))
         .collect();
     frame.render_widget(
@@ -811,7 +778,7 @@ pub fn note_live_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static
 
     let draft_lines: Vec<&str> = state.draft.split('\n').collect();
     let document = render_markdown_cached(state.draft_body());
-    for line in &document.lines {
+    for line in document.lines.iter().cloned() {
         let draft_line = offset + line.source_line;
         if active.contains(&draft_line) {
             let raw = draft_lines.get(draft_line).copied().unwrap_or("");
@@ -840,7 +807,7 @@ pub fn note_live_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static
         }
         match &line.table {
             Some(table) => lines.push(note_table_line(table, palette)),
-            None => lines.push(note_line(line, palette)),
+            None => lines.push(note_line(&line, palette)),
         }
     }
     lines
@@ -998,7 +965,7 @@ fn note_markdown_lines(
 ) -> Vec<Line<'static>> {
     let document = render_markdown_cached(text);
     let mut lines = Vec::new();
-    for line in &document.lines {
+    for line in document.lines.iter().cloned() {
         if expand_notes
             && line.prefix.is_empty()
             && line.spans.len() == 1
@@ -1022,7 +989,7 @@ fn note_markdown_lines(
         }
         match &line.table {
             Some(table) => lines.push(note_table_line(table, palette)),
-            None => lines.push(note_line(line, palette)),
+            None => lines.push(note_line(&line, palette)),
         }
     }
     lines
@@ -1139,14 +1106,6 @@ fn split_task_text(text: &str) -> (&str, &str) {
     } else {
         (text, "")
     }
-}
-
-/// The confirmation line for a pending column deletion. The column is identified by its stored
-/// field id, so the prompt follows the column even if the selection moved since the request.
-pub fn column_delete_prompt(state: &SpreadsheetState) -> Option<String> {
-    state
-        .pending_column_delete_name()
-        .map(|name| format!("Delete column '{name}'? y = confirm, n/Esc = cancel"))
 }
 
 #[cfg(test)]
@@ -1284,7 +1243,7 @@ mod tests {
         let screen = render_text(&state, 80, 24);
         assert!(screen.contains("shown note"));
         assert!(!screen.contains("secret"));
-        assert!(state.column_heading(0).contains("▽"));
+        assert!(state.column_heading(0).contains("⊂"));
     }
 
     #[test]
@@ -1392,46 +1351,6 @@ mod tests {
         let screen = render_text(&state, 80, 24);
         assert!(screen.contains("Export CSV to: out.csv"));
         assert!(screen.contains("(Enter run, Esc cancel)"));
-    }
-
-    #[test]
-    fn delete_prompt_uses_the_pending_table_name() {
-        let mut state = state();
-        assert_eq!(delete_prompt(&state), None);
-        state.pending_delete = Some(TableId::new(2));
-        assert_eq!(
-            delete_prompt(&state),
-            Some("Delete 'Notes'? y = confirm, n/Esc = cancel".to_string())
-        );
-    }
-
-    #[test]
-    fn delete_prompt_falls_back_for_an_unknown_table() {
-        let mut state = state();
-        state.pending_delete = Some(TableId::new(999));
-        assert_eq!(
-            delete_prompt(&state),
-            Some("Delete 'this table'? y = confirm, n/Esc = cancel".to_string())
-        );
-    }
-
-    #[test]
-    fn column_delete_prompt_names_the_pending_column() {
-        let mut state = state();
-        assert_eq!(column_delete_prompt(&state), None);
-
-        state.pending_column_delete = Some(2);
-        assert_eq!(
-            column_delete_prompt(&state),
-            Some("Delete column 'Note'? y = confirm, n/Esc = cancel".to_string())
-        );
-
-        // A field the state no longer maps still renders a prompt.
-        state.column_field_ids = vec![1];
-        assert_eq!(
-            column_delete_prompt(&state),
-            Some("Delete column 'this column'? y = confirm, n/Esc = cancel".to_string())
-        );
     }
 
     #[test]
@@ -1578,27 +1497,17 @@ mod tests {
     }
 
     #[test]
-    fn draw_renders_delete_prompt_and_column_editor_popup() {
+    fn draw_renders_column_editor_popup() {
         let mut state = state();
-        state.pending_delete = Some(TableId::new(999));
         state.column_editor = Some(ColumnEditor {
             column: 0,
             name: "Total".to_string(),
             kind_index: 2,
         });
         let screen = render_text(&state, 80, 24);
-        assert!(screen.contains("Delete 'this table'?"));
         assert!(screen.contains("Column"));
         assert!(screen.contains("Type options:"));
         assert!(screen.contains("Total"));
-    }
-
-    #[test]
-    fn draw_renders_the_column_delete_prompt() {
-        let mut state = state();
-        state.pending_column_delete = Some(1);
-        let screen = render_text(&state, 80, 24);
-        assert!(screen.contains("Delete column 'Amount'?"));
     }
 
     #[test]

@@ -21,8 +21,11 @@ pub struct Palette {
     pub surface_hover: Color,
     pub border: Color,
     pub selected: Color,
+    /// The owned accent: transient selection/focus and primary actions.
+    pub accent: Color,
+    /// Text drawn on top of `accent`.
+    pub accent_foreground: Color,
     pub muted_foreground: Color,
-    pub danger_background: Color,
     pub danger: Color,
     pub link: Color,
     /// Inline-code background, blended over `background`.
@@ -30,9 +33,9 @@ pub struct Palette {
 }
 
 impl Default for Palette {
-    /// Catppuccin Mocha, the shipped default GPUI also falls back to.
+    /// Tokyo Night, the shipped dark default GPUI also falls back to.
     fn default() -> Self {
-        Self::from_theme(&ThemePalette::catppuccin_mocha())
+        Self::from_theme(&ThemePalette::tokyo_night())
     }
 }
 
@@ -61,8 +64,9 @@ impl Palette {
             surface_hover: on_background(theme.surface_hover),
             border: on_background(theme.border),
             selected: on_background(theme.selected),
+            accent: on_background(theme.accent),
+            accent_foreground: on_background(theme.accent_foreground),
             muted_foreground: on_background(theme.muted_foreground),
-            danger_background: on_background(theme.danger_background),
             danger: on_background(theme.danger),
             link: on_background(theme.link),
             code_background: on_background(theme.code_background),
@@ -97,21 +101,23 @@ mod tests {
     use sheetah_model::frontend::ColorMode;
 
     #[test]
-    fn default_palette_is_catppuccin_mocha() {
+    fn default_palette_is_tokyo_night() {
         let palette = Palette::default();
-        assert_eq!(palette.background, Color::Rgb(0x1e, 0x1e, 0x2e));
-        assert_eq!(palette.foreground, Color::Rgb(0xcd, 0xd6, 0xf4));
-        assert_eq!(palette.muted_foreground, Color::Rgb(0x93, 0x99, 0xb2));
-        assert_eq!(palette.border, Color::Rgb(0x45, 0x47, 0x5a));
-        assert_eq!(palette.selected, Color::Rgb(0x58, 0x5b, 0x70));
-        assert_eq!(palette.danger, Color::Rgb(0xe8, 0x11, 0x23));
-        assert_eq!(palette.link, Color::Rgb(0x47, 0x99, 0xeb));
+        assert_eq!(palette.background, Color::Rgb(0x1a, 0x1b, 0x26));
+        assert_eq!(palette.foreground, Color::Rgb(0xc0, 0xca, 0xf5));
+        assert_eq!(palette.muted_foreground, Color::Rgb(0x73, 0x7a, 0xa2));
+        assert_eq!(palette.border, Color::Rgb(0x41, 0x48, 0x68));
+        assert_eq!(palette.selected, Color::Rgb(0x28, 0x34, 0x57));
+        assert_eq!(palette.accent, Color::Rgb(0x7a, 0xa2, 0xf7));
+        assert_eq!(palette.accent_foreground, Color::Rgb(0x1a, 0x1b, 0x26));
+        assert_eq!(palette.danger, Color::Rgb(0xf7, 0x76, 0x8e));
+        assert_eq!(palette.link, Color::Rgb(0x7a, 0xa2, 0xf7));
     }
 
     #[test]
     fn translucent_code_background_blends_over_the_background() {
-        // #ffffff14 (alpha 20) over Mocha base #1e1e2e.
-        assert_eq!(Palette::default().code_background, Color::Rgb(47, 47, 62));
+        // #ffffff14 (alpha 20) over Tokyo Night base #1a1b26.
+        assert_eq!(Palette::default().code_background, Color::Rgb(43, 44, 55));
     }
 
     #[test]

@@ -14,11 +14,11 @@ use crate::note::{
     set_frontmatter_property,
 };
 use crate::note_search::{SearchHit, body_hits_from_index, unified_search_hits};
-use crate::note_store::{NoteStore, is_markdown_path};
+use crate::note_store::NoteStore;
 use crate::search_index::{SearchQuery, TextSearchIndex, parse_search_query};
-use crate::session::{CowGuard, error_status};
+use crate::session::error_status;
 use crate::tags::parse_tag_query;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
@@ -27,7 +27,6 @@ use tokio::sync::RwLock;
 /// priority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NotesInputMode {
-    ConfirmDelete,
     Search,
     TagFilter,
     Property,
@@ -98,7 +97,6 @@ pub struct NotesState {
     pub search_query: String,
     pub search_results: Vec<SearchHit>,
     pub search_selected: usize,
-    pub pending_delete: Option<NoteId>,
     /// Parsed frontmatter of the selected note, shown in the properties panel.
     pub frontmatter: Frontmatter,
     /// Inline property edit in progress, if any.
@@ -224,9 +222,7 @@ impl NotesState {
     }
 
     pub fn input_mode(&self) -> NotesInputMode {
-        if self.pending_delete.is_some() {
-            NotesInputMode::ConfirmDelete
-        } else if self.search_mode.is_some() {
+        if self.search_mode.is_some() {
             NotesInputMode::Search
         } else if self.tag_filter_editing {
             NotesInputMode::TagFilter
@@ -251,7 +247,7 @@ impl NotesState {
 
     /// Lazily refresh every cached [`NoteId`] label in visible state from the note list: a note
     /// renamed outside this session (or by it) keeps its uid, and holders of its id — selection,
-    /// pending delete, backlinks, search hits, transclusions — pick up the new name here instead
+    /// backlinks, search hits, transclusions — pick up the new name here instead
     /// of matching on a stale slug. Uids with no list entry keep their last known label.
     fn refresh_labels(&mut self) {
         fn fresh<'a>(notes: &'a [NoteSummary], id: &NoteId) -> Option<&'a NoteSummary> {
@@ -262,11 +258,6 @@ impl NotesState {
             && let Some(summary) = fresh(&self.notes, selected)
         {
             *selected = summary.id.clone();
-        }
-        if let Some(pending) = &mut self.pending_delete
-            && let Some(summary) = fresh(&self.notes, pending)
-        {
-            *pending = summary.id.clone();
         }
         for backlink in &mut self.backlinks {
             if let Some(summary) = fresh(&self.notes, &backlink.id) {
@@ -357,10 +348,15 @@ async fn load_note_view<S: NoteStore>(store: &S, note: &ParsedNote) -> Result<No
 /// UI keeps rendering the latest snapshot.
 pub struct NotesSession<S: NoteStore> {
     store: Arc<RwLock<S>>,
-    state: Arc<Mutex<Arc<NotesState>>>,
+    state: Arc<Mutex<NotesState>>,
     version: Arc<Mutex<u64>>,
     undo_stack: Arc<Mutex<VecDeque<EditorSnapshot>>>,
     redo_stack: Arc<Mutex<VecDeque<EditorSnapshot>>>,
+    /// Deleted notes kept for undo (most recent last), with their full source
+    /// so undo restores the identical file under the same uid.
+    deleted_notes: Arc<Mutex<VecDeque<DeletedNote>>>,
+    /// Notes restored by undo, kept so redo can delete them again.
+    deleted_redo: Arc<Mutex<VecDeque<DeletedNote>>>,
     /// Lazily built body-search index over the loaded summaries (document
     /// id = summary position), rebuilt only on invalidation — never per
     /// keystroke. See `ensure_search_cache`.
@@ -371,6 +367,13 @@ pub struct NotesSession<S: NoteStore> {
 struct SearchCache {
     index: crate::search_index::TextSearchIndex,
     summaries: Vec<NoteSummary>,
+}
+
+/// A deleted note kept for undo/redo: its identity and full source at deletion.
+#[derive(Clone)]
+struct DeletedNote {
+    id: NoteId,
+    source: String,
 }
 
 /// One restorable point of an edit session.
@@ -414,6 +417,15 @@ fn push_undo(
     redo.lock().expect("redo lock").clear();
 }
 
+/// Push a deleted note onto an undo/redo stack, bounded like editor history.
+fn push_deleted(stack: &Mutex<VecDeque<DeletedNote>>, deleted: DeletedNote) {
+    let mut stack = stack.lock().expect("deleted notes lock");
+    if stack.len() == HISTORY_LIMIT {
+        stack.pop_front();
+    }
+    stack.push_back(deleted);
+}
+
 impl<S: NoteStore> Clone for NotesSession<S> {
     fn clone(&self) -> Self {
         Self {
@@ -422,6 +434,8 @@ impl<S: NoteStore> Clone for NotesSession<S> {
             version: Arc::clone(&self.version),
             undo_stack: Arc::clone(&self.undo_stack),
             redo_stack: Arc::clone(&self.redo_stack),
+            deleted_notes: Arc::clone(&self.deleted_notes),
+            deleted_redo: Arc::clone(&self.deleted_redo),
             search_cache: Arc::clone(&self.search_cache),
         }
     }
@@ -433,13 +447,15 @@ impl<S: NoteStore> NotesSession<S> {
     pub fn new(store: Arc<RwLock<S>>) -> Self {
         Self {
             store,
-            state: Arc::new(Mutex::new(Arc::new(NotesState {
+            state: Arc::new(Mutex::new(NotesState {
                 status: "loading".to_owned(),
                 ..NotesState::default()
-            }))),
+            })),
             version: Arc::new(Mutex::new(0)),
             undo_stack: Arc::new(Mutex::new(VecDeque::new())),
             redo_stack: Arc::new(Mutex::new(VecDeque::new())),
+            deleted_notes: Arc::new(Mutex::new(VecDeque::new())),
+            deleted_redo: Arc::new(Mutex::new(VecDeque::new())),
             search_cache: Arc::new(Mutex::new(None)),
         }
     }
@@ -500,19 +516,9 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
-    /// Lock the state for mutation. Mutable access through the guard goes
-    /// through `Arc::make_mut` (see `CowGuard` in `session.rs`), so
-    /// snapshots already handed out by [`Self::state`] stay stable.
-    fn state_mut(&self) -> CowGuard<'_, NotesState> {
-        CowGuard::new(self.state.lock().expect("notes state lock"))
-    }
-
-    /// Take a snapshot of the state for rendering or input handling. This
-    /// is an `Arc` clone (refcount bump), not a deep clone: the snapshot
-    /// stays valid and unchanged while the session keeps editing, because
-    /// mutation goes through copy-on-write (see [`CowGuard`]).
-    pub fn state(&self) -> Arc<NotesState> {
-        Arc::clone(&self.state.lock().expect("notes state lock"))
+    /// Take a snapshot of the state for rendering or input handling.
+    pub fn state(&self) -> NotesState {
+        self.state.lock().expect("notes state lock").clone()
     }
 
     /// Borrow the state briefly without cloning it. The closure runs under
@@ -520,7 +526,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// must not call back into the session (the lock is not re-entrant),
     /// and must not be held across an `await`.
     pub fn with_state<R>(&self, read: impl FnOnce(&NotesState) -> R) -> R {
-        read(&self.state_mut())
+        read(&self.state.lock().expect("notes state lock"))
     }
 
     /// Uid of the selected note, if any (last-opened persistence checks).
@@ -600,7 +606,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// passing an id whose label is stale still selects the note (and refreshes the label).
     pub async fn select_note(&self, id: NoteId) -> Result<()> {
         {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("notes state lock");
             if state
                 .selected
                 .as_ref()
@@ -724,7 +730,7 @@ impl<S: NoteStore> NotesSession<S> {
         // (rebuilt lazily by the search re-run below or the next keystroke).
         self.invalidate_search_cache();
         let (selected_uid, guarded, search) = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("notes state lock");
             (
                 state.selected.as_ref().map(|id| id.uid),
                 state.editing || state.property_edit.is_some(),
@@ -757,18 +763,10 @@ impl<S: NoteStore> NotesSession<S> {
                     let body_hits = if query.trim().is_empty() {
                         Vec::new()
                     } else {
-                        let uids: Vec<NoteUid> =
-                            notes.iter().map(|summary| summary.id.uid).collect();
-                        let bodies = store.bodies_for(&uids).await;
-                        let positions: HashMap<NoteUid, usize> = notes
-                            .iter()
-                            .enumerate()
-                            .map(|(position, summary)| (summary.id.uid, position))
-                            .collect();
                         let mut index = TextSearchIndex::new();
-                        for (uid, body) in bodies {
-                            if let Some(&position) = positions.get(&uid) {
-                                index.add(position as u64, body);
+                        for (position, summary) in notes.iter().enumerate() {
+                            if let Ok(note) = store.get_note(&summary.id.uid).await {
+                                index.add(position as u64, note.body);
                             }
                         }
                         let hits = body_hits_from_index(&parsed_query, &notes, &index);
@@ -833,101 +831,11 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
-    /// Refresh only what the given vault paths changed, for watcher-driven
-    /// updates. Paths outside the vault root (the store scan is
-    /// root-level) and non-note files are ignored; a change set that
-    /// alters no summary and not the selected note's source — the common
-    /// own-save echo — point-updates cached search bodies and leaves
-    /// state (including status) untouched. Anything structural (summary
-    /// changes, a changed selected note) escalates to a full [`refresh`].
-    /// Stores without a filesystem root fall back to [`refresh`] outright.
-    pub async fn refresh_changed(&self, changed_paths: &[PathBuf]) -> Result<()> {
-        let root = {
-            let store = self.store.read().await;
-            store.media_root()
-        };
-        let Some(root) = root else {
-            return self.refresh().await;
-        };
-        let relevant: Vec<PathBuf> = changed_paths
-            .iter()
-            .filter(|path| {
-                path.parent() == Some(root.as_path())
-                    && is_markdown_path(path)
-                    && path
-                        .file_stem()
-                        .and_then(|stem| stem.to_str())
-                        .is_some_and(|stem| normalize_note_id(stem).is_some())
-            })
-            .cloned()
-            .collect();
-        if relevant.is_empty() {
-            return Ok(());
-        }
-
-        let notes = {
-            let store = self.store.read().await;
-            store.list_notes().await?
-        };
-        let (summaries_changed, guarded, search_open, selected_uid, selected_source) = {
-            let state = self.state_mut();
-            (
-                notes != state.notes,
-                state.editing || state.property_edit.is_some(),
-                state.search_mode.is_some(),
-                state.selected.as_ref().map(|id| id.uid),
-                state.source.clone(),
-            )
-        };
-        if summaries_changed {
-            return self.refresh().await;
-        }
-
-        let changed_uids: Vec<NoteUid> = {
-            let state = self.state_mut();
-            let mut uids: Vec<NoteUid> = Vec::new();
-            for path in &relevant {
-                if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
-                    && let Some(id) = state.note_id_for_name(stem)
-                    && !uids.contains(&id.uid)
-                {
-                    uids.push(id.uid);
-                }
-            }
-            uids
-        };
-
-        if !guarded && selected_uid.is_some_and(|uid| changed_uids.contains(&uid)) {
-            let store = self.store.read().await;
-            match store.get_note(&selected_uid.expect("checked above")).await {
-                Ok(note) if note.source == selected_source => {}
-                _ => {
-                    drop(store);
-                    return self.refresh().await;
-                }
-            }
-        }
-
-        if !changed_uids.is_empty() {
-            let bodies = {
-                let store = self.store.read().await;
-                store.bodies_for(&changed_uids).await
-            };
-            for (uid, body) in bodies {
-                self.update_search_cache_note(uid, body);
-            }
-            if search_open {
-                self.run_search().await?;
-            }
-        }
-        Ok(())
-    }
-
     /// Move to the next or previous visible note, wrapping around. Note navigation is shared
     /// domain behavior so frontends do not implement different ordering rules.
     pub async fn select_adjacent_note(&self, direction: i32) -> Result<()> {
         let next = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("notes state lock");
             let visible = state.visible_notes();
             if visible.is_empty() {
                 return Ok(());
@@ -953,7 +861,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// not editing (load/commit/cancel invariants), so this only flips the
     /// flag and clamps the cursor into the draft.
     pub fn ensure_editing(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         if state.selected.is_none() || state.editing {
             return;
         }
@@ -966,7 +874,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Begin editing the selected note with the saved source as the initial draft.
     pub fn start_edit(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         if state.selected.is_none() {
             return;
         }
@@ -982,7 +890,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Replace the whole editor draft, used by single-line widgets. The cursor moves to the end.
     pub fn set_draft(&self, text: impl Into<String>) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         let text = text.into();
         state.cursor = cursor_for_char_offset(&text, usize::MAX);
         state.selection_anchor = None;
@@ -993,7 +901,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Insert text at the cursor, replacing any selection. The cursor lands after the insert, so
     /// pasting multi-line text works like every editor.
     pub fn insert_text(&self, text: &str) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         if !state.editing {
             return;
         }
@@ -1011,7 +919,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Delete the selection, or the character before the cursor when nothing is selected. At
     /// column zero this joins the previous line.
     pub fn backspace(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         if !state.editing {
             return;
         }
@@ -1037,7 +945,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Move the cursor; `extend` turns the movement into a selection edit, anchored where it
     /// started.
     pub fn move_cursor(&self, movement: CursorMovement, extend: bool) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         let origin = state.cursor;
         state.cursor = crate::cursor::move_cursor(&state.draft, state.cursor, movement);
         state.selection_anchor = if extend {
@@ -1049,7 +957,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Select the whole draft.
     pub fn select_all(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         state.selection_anchor = Some(Cursor::default());
         state.cursor = cursor_for_char_offset(&state.draft, usize::MAX);
     }
@@ -1057,7 +965,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Place the cursor on a line, keeping the column where the line allows it. Line clicks use
     /// this; a plain click also clears the selection.
     pub fn cursor_to_line(&self, line: usize) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         state.cursor = clamp_cursor(
             &state.draft,
             Cursor {
@@ -1068,9 +976,51 @@ impl<S: NoteStore> NotesSession<S> {
         state.selection_anchor = None;
     }
 
-    /// Step back through this edit session's history. Returns whether anything changed.
-    pub fn undo(&self) -> bool {
-        let mut state = self.state_mut();
+    /// Step back through this edit session's history. A deleted note is
+    /// restored first (the most recent destructive action wins); otherwise
+    /// the last text edit is undone. Returns whether anything changed.
+    pub async fn undo(&self) -> bool {
+        // Scope the guard so it drops before any await (the future must stay Send).
+        let deleted = self
+            .deleted_notes
+            .lock()
+            .expect("deleted notes lock")
+            .pop_back();
+        if let Some(deleted) = deleted {
+            return if self.restore_deleted(&deleted).await {
+                push_deleted(&self.deleted_redo, deleted);
+                true
+            } else {
+                push_deleted(&self.deleted_notes, deleted);
+                false
+            };
+        }
+        self.undo_editor()
+    }
+
+    /// Step forward through this edit session's history. A note restored by
+    /// undo is deleted again first; otherwise the last undone text edit is
+    /// reapplied. Returns whether anything changed.
+    pub async fn redo(&self) -> bool {
+        let deleted = self
+            .deleted_redo
+            .lock()
+            .expect("deleted notes lock")
+            .pop_back();
+        if let Some(deleted) = deleted {
+            return if self.redelete(&deleted).await {
+                push_deleted(&self.deleted_notes, deleted);
+                true
+            } else {
+                push_deleted(&self.deleted_redo, deleted);
+                false
+            };
+        }
+        self.redo_editor()
+    }
+
+    fn undo_editor(&self) -> bool {
+        let mut state = self.state.lock().expect("notes state lock");
         if !state.editing {
             return false;
         }
@@ -1086,9 +1036,8 @@ impl<S: NoteStore> NotesSession<S> {
         true
     }
 
-    /// Step forward through this edit session's history. Returns whether anything changed.
-    pub fn redo(&self) -> bool {
-        let mut state = self.state_mut();
+    fn redo_editor(&self) -> bool {
+        let mut state = self.state.lock().expect("notes state lock");
         if !state.editing {
             return false;
         }
@@ -1104,13 +1053,91 @@ impl<S: NoteStore> NotesSession<S> {
         true
     }
 
+    /// Restore a deleted note from the store under its original uid and select it.
+    async fn restore_deleted(&self, deleted: &DeletedNote) -> bool {
+        self.invalidate_search_cache();
+        let expected = self.bump();
+        let store = Arc::clone(&self.store);
+        let id = deleted.id.clone();
+        let source = deleted.source.clone();
+        let result = async move {
+            let mut store = store.write().await;
+            let note = store.put_note(&id, source).await?;
+            let notes = store.list_notes().await?;
+            let report = store.identity_report();
+            let view = load_note_view(&*store, &note).await?;
+            Ok::<_, SheetahError>((notes, note, view, report))
+        }
+        .await;
+        match result {
+            Ok((notes, note, view, report)) => {
+                self.try_apply(expected, |state| {
+                    state.replace_notes(notes);
+                    state.load_note(&note, view);
+                    state.identity_report = report;
+                    state.status = "restored".to_owned();
+                });
+                self.clear_history();
+                true
+            }
+            Err(error) => {
+                self.apply_error(expected, &error);
+                false
+            }
+        }
+    }
+
+    /// Delete a previously restored note again (the redo of a deletion).
+    async fn redelete(&self, deleted: &DeletedNote) -> bool {
+        self.invalidate_search_cache();
+        let expected = self.bump();
+        let store = Arc::clone(&self.store);
+        let uid = deleted.id.uid;
+        let result = async move {
+            let mut store = store.write().await;
+            store.remove_note(&uid).await?;
+            let notes = store.list_notes().await?;
+            let report = store.identity_report();
+            let next = notes.first().map(|note| note.id.clone());
+            let (note, view) = match &next {
+                Some(next) => {
+                    let note = store.get_note(&next.uid).await?;
+                    let view = load_note_view(&*store, &note).await?;
+                    (Some(note), view)
+                }
+                None => (None, NoteView::default()),
+            };
+            Ok::<_, SheetahError>((notes, note, view, report))
+        }
+        .await;
+        match result {
+            Ok((notes, note, view, report)) => {
+                self.try_apply(expected, |state| {
+                    state.replace_notes(notes);
+                    match &note {
+                        Some(note) => state.load_note(note, view),
+                        None => state.clear_note(),
+                    }
+                    state.identity_report = report;
+                    state.status = "saved".to_owned();
+                });
+                self.clear_history();
+                true
+            }
+            Err(error) => {
+                self.apply_error(expected, &error);
+                false
+            }
+        }
+    }
+
     /// Discard the draft and invalidate any in-flight save.
     pub fn cancel_edit(&self) {
-        if !self.state_mut().editing {
+        if !self.state.lock().expect("notes state lock").editing {
             return;
         }
         self.bump();
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         state.editing = false;
         state.draft = state.source.clone();
         state.cursor = Cursor::default();
@@ -1128,7 +1155,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Open the tag search input, seeding it with the active filter.
     pub fn begin_tag_filter(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         state.tag_filter_editing = true;
         state.tag_filter_draft = draft_for(state.tag_filter.as_deref());
         if state.status.starts_with("error:") {
@@ -1137,24 +1164,28 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     pub fn push_tag_filter_char(&self, character: char) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         state.tag_filter_editing = true;
         state.tag_filter_draft.push(character);
     }
 
     /// Replace the whole tag query, used by single-line widgets and paste handlers.
     pub fn set_tag_filter_draft(&self, text: impl Into<String>) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         state.tag_filter_editing = true;
         state.tag_filter_draft = text.into();
     }
 
     pub fn pop_tag_filter_char(&self) {
-        self.state_mut().tag_filter_draft.pop();
+        self.state
+            .lock()
+            .expect("notes state lock")
+            .tag_filter_draft
+            .pop();
     }
 
     pub fn cancel_tag_filter(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         state.tag_filter_editing = false;
         state.tag_filter_draft = draft_for(state.tag_filter.as_deref());
         if state.status.starts_with("error:") {
@@ -1164,12 +1195,18 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Apply the typed `#tag` query to the visible note list.
     pub async fn apply_tag_filter(&self) -> Result<()> {
-        let draft = self.state_mut().tag_filter_draft.clone();
+        let draft = self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .tag_filter_draft
+            .clone();
         let Some(tag) = parse_tag_query(&draft) else {
-            self.state_mut().status = "error: enter a tag like #travel".to_owned();
+            self.state.lock().expect("notes state lock").status =
+                "error: enter a tag like #travel".to_owned();
             return Ok(());
         };
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         state.tag_filter_draft = format!("#{tag}");
         state.tag_filter = Some(tag);
         state.tag_filter_editing = false;
@@ -1178,7 +1215,7 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     pub async fn clear_tag_filter(&self) -> Result<()> {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         state.tag_filter = None;
         state.tag_filter_editing = false;
         state.tag_filter_draft.clear();
@@ -1189,7 +1226,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Open the unified search overlay with an empty query (every note
     /// listed; typing narrows by title/alias/tag and adds body matches).
     pub fn begin_search(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         state.search_mode = Some(NotesSearchMode::Search);
         state.search_query.clear();
         state.search_results.clear();
@@ -1212,35 +1249,10 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Drop the cached body index; the next body search rebuilds it.
-    /// Called when note positions may have shifted (create/delete/rename/
-    /// refresh), where per-note updates cannot apply; body-only saves go
-    /// through [`Self::update_search_cache_note`] instead.
+    /// Called at every mutation funnel (save/create/delete/rename/refresh)
+    /// so cached hits never outlive the bodies they came from.
     fn invalidate_search_cache(&self) {
         self.search_cache.lock().expect("search cache lock").take();
-    }
-
-    /// Point-update one cached body in place (save funnel): the note keeps
-    /// its index position, so only its document is re-indexed. If the
-    /// cache has no such position it is stale against the current list —
-    /// drop it (empty sentinel) so the next search rebuilds.
-    fn update_search_cache_note(&self, uid: NoteUid, body: String) {
-        let mut cache = self.search_cache.lock().expect("search cache lock");
-        let Some(cache) = cache.as_mut() else {
-            return;
-        };
-        match cache
-            .summaries
-            .iter()
-            .position(|summary| summary.id.uid == uid)
-        {
-            Some(position) => cache.index.add(position as u64, body),
-            None => {
-                *cache = SearchCache {
-                    index: TextSearchIndex::new(),
-                    summaries: Vec::new(),
-                }
-            }
-        }
     }
 
     /// Body hits for `query` from the cached index, building it from the
@@ -1265,22 +1277,13 @@ impl<S: NoteStore> NotesSession<S> {
         if !fresh {
             let store = Arc::clone(&self.store);
             let store = store.read().await;
-            // One bulk fetch (one vault snapshot on file stores) instead
-            // of a per-note load.
-            let uids: Vec<NoteUid> = summaries.iter().map(|summary| summary.id.uid).collect();
-            let bodies = store.bodies_for(&uids).await;
-            drop(store);
-            let positions: HashMap<NoteUid, usize> = summaries
-                .iter()
-                .enumerate()
-                .map(|(position, summary)| (summary.id.uid, position))
-                .collect();
             let mut index = TextSearchIndex::new();
-            for (uid, body) in bodies {
-                if let Some(&position) = positions.get(&uid) {
-                    index.add(position as u64, body);
+            for (position, summary) in summaries.iter().enumerate() {
+                if let Ok(note) = store.get_note(&summary.id.uid).await {
+                    index.add(position as u64, note.body);
                 }
             }
+            drop(store);
             let mut cache = self.search_cache.lock().expect("search cache lock");
             *cache = Some(SearchCache {
                 index,
@@ -1293,7 +1296,7 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     pub fn push_search_char(&self, character: char) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         if state.search_mode.is_none() {
             return;
         }
@@ -1301,12 +1304,16 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     pub fn pop_search_char(&self) {
-        self.state_mut().search_query.pop();
+        self.state
+            .lock()
+            .expect("notes state lock")
+            .search_query
+            .pop();
     }
 
     /// Replace the whole search query, used by single-line widgets and paste handlers.
     pub fn set_search_query(&self, text: impl Into<String>) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         if state.search_mode.is_none() {
             return;
         }
@@ -1315,7 +1322,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Close the find overlay and discard its results.
     pub fn cancel_search(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         state.search_mode = None;
         state.search_query.clear();
         state.search_results.clear();
@@ -1324,7 +1331,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Move the highlighted search result, wrapping around the list.
     pub fn move_search_selection(&self, direction: i32) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         let count = state.search_results.len();
         if count == 0 {
             state.search_selected = 0;
@@ -1339,7 +1346,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// queries search bodies only). An empty query lists every note.
     pub async fn run_search(&self) -> Result<()> {
         let (query, notes) = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("notes state lock");
             if state.search_mode.is_none() {
                 return Ok(());
             }
@@ -1355,7 +1362,7 @@ impl<S: NoteStore> NotesSession<S> {
             SearchQuery::Regex(_) => body_hits,
             SearchQuery::Literal(_) => unified_search_hits(&query, &notes, &body_hits),
         };
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         if state.search_mode == Some(NotesSearchMode::Search) && state.search_query == query {
             state.search_results = results;
             state.search_selected = 0;
@@ -1366,7 +1373,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// Open the highlighted search result and close the overlay.
     pub async fn open_selected_search_result(&self) -> Result<()> {
         let id = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("notes state lock");
             state
                 .search_results
                 .get(state.search_selected)
@@ -1380,34 +1387,10 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Ask for confirmation before deleting the selected note.
-    pub fn request_delete(&self) {
-        let mut state = self.state_mut();
-        state.pending_delete = state.selected.clone();
-    }
-
-    pub fn cancel_delete(&self) {
-        self.state_mut().pending_delete = None;
-    }
-
-    /// Delete the note confirmed by [`NotesSession::request_delete`].
-    pub async fn confirm_delete(&self) -> Result<()> {
-        {
-            let mut state = self.state_mut();
-            let Some(pending) = state.pending_delete.clone() else {
-                return Ok(());
-            };
-            state.pending_delete = None;
-            if state.selected.as_ref() != Some(&pending) {
-                return Ok(());
-            }
-        }
-        self.delete_note().await
-    }
-
     /// Persist the editor draft and refresh the list title and backlinks.
     pub async fn commit_edit(&self) -> Result<()> {
         let (id, source) = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("notes state lock");
             let Some(id) = state.selected.clone() else {
                 return Ok(());
             };
@@ -1420,7 +1403,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// rendered view and the source stay in sync without entering the editor.
     pub async fn toggle_task(&self, index: usize) -> Result<()> {
         let (id, source) = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("notes state lock");
             let Some(id) = state.selected.clone() else {
                 return Ok(());
             };
@@ -1434,37 +1417,55 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Start editing one frontmatter property inline, seeding the draft from its current value.
     pub fn begin_property_edit(&self, key: FrontmatterKey) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         let draft = key.display_value(&state.frontmatter);
         state.property_edit = Some(PropertyEdit { key, draft });
     }
 
     pub fn set_property_draft(&self, value: impl Into<String>) {
-        if let Some(edit) = self.state_mut().property_edit.as_mut() {
+        if let Some(edit) = self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .property_edit
+            .as_mut()
+        {
             edit.draft = value.into();
         }
     }
 
     pub fn push_property_text(&self, text: &str) {
-        if let Some(edit) = self.state_mut().property_edit.as_mut() {
+        if let Some(edit) = self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .property_edit
+            .as_mut()
+        {
             edit.draft.push_str(text);
         }
     }
 
     pub fn pop_property_char(&self) {
-        if let Some(edit) = self.state_mut().property_edit.as_mut() {
+        if let Some(edit) = self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .property_edit
+            .as_mut()
+        {
             edit.draft.pop();
         }
     }
 
     pub fn cancel_property_edit(&self) {
-        self.state_mut().property_edit = None;
+        self.state.lock().expect("notes state lock").property_edit = None;
     }
 
     /// Persist the in-progress property edit through the selected note.
     pub async fn commit_property_edit(&self) -> Result<()> {
         let (id, source, key, draft) = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("notes state lock");
             let Some(edit) = state.property_edit.clone() else {
                 return Ok(());
             };
@@ -1479,6 +1480,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Write `source` for note `id`, reload the note list, and refresh the selected view.
     async fn save_source(&self, id: &NoteId, source: String) -> Result<()> {
+        self.invalidate_search_cache();
         let expected = self.bump();
         let store = Arc::clone(&self.store);
         let note_id = id.clone();
@@ -1496,9 +1498,6 @@ impl<S: NoteStore> NotesSession<S> {
 
         match result {
             Ok((note, notes, view, report)) => {
-                // Body-only change at a known position: update the cached
-                // index in place instead of invalidating the whole cache.
-                self.update_search_cache_note(note_uid, note.body.clone());
                 self.try_apply(expected, |state| {
                     if !state
                         .selected
@@ -1558,11 +1557,22 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
-    /// Delete the selected note and select the next one in list order.
+    /// Delete the selected note immediately and select the next one in list
+    /// order. No confirmation: the deletion is stashed first-class so undo
+    /// (see [`NotesSession::undo`]) restores the note under the same uid.
     pub async fn delete_note(&self) -> Result<()> {
         self.invalidate_search_cache();
-        let Some(id) = self.state_mut().selected.clone() else {
-            return Ok(());
+        let (id, stash) = {
+            let state = self.state.lock().expect("notes state lock");
+            let Some(id) = state.selected.clone() else {
+                return Ok(());
+            };
+            let source = if state.editing {
+                state.draft.clone()
+            } else {
+                state.source.clone()
+            };
+            (id.clone(), DeletedNote { id, source })
         };
         let expected = self.bump();
         let store = Arc::clone(&self.store);
@@ -1593,10 +1603,14 @@ impl<S: NoteStore> NotesSession<S> {
                         Some(note) => state.load_note(note, view),
                         None => state.clear_note(),
                     }
-                    state.pending_delete = None;
                     state.identity_report = report;
                     state.status = "saved".to_owned();
                 });
+                push_deleted(&self.deleted_notes, stash);
+                self.deleted_redo
+                    .lock()
+                    .expect("deleted notes lock")
+                    .clear();
                 Ok(())
             }
             Err(error) => {
@@ -1612,7 +1626,13 @@ impl<S: NoteStore> NotesSession<S> {
     /// with the reloaded list.
     pub async fn rename_note(&self, name: &str) -> Result<()> {
         self.invalidate_search_cache();
-        let Some(old_id) = self.state_mut().selected.clone() else {
+        let Some(old_id) = self
+            .state
+            .lock()
+            .expect("notes state lock")
+            .selected
+            .clone()
+        else {
             return Ok(());
         };
         let new_id = old_id.with_name(name)?;
@@ -1677,7 +1697,7 @@ impl<S: NoteStore> NotesSession<S> {
         if *version != expected {
             return;
         }
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("notes state lock");
         apply(&mut state);
     }
 

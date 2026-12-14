@@ -34,11 +34,31 @@ pub enum IconName {
     FilePlus,
     /// The Settings tab and drawer button (a gear).
     Gear,
+    /// Import actions (a down arrow into a tray).
+    Download,
+    /// Export actions (an up arrow out of a tray).
+    Upload,
+    /// Add-row actions (a table with a plus in its second row).
+    RowPlus,
+    /// Add-column actions (a table with a plus in its second column).
+    ColumnPlus,
+    /// Insert-row actions (a table with a plus in its first row).
+    RowInsert,
+    /// Insert-column actions (a table with a plus in its first column).
+    ColumnInsert,
+    /// Delete-row actions (a table with a minus in its first row).
+    RowDelete,
+    /// Delete-column actions (a table with a minus in its first column).
+    ColumnDelete,
+    /// Move-column-left actions (a left arrow in the second column).
+    MoveColumnLeft,
+    /// Move-column-right actions (a right arrow in the second column).
+    MoveColumnRight,
 }
 
 impl IconName {
     /// Every variant, in tree order. Tests use this to keep the pack honest.
-    pub const ALL: [IconName; 12] = [
+    pub const ALL: [IconName; 22] = [
         IconName::Table,
         IconName::Note,
         IconName::Search,
@@ -51,6 +71,16 @@ impl IconName {
         IconName::RisingBars,
         IconName::FilePlus,
         IconName::Gear,
+        IconName::Download,
+        IconName::Upload,
+        IconName::RowPlus,
+        IconName::ColumnPlus,
+        IconName::RowInsert,
+        IconName::ColumnInsert,
+        IconName::RowDelete,
+        IconName::ColumnDelete,
+        IconName::MoveColumnLeft,
+        IconName::MoveColumnRight,
     ];
 
     /// Asset path resolved through the application's [`AssetSource`].
@@ -68,6 +98,16 @@ impl IconName {
             IconName::RisingBars => "icons/rising-bars.svg",
             IconName::FilePlus => "icons/file-plus.svg",
             IconName::Gear => "icons/settings.svg",
+            IconName::Download => "icons/download.svg",
+            IconName::Upload => "icons/upload.svg",
+            IconName::RowPlus => "icons/row-plus.svg",
+            IconName::ColumnPlus => "icons/column-plus.svg",
+            IconName::RowInsert => "icons/row-insert.svg",
+            IconName::ColumnInsert => "icons/column-insert.svg",
+            IconName::RowDelete => "icons/row-delete.svg",
+            IconName::ColumnDelete => "icons/column-delete.svg",
+            IconName::MoveColumnLeft => "icons/move-column-left.svg",
+            IconName::MoveColumnRight => "icons/move-column-right.svg",
         }
     }
 }
@@ -112,6 +152,20 @@ impl AssetSource for Assets {
             "icons/rising-bars.svg" => &include_bytes!("../assets/icons/rising-bars.svg")[..],
             "icons/file-plus.svg" => &include_bytes!("../assets/icons/file-plus.svg")[..],
             "icons/settings.svg" => &include_bytes!("../assets/icons/settings.svg")[..],
+            "icons/download.svg" => &include_bytes!("../assets/icons/download.svg")[..],
+            "icons/upload.svg" => &include_bytes!("../assets/icons/upload.svg")[..],
+            "icons/row-plus.svg" => &include_bytes!("../assets/icons/row-plus.svg")[..],
+            "icons/column-plus.svg" => &include_bytes!("../assets/icons/column-plus.svg")[..],
+            "icons/row-insert.svg" => &include_bytes!("../assets/icons/row-insert.svg")[..],
+            "icons/column-insert.svg" => &include_bytes!("../assets/icons/column-insert.svg")[..],
+            "icons/row-delete.svg" => &include_bytes!("../assets/icons/row-delete.svg")[..],
+            "icons/column-delete.svg" => &include_bytes!("../assets/icons/column-delete.svg")[..],
+            "icons/move-column-left.svg" => {
+                &include_bytes!("../assets/icons/move-column-left.svg")[..]
+            }
+            "icons/move-column-right.svg" => {
+                &include_bytes!("../assets/icons/move-column-right.svg")[..]
+            }
             "icons/sheetah-app.png" => &include_bytes!("../assets/icons/sheetah-app.png")[..],
             _ => return Ok(None),
         };

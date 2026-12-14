@@ -35,7 +35,7 @@ the same commands with the same semantics.
     a follow-up command in the same dispatch loop.
   - `begin_command_palette`, `push_palette_char`, `pop_palette_char`,
     `move_palette_selection`, `select_palette_entry`, `cancel_command_palette`.
-  - `InputMode::CommandPalette`: the palette outranks every editor but a delete confirmation.
+  - `InputMode::CommandPalette`: the palette outranks every editor.
   - Multi-step flows: `CommandStep`/`StepOption` in `command.rs`, the flow registry
     (`multi_step_flow`, `next_command_step`), and the session's `begin_multi_step`,
     `push_command_step_char`, `pop_command_step_char`, `set_command_step_draft`,
@@ -47,8 +47,7 @@ the same commands with the same semantics.
     table to a chosen path, `table.search` searches the active table's cells and selects the
     first hit, `backend.switch`/`backend.add`/`backend.remove` manage the attached
     workspace's backends — remove asks a confirmation step (keep vs delete data) — and
-    `table.import` imports into a chosen backend). `InputMode::CommandStep` outranks every editor but the palette
-    and a delete confirmation.
+    `table.import` imports into a chosen backend). `InputMode::CommandStep` outranks every editor but the palette.
 
 ## Frontends
 
@@ -139,10 +138,10 @@ compensation, not just UI state:
 - `SpreadsheetSession::dispatch` records one history entry per dispatched mutating command:
   the command, the parameters needed to replay it (selection, drafts, paths), the active
   table, and a restore point captured before it runs. Recorded commands are the direct
-  structural/lifecycle commands (add/insert/delete row, add/insert column, move column, cycle
-  sort — selected column via `CycleSort`, absolute column via `CycleSortAt` — create table,
-  create/delete view, confirm delete) and `Commit` in the modes that persist (cell edit,
-  table/view rename, column editor, delete-column confirmation, filter application, CSV
+  structural/lifecycle commands (add/insert/delete row, add column/insert column,
+  delete column, move column, cycle sort — selected column via `CycleSort`, absolute column
+  via `CycleSortAt` — create table, create/delete view, delete table) and `Commit` in the
+  modes that persist (cell edit, table/view rename, column editor, filter application, CSV
   import through a path prompt, and the `table.new-named` multi-step flow). Navigation,
   draft openers, save, export, tag filtering, search, palette/step movement, and
   backend/workspace flows record nothing.

@@ -25,7 +25,9 @@ are historical/future targets; the shipped thin slice is described in
   [`cross_surface_notes_tables.md`](cross_surface_notes_tables.md) §5. `notes_session` owns note
   selection, editing, links/backlinks, tag filtering, the find overlays, media-embed path
   resolution against the vault root, one-level note transclusion, task-checkbox toggling, and
-  frontmatter property editing; every frontend calls `refresh()` when entering the notes surface
+  frontmatter property editing, and immediate note deletion that undo/redo restores by uid
+  (no confirmation step anywhere: table, column, and note deletes are all undoable); every
+  frontend calls `refresh()` when entering the notes surface
   so external edits/renames resync by uid, and GPUI/TUI also watch the vault (debounced
   `refresh()` off the UI thread, PR #148). `note_search` ranks fuzzy quick-switch matches and full-text body
   hits.

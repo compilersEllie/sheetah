@@ -70,7 +70,7 @@ pub enum FileKind { Csv, Image, Pdf, Other }
 | --- | --- | --- | --- | --- |
 | Backend | `Workspace::create_backend` | `list_backends` | rename backend (future) | `Workspace::remove_backend` |
 | Directory | tree command | children | rename, move | remove subtree |
-| Table | `SpreadsheetSession` | open, grid state | cell/schema/view edits | `confirm_delete` |
+| Table | `SpreadsheetSession` | open, grid state | cell/schema/view edits | `DeleteTable` (undoable) |
 | Note | `NotesSession` | open, render | edit, rename | delete |
 | File / attachment | content store + tree command | preview by kind | replace content | remove file |
 | Link | tree command | `links`, `backlinks` | retarget (unlink + link) | unlink |
