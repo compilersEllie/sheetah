@@ -51,4 +51,6 @@ cargo run -p sheetah-tui -- commands
 
 Configuration lives in `~/.config/sheetah/settings.json` (global), overridden per workspace by `sheetah.settings.json`: database and notes-vault paths, theme pack and light/dark mode, grid sizing, file-picker choice, and keybindings. See [Settings](../docs/settings.md) for every option, and [Commands & shortcuts](../docs/commands.md) for the keymap.
 
+Stuck, or curious what other people do with it? Join the [Sheetah Discord server](https://discord.gg/sRyBUerCc6) to ask questions, share ideas, or follow release announcements.
+
 Next: [take the quick tour in the gallery](../docs/gallery.html), or [browse the documentation](../docs/).
