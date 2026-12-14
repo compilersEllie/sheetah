@@ -39,7 +39,7 @@ jobs:
 
     steps:
     # Full history so the gate can diff against the base commit.
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         fetch-depth: 0
 

@@ -46,7 +46,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # Rust only supports the `none` build mode in CodeQL (the extractor
       # runs its own build-free extraction; `manual` is rejected at
