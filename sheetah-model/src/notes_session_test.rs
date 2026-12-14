@@ -535,16 +535,23 @@ async fn unified_search_caches_the_index_and_invalidates_on_save() {
         "cached search reads nothing"
     );
 
-    // Editing+saving invalidates: the new body text is findable.
+    // Editing+saving updates the cached index in place: the new body text
+    // is findable with zero store loads (no rebuild).
     session.cancel_search();
     session.select_note(note_id("Trip")).await.unwrap();
     session.start_edit();
     session.move_cursor(CursorMovement::DocumentEnd, false);
     session.insert_text(" glacier");
     session.commit_edit().await.unwrap();
+    loads.store(0, Ordering::SeqCst);
     session.begin_search();
     session.set_search_query("glacier");
     session.run_search().await.expect("search after save runs");
+    assert_eq!(
+        loads.load(Ordering::SeqCst),
+        0,
+        "save updated the cache in place; search reads nothing"
+    );
     let state = session.state();
     assert_eq!(state.search_results.len(), 1);
     assert_eq!(state.search_results[0].title, "Trip");

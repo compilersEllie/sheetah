@@ -54,6 +54,9 @@ pub struct TextSearchIndex {
     /// Lowercased characters per document, computed once at index time so
     /// verification never re-lowers a haystack per query.
     lowered: HashMap<u64, Vec<char>>,
+    /// Deduped trigrams per document, so replacing/removing one document
+    /// touches only its own posting lists instead of scanning every list.
+    doc_trigrams: HashMap<u64, Vec<Trigram>>,
     postings: HashMap<Trigram, Vec<u64>>,
 }
 
@@ -75,14 +78,13 @@ impl TextSearchIndex {
     pub fn clear(&mut self) {
         self.texts.clear();
         self.lowered.clear();
+        self.doc_trigrams.clear();
         self.postings.clear();
     }
 
     /// Index `text` under `id`, replacing any previous document with that id.
     pub fn add(&mut self, id: u64, text: impl Into<String>) {
-        if self.texts.remove(&id).is_some() {
-            self.retain_postings(id, false);
-        }
+        self.remove_postings(id);
         let text = text.into();
         let lowered = lowered_chars(&text);
         // One posting per (trigram, document): without dedup a trigram that
@@ -91,9 +93,10 @@ impl TextSearchIndex {
         let mut grams = trigrams(&lowered);
         grams.sort_unstable();
         grams.dedup();
-        for trigram in grams {
-            self.postings.entry(trigram).or_default().push(id);
+        for trigram in &grams {
+            self.postings.entry(*trigram).or_default().push(id);
         }
+        self.doc_trigrams.insert(id, grams);
         self.lowered.insert(id, lowered);
         self.texts.insert(id, text);
     }
@@ -102,13 +105,18 @@ impl TextSearchIndex {
     pub fn remove(&mut self, id: u64) {
         if self.texts.remove(&id).is_some() {
             self.lowered.remove(&id);
-            self.retain_postings(id, true);
+            self.remove_postings(id);
         }
     }
 
-    fn retain_postings(&mut self, id: u64, _present: bool) {
-        for posting in self.postings.values_mut() {
-            posting.retain(|candidate| *candidate != id);
+    /// Drop `id` from exactly the posting lists its document contributed to.
+    fn remove_postings(&mut self, id: u64) {
+        if let Some(grams) = self.doc_trigrams.remove(&id) {
+            for gram in grams {
+                if let Some(list) = self.postings.get_mut(&gram) {
+                    list.retain(|candidate| *candidate != id);
+                }
+            }
         }
     }
 
