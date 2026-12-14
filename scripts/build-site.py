@@ -3,6 +3,10 @@
 
 Site shape (one showcase, no duplicates):
   /            marketing home page      (site/index.md)
+  /use-cases/  workflow story index     (site/use-cases/index.md)
+  /use-cases/<slug>/
+               one workflow, table half + notebook half
+               (site/use-cases/<slug>/index.md)
   /install/    install & quick start    (site/install.md)
   /gallery/    the gallery, integrated into the site chrome
                (scripts/build-gallery.py rendered with site header/footer)
@@ -90,7 +94,10 @@ def page_map():
         (ROOT / "site" / "install.md", "install"),
         (ROOT / "site" / "roadmap.md", "roadmap"),
         (ROOT / "CHANGELOG.md", "changelog"),
+        (ROOT / "site" / "use-cases" / "index.md", "use-cases"),
     ]
+    for use_case in sorted((ROOT / "site" / "use-cases").glob("*/index.md")):
+        pages.append((use_case, f"use-cases/{use_case.parent.name}"))
     for stem in USER_DOC_STEMS:
         if stem in ("changelog", "install", "roadmap"):  # authored pages above
             continue
@@ -101,10 +108,11 @@ def page_map():
     return pages
 
 
-ASSET_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico"}
+ASSET_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".csv"}
 
 NAV = [
     ("Home", ""),
+    ("Use cases", "use-cases"),
     ("Gallery", "gallery"),
     ("Install", "install"),
     ("Docs", "docs"),
@@ -120,9 +128,22 @@ def plain_text(markup):
 
 
 def meta_description(body, limit=160):
-    """First-paragraph text as a meta description (fallback: any text)."""
-    match = re.search(r"<p[^>]*>(.*?)</p>", body, flags=re.S)
-    text = plain_text(match.group(1)) if match else plain_text(body)
+    """First substantive paragraph as a meta description.
+
+    Marketing heroes open with an eyebrow/label paragraph that is not a
+    summary, so those classed paragraphs are skipped.
+    """
+    skip = {"eyebrow", "kicker", "label", "hero-note", "pull"}
+    for match in re.finditer(r"<p([^>]*)>(.*?)</p>", body, flags=re.S):
+        attrs, inner = match.groups()
+        found = re.search(r'class="([^"]*)"', attrs)
+        classes = set(found.group(1).split()) if found else set()
+        if classes & skip:
+            continue
+        text = plain_text(inner)
+        if len(text) >= 40:
+            return text[: limit - 1].rstrip() + "…" if len(text) > limit else text
+    text = plain_text(body)
     return text[: limit - 1].rstrip() + "…" if len(text) > limit else text
 
 
@@ -163,14 +184,19 @@ def strip_frontmatter(text):
 
 
 def page_title(source, rendered):
-    if source.stem in TITLE_OVERRIDES:
+    # `index.md` is only the home page when it sits directly under site/;
+    # every use-case page is also an index.md and takes its own H1.
+    if source.stem == "index":
+        if source.parent.name == "site":
+            return TITLE_OVERRIDES["index"]
+    elif source.stem in TITLE_OVERRIDES:
         return TITLE_OVERRIDES[source.stem]
     text = source.read_text(encoding="utf-8", errors="replace")
     for line in text.splitlines():
         match = re.match(r"#\s+(.*\S)\s*#*$", line)
         if match:
             title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", match.group(1))
-            title = re.sub(r"[*_`~]", "", title).strip()
+            title = html.unescape(re.sub(r"[*_`~]", "", title)).strip()
             # The README opens with an HTML banner; its H1 is the title.
             if title:
                 return title
@@ -238,13 +264,15 @@ class SiteBuilder:
             url = rel_url(page_dir, target_dir)
             if target_dir:
                 url = url.rstrip("/") + "/"
-            return url + (f"#{frag}" if frag else "")
+            return url.replace(" ", "%20") + (f"#{frag}" if frag else "")
         # Only media files become site assets; source/config files stay
         # readable in context on GitHub via the blob fallback below.
         if resolved.is_file() and resolved.suffix.lower() in ASSET_SUFFIXES:
             site_path = site_asset_path(repo_rel)
             self.assets[repo_rel] = site_path
-            return rel_url(page_dir, site_path) + (f"#{frag}" if frag else "")
+            return rel_url(page_dir, site_path).replace(" ", "%20") + (
+                f"#{frag}" if frag else ""
+            )
         if (
             not resolved.exists()
             and repo_rel.startswith(("docs/", "sheetah-parallax/"))
@@ -348,7 +376,7 @@ class SiteBuilder:
 
     def layout(
         self, title, body, site_dir, source=None, landing=False,
-        absolute=False, description=None,
+        absolute=False, description=None, marketing=False,
     ):
         icon = (
             f"{SITE_URL}/assets/icons/sheetah.svg"
@@ -356,7 +384,9 @@ class SiteBuilder:
             else rel_url(site_dir, "assets/icons/sheetah.svg")
         )
         # Home page's title is already the site name; don't duplicate it.
-        doc_title = "Sheetah" if title == "Sheetah" else f"{title} — Sheetah"
+        doc_title = (
+            "Sheetah" if title == "Sheetah" else f"{title.rstrip('.')} — Sheetah"
+        )
         if description is None:
             description = meta_description(body)
         path = f"{site_dir}/" if site_dir else ""
@@ -367,7 +397,7 @@ class SiteBuilder:
 <title>{html.escape(doc_title)}</title>
 {social_metas(doc_title, description, path)}
 <link rel="icon" href="{icon}">
-<style>{CSS}</style></head><body>
+<style>{CSS}</style></head><body{' class="marketing"' if marketing else ''}>
 {self.site_header(site_dir, absolute=absolute)}
 <main>{page_title}{body}</main>
 {self.site_footer(source)}
@@ -388,8 +418,9 @@ class SiteBuilder:
                 sections.append(f"<h2>{html.escape(heading)}</h2><ul>{items}</ul>")
         return (
             "<p>User documentation for Sheetah, rendered from the Markdown "
-            "in the repo. Looking for the visuals first? The "
-            '<a href="../gallery/">gallery</a> tour, or start with '
+            "in the repo. Looking for the work first? Browse the "
+            '<a href="../use-cases/">use cases</a>, the '
+            '<a href="../gallery/">gallery</a>, or start with '
             '<a href="../install/">installing Sheetah</a>.</p>' + "".join(sections)
         )
 
@@ -471,19 +502,27 @@ class SiteBuilder:
         for source, site_dir in self.pages:
             if source is None:
                 continue
-            landing = site_dir == ""
+            hero_page = site_dir == "" or site_dir.startswith("use-cases")
+            marketing = hero_page or site_dir in {"install", "roadmap"}
             title, body = self.render_markdown_page(
-                source, site_dir, strip_first_h1=not landing
+                source, site_dir, strip_first_h1=not hero_page
             )
+            if marketing and not hero_page:
+                body = f'<div class="marketing-prose">{body}</div>'
             titled.append((source, site_dir, title))
-            rendered[site_dir] = (title, body, source, landing)
+            rendered[site_dir] = (title, body, source, hero_page, marketing)
             headings = [
                 {"text": plain_text(inner), "id": hid}
                 for hid, inner in re.findall(
                     r'<h[1-6][^>]*\bid="([^"]*)"[^>]*>(.*?)</h[1-6]>', body, flags=re.S
                 )
             ]
-            section = group_of.get(source.stem.lower(), "Home" if landing else "Site")
+            section = group_of.get(source.stem.lower())
+            if section is None:
+                section = (
+                    "Use cases" if site_dir.startswith("use-cases")
+                    else "Home" if hero_page else "Site"
+                )
             search_entries.append(
                 {
                     "title": title,
@@ -497,7 +536,7 @@ class SiteBuilder:
         # User documentation index (docs/).
         index_body = self.docs_index_body(titled)
         index_body = self.add_heading_ids(index_body)
-        rendered["docs"] = ("Documentation", index_body, None, False)
+        rendered["docs"] = ("Documentation", index_body, None, False, False)
         search_entries.append(
             {
                 "title": "Documentation",
@@ -508,12 +547,14 @@ class SiteBuilder:
             }
         )
         # Search page (client-side over search-index.json, written below).
-        rendered["search"] = ("Search", SEARCH_BODY, None, False)
+        rendered["search"] = ("Search", SEARCH_BODY, None, False, False)
 
-        for site_dir, (title, body, source, landing) in rendered.items():
+        for site_dir, (title, body, source, landing, marketing) in rendered.items():
             dest_dir = self.out / site_dir if site_dir else self.out
             dest_dir.mkdir(parents=True, exist_ok=True)
-            page = self.layout(title, body, site_dir, source, landing=landing)
+            page = self.layout(
+                title, body, site_dir, source, landing=landing, marketing=marketing
+            )
             (dest_dir / "index.html").write_text(page, encoding="utf-8")
 
         # The gallery, integrated into the site chrome at /gallery/.
@@ -668,6 +709,131 @@ main .site-search{margin:1rem 0}
 .showcase{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:1rem;margin:1rem 0}
 .showcase figure{margin:0}.showcase img{border-radius:.6rem;width:100%}
 .showcase figcaption{color:var(--muted);font-size:.9rem;margin-top:.35rem}
+/* Marketing pages: a warm editorial layer over the shared docs chrome. */
+body.marketing{
+  --mk-bg:#f7f1e7;
+  --mk-panel:#fffaf2;
+  --mk-ink:#241d17;
+  --mk-muted:#6f6257;
+  --mk-accent:#b0491f;
+  --mk-line:#e3d6c4;
+  --mk-soft:#efe5d7;
+  background:
+    radial-gradient(1100px 540px at 82% -8%, rgba(176,73,31,.10), transparent 62%),
+    radial-gradient(900px 480px at -8% 24%, rgba(120,90,50,.08), transparent 62%),
+    var(--mk-bg);
+  color:var(--mk-ink);
+}
+@media (prefers-color-scheme:dark){
+  body.marketing{
+    --mk-bg:#191512;
+    --mk-panel:#221c17;
+    --mk-ink:#f1e8dc;
+    --mk-muted:#b9aa9a;
+    --mk-accent:#e8905c;
+    --mk-line:#3a3028;
+    --mk-soft:#2b231d;
+    background:
+      radial-gradient(1100px 540px at 82% -8%, rgba(232,144,92,.10), transparent 62%),
+      radial-gradient(900px 480px at -8% 24%, rgba(180,140,90,.06), transparent 62%),
+      var(--mk-bg);
+  }
+}
+body.marketing main{max-width:74rem;padding:0 1.25rem 3.5rem}
+body.marketing h1,body.marketing h2,body.marketing h3,body.marketing .pull,body.marketing .story-card h3{
+  font-family:"Iowan Old Style","Palatino Linotype","Book Antiqua",Palatino,Georgia,serif;
+  font-weight:650;
+  letter-spacing:-.015em;
+}
+body.marketing h2{font-size:clamp(1.75rem,3.2vw,2.5rem);line-height:1.12;margin:3.2rem 0 1rem}
+body.marketing h3{font-size:1.28rem;line-height:1.25}
+body.marketing p{font-size:1rem}
+body.marketing .site-header{background:var(--mk-bg);border-bottom-color:var(--mk-line)}
+body.marketing .site-header nav a:hover{background:var(--mk-soft)}
+body.marketing .site-search input{background:var(--mk-panel);border-color:var(--mk-line);color:var(--mk-ink)}
+body.marketing main a{color:var(--mk-accent)}
+body.marketing .site-footer{border-top-color:var(--mk-line);color:var(--mk-muted)}
+body.marketing .eyebrow{color:var(--mk-accent);font-weight:750;letter-spacing:.12em;text-transform:uppercase;font-size:.74rem;margin:0 0 .5rem}
+body.marketing .hero{display:grid;grid-template-columns:minmax(0,1.02fr) minmax(0,.98fr);gap:clamp(1.5rem,4vw,3.4rem);align-items:center;text-align:left;max-width:none;margin:2.4rem auto 3.6rem}
+body.marketing .hero h1{font-size:clamp(2.65rem,5.6vw,4.5rem);line-height:1.02;margin:.35rem 0 1.1rem;letter-spacing:-.035em;max-width:13ch}
+body.marketing .hero p{font-size:1.1rem;line-height:1.6;color:var(--mk-muted);max-width:35rem}
+body.marketing .hero .hero-cta{justify-content:flex-start;margin:1.3rem 0 1rem}
+body.marketing .hero-note{font-size:.86rem!important;color:var(--mk-muted)!important;margin-top:.2rem}
+body.marketing .hero-pair{display:grid;grid-template-columns:1fr 1fr;gap:.9rem;align-items:start}
+body.marketing .hero-pair figure{margin:0;padding:.4rem;background:var(--mk-panel);border:1px solid var(--mk-line);border-radius:.6rem;box-shadow:0 22px 44px -30px rgba(40,25,10,.65)}
+body.marketing .hero-pair figure:first-child{transform:rotate(-1.6deg) translateY(1.1rem)}
+body.marketing .hero-pair figure:last-child{transform:rotate(1.25deg)}
+body.marketing .hero-pair img{display:block;border-radius:.35rem}
+body.marketing .hero-pair figcaption{padding:.45rem .2rem .15rem;font-size:.77rem;line-height:1.4;color:var(--mk-muted)}
+body.marketing .hero-pair figcaption span{display:block;font-family:system-ui,sans-serif;font-size:.64rem;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:var(--mk-ink)}
+body.marketing .btn{border-color:var(--mk-line);background:var(--mk-panel);color:var(--mk-ink);box-shadow:0 2px 0 rgba(70,45,20,.06)}
+body.marketing .btn:hover{background:var(--mk-soft)}
+body.marketing .btn-primary{background:var(--mk-accent);border-color:var(--mk-accent);color:#fff}
+@media (prefers-color-scheme:dark){body.marketing .btn-primary{color:#1b1612}}
+body.marketing .prose-pair{max-width:52rem;margin:0 auto}
+body.marketing .prose-pair h2{margin-top:2.4rem}
+body.marketing .pull{font-size:clamp(1.35rem,2.6vw,1.8rem);line-height:1.3;margin:1.6rem 0 0;padding-left:1.1rem;border-left:3px solid var(--mk-accent);color:var(--mk-ink)}
+body.marketing .story-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:1.15rem;margin:1.4rem 0 2rem}
+body.marketing .story-card{display:block;padding:.6rem .6rem 1rem;background:var(--mk-panel);border:1px solid var(--mk-line);border-radius:.75rem;text-decoration:none;color:var(--mk-ink);box-shadow:0 10px 28px -24px rgba(50,30,10,.55);transition:transform .16s ease,box-shadow .16s ease}
+body.marketing .story-card:hover{transform:translateY(-4px);box-shadow:0 20px 38px -26px rgba(50,30,10,.6)}
+body.marketing .story-card img{display:block;width:100%;aspect-ratio:17/10;object-fit:cover;object-position:top left;border:1px solid var(--mk-line);border-radius:.45rem;background:#1e1e2e}
+body.marketing .story-card .kicker{margin:.75rem .45rem .05rem;color:var(--mk-accent);font-size:.68rem;font-weight:750;letter-spacing:.11em;text-transform:uppercase}
+body.marketing .story-card h3{margin:.1rem .45rem .45rem;font-size:1.32rem}
+body.marketing .story-card p{margin:.25rem .45rem;color:var(--mk-muted);font-size:.93rem;line-height:1.55}
+body.marketing .story-card .case-split{margin-top:.7rem;padding-top:.55rem;border-top:1px solid var(--mk-line);font-size:.78rem}
+body.marketing .story-card .case-split strong{color:var(--mk-ink)}
+body.marketing .story-card .card-more{margin:.7rem .45rem 0}
+body.marketing .story-card > p:first-child{margin:0}
+body.marketing .story-card h3 a{color:inherit;text-decoration:none}
+body.marketing .story-card .card-more a{font-weight:650;text-decoration:none}
+body.marketing .halves,body.marketing .today-next{display:grid;grid-template-columns:1fr 1fr;gap:1.1rem;margin:1.3rem 0 2rem}
+body.marketing .half,body.marketing .today,body.marketing .next{background:var(--mk-panel);border:1px solid var(--mk-line);border-radius:.75rem;padding:1.1rem 1.25rem}
+body.marketing .next{background:transparent;border-style:dashed}
+body.marketing .half h3,body.marketing .today h3,body.marketing .next h3{margin:.15rem 0 .55rem}
+body.marketing .half ul,body.marketing .today ul,body.marketing .next ul{padding-left:1.1rem;margin:.4rem 0 0}
+body.marketing .half li,body.marketing .today li,body.marketing .next li{margin:.3rem 0;color:var(--mk-muted)}
+body.marketing .label{margin:0;color:var(--mk-accent);font-size:.68rem;font-weight:750;letter-spacing:.12em;text-transform:uppercase}
+body.marketing .lanes{display:grid;grid-template-columns:1fr 1fr;gap:1.3rem 1.6rem;margin:1.2rem 0 2rem}
+body.marketing .lane{border-top:2px solid var(--mk-accent);padding:.75rem .1rem 0}
+body.marketing .lane h3{margin:.2rem 0 .45rem}
+body.marketing .lane p{margin:0;color:var(--mk-muted);font-size:.95rem}
+body.marketing .status-band{display:grid;grid-template-columns:1fr 1fr;gap:1.2rem;margin:1.2rem 0 1rem;padding:1.2rem 1.4rem;background:var(--mk-soft);border:1px solid var(--mk-line);border-radius:.8rem}
+body.marketing .status-band p{margin:.35rem 0 0;color:var(--mk-muted);font-size:.95rem}
+body.marketing .center{text-align:center;margin:1.5rem 0}
+body.marketing .story-hero{max-width:54rem;margin:2.2rem auto 2.2rem}
+body.marketing .story-hero h1{font-size:clamp(2.5rem,5vw,3.7rem);line-height:1.03;margin:.35rem 0 1rem;letter-spacing:-.03em}
+body.marketing .story-hero p{color:var(--mk-muted);font-size:1.08rem;max-width:44rem}
+body.marketing .story-hero .hero-cta{justify-content:flex-start;margin:1.3rem 0 1rem}
+body.marketing .story-media{display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin:1rem auto 2.6rem;max-width:66rem}
+body.marketing .story-media figure{margin:0;padding:.4rem;background:var(--mk-panel);border:1px solid var(--mk-line);border-radius:.6rem;box-shadow:0 18px 40px -32px rgba(40,25,10,.6)}
+body.marketing .story-media img{display:block;border-radius:.35rem}
+body.marketing .story-media figcaption{padding:.5rem .25rem .15rem;color:var(--mk-muted);font-size:.82rem;line-height:1.45}
+body.marketing .story-media figcaption span{display:block;font-family:system-ui,sans-serif;font-size:.64rem;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:var(--mk-ink)}
+body.marketing .persona{max-width:54rem;margin:2.2rem auto;padding:1.2rem 1.5rem 1.4rem;background:var(--mk-soft);border:1px solid var(--mk-line);border-radius:.8rem}
+body.marketing .persona h2{margin:.2rem 0 .8rem}
+body.marketing .stories{padding-left:1.35rem;margin:.4rem 0 0}
+body.marketing .stories li{margin:.65rem 0;color:var(--mk-ink)}
+body.marketing .closing{max-width:54rem;margin:2.5rem auto 0}
+body.marketing .story-nav{display:flex;justify-content:space-between;gap:1rem;margin-top:2.2rem;padding-top:1rem;border-top:1px solid var(--mk-line);font-size:.92rem}
+body.marketing .muted{color:var(--mk-muted)}
+body.marketing .marketing-prose{max-width:52rem;margin:0 auto}
+body.marketing main > .page-title{font-size:clamp(2.4rem,5vw,3.6rem);line-height:1.04;margin:2.2rem auto 1rem;max-width:52rem;letter-spacing:-.03em}
+body.marketing .marketing-prose > p:first-child{font-size:1.1rem;color:var(--mk-muted)}
+@media (max-width:900px){
+  body.marketing .hero{grid-template-columns:1fr;gap:1.6rem}
+  body.marketing .hero h1{max-width:16ch}
+  body.marketing .story-media,body.marketing .halves,body.marketing .status-band,body.marketing .today-next,body.marketing .lanes{grid-template-columns:1fr}
+}
+@media (max-width:700px){
+  body.marketing .site-search{display:none}
+  body.marketing .site-header{gap:.35rem}
+  body.marketing .site-header nav a{padding:.28rem .45rem;font-size:.92rem}
+}
+@media (max-width:620px){
+  body.marketing .hero-pair{grid-template-columns:1fr;gap:1rem}
+  body.marketing .hero-pair figure:first-child,body.marketing .hero-pair figure:last-child{transform:none}
+  body.marketing .story-nav{flex-direction:column}
+}
 @media print{.site-header{display:none}main{max-width:none}}
 """
 
