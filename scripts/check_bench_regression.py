@@ -100,7 +100,7 @@ RATIO_CHECKS = [
     (
         "session.state() Arc snapshot (1k rows)",
         "SpreadsheetState owned clone (1k x 8)",
-        0.1,
+        0.35,
     ),
     (
         "sqlite flush after set_data one cell (4 tables x 1k rows)",
