@@ -1087,7 +1087,9 @@ impl SheetahApp {
         }
         // (success label, failure label) for the status-line notice.
         let (picked_label, failed_label) = match (step.flow_id, step.answers.len()) {
-            ("workspace.switch", 1) | ("workspace.create", 0) => ("Workspace", "Workspace switch failed"),
+            ("workspace.switch", 1) | ("workspace.create", 0) => {
+                ("Workspace", "Workspace switch failed")
+            }
             ("table.import", 1) => ("Imported", "Import failed"),
             ("table.export", 1) => ("Exported to", "Export failed"),
             ("backend.add", 2) => ("Backend added", "Add backend failed"),
