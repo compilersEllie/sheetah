@@ -359,6 +359,7 @@ fn command_contexts_gate_each_entry() {
     assert!(!CommandContext::ActiveTableWithColumns.allows(&empty));
     assert!(!CommandContext::MultipleTables.allows(&empty));
     assert!(!CommandContext::AnyTable.allows(&empty));
+    assert!(!CommandContext::TagFilterActive.allows(&empty));
 
     let state = crate::session::SpreadsheetState {
         table_id: Some(crate::table::TableId::new(1)),
@@ -373,6 +374,13 @@ fn command_contexts_gate_each_entry() {
     assert!(CommandContext::ActiveTableWithColumns.allows(&state));
     assert!(CommandContext::AnyTable.allows(&state));
     assert!(!CommandContext::MultipleTables.allows(&state));
+    assert!(!CommandContext::TagFilterActive.allows(&state));
+
+    let filtered = crate::session::SpreadsheetState {
+        tag_filter: Some("sales".to_string()),
+        ..state
+    };
+    assert!(CommandContext::TagFilterActive.allows(&filtered));
 }
 
 #[test]
@@ -1045,6 +1053,58 @@ async fn dispatch_commits_filter_and_tag_filter_drafts() -> Result<()> {
     session.dispatch(Command::Commit).await?;
     assert_eq!(session.state().tag_filter, Some("sales".to_string()));
     Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_clears_an_active_tag_filter() -> Result<()> {
+    let session = opened_session().await?;
+
+    session.dispatch(Command::BeginTagFilter).await?;
+    session
+        .dispatch(Command::InsertText("#sales".to_string()))
+        .await?;
+    session.dispatch(Command::Commit).await?;
+    assert_eq!(session.state().tag_filter, Some("sales".to_string()));
+
+    session.dispatch(Command::ClearTagFilter).await?;
+    let state = session.state();
+    assert_eq!(state.tag_filter, None);
+    assert!(state.tag_results.is_empty());
+    assert!(!state.tag_filter_editing);
+    assert!(state.tag_filter_draft.is_empty());
+    assert_eq!(state.status, "ready");
+    Ok(())
+}
+
+#[tokio::test]
+async fn set_tag_filter_draft_replaces_the_draft() -> Result<()> {
+    let session = opened_session().await?;
+    session.begin_tag_filter();
+    session.set_tag_filter_draft("#plan");
+    let state = session.state();
+    assert!(state.tag_filter_editing);
+    assert_eq!(state.tag_filter_draft, "#plan");
+    Ok(())
+}
+
+#[test]
+fn tag_clear_palette_entry_tracks_active_tag_filter() {
+    let empty = crate::session::SpreadsheetState::default();
+    assert!(
+        matching_palette_entries("clear tag", &empty)
+            .iter()
+            .all(|entry| entry.id != "tag.clear-filter")
+    );
+
+    let filtered = crate::session::SpreadsheetState {
+        tag_filter: Some("sales".to_string()),
+        ..empty
+    };
+    let ids: Vec<_> = matching_palette_entries("clear tag", &filtered)
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(ids, vec!["tag.clear-filter"]);
 }
 
 #[tokio::test]
