@@ -28,9 +28,9 @@ A daily log is a table. A weekly review is a note. Sheetah keeps the measurement
 
 <section markdown="1">
 
-## The split-brain version
+## The tracker that forgot why
 
-The daily numbers are in a tracker. The weekly reflection is in a journal. The habit experiment is in a note on your phone. The reason you stopped the experiment is nowhere. The data accumulates; the learning does not.
+The tracker has the daily numbers and the journal has the weekly reflections, but the reason you stopped the experiment is nowhere. The data accumulates; the learning does not.
 
 A health log has two jobs. It records what happened, and it helps you decide what to change. A table is good at the first. A note is good at the second. Keeping them apart makes both weaker.
 

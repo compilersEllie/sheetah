@@ -6,7 +6,7 @@
 
 # Your tables and notes. Finally on the same page.
 
-Every real project has a structured half and a thinking half: the list you track, and the notes you think in. Sheetah keeps both in one local workspace — a typed table, a Markdown notebook, and files you own. No account, no cloud, no sync subscription.
+Every real project has a structured half and a thinking half. The list you track goes in a spreadsheet; the thinking gets scattered everywhere else. Sheetah keeps both in one local workspace, over files you own: a typed table beside a Markdown notebook. There is no account.
 
 <p class="hero-cta"><a class="btn btn-primary" href="use-cases/index.md">Find your use case</a> <a class="btn" href="install.md">Install Sheetah</a></p>
 
@@ -18,12 +18,12 @@ Every real project has a structured half and a thinking half: the list you track
 
 <figure markdown="1">
 <img src="images/use-cases/research-table.png" alt="A papers table in the Sheetah desktop grid, with the notes list in the Files drawer">
-<figcaption><span>The table</span> State you can sort, filter, and trust.</figcaption>
+<figcaption><span>The table</span> State you can sort and trust.</figcaption>
 </figure>
 
 <figure markdown="1">
 <img src="images/use-cases/research-notes.png" alt="A paper note in the Sheetah notes view, with tags, wiki links, and backlinks">
-<figcaption><span>The notebook</span> The why, the sources, the open questions.</figcaption>
+<figcaption><span>The notebook</span> Where the thinking lives.</figcaption>
 </figure>
 
 </div>
@@ -32,13 +32,13 @@ Every real project has a structured half and a thinking half: the list you track
 
 <section class="prose-pair" markdown="1">
 
-## The problem isn't your spreadsheet. It's the gap.
+## The gap
 
-The table holds the state: papers, leads, stock, tasks. The notebook holds the reason: what you learned, who you talked to, what you decided not to do. Keeping them in two apps means two search boxes, two ideas of "the current version," and a trail of links between them that only you can follow.
+The spreadsheet holds the state: papers, leads, stock counts, tasks. The notes hold why. Who you talked to, what you learned, the thing you quietly decided not to build. Split across two apps, the trail of links between them is one only you can follow, and only on a good day.
 
-Sheetah puts both halves in one workspace. The table is a real grid with typed columns, formulas, views, and CSV import. The notebook is a real Markdown vault with wiki links, backlinks, and full-text search. They sit beside each other, in the same local workspace.
+Sheetah puts both halves in one workspace. The table side is a real grid: typed columns, formulas, views, CSV import. The notebook side is a real Markdown vault with wiki links, backlinks, and full-text search. Both sit in the same local workspace.
 
-<p class="pull">One workspace. Two halves. Nothing leaves your machine.</p>
+<p class="pull">None of it leaves your machine.</p>
 
 </section>
 
@@ -56,7 +56,7 @@ Sheetah puts both halves in one workspace. The table is a real grid with typed c
 
 ### [A reading queue you can trust](use-cases/research/index.md)
 
-One row per paper, one note per paper you finish. Track the queue, keep the thinking.
+One row per paper. One note per paper you actually read.
 
 <p class="card-more"><a href="use-cases/research/index.md">Read the workflow →</a></p>
 
@@ -186,7 +186,7 @@ Keep the papers table and the reading notes together. Link the note to its sourc
 
 ### Small business & ops
 
-Counts, suppliers, and costs in a table. Terms, incidents, and the reorder procedure in a note that the next person can actually find.
+Stock levels and costs live in a table; the terms you agreed and the reorder procedure live in a note the next person can actually find.
 
 </div>
 
@@ -204,7 +204,7 @@ Counts, suppliers, and costs in a table. Terms, incidents, and the reorder proce
 
 <p class="label">Today</p>
 
-A desktop shell, a terminal UI, a headless CLI, and an experimental Android shell. A local SQLite grid with typed columns, formulas, views, and CSV. A local Markdown vault with links, backlinks, tags, and search.
+A desktop shell, a terminal UI, a headless CLI, and an experimental Android shell. Underneath both sit one local SQLite grid with typed columns, formulas, and views, and one Markdown vault with links, backlinks, and search.
 
 </div>
 

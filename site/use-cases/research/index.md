@@ -28,11 +28,11 @@ Your papers table tracks what you have read. Your notes hold what you thought. S
 
 <section markdown="1">
 
-## The split-brain version
+## The reading-list problem
 
-The reading list lives in a spreadsheet or a reference manager. The notes live in a Markdown vault. The PDF lives somewhere else again. Every time you sit down to work, you rebuild the context: which paper was next, why you saved it, and what you wanted to check.
+The reading list sits in a reference manager, the notes in a Markdown vault, and the PDF wherever it downloaded to. Every session starts the same way: rebuilding which paper was next, why you saved it, and what you meant to check.
 
-The table is good at the queue: title, year, venue, status, rating. The notebook is good at the thinking: the argument, the caveats, the quote, the follow-up. Neither format is wrong. Separating them is.
+A table keeps the queue honest; a note keeps the argument alive. The problem was never the formats, only the distance between them.
 
 </section>
 

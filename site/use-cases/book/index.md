@@ -28,7 +28,7 @@ The chapter table tells you where the manuscript stands. The notes tell you what
 
 <section markdown="1">
 
-## The split-brain version
+## Four open tabs before the first sentence
 
 The word-count tracker is a spreadsheet. The outline is a document. The scene notes are in another document. The line you refuse to lose is in your phone. By the time you sit down to draft, you have four places to check before you can write a sentence.
 

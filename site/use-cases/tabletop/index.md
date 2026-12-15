@@ -28,11 +28,11 @@ The NPC roster is a table. The session recap is a note. Sheetah keeps the cast l
 
 <section markdown="1">
 
-## The split-brain version
+## The campaign in fragments
 
 The NPC list is in a spreadsheet. The session recap is in a document. The clock is on an index card. The name of the ferryman is in the group chat. By next session, you are reconstructing the campaign from fragments.
 
-A campaign is a world with state. NPCs have factions, roles, locations, and dispositions. But the story is not tabular: it is recaps, clocks, loot, and consequences. You need the roster and the narrative, and you need them to agree.
+A campaign is a world with state. NPCs have factions, roles, locations, and dispositions. But the story does not fit a grid. It is recaps, clocks, loot, and consequences. You need the roster and the narrative, and you need them to agree.
 
 </section>
 

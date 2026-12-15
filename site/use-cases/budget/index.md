@@ -28,9 +28,9 @@ Transactions belong in a table. The reason you spent differently this month belo
 
 <section markdown="1">
 
-## The split-brain version
+## Where the money story went
 
-The transactions are in a spreadsheet. The budget is in an app. The monthly review is a note on your phone. The decision to cut a subscription is in a conversation. Next month, nobody remembers why the grocery number changed.
+The transactions land in a spreadsheet, the budget lives in an app, and the monthly review is wherever phone notes go. When someone asks why the grocery number changed, the honest answer is a guess.
 
 A budget is a table with a story. The table is the evidence; the note is the interpretation. Without the note, the numbers repeat. Without the table, the note has nothing to stand on.
 
