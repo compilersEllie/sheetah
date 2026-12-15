@@ -351,12 +351,30 @@ ENTRIES = [
             "The seeded grid rendered in Rip and Tear, the purple "
             "Shades of Purple palette (deep violet surfaces, lavender "
             "text, yellow accent on the selected cell). One of "
-            "nineteen shipped themes — every Tokyo Night style, all "
+            "twenty-one shipped themes — every Tokyo Night style, all "
             "Catppuccin flavors, Dracula, One Dark, Gruvbox, Nord, "
-            "Solarized, Rosé Pine, and Night Owl — picked from "
-            "Settings → Theme or the Switch theme… command."
+            "Solarized, Rosé Pine, Night Owl, Burgundy, and Monokai "
+            "Pro Ristretto — picked from Settings → Theme or the "
+            "Switch theme… command."
         ),
         "trigger": "Settings → Theme → Rip and Tear, or : → Switch theme….",
+        "detail": "screenshots.md#gpui-themes",
+    },
+    {
+        "file": "docs/screenshots/gpui-theme-burgundy.png",
+        "title": "Burgundy theme",
+        "surface": "desktop",
+        "capability": "Settings, storage & backends",
+        "golden": True,
+        "state": "BurgundyTheme (--state theme-burgundy)",
+        "caption": (
+            "The seeded grid rendered in Burgundy, the deep-wine "
+            "entry: near-black maroon surfaces, pale rose text, and "
+            "a crimson accent filling the selected cell. Monokai "
+            "Pro Ristretto ships alongside it as the warm "
+            "burgundy-brown named palette."
+        ),
+        "trigger": "Settings → Theme → Burgundy, or : → Switch theme….",
         "detail": "screenshots.md#gpui-themes",
     },
     {

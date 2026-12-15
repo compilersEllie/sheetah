@@ -1,0 +1,21 @@
+{
+  "name": "Monokai Pro Ristretto",
+  "mode": "dark",
+  "colors": {
+    "background": "#2c2525",
+    "foreground": "#fff1f3",
+    "panel.background": "#191515",
+    "editor.background": "#211c1c",
+    "surface.background": "#403838",
+    "surface.hover": "#5b5353",
+    "border": "#72696a",
+    "selected.background": "#6b3941",
+    "accent": "#fd6883",
+    "accent.foreground": "#2c2525",
+    "muted.foreground": "#948a8b",
+    "danger.background": "#67383f",
+    "base.red": "#fd6883",
+    "link": "#85dacc",
+    "code.background": "#ffffff14"
+  }
+}

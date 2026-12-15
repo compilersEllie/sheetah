@@ -18,7 +18,7 @@ Capture a Sheetah screenshot with the headless GPUI renderer.
   --state     Render a prepared UI state: default, editor, notes, notes-editing,
               notes-quick-switch, notes-search, sort, sort-desc, filter-draft,
               csv-path-prompt, command-palette, settings, theme-rip-and-tear,
-              or theme-picker.
+              theme-burgundy, or theme-picker.
 
 Examples:
   scripts/capture-screenshot.sh multi-table.png
