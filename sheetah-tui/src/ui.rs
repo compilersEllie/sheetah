@@ -217,6 +217,7 @@ fn visible_column_range(selected: usize, widths: &[u16], available: u16) -> (usi
 }
 
 fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: Palette) {
+    let columns = state.cells.first().map_or(0, Vec::len);
     let available_width = area.width.saturating_sub(2);
     let all_widths = state
         .desired_column_widths()
@@ -279,9 +280,22 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: P
     let widths = shrink_column_widths(visible_widths, 1, excess)
         .into_iter()
         .map(Constraint::Length);
+    let title = if columns == 0 {
+        " Grid ".to_string()
+    } else {
+        format!(
+            " Grid  rows {}-{}/{}  cols {}-{}/{} ",
+            if total_rows == 0 { 0 } else { start_row + 1 },
+            end_row,
+            total_rows,
+            start_col + 1,
+            end_col,
+            columns
+        )
+    };
     let table = Table::new(rows, widths).header(header).block(
         Block::default()
-            .title(" Grid ")
+            .title(title)
             .borders(Borders::ALL)
             .border_style(Style::default().fg(palette.border)),
     );
