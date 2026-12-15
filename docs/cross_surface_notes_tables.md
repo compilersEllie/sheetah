@@ -113,8 +113,7 @@ TUI Tab into the notes tab, Parallax selecting the notes tab). There is no file 
   If the user *is* editing, the draft is kept and a later save resurrects the file under the
   same uid.
 - An open quick-switch/full-text search re-runs against the reloaded list.
-- An active tag filter and a pending delete confirmation survive (the filter re-applies to the
-  new list; the pending id's label refreshes).
+- An active tag filter survives (it re-applies to the new list).
 - A successful refresh preserves an existing `error:` status instead of overwriting it with
   `ready`; identity repairs found by the scan surface via the status line and
   `NotesState::identity_report`.

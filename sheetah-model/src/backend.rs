@@ -1,8 +1,8 @@
 use crate::editor::{Index, Pos, View};
 use crate::error::Result;
 use crate::schema::ColumnSchema;
-use crate::shape::FieldId;
-use crate::table::{Table, TableId};
+use crate::shape::{FieldId, FieldInfo};
+use crate::table::{Table, TableId, TableName};
 use crate::tags::{TagSummary, TaggedItem};
 use crate::value::{Value, Values, Values2D, Values2DRef};
 use crate::view::{ViewDefinition, ViewId};
@@ -69,6 +69,70 @@ pub fn user_tables(tables: Vec<TableSummary>) -> Vec<TableSummary> {
 pub fn next_table_id(tables: &[TableSummary]) -> TableId {
     let highest = tables.iter().map(|table| table.id.raw()).max().unwrap_or(0);
     TableId::new(highest.checked_add(1).expect("table id space exhausted"))
+}
+
+/// Find Sheetah's reserved table with this name, if the backend has it.
+/// Adapters re-resolve by name on every call, the same way a relaunch
+/// would, so no id is ever persisted.
+pub async fn find_reserved_table(backend: &dyn Backend, name: &str) -> Result<Option<TableId>> {
+    Ok(backend
+        .list_tables()
+        .await?
+        .into_iter()
+        .find(|table| table.name == name)
+        .map(|table| table.id))
+}
+
+/// The reserved table's id, creating it when the backend does not have it:
+/// `columns` unnamed text columns and no rows. Callers hold the backend
+/// lock; this never locks again.
+pub async fn ensure_reserved_table(
+    backend: &mut dyn Backend,
+    name: &str,
+    columns: u32,
+) -> Result<TableId> {
+    if let Some(found) = find_reserved_table(backend, name).await? {
+        return Ok(found);
+    }
+    let id = next_table_id(&backend.list_tables().await?);
+    backend.insert(id, reserved_table(name, columns)?).await?;
+    backend.flush().await?;
+    Ok(id)
+}
+
+/// The empty reserved table: text columns draw field ids from one shared
+/// space, the same way session tables do, so a row's dimension id starts
+/// above them (see [`next_row_field_id`]).
+fn reserved_table(name: &str, columns: u32) -> Result<Table> {
+    let mut table = Table::named(TableName {
+        name: Some(name.to_owned()),
+        clash: 0,
+    });
+    for field_id in 1..=columns {
+        table.shape.add_field(FieldInfo::new(
+            field_id,
+            None,
+            Value::make_info(&String::new()),
+        ))?;
+        table.shape.columns.add(None, field_id)?;
+    }
+    Ok(table)
+}
+
+/// A free dimension id for a new row: above every id the table already
+/// uses, rows and columns alike, since one shared space feeds both axes.
+pub async fn next_row_field_id(backend: &dyn Backend, table: &TableId) -> Result<FieldId> {
+    let table = backend.get(table).await?;
+    Ok(table
+        .shape
+        .columns
+        .order()
+        .iter()
+        .chain(table.shape.rows.order())
+        .copied()
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1))
 }
 
 /// A named backend instance as shown in the navigation tree. `kind` is the storage adapter name.

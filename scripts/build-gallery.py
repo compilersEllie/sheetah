@@ -99,16 +99,12 @@ ENTRIES = [
         "state": "Default (--state default)",
         "caption": (
             "The desktop shell at rest: Files drawer with the local backend, "
-            "Sheet1 and its default view nested beneath it (rename/delete "
-            "affordances on the rows), separate table-tag and note-tag "
-            "searches, and a grid-first layout — a toolbar panel above "
-            "the grid "
-            "(+ Row / + Column / Save, insert/delete/move-column, "
-            "Import/Export CSV, and the A1 navigation pad at its right), "
-            "typed headings, a highlighted A1 selection, and a quiet "
-            "+ Add row affordance under the last row. The bottom bar "
-            "carries status plus the new-note, new-table, and "
-            "command-palette buttons."
+            "Sheet1 and its default view (with new-view/rename/delete), "
+            "table-tag and note-tag searches, and the grid with typed "
+            "headings, inverted A1 selection, structural commands "
+            "(Row / Column / Save icon buttons, insert/delete/move, Import/Export "
+            "CSV), the A1 navigation pad, and the bottom bar with the new "
+            "note, new table, and command-palette buttons."
         ),
         "trigger": "Launch the desktop shell (cargo run -p sheetah-gpui) and open a table tab.",
         "detail": "screenshots.md#current-ui",
@@ -185,14 +181,14 @@ ENTRIES = [
         "golden": True,
         "state": "FilterDraft (--state filter-draft)",
         "caption": (
-            "Pressing / (or the hollow-triangle chip beside a heading) opens "
-            "a per-column filter draft, rendered above the toolbar: plain "
-            "text is a case-insensitive substring, =text is an exact match "
-            "(here =0 on column A), and * matches non-blank cells. Enter "
-            "applies, Esc cancels, an empty draft clears; the triangle "
-            "marker in the heading shows an active filter."
+            "Pressing / (or the subset button beside a heading) opens a "
+            "per-column filter draft: plain text is a case-insensitive "
+            "substring, =text is an exact match (here =0 on column A), "
+            "and * matches non-blank cells. Enter applies, Esc cancels, "
+            "an empty draft clears; the subset marker shows an active "
+            "filter."
         ),
-        "trigger": "Press / in the grid, or click the triangle chip beside a heading.",
+        "trigger": "Press / in the grid, or click the subset button beside a heading.",
         "detail": "screenshots.md#gpui-view-filters",
     },
     {
@@ -334,7 +330,7 @@ ENTRIES = [
         "caption": (
             "The gear in the Files drawer (or the Settings tab) opens "
             "Appearance (Auto/Light/Dark; palettes come from "
-            "assets/themes/, Catppuccin Mocha active here), the shared "
+            "assets/themes/, Tokyo Night active here), the shared "
             "files.file_picker System/In-app choice, and the Storage "
             "paths for the database, notes vault, and backends. "
             "Segmented changes apply immediately and persist globally; "
@@ -838,14 +834,13 @@ def render_markdown():
 
 
 CSS = """
-:root{color-scheme:light dark;--bg:#f6f6fa;--panel:#fff;--ink:#1e1e2e;--muted:#6c6f85;--accent:#b45a1b;--line:#dcdce6}
-@media (prefers-color-scheme:dark){:root{--bg:#181825;--panel:#1e1e2e;--ink:#cdd6f4;--muted:#a6adc8;--accent:#fab387;--line:#313244}}
+:root{color-scheme:dark;--bg:#1f2335;--panel:#1a1b26;--ink:#c0caf5;--muted:#737aa2;--accent:#7aa2f7;--line:#24283b}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
 header{padding:2.5rem 1rem 1rem;text-align:center}header img{width:72px;height:72px}
 h1{margin:.5rem 0 .25rem;font-size:2.2rem}header p{color:var(--muted);max-width:44rem;margin:.25rem auto}
 .controls{position:sticky;top:0;z-index:5;background:var(--bg);border-block:1px solid var(--line);padding:.6rem 1rem;display:flex;gap:.5rem;flex-wrap:wrap;justify-content:center}
 .controls button,.controls input{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:.4rem .9rem;font:inherit;cursor:pointer}
-.controls button[aria-pressed="true"]{background:var(--accent);color:#1e1e2e;border-color:var(--accent);font-weight:700}
+.controls button[aria-pressed="true"]{background:var(--accent);color:#1a1b26;border-color:var(--accent);font-weight:700}
 .controls input{cursor:text;min-width:14rem}
 main{max-width:75rem;margin:0 auto;padding:1rem}
 section{margin:2rem 0}section h2{border-bottom:1px solid var(--line);padding-bottom:.4rem}
@@ -860,7 +855,7 @@ body[data-surface="terminal"] .grid,body[data-surface="legacy"] .grid{grid-templ
 .card .body{padding:.9rem 1rem 1.1rem}.card h3{margin:.1rem 0 .4rem;font-size:1.05rem}
 .badges{display:flex;gap:.4rem;flex-wrap:wrap;margin-bottom:.5rem}
 .badge{font-size:.72rem;font-weight:700;letter-spacing:.02em;border:1px solid var(--line);border-radius:999px;padding:.12rem .55rem;color:var(--muted)}
-.badge.golden{color:#1e1e2e;background:var(--accent);border-color:var(--accent)}
+.badge.golden{color:#1a1b26;background:var(--accent);border-color:var(--accent)}
 .card p{margin:.4rem 0}.card .trigger{color:var(--muted);font-size:.9rem}
 .card a{color:var(--accent)}
 dialog{border:1px solid var(--line);background:var(--panel);color:var(--ink);max-width:95vw;padding:1rem;border-radius:.75rem}

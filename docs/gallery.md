@@ -52,7 +52,7 @@ The GPUI shell, in the order a new user meets it. Every image in this section is
 **Desktop (golden)** · CI golden · `Default (--state default)` · capability: Workspace, tables & views
 Committed twice: also as `backend-tree-tags-gpui.png` — the golden test renders the same Default state to both filenames and they are byte-identical, so it is shown once.
 
-The desktop shell at rest: Files drawer with the local backend, Sheet1 and its default view nested beneath it (rename/delete affordances on the rows), separate table-tag and note-tag searches, and a grid-first layout — a toolbar panel above the grid (+ Row / + Column / Save, insert/delete/move-column, Import/Export CSV, and the A1 navigation pad at its right), typed headings, a highlighted A1 selection, and a quiet + Add row affordance under the last row. The bottom bar carries status plus the new-note, new-table, and command-palette buttons.
+The desktop shell at rest: Files drawer with the local backend, Sheet1 and its default view (with new-view/rename/delete), table-tag and note-tag searches, and the grid with typed headings, inverted A1 selection, structural commands (Row / Column / Save icon buttons, insert/delete/move, Import/Export CSV), the A1 navigation pad, and the bottom bar with the new note, new table, and command-palette buttons.
 
 *Get there:* Launch the desktop shell (cargo run -p sheetah-gpui) and open a table tab. [Full caption and regeneration](screenshots.md#current-ui)
 
@@ -102,9 +102,9 @@ The second sort cycle reverses the order (down-triangle in the heading) without 
 
 **Desktop (golden)** · CI golden · `FilterDraft (--state filter-draft)` · capability: Sorting & filtering
 
-Pressing / (or the hollow-triangle chip beside a heading) opens a per-column filter draft, rendered above the toolbar: plain text is a case-insensitive substring, =text is an exact match (here =0 on column A), and * matches non-blank cells. Enter applies, Esc cancels, an empty draft clears; the triangle marker in the heading shows an active filter.
+Pressing / (or the subset button beside a heading) opens a per-column filter draft: plain text is a case-insensitive substring, =text is an exact match (here =0 on column A), and * matches non-blank cells. Enter applies, Esc cancels, an empty draft clears; the subset marker shows an active filter.
 
-*Get there:* Press / in the grid, or click the triangle chip beside a heading. [Full caption and regeneration](screenshots.md#gpui-view-filters)
+*Get there:* Press / in the grid, or click the subset button beside a heading. [Full caption and regeneration](screenshots.md#gpui-view-filters)
 
 ### Formulas
 
@@ -182,7 +182,7 @@ Ctrl+F (or the Find button) searches note bodies through the same overlay: tent 
 
 **Desktop (golden)** · CI golden · `SettingsPage (--state settings)` · capability: Settings, storage & backends
 
-The gear in the Files drawer (or the Settings tab) opens Appearance (Auto/Light/Dark; palettes come from assets/themes/, Catppuccin Mocha active here), the shared files.file_picker System/In-app choice, and the Storage paths for the database, notes vault, and backends. Segmented changes apply immediately and persist globally; a workspace overlay still wins on the next load.
+The gear in the Files drawer (or the Settings tab) opens Appearance (Auto/Light/Dark; palettes come from assets/themes/, Tokyo Night active here), the shared files.file_picker System/In-app choice, and the Storage paths for the database, notes vault, and backends. Segmented changes apply immediately and persist globally; a workspace overlay still wins on the next load.
 
 *Get there:* Click the gear in the Files drawer footer, or the Settings tab. [Full caption and regeneration](screenshots.md#gpui-settings-tab)
 

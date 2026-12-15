@@ -172,26 +172,7 @@ fn status_lines_join_table_status_tag_and_notice() {
         "Sheet1 — ready — #work"
     );
 
-    // Pending-delete names and the path-prompt label are state methods.
-    assert_eq!(state.pending_delete_name(), None);
-    state.pending_delete = Some(TableId::new(1));
-    assert_eq!(state.pending_delete_name().as_deref(), Some("Sheet1"));
-    state.pending_delete = Some(TableId::new(999));
-    assert_eq!(state.pending_delete_name().as_deref(), Some("this table"));
-
-    state.column_field_ids = vec![2, 3];
-    assert_eq!(state.pending_column_delete_name(), None);
-    state.pending_column_delete = Some(2);
-    assert_eq!(
-        state.pending_column_delete_name().as_deref(),
-        Some("Amount")
-    );
-    state.pending_column_delete = Some(99);
-    assert_eq!(
-        state.pending_column_delete_name().as_deref(),
-        Some("this column")
-    );
-
+    // The path-prompt label is a state method.
     assert_eq!(state.path_prompt_label(), None);
     state.path_prompt = Some(PathPrompt::ImportCsv);
     state.path_draft = "leads.csv".to_string();

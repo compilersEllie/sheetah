@@ -43,11 +43,17 @@ Spots-as-cells/nodes remains a *logo-concept* idea only — it is not a UI redes
 ## Palette experiment — not promoted
 
 `assets/branding/prototype/themes/sheetah-warm-pelt-{dark,light}.json` are experiments only and are
-deliberately **not** in `assets/themes/`, so the shipped default is still Catppuccin Mocha
-(`assets/themes/catppuccin-mocha.json`). Promoting Warm Pelt later needs, in one change: an `accent`
-token in the GPUI `Theme` struct (`sheetah-gpui/src/theme.rs` currently ignores extra keys), explicit
-default-theme selection (the loader currently picks the first alphabetical JSON), light-mode support
-(currently dark-only in practice), and regenerated screenshots.
+deliberately **not** in `assets/themes/`. The shipped dark default is Tokyo Night
+(`assets/themes/tokyo-night.json`); Catppuccin Mocha remains as an alternate dark palette and
+Catppuccin Latte as the light palette. The app palette is deliberately decoupled from the Rising
+Bars brand mark — the warm orange lives in the logo, while the UI uses cool, low-glare tokens for
+long sessions. The `accent` + `accent.foreground` tokens exist in the shared model palette
+(`sheetah-model/src/theme.rs`), every shipped theme JSON, and every shell's theme mapping (GPUI
+`Theme`, TUI `Palette`, Parallax's overridden `primary`); transient selection/focus and primary
+actions render in the accent (Tokyo Night blue `#7aa2f7` in Dark, orange `#fe640b` on Latte) while
+persistent places (active tab, drawer rows) keep the inverted foreground fill. Promoting Warm Pelt
+later still needs, in one change: light-mode support (currently dark-only in practice) and
+regenerated screenshots.
 
 ## Implemented surfaces
 

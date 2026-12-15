@@ -58,10 +58,6 @@ pub struct ColumnFilterDraft {
     pub text: String,
 }
 
-/// Memoized [`SpreadsheetState::desired_column_widths`] cache (see the
-/// `widths_cache` field).
-pub type WidthsCache = Arc<std::sync::Mutex<Option<(String, Vec<usize>)>>>;
-
 /// All state a frontend needs in order to render the spreadsheet and handle input.
 #[derive(Clone, Debug, Default)]
 pub struct SpreadsheetState {
@@ -80,17 +76,12 @@ pub struct SpreadsheetState {
     pub renaming: bool,
     pub view_rename_draft: String,
     pub renaming_view: bool,
-    pub pending_delete: Option<TableId>,
     /// Open command palette, if any. A Grid sub-mode: Enter runs the highlighted entry, Escape
     /// closes it.
     pub command_palette: Option<crate::command::CommandPalette>,
     /// Open multi-step command flow, if any: Enter answers the current step,
     /// Escape abandons the flow.
     pub command_step: Option<crate::command::CommandStep>,
-    /// Column awaiting a delete confirmation, identified by its stored field id. Column deletion
-    /// destroys the field, its schema, and every cell in it, so it reuses the pending-delete
-    /// confirmation pattern; only one confirmation can be pending at a time.
-    pub pending_column_delete: Option<FieldId>,
     /// User-visible command result: `loading`, `ready`, `saved`, or `error: ...`. Frontends render
     /// this instead of interpreting command `Result`s.
     pub status: String,
@@ -151,11 +142,6 @@ pub struct SpreadsheetState {
     /// Whether an undone spreadsheet mutation can be redone. Mirrors the redo
     /// stack, like `can_undo`.
     pub can_redo: bool,
-    /// Memoized [`SpreadsheetState::desired_column_widths`] result for this
-    /// snapshot, keyed by everything the widths depend on. Interior-mutable
-    /// because snapshots are shared `Arc`s and width calculation takes
-    /// `&self`; a post-mutation snapshot starts with an empty cache.
-    pub widths_cache: WidthsCache,
 }
 
 /// One table in one workspace backend.
@@ -199,10 +185,8 @@ impl ColumnEditor {
 /// Which input mode a frontend is in. Both frontends use this instead of re-deriving mode priority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InputMode {
-    ConfirmDelete,
     CommandPalette,
     CommandStep,
-    ConfirmColumnDelete,
     ColumnEditor,
     Renaming,
     PathPrompt,
@@ -306,32 +290,6 @@ impl SpreadsheetState {
         )
     }
 
-    /// Display name of the table pending deletion, or `None` when no deletion
-    /// is pending. Shared by every shell's confirmation prompt.
-    pub fn pending_delete_name(&self) -> Option<String> {
-        let id = self.pending_delete?;
-        Some(
-            self.tables
-                .iter()
-                .find(|table| table.id == id)
-                .map_or_else(|| "this table".to_string(), |table| table.name.clone()),
-        )
-    }
-
-    /// Display name of the column pending deletion, resolved from its stored
-    /// field id so the prompt follows the column even if the selection moved
-    /// since the request. `None` when no deletion is pending.
-    pub fn pending_column_delete_name(&self) -> Option<String> {
-        let field_id = self.pending_column_delete?;
-        Some(
-            self.column_field_ids
-                .iter()
-                .position(|existing| *existing == field_id)
-                .map(|column| self.column_name(column as u32).into_owned())
-                .unwrap_or_else(|| "this column".to_string()),
-        )
-    }
-
     /// The label shown while a CSV path prompt is open: the operation and the
     /// typed draft. `None` when no path prompt is open.
     pub fn path_prompt_label(&self) -> Option<String> {
@@ -348,7 +306,7 @@ impl SpreadsheetState {
     }
 
     /// Heading containing the column's name, effective type, and view markers: `▲`/`▼` for the
-    /// active sort and `▽` when the column's filter hides rows from this view.
+    /// active sort and `⊂` when the column's filter hides rows from this view.
     pub fn column_heading(&self, column: u32) -> String {
         let sort_marker = self
             .sort
@@ -359,7 +317,7 @@ impl SpreadsheetState {
                 SortOrder::Descending => " ▼",
             });
         let filter_marker = if self.filters.iter().any(|filter| filter.column == column) {
-            " ▽"
+            " ⊂"
         } else {
             ""
         };
@@ -386,45 +344,7 @@ impl SpreadsheetState {
     }
 
     /// Desired widths for every column in one scan of the displayed cells.
-    /// Cache key for [`SpreadsheetState::desired_column_widths`]: every
-    /// input that can change a width — cells version, active table,
-    /// sort/filters (which rows display), headings (names/schemas), and
-    /// a hash of the row order itself.
-    fn widths_cache_key(&self) -> String {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for row in &self.row_order {
-            hash ^= (*row as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        format!(
-            "{:?}|{}|{}x{}|{hash:x}|{:?}|{:?}|{:?}|{:?}",
-            self.table_id,
-            self.cells_version,
-            self.cells.first().map_or(0, Vec::len),
-            self.cells.len(),
-            self.sort,
-            self.filters,
-            self.column_names,
-            self.column_schemas
-        )
-    }
-
     pub fn desired_column_widths(&self) -> Vec<usize> {
-        let key = self.widths_cache_key();
-        {
-            let cache = self.widths_cache.lock().expect("widths cache lock");
-            if let Some((cached_key, widths)) = &*cache
-                && *cached_key == key
-            {
-                return widths.clone();
-            }
-        }
-        let widths = self.compute_desired_column_widths();
-        *self.widths_cache.lock().expect("widths cache lock") = Some((key, widths.clone()));
-        widths
-    }
-
-    fn compute_desired_column_widths(&self) -> Vec<usize> {
         let columns = self.cells.first().map_or(0, Vec::len);
         let rows = self.cells.len();
         let mut value_widths = vec![0usize; columns];
@@ -445,14 +365,10 @@ impl SpreadsheetState {
     }
 
     pub fn input_mode(&self) -> InputMode {
-        if self.pending_delete.is_some() {
-            InputMode::ConfirmDelete
-        } else if self.command_palette.is_some() {
+        if self.command_palette.is_some() {
             InputMode::CommandPalette
         } else if self.command_step.is_some() {
             InputMode::CommandStep
-        } else if self.pending_column_delete.is_some() {
-            InputMode::ConfirmColumnDelete
         } else if self.column_editor.is_some() {
             InputMode::ColumnEditor
         } else if self.renaming {
@@ -509,10 +425,6 @@ enum Guard {
 /// history without bound, and the oldest entries are discarded first. The
 /// history is per-session only and is never persisted across restarts.
 const HISTORY_LIMIT: usize = 100;
-/// Combined byte budget for captured restore points across both history
-/// stacks. The count cap alone lets 100 whole-table captures of a large
-/// sheet pin gigabytes; the byte cap evicts oldest-first past this.
-const HISTORY_BYTE_LIMIT: usize = 64 * 1024 * 1024;
 
 /// The full state of one table, captured before a mutating command runs so
 /// undo can restore it wholesale: table metadata (`Backend::get`), typed cell
@@ -574,7 +486,7 @@ impl RestorePoint {
 }
 
 /// What undo restores for one history entry.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum RestoreData {
     /// A table that existed before the command: undo re-inserts this capture.
     Existing(Box<RestorePoint>),
@@ -585,68 +497,6 @@ enum RestoreData {
         created_id: Option<TableId>,
         active_before: Option<TableId>,
     },
-    /// A single-cell commit: undo restores the one cell, any column
-    /// schemas the edit widened, and recalcs dependents. `before_table`
-    /// is metadata only (shape/schemas), never cell data.
-    CellEdit {
-        table_id: TableId,
-        pos: Pos,
-        before_value: Box<dyn Value>,
-        before_table: Table,
-    },
-}
-
-impl Clone for RestoreData {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Existing(point) => Self::Existing(point.clone()),
-            Self::Created {
-                created_id,
-                active_before,
-            } => Self::Created {
-                created_id: *created_id,
-                active_before: *active_before,
-            },
-            Self::CellEdit {
-                table_id,
-                pos,
-                before_value,
-                before_table,
-            } => Self::CellEdit {
-                table_id: *table_id,
-                pos: *pos,
-                before_value: before_value.as_ref().cloned(),
-                before_table: before_table.clone(),
-            },
-        }
-    }
-}
-
-/// One captured cell-edit restore point (see [`RestoreData::CellEdit`]).
-struct CellEditCapture {
-    table_id: TableId,
-    pos: Pos,
-    value: Box<dyn Value>,
-    table: Table,
-}
-
-impl CellEditCapture {
-    fn into_restore(self) -> RestoreData {
-        RestoreData::CellEdit {
-            table_id: self.table_id,
-            pos: self.pos,
-            before_value: self.value,
-            before_table: self.table,
-        }
-    }
-
-    /// Whether two captures from the same position describe the same
-    /// cell and table metadata (the record/skip decision).
-    fn same_as(&self, other: &Self) -> bool {
-        self.table == other.table
-            && self.value.name() == other.value.name()
-            && self.value.bytes() == other.value.bytes()
-    }
 }
 
 /// The table a history entry is about, independent of the restore data a
@@ -686,7 +536,7 @@ enum ReplayAction {
     ImportCsv {
         path: String,
     },
-    ConfirmDeleteTable {
+    DeleteTable {
         table_id: TableId,
     },
     DeleteColumn {
@@ -738,41 +588,8 @@ struct HistoryEntry {
     replay: ReplayAction,
     target: HistoryTarget,
     restore: Option<RestoreData>,
-    /// Estimated bytes held by `restore` (for the history byte cap).
-    restore_bytes: usize,
     backend_name: Option<String>,
     workspace_dir: Option<PathBuf>,
-}
-
-/// Estimate the bytes a restore point holds, for the history byte cap:
-/// typed-value bytes (transiently allocated here, once per capture) plus
-/// a metadata allowance. Whole-table captures of large sheets are the
-/// entries this exists to bound.
-fn restore_estimate(restore: &RestoreData) -> usize {
-    match restore {
-        RestoreData::Existing(point) => {
-            point
-                .values
-                .iter()
-                .map(|value| value.bytes().len() + 16)
-                .sum::<usize>()
-                + point.views.len() * 256
-                + point.tags.iter().map(|tag| tag.len() + 16).sum::<usize>()
-                + 1024
-        }
-        RestoreData::Created { .. } => 64,
-        RestoreData::CellEdit { before_value, .. } => before_value.bytes().len() + 16 + 1024,
-    }
-}
-
-/// Evict oldest entries until the stack's estimated restore bytes fit
-/// [`HISTORY_BYTE_LIMIT`] (always keeping at least the newest entry).
-fn evict_to_byte_cap(stack: &mut std::collections::VecDeque<HistoryEntry>) {
-    let mut total: usize = stack.iter().map(|entry| entry.restore_bytes).sum();
-    while stack.len() > 1 && total > HISTORY_BYTE_LIMIT {
-        let evicted = stack.pop_front().expect("len > 1");
-        total -= evicted.restore_bytes;
-    }
 }
 
 /// Reloaded table state handed from a restore back into the session state.
@@ -799,17 +616,12 @@ enum HistoryKind {
     Existing(TableId),
     /// The command creates a new active table; undo removes it instead.
     Created { active_before: Option<TableId> },
-    /// A cell commit at a stored position: undo restores one cell (plus
-    /// any schema it widened) instead of the whole table.
-    CellEdit { table_id: TableId, pos: Pos },
 }
 
 impl HistoryKind {
     fn target(&self) -> HistoryTarget {
         match self {
-            Self::Existing(id) | Self::CellEdit { table_id: id, .. } => {
-                HistoryTarget::Existing(*id)
-            }
+            Self::Existing(id) => HistoryTarget::Existing(*id),
             Self::Created { .. } => HistoryTarget::Created,
         }
     }
@@ -840,34 +652,6 @@ struct WorkspaceAttachment {
     dir: Option<PathBuf>,
 }
 
-/// Lock guard over an `Arc` state snapshot: reads deref to the shared
-/// snapshot; mutable access goes through `Arc::make_mut`, so a snapshot a
-/// frontend is still rendering stays stable while the session edits its
-/// own copy — and when no snapshot is outstanding the edit is in place.
-pub(crate) struct CowGuard<'a, T> {
-    guard: std::sync::MutexGuard<'a, Arc<T>>,
-}
-
-impl<'a, T> CowGuard<'a, T> {
-    pub(crate) fn new(guard: std::sync::MutexGuard<'a, Arc<T>>) -> Self {
-        Self { guard }
-    }
-}
-
-impl<T> std::ops::Deref for CowGuard<'_, T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.guard
-    }
-}
-
-impl<T: Clone> std::ops::DerefMut for CowGuard<'_, T> {
-    fn deref_mut(&mut self) -> &mut T {
-        Arc::make_mut(&mut self.guard)
-    }
-}
-
 /// A cloneable handle to one spreadsheet session. The state is shared so async commands can be
 /// spawned by a frontend while the UI keeps rendering the latest snapshot.
 pub struct SpreadsheetSession {
@@ -875,7 +659,7 @@ pub struct SpreadsheetSession {
     /// another workspace backend (see `attach_workspace`) without rebuilding
     /// the session frontends hold.
     backend_handle: Arc<RwLock<Arc<RwLock<dyn Backend>>>>,
-    state: Arc<Mutex<Arc<SpreadsheetState>>>,
+    state: Arc<Mutex<SpreadsheetState>>,
     epochs: Arc<Mutex<Epochs>>,
     /// Attached workspace for backend switching/management, when the
     /// frontend opened this session from one.
@@ -911,7 +695,7 @@ impl SpreadsheetSession {
     pub fn new(backend: Arc<RwLock<dyn Backend>>) -> Self {
         Self {
             backend_handle: Arc::new(RwLock::new(backend)),
-            state: Arc::new(Mutex::new(Arc::new(SpreadsheetState {
+            state: Arc::new(Mutex::new(SpreadsheetState {
                 tables: Vec::new(),
                 backends: Vec::new(),
                 selected_backend: None,
@@ -925,10 +709,8 @@ impl SpreadsheetSession {
                 renaming: false,
                 view_rename_draft: String::new(),
                 renaming_view: false,
-                pending_delete: None,
                 command_palette: None,
                 command_step: None,
-                pending_column_delete: None,
                 status: "loading".to_string(),
                 available_tags: Vec::new(),
                 selected_table_tags: Vec::new(),
@@ -959,8 +741,7 @@ impl SpreadsheetSession {
                 workspace_tables: Vec::new(),
                 can_undo: false,
                 can_redo: false,
-                widths_cache: Arc::new(Mutex::new(None)),
-            }))),
+            })),
             epochs: Arc::new(Mutex::new(Epochs::default())),
             workspace: Arc::new(Mutex::new(None)),
             cell_index: Arc::new(Mutex::new((
@@ -996,7 +777,7 @@ impl SpreadsheetSession {
         notes_vault: Option<PathBuf>,
     ) {
         {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             state.workspace_dir = dir.clone();
             state.notes_vault_path = notes_vault;
             state.recent_workspaces = crate::settings::Settings::global_recents();
@@ -1038,7 +819,11 @@ impl SpreadsheetSession {
 
     /// Name of the backend the session is currently running on, if opened.
     pub fn active_backend_name(&self) -> Option<String> {
-        self.state_mut().selected_backend.clone()
+        self.state
+            .lock()
+            .expect("session state lock")
+            .selected_backend
+            .clone()
     }
 
     /// Switch the session to another backend in the attached workspace:
@@ -1052,7 +837,7 @@ impl SpreadsheetSession {
         self.backend().await.write().await.flush().await?;
         *self.backend_handle.write().await = handle;
         {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             state.command_step = None;
             state.command_palette = None;
         }
@@ -1107,7 +892,7 @@ impl SpreadsheetSession {
                 .unwrap_or_else(|_| PathBuf::from("."))
                 .join(dir)
         };
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.recent_workspaces.retain(|recent| recent != &absolute);
         state.recent_workspaces.insert(0, absolute);
         state.recent_workspaces.truncate(8);
@@ -1151,13 +936,15 @@ impl SpreadsheetSession {
     pub async fn refresh_backend_state(&self) {
         let Some(attachment) = self.workspace_attachment() else {
             let backend_name = self
-                .state_mut()
+                .state
+                .lock()
+                .expect("session state lock")
                 .selected_backend
                 .clone()
                 .unwrap_or_default();
             let backend = self.backend().await;
             let tables = user_tables(backend.read().await.list_tables().await.unwrap_or_default());
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             state.workspace_attached = false;
             state.backend_kinds.clear();
             state.workspace_tables = tables
@@ -1196,7 +983,7 @@ impl SpreadsheetSession {
                 }));
             }
         }
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.workspace_attached = true;
         state.backend_kinds = std::mem::take(&mut kinds);
         if !backends.is_empty() {
@@ -1238,7 +1025,9 @@ impl SpreadsheetSession {
         };
         if self.active_backend_name().as_deref() == Some(name) {
             let fallback = self
-                .state_mut()
+                .state
+                .lock()
+                .expect("session state lock")
                 .backends
                 .iter()
                 .find(|backend| backend.name != name)
@@ -1289,7 +1078,7 @@ impl SpreadsheetSession {
             crate::csv::write(&records)
         };
         std::fs::write(&path, text).map_err(|error| csv_io_error("write", &path, error))?;
-        self.state_mut().status = "saved".to_string();
+        self.state.lock().expect("session state lock").status = "saved".to_string();
         Ok(())
     }
 
@@ -1356,19 +1145,9 @@ impl SpreadsheetSession {
         guard.snapshot(&id).await
     }
 
-    /// Lock the state for mutation. Mutable access through the guard goes
-    /// through `Arc::make_mut` (see [`CowGuard`]), so snapshots already
-    /// handed out by [`Self::state`] stay stable.
-    fn state_mut(&self) -> CowGuard<'_, SpreadsheetState> {
-        CowGuard::new(self.state.lock().expect("session state lock"))
-    }
-
-    /// Take a snapshot of the state for rendering or input handling. This
-    /// is an `Arc` clone (refcount bump), not a deep clone: the snapshot
-    /// stays valid and unchanged while the session keeps editing, because
-    /// mutation goes through copy-on-write (see [`CowGuard`]).
-    pub fn state(&self) -> Arc<SpreadsheetState> {
-        Arc::clone(&self.state.lock().expect("session state lock"))
+    /// Take a snapshot of the state for rendering or input handling.
+    pub fn state(&self) -> SpreadsheetState {
+        self.state.lock().expect("session state lock").clone()
     }
 
     /// Borrow the state briefly without cloning it. The closure runs under
@@ -1376,7 +1155,7 @@ impl SpreadsheetSession {
     /// must not call back into the session (the lock is not re-entrant),
     /// and must not be held across an `await`.
     pub fn with_state<R>(&self, read: impl FnOnce(&SpreadsheetState) -> R) -> R {
-        read(&self.state_mut())
+        read(&self.state.lock().expect("session state lock"))
     }
 
     /// Table summaries only — the cheap slice of [`Self::state`] that tree
@@ -1449,7 +1228,7 @@ impl SpreadsheetSession {
     /// Set a status message directly. Only session commands call this; async completions use the
     /// epoch-guarded paths below.
     fn set_status(&self, status: impl Into<String>) {
-        self.state_mut().status = status.into();
+        self.state.lock().expect("session state lock").status = status.into();
     }
 
     /// Advance the relevant epoch(s) and return the value a completion must still see to apply.
@@ -1488,7 +1267,7 @@ impl SpreadsheetSession {
         if Self::epoch(guard, &epochs) != expected {
             return;
         }
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         apply(&mut state);
     }
 
@@ -1498,7 +1277,7 @@ impl SpreadsheetSession {
     }
 
     pub fn select_cell(&self, column: u32, row: u32) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.selected = Pos {
             column: Index::new(column),
             row: Index::new(row),
@@ -1512,7 +1291,7 @@ impl SpreadsheetSession {
     /// display-only: the stored row order and cell values are never rewritten.
     pub async fn cycle_sort(&self, column: u32) {
         let view = {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             if state.table_id.is_none() {
                 return;
             }
@@ -1592,7 +1371,7 @@ impl SpreadsheetSession {
     /// Open a filter draft for `column`, seeded with the column's current filter text. The draft
     /// is a Grid sub-mode, like the tag filter: Enter applies it, Escape cancels.
     pub fn begin_filter(&self, column: u32) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if state.table_id.is_none() || state.column_field_ids.get(column as usize).is_none() {
             return;
         }
@@ -1610,19 +1389,31 @@ impl SpreadsheetSession {
     }
 
     pub fn push_filter_char(&self, character: char) {
-        if let Some(draft) = self.state_mut().filter_draft.as_mut() {
+        if let Some(draft) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .filter_draft
+            .as_mut()
+        {
             draft.text.push(character);
         }
     }
 
     pub fn pop_filter_char(&self) {
-        if let Some(draft) = self.state_mut().filter_draft.as_mut() {
+        if let Some(draft) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .filter_draft
+            .as_mut()
+        {
             draft.text.pop();
         }
     }
 
     pub fn cancel_filter(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if state.filter_draft.take().is_none() {
             return;
         }
@@ -1636,7 +1427,7 @@ impl SpreadsheetSession {
     /// stored definition is updated immediately, like a sort, so the filter survives a reload.
     pub async fn apply_filter(&self) -> Result<()> {
         let view = {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             let Some(draft) = state.filter_draft.clone() else {
                 return Ok(());
             };
@@ -1665,7 +1456,7 @@ impl SpreadsheetSession {
     /// column without a filter is left untouched.
     pub async fn clear_filter(&self, column: u32) -> Result<()> {
         let view = {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             if state.table_id.is_none()
                 || !state.filters.iter().any(|filter| filter.column == column)
             {
@@ -1687,7 +1478,7 @@ impl SpreadsheetSession {
     /// behavior so frontends do not implement different ordering rules.
     pub async fn select_adjacent_table(&self, direction: i32) -> Result<()> {
         let next = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             if state.tables.is_empty() {
                 return Ok(());
             }
@@ -1706,7 +1497,7 @@ impl SpreadsheetSession {
 
     pub async fn select_table(&self, id: TableId) -> Result<()> {
         let tables = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             if state.table_id.is_none() || Some(id) == state.table_id {
                 return Ok(());
             }
@@ -1752,7 +1543,7 @@ impl SpreadsheetSession {
 
     async fn create_table_inner(&self, requested_name: Option<&str>) -> Result<()> {
         {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             if state.table_id.is_none() {
                 return Ok(());
             }
@@ -1760,7 +1551,7 @@ impl SpreadsheetSession {
         let expected = self.bump(Guard::All);
         self.set_status("loading");
         if requested_name.is_some_and(is_reserved_table_name) {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             state.status = "error: that name is reserved".to_string();
             return Ok(());
         }
@@ -1804,7 +1595,7 @@ impl SpreadsheetSession {
     /// same way `select_table` persists the active table.
     pub async fn select_view(&self, id: ViewId) {
         let table_id = {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             let Some(table_id) = state.table_id else {
                 return;
             };
@@ -1834,7 +1625,7 @@ impl SpreadsheetSession {
     /// is shared domain behavior so frontends cannot cycle views in different orders.
     pub async fn select_adjacent_view(&self, direction: i32) {
         let next = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             let Some(current) = state
                 .views
                 .iter()
@@ -1853,7 +1644,7 @@ impl SpreadsheetSession {
     /// nothing stored yet keeps its implicit default view by storing it alongside.
     pub async fn create_view(&self, name: &str) -> Result<()> {
         let (table_id, name) = {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             let Some(table_id) = state.table_id else {
                 return Ok(());
             };
@@ -1917,7 +1708,7 @@ impl SpreadsheetSession {
     /// remaining view, the same fallback a load uses for a stale stored id.
     pub async fn delete_view(&self, id: ViewId) -> Result<()> {
         let (table_id, was_active, fallback) = {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             let Some(table_id) = state.table_id else {
                 return Ok(());
             };
@@ -1975,7 +1766,7 @@ impl SpreadsheetSession {
     /// draft is discarded so only one rename can be in progress at a time.
     pub fn begin_view_rename(&self) {
         self.bump(Guard::Rename);
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if state.table_id.is_none() {
             return;
         }
@@ -1988,16 +1779,24 @@ impl SpreadsheetSession {
     }
 
     pub fn push_view_rename_char(&self, character: char) {
-        self.state_mut().view_rename_draft.push(character);
+        self.state
+            .lock()
+            .expect("session state lock")
+            .view_rename_draft
+            .push(character);
     }
 
     pub fn pop_view_rename_char(&self) {
-        self.state_mut().view_rename_draft.pop();
+        self.state
+            .lock()
+            .expect("session state lock")
+            .view_rename_draft
+            .pop();
     }
 
     pub fn cancel_view_rename(&self) {
         self.bump(Guard::Rename);
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.renaming_view = false;
         state.view_rename_draft.clear();
         state.status = "ready".to_string();
@@ -2007,7 +1806,7 @@ impl SpreadsheetSession {
     /// it can be corrected or cancelled, mirroring `commit_rename`.
     pub async fn commit_view_rename(&self) -> Result<()> {
         let (table_id, view) = {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             let Some(table_id) = state.table_id else {
                 return Ok(());
             };
@@ -2059,7 +1858,7 @@ impl SpreadsheetSession {
 
     pub fn begin_rename(&self) {
         self.bump(Guard::Rename);
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if state.table_id.is_none() {
             return;
         }
@@ -2072,29 +1871,37 @@ impl SpreadsheetSession {
     }
 
     pub fn push_rename_char(&self, character: char) {
-        self.state_mut().rename_draft.push(character);
+        self.state
+            .lock()
+            .expect("session state lock")
+            .rename_draft
+            .push(character);
     }
 
     pub fn pop_rename_char(&self) {
-        self.state_mut().rename_draft.pop();
+        self.state
+            .lock()
+            .expect("session state lock")
+            .rename_draft
+            .pop();
     }
 
     pub fn cancel_rename(&self) {
         self.bump(Guard::Rename);
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.renaming = false;
         state.rename_draft.clear();
         state.status = "ready".to_string();
     }
 
     pub fn begin_tag_filter(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.tag_filter_editing = true;
         state.status = "ready".to_string();
     }
 
     pub fn push_tag_filter_char(&self, ch: char) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.tag_filter_editing = true;
         state.tag_filter_draft.push(ch);
     }
@@ -2106,12 +1913,12 @@ impl SpreadsheetSession {
     }
 
     pub fn pop_tag_filter_char(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.tag_filter_draft.pop();
     }
 
     pub fn cancel_tag_filter(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.tag_filter_editing = false;
         state.tag_filter_draft.clear();
         state.status = "ready".to_string();
@@ -2119,7 +1926,7 @@ impl SpreadsheetSession {
 
     pub async fn commit_rename(&self) -> Result<()> {
         let (id, name) = {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -2164,12 +1971,10 @@ impl SpreadsheetSession {
     /// Open the editor for a column heading. Existing cell/table-name drafts are discarded.
     pub fn begin_column_editor(&self, column: u32) {
         {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             if state.table_id.is_none() || state.column_field_ids.get(column as usize).is_none() {
                 return;
             }
-            state.pending_delete = None;
-            state.pending_column_delete = None;
             state.editing = false;
             state.draft.clear();
             state.renaming = false;
@@ -2197,7 +2002,13 @@ impl SpreadsheetSession {
     }
 
     pub fn set_column_editor_name(&self, text: impl Into<String>) {
-        if let Some(editor) = self.state_mut().column_editor.as_mut() {
+        if let Some(editor) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .column_editor
+            .as_mut()
+        {
             editor.name = text.into();
         }
     }
@@ -2207,36 +2018,57 @@ impl SpreadsheetSession {
     /// char-level edit API keystroke by keystroke; call `start_edit` first
     /// when the editor should open on the selected cell.
     pub fn set_edit_draft(&self, text: impl Into<String>) {
-        self.state_mut().draft = text.into();
+        self.state.lock().expect("session state lock").draft = text.into();
     }
 
     /// Replace the table rename draft wholesale (whole-string field sync, as
     /// with `set_edit_draft`); call `begin_rename` first.
     pub fn set_rename_draft(&self, text: impl Into<String>) {
-        self.state_mut().rename_draft = text.into();
+        self.state.lock().expect("session state lock").rename_draft = text.into();
     }
 
     /// Replace the view rename draft wholesale (whole-string field sync); call
     /// `begin_view_rename` first.
     pub fn set_view_rename_draft(&self, text: impl Into<String>) {
-        self.state_mut().view_rename_draft = text.into();
+        self.state
+            .lock()
+            .expect("session state lock")
+            .view_rename_draft = text.into();
     }
 
     pub fn push_column_editor_char(&self, character: char) {
-        if let Some(editor) = self.state_mut().column_editor.as_mut() {
+        if let Some(editor) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .column_editor
+            .as_mut()
+        {
             editor.name.push(character);
         }
     }
 
     pub fn pop_column_editor_char(&self) {
-        if let Some(editor) = self.state_mut().column_editor.as_mut() {
+        if let Some(editor) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .column_editor
+            .as_mut()
+        {
             editor.name.pop();
         }
     }
 
     /// Move the type dropdown by `delta`, wrapping around the available kinds.
     pub fn cycle_column_editor_kind(&self, delta: i32) {
-        if let Some(editor) = self.state_mut().column_editor.as_mut() {
+        if let Some(editor) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .column_editor
+            .as_mut()
+        {
             let length = ColumnKind::OPTIONS.len() as i32;
             editor.kind_index = (editor.kind_index as i32 + delta).rem_euclid(length) as usize;
         }
@@ -2247,18 +2079,30 @@ impl SpreadsheetSession {
         if index >= ColumnKind::OPTIONS.len() {
             return;
         }
-        if let Some(editor) = self.state_mut().column_editor.as_mut() {
+        if let Some(editor) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .column_editor
+            .as_mut()
+        {
             editor.kind_index = index;
         }
     }
 
     pub fn cancel_column_editor(&self) {
-        let was_open = self.state_mut().column_editor.take().is_some();
+        let was_open = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .column_editor
+            .take()
+            .is_some();
         if !was_open {
             return;
         }
         self.bump(Guard::Data);
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if state.status.starts_with("error:") {
             state.status = "ready".to_string();
         }
@@ -2268,7 +2112,7 @@ impl SpreadsheetSession {
     /// editor with an error status so it can be corrected or cancelled.
     pub async fn commit_column_editor(&self) -> Result<()> {
         let (editor, name, id, field_id, rows) = {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             let Some(editor) = state.column_editor.clone() else {
                 return Ok(());
             };
@@ -2351,31 +2195,15 @@ impl SpreadsheetSession {
         Ok(())
     }
 
-    pub fn request_delete(&self) {
-        let mut state = self.state_mut();
-        state.pending_delete = state.table_id;
-        state.pending_column_delete = None;
-    }
-
-    pub fn cancel_delete(&self) {
-        self.state_mut().pending_delete = None;
-    }
-
-    pub async fn confirm_delete(&self) -> Result<()> {
+    /// Delete the active table immediately. No confirmation: dispatch records
+    /// the deletion, so undo restores the table (views and tags included).
+    pub async fn delete_table(&self) -> Result<()> {
         let (id, active_id) = {
-            let mut state = self.state_mut();
-            let Some(id) = state.pending_delete else {
-                return Ok(());
-            };
+            let state = self.state.lock().expect("session state lock");
             let Some(active_id) = state.table_id else {
                 return Ok(());
             };
-            if id != active_id {
-                state.pending_delete = None;
-                return Ok(());
-            }
-            state.pending_delete = None;
-            (id, active_id)
+            (active_id, active_id)
         };
         let expected = self.bump(Guard::All);
         self.set_status("loading");
@@ -2425,7 +2253,7 @@ impl SpreadsheetSession {
     }
 
     pub fn start_edit(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if state.table_id.is_none() {
             return;
         }
@@ -2443,20 +2271,24 @@ impl SpreadsheetSession {
     }
 
     pub fn push_edit_char(&self, character: char) {
-        self.state_mut().draft.push(character);
+        self.state
+            .lock()
+            .expect("session state lock")
+            .draft
+            .push(character);
     }
 
     pub fn pop_edit_char(&self) {
-        self.state_mut().draft.pop();
+        self.state.lock().expect("session state lock").draft.pop();
     }
 
     pub fn cancel_edit(&self) {
-        if !self.state_mut().editing {
+        if !self.state.lock().expect("session state lock").editing {
             return;
         }
         // Invalidate any in-flight commit so it cannot reapply after the user discards the draft.
         self.bump(Guard::Data);
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.editing = false;
         state.draft.clear();
         if state.status.starts_with("error:") {
@@ -2465,7 +2297,7 @@ impl SpreadsheetSession {
     }
 
     pub fn move_selection(&self, column_delta: i32, row_delta: i32) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         let columns = state.cells.first().map_or(0, Vec::len) as i32;
         // Rows clamp to the visible rows, not the stored ones: a filter can hide rows the
         // selection must not move into.
@@ -2484,7 +2316,7 @@ impl SpreadsheetSession {
 
     pub async fn commit_edit(&self) -> Result<()> {
         let (id, pos, stored_row, text, schema, rows) = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -2592,7 +2424,7 @@ impl SpreadsheetSession {
     /// Append an empty row at the bottom of the active table.
     pub async fn add_row(&self) -> Result<()> {
         let row_index = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             if state.table_id.is_none() {
                 return Ok(());
             }
@@ -2606,7 +2438,7 @@ impl SpreadsheetSession {
     /// row; under an active sort the new row still finds its own display place.
     pub async fn insert_row_at(&self) -> Result<()> {
         let row_index = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             if state.table_id.is_none() {
                 return Ok(());
             }
@@ -2619,7 +2451,7 @@ impl SpreadsheetSession {
     /// display state follows.
     async fn grow_row(&self, row_index: u32) -> Result<()> {
         let (id, field_id, columns) = {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -2672,7 +2504,7 @@ impl SpreadsheetSession {
     /// destructive enough to need a confirmation.
     pub async fn delete_row(&self) -> Result<()> {
         let (id, stored_row) = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -2717,7 +2549,7 @@ impl SpreadsheetSession {
     /// Append an empty column at the right edge of the active table.
     pub async fn add_column(&self) -> Result<()> {
         let column_index = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             if state.table_id.is_none() {
                 return Ok(());
             }
@@ -2731,7 +2563,7 @@ impl SpreadsheetSession {
     /// column.
     pub async fn insert_column_at(&self) -> Result<()> {
         let column_index = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             if state.table_id.is_none() {
                 return Ok(());
             }
@@ -2745,7 +2577,7 @@ impl SpreadsheetSession {
     /// keep positional spreadsheet labels, exactly as a reload would assign them.
     async fn grow_column(&self, column_index: u32) -> Result<()> {
         let (id, field_id, rows) = {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -2790,38 +2622,31 @@ impl SpreadsheetSession {
         Ok(())
     }
 
-    /// Request confirmation to delete the selected column. Until the request is confirmed or
-    /// cancelled, the shared input mode is `ConfirmColumnDelete` and every frontend routes its
-    /// confirm/cancel keys to [`Self::confirm_delete_column`] / [`Self::cancel_delete_column`].
-    pub fn request_delete_column(&self) {
-        let mut state = self.state_mut();
-        state.pending_delete = None;
-        if let Some(field_id) = state
-            .column_field_ids
-            .get(state.selected.column.raw() as usize)
-            .copied()
-        {
-            state.pending_column_delete = Some(field_id);
+    /// Delete the selected column immediately; undo restores it.
+    pub async fn delete_column(&self) -> Result<()> {
+        let field_id = {
+            let state = self.state.lock().expect("session state lock");
+            state
+                .column_field_ids
+                .get(state.selected.column.raw() as usize)
+                .copied()
+        };
+        match field_id {
+            Some(field_id) => self.delete_column_by_field(field_id).await,
+            None => Ok(()),
         }
     }
 
-    pub fn cancel_delete_column(&self) {
-        self.state_mut().pending_column_delete = None;
-    }
-
-    /// Delete the confirmed column: its grid column, field metadata and schema, dimension entry,
-    /// and any stored view sort entries referencing it. A field the state no longer knows about
-    /// (for example after a switch to another table) is silently dismissed.
-    pub async fn confirm_delete_column(&self) -> Result<()> {
+    /// Delete one column by its stored field id: its grid column, field metadata and schema,
+    /// dimension entry, and any stored view sort entries referencing it. A field the state no
+    /// longer knows about (for example after a switch to another table) is silently dismissed.
+    /// Undo/redo replay addresses the column by field id, independent of the selection.
+    async fn delete_column_by_field(&self, field_id: FieldId) -> Result<()> {
         let (id, field_id, position) = {
-            let mut state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
-            let Some(field_id) = state.pending_column_delete else {
-                return Ok(());
-            };
-            state.pending_column_delete = None;
             let position = state
                 .column_field_ids
                 .iter()
@@ -2893,7 +2718,7 @@ impl SpreadsheetSession {
     /// tracking the same field at its new position, and the selection follows the moved column.
     pub async fn move_column(&self, from: u32, to: u32) -> Result<()> {
         let id = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -2959,7 +2784,7 @@ impl SpreadsheetSession {
     /// override is then stored as `Manual` so inference cannot replace it.
     pub async fn set_column_schema(&self, column: u32, schema: ColumnSchema) -> Result<()> {
         let (id, field_id, rows) = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -3025,9 +2850,14 @@ impl SpreadsheetSession {
 
     pub async fn apply_tag_filter(&self) -> Result<()> {
         let expected = self.bump(Guard::Data);
-        let draft = self.state_mut().tag_filter_draft.clone();
+        let draft = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .tag_filter_draft
+            .clone();
         let Some(tag) = parse_tag_query(&draft) else {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             state.status = "error: enter a tag like #sales".to_string();
             return Ok(());
         };
@@ -3061,7 +2891,7 @@ impl SpreadsheetSession {
 
     pub async fn clear_tag_filter(&self) -> Result<()> {
         self.bump(Guard::Data);
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.tag_filter = None;
         state.tag_filter_editing = false;
         state.tag_filter_draft.clear();
@@ -3086,7 +2916,7 @@ impl SpreadsheetSession {
         .await;
         match result {
             Ok((table_tags, available, active)) => {
-                let mut state = self.state_mut();
+                let mut state = self.state.lock().expect("session state lock");
                 state.available_tags = available;
                 if active == Some(table_id) {
                     state.selected_table_tags = table_tags;
@@ -3130,11 +2960,10 @@ impl SpreadsheetSession {
     }
 
     fn begin_path_prompt(&self, kind: PathPrompt) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if state.table_id.is_none() {
             return;
         }
-        state.pending_delete = None;
         state.editing = false;
         state.draft.clear();
         state.renaming = false;
@@ -3148,21 +2977,29 @@ impl SpreadsheetSession {
     }
 
     pub fn push_path_char(&self, character: char) {
-        self.state_mut().path_draft.push(character);
+        self.state
+            .lock()
+            .expect("session state lock")
+            .path_draft
+            .push(character);
     }
 
     pub fn pop_path_char(&self) {
-        self.state_mut().path_draft.pop();
+        self.state
+            .lock()
+            .expect("session state lock")
+            .path_draft
+            .pop();
     }
 
     /// Replace the path draft wholesale (native file dialogs sync back this
     /// way, mirroring `set_command_step_draft`).
     pub fn set_path_draft(&self, text: impl Into<String>) {
-        self.state_mut().path_draft = text.into();
+        self.state.lock().expect("session state lock").path_draft = text.into();
     }
 
     pub fn cancel_path_prompt(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.path_prompt = None;
         state.path_draft.clear();
         state.status = "ready".to_string();
@@ -3172,7 +3009,7 @@ impl SpreadsheetSession {
     /// reports an error and keeps the prompt open for correction, like a blank rename.
     pub async fn commit_path_prompt(&self) -> Result<()> {
         let (kind, path) = {
-            let mut state = self.state_mut();
+            let mut state = self.state.lock().expect("session state lock");
             let Some(kind) = state.path_prompt else {
                 return Ok(());
             };
@@ -3195,7 +3032,7 @@ impl SpreadsheetSession {
     /// an error and commits nothing.
     pub async fn import_csv(&self, path: impl AsRef<Path>) -> Result<()> {
         {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             if state.table_id.is_none() {
                 return Ok(());
             }
@@ -3258,7 +3095,7 @@ impl SpreadsheetSession {
     /// Write the active table's displayed values to `path` as RFC 4180 CSV text.
     pub async fn export_csv(&self, path: impl AsRef<Path>) -> Result<()> {
         let id = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             let Some(id) = state.table_id else {
                 return Ok(());
             };
@@ -3298,7 +3135,7 @@ impl SpreadsheetSession {
 
     /// Open the command palette in Grid mode. Every other mode already owns input.
     pub fn begin_command_palette(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if state.input_mode() != InputMode::Grid {
             return;
         }
@@ -3306,7 +3143,7 @@ impl SpreadsheetSession {
     }
 
     pub fn push_palette_char(&self, character: char) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         let Some(palette) = state.command_palette.as_mut() else {
             return;
         };
@@ -3315,7 +3152,7 @@ impl SpreadsheetSession {
     }
 
     pub fn pop_palette_char(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         let Some(palette) = state.command_palette.as_mut() else {
             return;
         };
@@ -3327,7 +3164,7 @@ impl SpreadsheetSession {
     /// IME-backed palette fields) and re-rank the entries.
     pub fn set_palette_query(&self, text: impl Into<String>) {
         let text = text.into();
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if let Some(palette) = state.command_palette.as_mut() {
             palette.query = text;
         }
@@ -3335,14 +3172,20 @@ impl SpreadsheetSession {
     }
 
     pub fn move_palette_selection(&self, delta: i32) {
-        if let Some(palette) = self.state_mut().command_palette.as_mut() {
+        if let Some(palette) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .command_palette
+            .as_mut()
+        {
             palette.move_selection(delta);
         }
     }
 
     /// Highlight one palette row, ignoring out-of-range clicks.
     pub fn select_palette_entry(&self, index: usize) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if let Some(palette) = state.command_palette.as_mut()
             && index < palette.entries.len()
         {
@@ -3351,14 +3194,17 @@ impl SpreadsheetSession {
     }
 
     pub fn cancel_command_palette(&self) {
-        self.state_mut().command_palette = None;
+        self.state
+            .lock()
+            .expect("session state lock")
+            .command_palette = None;
     }
 
     /// Start the multi-step flow registered under `id` in Grid mode (the mode
     /// a palette selection runs in, and the only mode that owns no draft).
     /// Unknown ids and flows with nothing to choose are no-ops.
     pub fn begin_multi_step(&self, id: &'static str) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if state.input_mode() != InputMode::Grid {
             return;
         }
@@ -3370,7 +3216,7 @@ impl SpreadsheetSession {
     }
 
     pub fn push_command_step_char(&self, character: char) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if let Some(step) = state.command_step.as_mut() {
             step.draft.push(character);
             step.selected = 0;
@@ -3378,7 +3224,7 @@ impl SpreadsheetSession {
     }
 
     pub fn pop_command_step_char(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if let Some(step) = state.command_step.as_mut() {
             step.draft.pop();
             step.selected = 0;
@@ -3388,7 +3234,7 @@ impl SpreadsheetSession {
     /// Replace the step draft wholesale (touch frontends sync a text field
     /// this way, mirroring `push_palette_char` syncing).
     pub fn set_command_step_draft(&self, text: impl Into<String>) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if let Some(step) = state.command_step.as_mut() {
             step.draft = text.into();
             step.selected = 0;
@@ -3396,7 +3242,13 @@ impl SpreadsheetSession {
     }
 
     pub fn move_command_step_selection(&self, delta: i32) {
-        if let Some(step) = self.state_mut().command_step.as_mut() {
+        if let Some(step) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .command_step
+            .as_mut()
+        {
             step.move_selection(delta);
         }
     }
@@ -3404,7 +3256,7 @@ impl SpreadsheetSession {
     /// Highlight one filtered step option, ignoring out-of-range taps. Touch
     /// frontends pair this with a `Commit` dispatch to answer the step.
     pub fn select_command_step_option(&self, index: usize) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         if let Some(step) = state.command_step.as_mut()
             && index < step.filtered_options().len()
         {
@@ -3413,7 +3265,7 @@ impl SpreadsheetSession {
     }
 
     pub fn cancel_command_step(&self) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.command_step = None;
         if state.status.starts_with("error:") {
             state.status = "ready".to_string();
@@ -3425,7 +3277,7 @@ impl SpreadsheetSession {
     /// its final action when no step remains.
     pub async fn commit_command_step(&self) -> Result<()> {
         let (step, snapshot) = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             let Some(step) = state.command_step.clone() else {
                 return Ok(());
             };
@@ -3433,15 +3285,16 @@ impl SpreadsheetSession {
         };
         let Some(answer) = step.answer() else {
             if step.free_text {
-                self.state_mut().status = "error: enter a value".to_string();
+                self.state.lock().expect("session state lock").status =
+                    "error: enter a value".to_string();
             }
             return Ok(());
         };
         if let Some(next) = crate::command::next_command_step(&step, answer.clone(), &snapshot) {
-            self.state_mut().command_step = Some(next);
+            self.state.lock().expect("session state lock").command_step = Some(next);
             return Ok(());
         }
-        self.state_mut().command_step = None;
+        self.state.lock().expect("session state lock").command_step = None;
         let mut answers = step.answers.clone();
         answers.push(answer);
         let result = match step.flow_id {
@@ -3513,7 +3366,7 @@ impl SpreadsheetSession {
             _ => Ok(()),
         };
         if let Err(error) = result {
-            self.state_mut().status = error_status(&error);
+            self.state.lock().expect("session state lock").status = error_status(&error);
         }
         Ok(())
     }
@@ -3535,7 +3388,7 @@ impl SpreadsheetSession {
         use crate::search_index::{TextSearchIndex, parse_search_query};
         let query = parse_search_query(raw_query);
         let (version, table_id, cells) = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             (state.cells_version, state.table_id, state.cells.clone())
         };
         let mut cache = self.cell_index.lock().expect("cell index lock");
@@ -3564,7 +3417,7 @@ impl SpreadsheetSession {
         };
         drop(cache);
 
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         // The table may have changed while the index rebuilt; only publish
         // hits for the version we searched.
         if state.cells_version != version || state.table_id != table_id {
@@ -3605,20 +3458,12 @@ impl SpreadsheetSession {
         capture_restore_point_from(&*guard, table_id).await.ok()
     }
 
-    /// Capture the one-cell restore point for a cell commit at `pos`
-    /// (stored coordinates): the cell's typed value plus table metadata.
-    async fn capture_cell_edit(&self, table_id: TableId, pos: Pos) -> Option<CellEditCapture> {
-        let backend = self.backend().await;
-        let guard = backend.read().await;
-        capture_cell_edit_from(&*guard, table_id, pos).await.ok()
-    }
-
     /// Mirror stack emptiness into the render snapshot's `can_undo` /
     /// `can_redo` flags so palette contexts can gate on them.
     fn refresh_history_flags(&self) {
         let can_undo = !self.undo_stack.lock().expect("undo lock").is_empty();
         let can_redo = !self.redo_stack.lock().expect("redo lock").is_empty();
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.can_undo = can_undo;
         state.can_redo = can_redo;
     }
@@ -3640,7 +3485,6 @@ impl SpreadsheetSession {
             undo.pop_front();
         }
         undo.push_back(entry);
-        evict_to_byte_cap(&mut undo);
         drop(undo);
         self.refresh_history_flags();
     }
@@ -3652,7 +3496,6 @@ impl SpreadsheetSession {
             redo.pop_front();
         }
         redo.push_back(entry);
-        evict_to_byte_cap(&mut redo);
         drop(redo);
         self.refresh_history_flags();
     }
@@ -3669,7 +3512,7 @@ impl SpreadsheetSession {
     /// refuse across a switch instead of writing one backend's table into
     /// another that happens to reuse its id.
     fn history_mismatch(&self, entry: &HistoryEntry) -> bool {
-        let state = self.state_mut();
+        let state = self.state.lock().expect("session state lock");
         (entry.backend_name.is_some()
             && state.selected_backend.is_some()
             && entry.backend_name != state.selected_backend)
@@ -3692,11 +3535,8 @@ impl SpreadsheetSession {
                 }
                 guard.insert(point.table_id, point.table.clone()).await?;
                 if point.columns.raw() > 0 && point.rows.raw() > 0 {
-                    let values: Vec<Box<dyn Value>> = point
-                        .values
-                        .iter()
-                        .map(|value| value.as_ref().cloned())
-                        .collect();
+                    let values: Vec<Box<dyn Value>> =
+                        point.values.iter().map(|value| value.cloned()).collect();
                     guard
                         .set_data(
                             point.table_id,
@@ -3729,31 +3569,6 @@ impl SpreadsheetSession {
                     .unwrap_or(point.table_id);
                 guard.set_active_table(Some(target)).await?;
                 target
-            }
-            RestoreData::CellEdit {
-                table_id,
-                pos,
-                before_value,
-                before_table,
-            } => {
-                // One cell back, schemas the edit widened back with it,
-                // dependents recalced (their caches follow the value).
-                guard
-                    .set_cell(*table_id, pos, before_value.as_ref().cloned())
-                    .await?;
-                let current = guard.get(table_id).await?.clone();
-                for field in current.shape.fields() {
-                    if let Some(before) = before_table.shape.field(*field.id())
-                        && before.schema() != field.schema()
-                    {
-                        guard
-                            .set_column_schema(*table_id, *field.id(), before.schema())
-                            .await?;
-                    }
-                }
-                recalculate(&mut *guard, *table_id).await?;
-                guard.flush().await?;
-                *table_id
             }
             RestoreData::Created {
                 created_id,
@@ -3823,7 +3638,6 @@ impl SpreadsheetSession {
                     replay: entry.replay.clone(),
                     target: entry.target,
                     restore: None,
-                    restore_bytes: 0,
                     backend_name: entry.backend_name.clone(),
                     workspace_dir: entry.workspace_dir.clone(),
                 });
@@ -3862,39 +3676,16 @@ impl SpreadsheetSession {
             return Ok(());
         }
         let (fresh_restore, select_first) = match entry.target {
-            HistoryTarget::Existing(id) => {
-                // Cell-edit redos recapture a one-cell delta, like the
-                // original recording; everything else stays wholesale.
-                let cell_pos = match &entry.replay {
-                    ReplayAction::CommitEdit {
-                        column, stored_row, ..
-                    } => Some(Pos {
-                        column: Index::new(*column),
-                        row: Index::new(*stored_row),
-                    }),
-                    _ => None,
-                };
-                let captured = match cell_pos {
-                    Some(pos) => self
-                        .capture_cell_edit(id, pos)
-                        .await
-                        .map(CellEditCapture::into_restore),
-                    None => self
-                        .capture_restore_point(id)
-                        .await
-                        .map(|point| RestoreData::Existing(Box::new(point))),
-                };
-                match captured {
-                    Some(restore) => (restore, Some(id)),
-                    None => {
-                        self.push_redo_entry(entry);
-                        self.set_status("error: cannot redo: table no longer exists");
-                        return Ok(());
-                    }
+            HistoryTarget::Existing(id) => match self.capture_restore_point(id).await {
+                Some(point) => (RestoreData::Existing(Box::new(point)), Some(id)),
+                None => {
+                    self.push_redo_entry(entry);
+                    self.set_status("error: cannot redo: table no longer exists");
+                    return Ok(());
                 }
-            }
+            },
             HistoryTarget::Created => {
-                let active_before = self.state_mut().table_id;
+                let active_before = self.state.lock().expect("session state lock").table_id;
                 (
                     RestoreData::Created {
                         created_id: None,
@@ -3905,7 +3696,7 @@ impl SpreadsheetSession {
             }
         };
         if let Some(id) = select_first
-            && self.state_mut().table_id != Some(id)
+            && self.state.lock().expect("session state lock").table_id != Some(id)
         {
             self.select_table(id).await?;
         }
@@ -3919,34 +3710,14 @@ impl SpreadsheetSession {
                     Some(after) if !before.same_table_content(&after) => {
                         Some(RestoreData::Existing(before))
                     }
-                    None if matches!(entry.replay, ReplayAction::ConfirmDeleteTable { .. }) => {
+                    None if matches!(entry.replay, ReplayAction::DeleteTable { .. }) => {
                         Some(RestoreData::Existing(before))
                     }
                     _ => None,
                 }
             }
-            (
-                RestoreData::CellEdit {
-                    table_id,
-                    pos,
-                    before_value,
-                    before_table,
-                },
-                Ok(()),
-            ) => {
-                let before = CellEditCapture {
-                    table_id,
-                    pos,
-                    value: before_value,
-                    table: before_table,
-                };
-                match self.capture_cell_edit(table_id, pos).await {
-                    Some(after) if !before.same_as(&after) => Some(before.into_restore()),
-                    _ => None,
-                }
-            }
             (RestoreData::Created { active_before, .. }, Ok(())) => {
-                let state = self.state_mut();
+                let state = self.state.lock().expect("session state lock");
                 state
                     .table_id
                     .filter(|id| {
@@ -3963,12 +3734,10 @@ impl SpreadsheetSession {
             (Ok(()), Some(restore)) => {
                 let target = match &restore {
                     RestoreData::Existing(point) => HistoryTarget::Existing(point.table_id),
-                    RestoreData::CellEdit { table_id, .. } => HistoryTarget::Existing(*table_id),
                     RestoreData::Created { .. } => HistoryTarget::Created,
                 };
-                let restore_bytes = restore_estimate(&restore);
                 let (backend_name, workspace_dir) = {
-                    let state = self.state_mut();
+                    let state = self.state.lock().expect("session state lock");
                     (state.selected_backend.clone(), state.workspace_dir.clone())
                 };
                 self.push_undo_entry(HistoryEntry {
@@ -3976,7 +3745,6 @@ impl SpreadsheetSession {
                     replay: entry.replay.clone(),
                     target,
                     restore: Some(restore),
-                    restore_bytes,
                     backend_name,
                     workspace_dir,
                 });
@@ -3991,7 +3759,12 @@ impl SpreadsheetSession {
             }
             (Ok(()), None) => {
                 self.push_redo_entry(entry);
-                let status = self.state_mut().status.clone();
+                let status = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .status
+                    .clone();
                 if !status.starts_with("error:") {
                     self.set_status("error: cannot redo");
                 }
@@ -4011,7 +3784,7 @@ impl SpreadsheetSession {
             ReplayAction::GrowColumn { column } => self.grow_column(*column).await,
             ReplayAction::DeleteRow { stored_row } => {
                 let (column, display_row) = {
-                    let state = self.state_mut();
+                    let state = self.state.lock().expect("session state lock");
                     let Some(position) = state.row_order.iter().position(|row| row == stored_row)
                     else {
                         // The row the undo restored is hidden by the active
@@ -4030,17 +3803,13 @@ impl SpreadsheetSession {
             ReplayAction::CreateTable => self.create_table().await,
             ReplayAction::CreateTableNamed { name } => self.create_table_named(name).await,
             ReplayAction::ImportCsv { path } => self.import_csv(path.as_str()).await,
-            ReplayAction::ConfirmDeleteTable { table_id } => {
-                if self.state_mut().table_id != Some(*table_id) {
+            ReplayAction::DeleteTable { table_id } => {
+                if self.state.lock().expect("session state lock").table_id != Some(*table_id) {
                     self.select_table(*table_id).await?;
                 }
-                self.request_delete();
-                self.confirm_delete().await
+                self.delete_table().await
             }
-            ReplayAction::DeleteColumn { field_id } => {
-                self.state_mut().pending_column_delete = Some(*field_id);
-                self.confirm_delete_column().await
-            }
+            ReplayAction::DeleteColumn { field_id } => self.delete_column_by_field(*field_id).await,
             ReplayAction::CycleSort { column } => {
                 self.cycle_sort(*column).await;
                 Ok(())
@@ -4051,7 +3820,7 @@ impl SpreadsheetSession {
                 text,
             } => {
                 let display_row = {
-                    let state = self.state_mut();
+                    let state = self.state.lock().expect("session state lock");
                     let Some(position) = state.row_order.iter().position(|row| row == stored_row)
                     else {
                         // As with row deletion, a hidden row cannot be
@@ -4066,20 +3835,23 @@ impl SpreadsheetSession {
                 };
                 self.select_cell(*column, display_row);
                 self.start_edit();
-                self.state_mut().draft = text.clone();
+                self.state.lock().expect("session state lock").draft = text.clone();
                 self.commit_edit().await
             }
             ReplayAction::RenameTable { table_id, name } => {
-                if self.state_mut().table_id != Some(*table_id) {
+                if self.state.lock().expect("session state lock").table_id != Some(*table_id) {
                     self.select_table(*table_id).await?;
                 }
                 self.begin_rename();
-                self.state_mut().rename_draft = name.clone();
+                self.state.lock().expect("session state lock").rename_draft = name.clone();
                 self.commit_rename().await
             }
             ReplayAction::RenameView { name } => {
                 self.begin_view_rename();
-                self.state_mut().view_rename_draft = name.clone();
+                self.state
+                    .lock()
+                    .expect("session state lock")
+                    .view_rename_draft = name.clone();
                 self.commit_view_rename().await
             }
             ReplayAction::CreateView { name } => self.create_view(name).await,
@@ -4090,7 +3862,13 @@ impl SpreadsheetSession {
                 kind_index,
             } => {
                 self.begin_column_editor(*column);
-                if let Some(editor) = self.state_mut().column_editor.as_mut() {
+                if let Some(editor) = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .column_editor
+                    .as_mut()
+                {
                     editor.name = name.clone();
                     editor.kind_index = *kind_index;
                 }
@@ -4098,7 +3876,13 @@ impl SpreadsheetSession {
             }
             ReplayAction::ApplyFilter { column, text } => {
                 self.begin_filter(*column);
-                if let Some(draft) = self.state_mut().filter_draft.as_mut() {
+                if let Some(draft) = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .filter_draft
+                    .as_mut()
+                {
                     draft.text = text.clone();
                 }
                 self.apply_filter().await
@@ -4116,7 +3900,7 @@ impl SpreadsheetSession {
     /// the table afterwards so failed commands leave no entry either.
     async fn dispatch_recorded(&self, command: Command) -> Result<Option<Command>> {
         let plan = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             history_plan(&command, &state)
         };
         let Some(plan) = plan else {
@@ -4124,7 +3908,7 @@ impl SpreadsheetSession {
         };
         let epochs_before = *self.epochs.lock().expect("session epoch lock");
         let (backend_name, workspace_dir) = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             (state.selected_backend.clone(), state.workspace_dir.clone())
         };
         let restore_before = match &plan.kind {
@@ -4134,12 +3918,6 @@ impl SpreadsheetSession {
                 // history existed, rather than failing it here.
                 None => return self.dispatch_one(command).await,
             },
-            HistoryKind::CellEdit { table_id, pos } => {
-                match self.capture_cell_edit(*table_id, *pos).await {
-                    Some(capture) => Some(capture.into_restore()),
-                    None => return self.dispatch_one(command).await,
-                }
-            }
             HistoryKind::Created { active_before } => Some(RestoreData::Created {
                 created_id: None,
                 active_before: *active_before,
@@ -4158,33 +3936,14 @@ impl SpreadsheetSession {
                     Some(after) if !before.same_table_content(&after) => {
                         Some(RestoreData::Existing(before))
                     }
-                    None if matches!(plan.replay, ReplayAction::ConfirmDeleteTable { .. }) => {
+                    None if matches!(plan.replay, ReplayAction::DeleteTable { .. }) => {
                         Some(RestoreData::Existing(before))
                     }
                     _ => None,
                 }
             }
-            (
-                HistoryKind::CellEdit { table_id, pos },
-                Some(RestoreData::CellEdit {
-                    before_value,
-                    before_table,
-                    ..
-                }),
-            ) => {
-                let before = CellEditCapture {
-                    table_id: *table_id,
-                    pos: *pos,
-                    value: before_value,
-                    table: before_table,
-                };
-                match self.capture_cell_edit(*table_id, *pos).await {
-                    Some(after) if !before.same_as(&after) => Some(before.into_restore()),
-                    _ => None,
-                }
-            }
             (HistoryKind::Created { active_before }, _) => {
-                let state = self.state_mut();
+                let state = self.state.lock().expect("session state lock");
                 state
                     .table_id
                     .filter(|id| {
@@ -4199,13 +3958,11 @@ impl SpreadsheetSession {
             _ => None,
         };
         if let Some(restore) = record_restore {
-            let restore_bytes = restore_estimate(&restore);
             self.record_history(HistoryEntry {
                 command,
                 replay: plan.replay.clone(),
                 target: plan.kind.target(),
                 restore: Some(restore),
-                restore_bytes,
                 backend_name,
                 workspace_dir,
             });
@@ -4215,7 +3972,7 @@ impl SpreadsheetSession {
 
     /// Close the palette and return the highlighted command, if any.
     fn take_palette_command(&self) -> Option<Command> {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         let palette = state.command_palette.take()?;
         palette.selected_entry().map(|entry| entry.command.clone())
     }
@@ -4237,7 +3994,7 @@ impl SpreadsheetSession {
     /// [`Self::dispatch`] loops so no async recursion is needed.
     async fn dispatch_one(&self, command: Command) -> Result<Option<Command>> {
         let (mode, filter_open, tag_filter_open) = {
-            let state = self.state_mut();
+            let state = self.state.lock().expect("session state lock");
             (
                 state.input_mode(),
                 state.filter_draft.is_some(),
@@ -4306,13 +4063,11 @@ impl SpreadsheetSession {
                 _ => {}
             },
             Command::Commit => match mode {
-                InputMode::ConfirmDelete => self.confirm_delete().await?,
                 InputMode::CommandPalette => return Ok(self.take_palette_command()),
                 InputMode::CommandStep => self.commit_command_step().await?,
                 InputMode::ColumnEditor => self.commit_column_editor().await?,
                 InputMode::Renaming => self.commit_rename().await?,
                 InputMode::RenamingView => self.commit_view_rename().await?,
-                InputMode::ConfirmColumnDelete => self.confirm_delete_column().await?,
                 InputMode::PathPrompt => self.commit_path_prompt().await?,
                 InputMode::Editing => self.commit_edit().await?,
                 InputMode::Grid if filter_open => self.apply_filter().await?,
@@ -4320,13 +4075,11 @@ impl SpreadsheetSession {
                 _ => {}
             },
             Command::Cancel => match mode {
-                InputMode::ConfirmDelete => self.cancel_delete(),
                 InputMode::CommandPalette => self.cancel_command_palette(),
                 InputMode::CommandStep => self.cancel_command_step(),
                 InputMode::ColumnEditor => self.cancel_column_editor(),
                 InputMode::Renaming => self.cancel_rename(),
                 InputMode::RenamingView => self.cancel_view_rename(),
-                InputMode::ConfirmColumnDelete => self.cancel_delete_column(),
                 InputMode::PathPrompt => self.cancel_path_prompt(),
                 InputMode::Editing => self.cancel_edit(),
                 InputMode::Grid if filter_open => self.cancel_filter(),
@@ -4351,10 +4104,10 @@ impl SpreadsheetSession {
             Command::DeleteRow => self.delete_row().await?,
             Command::InsertRowAt => self.insert_row_at().await?,
             Command::InsertColumnAt => self.insert_column_at().await?,
-            Command::RequestDeleteColumn => self.request_delete_column(),
+            Command::DeleteColumn => self.delete_column().await?,
             Command::MoveColumn(delta) => {
                 let (from, columns) = {
-                    let state = self.state_mut();
+                    let state = self.state.lock().expect("session state lock");
                     (
                         state.selected_column(),
                         state.cells.first().map_or(0, Vec::len) as i32,
@@ -4367,16 +4120,28 @@ impl SpreadsheetSession {
             }
             Command::StartEdit => self.start_edit(),
             Command::BeginColumnEditor => {
-                let column = self.state_mut().selected_column();
+                let column = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .selected_column();
                 self.begin_column_editor(column);
             }
             Command::CycleSort => {
-                let column = self.state_mut().selected_column();
+                let column = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .selected_column();
                 self.cycle_sort(column).await;
             }
             Command::CycleSortAt(column) => self.cycle_sort(column).await,
             Command::BeginFilter => {
-                let column = self.state_mut().selected_column();
+                let column = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .selected_column();
                 self.begin_filter(column);
             }
             Command::BeginFilterAt(column) => self.begin_filter(column),
@@ -4386,8 +4151,7 @@ impl SpreadsheetSession {
             Command::BeginRename => self.begin_rename(),
             Command::BeginImportCsv => self.begin_import_csv(),
             Command::BeginExportCsv => self.begin_export_csv(),
-            Command::RequestDelete => self.request_delete(),
-            Command::ConfirmDelete => self.confirm_delete().await?,
+            Command::DeleteTable => self.delete_table().await?,
             Command::AddRow => self.add_row().await?,
             Command::AddColumn => self.add_column().await?,
             Command::Undo => self.undo().await?,
@@ -4397,7 +4161,7 @@ impl SpreadsheetSession {
             Command::MovePaletteSelection(delta) => self.move_palette_selection(delta),
             Command::RunPaletteEntryAt(index) => {
                 let valid = {
-                    let state = self.state_mut();
+                    let state = self.state.lock().expect("session state lock");
                     state
                         .command_palette
                         .as_ref()
@@ -4415,7 +4179,7 @@ impl SpreadsheetSession {
             Command::MoveCommandStepSelection(delta) => self.move_command_step_selection(delta),
             Command::RunCommandStepOptionAt(index) => {
                 let valid = {
-                    let state = self.state_mut();
+                    let state = self.state.lock().expect("session state lock");
                     state
                         .command_step
                         .as_ref()
@@ -4458,43 +4222,12 @@ fn refresh_command_palette(state: &mut SpreadsheetState) {
 #[cfg(test)]
 impl SpreadsheetSession {
     fn set_filter_draft(&self, column: u32, text: impl Into<String>) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.filter_draft = Some(ColumnFilterDraft {
             column,
             text: text.into(),
         });
     }
-}
-
-/// Capture a one-cell restore point from a backend: table metadata via
-/// `get` and the single typed value at `pos` via a 1×1 `get_data` view.
-async fn capture_cell_edit_from(
-    backend: &dyn Backend,
-    table_id: TableId,
-    pos: Pos,
-) -> Result<CellEditCapture> {
-    let table = backend.get(&table_id).await?.clone();
-    let view = View {
-        table: table_id,
-        cursor: pos,
-        window: Rect {
-            start: pos,
-            columns: Index::new(1),
-            rows: Index::new(1),
-        },
-        text_start: 0,
-        text_length: 0,
-        selected: Vec::new(),
-        shape: Default::default(),
-    };
-    let data = backend.get_data(&view).await?;
-    let value = data.get(Index::new(0), Index::new(0)).cloned();
-    Ok(CellEditCapture {
-        table_id,
-        pos,
-        value,
-        table,
-    })
 }
 
 /// Capture one table's full restore point from a backend: metadata via
@@ -4543,7 +4276,7 @@ async fn capture_restore_point_from(
 /// mutation replays on redo. Only commands whose completion persists a
 /// table change qualify: direct structural/lifecycle commands and `Commit`
 /// in the modes that persist (cell edit, renames, column editor, column
-/// delete confirmation, table delete confirmation, filter application,
+/// and table deletion, filter application,
 /// CSV import through a path prompt, and the `table.new-named` multi-step
 /// flow). Navigation, draft openers, palette/step movement, save (a flush),
 /// export (a read), tag filtering (a query), and backend/workspace flows
@@ -4597,6 +4330,13 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
             Guard::Data,
             1,
         ),
+        Command::DeleteColumn => {
+            let field_id = state
+                .column_field_ids
+                .get(state.selected.column.raw() as usize)
+                .copied()?;
+            existing(ReplayAction::DeleteColumn { field_id }, Guard::Data, 1)
+        }
         Command::MoveColumn(delta) => {
             let from = state.selected.column.raw();
             let to = from as i32 + delta;
@@ -4609,9 +4349,7 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
                 })
                 .and_then(|replay| existing(replay, Guard::Data, 1))
         }
-        Command::ConfirmDelete => {
-            existing(ReplayAction::ConfirmDeleteTable { table_id }, Guard::All, 1)
-        }
+        Command::DeleteTable => existing(ReplayAction::DeleteTable { table_id }, Guard::All, 1),
         Command::CycleSort => existing(
             ReplayAction::CycleSort {
                 column: state.selected.column.raw(),
@@ -4635,22 +4373,15 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
         ),
         Command::DeleteView(id) => existing(ReplayAction::DeleteView { id: *id }, Guard::All, 1),
         Command::Commit => match state.input_mode() {
-            InputMode::Editing => Some(HistoryPlan {
-                replay: ReplayAction::CommitEdit {
+            InputMode::Editing => existing(
+                ReplayAction::CommitEdit {
                     column: state.selected.column.raw(),
                     stored_row: state.stored_row(state.selected.row.raw()),
                     text: state.draft.clone(),
                 },
-                kind: HistoryKind::CellEdit {
-                    table_id,
-                    pos: Pos {
-                        column: Index::new(state.selected.column.raw()),
-                        row: Index::new(state.stored_row(state.selected.row.raw())),
-                    },
-                },
-                guard: Guard::Data,
-                epoch_delta: 1,
-            }),
+                Guard::Data,
+                1,
+            ),
             InputMode::Renaming => existing(
                 ReplayAction::RenameTable {
                     table_id,
@@ -4677,13 +4408,6 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
                     Guard::Data,
                     1,
                 )
-            }
-            InputMode::ConfirmDelete => {
-                existing(ReplayAction::ConfirmDeleteTable { table_id }, Guard::All, 1)
-            }
-            InputMode::ConfirmColumnDelete => {
-                let field_id = state.pending_column_delete?;
-                existing(ReplayAction::DeleteColumn { field_id }, Guard::Data, 1)
             }
             InputMode::PathPrompt => match state.path_prompt {
                 Some(PathPrompt::ImportCsv) => Some(HistoryPlan {
@@ -4877,9 +4601,7 @@ fn apply_loaded(
     state.path_draft.clear();
     state.view_rename_draft.clear();
     state.renaming_view = false;
-    state.pending_delete = None;
     state.command_palette = None;
-    state.pending_column_delete = None;
     state.selected_table_tags.clear();
     state.status = status.to_string();
 }
@@ -5768,7 +5490,7 @@ mod tests {
     }
 
     fn set_active_table(session: &SpreadsheetSession, id: Option<TableId>) {
-        session.state_mut().table_id = id;
+        session.state.lock().expect("session state lock").table_id = id;
     }
 
     fn epoch_value(session: &SpreadsheetSession, guard: Guard) -> u64 {
@@ -5807,7 +5529,7 @@ mod tests {
         let worker = tokio::spawn(command(session.clone()));
         wait_for_epoch(session, guard, initial).await;
         {
-            let mut state = session.state_mut();
+            let mut state = session.state.lock().expect("session state lock");
             state.table_id = Some(TableId::new(999));
         }
         drop(held);
@@ -5846,7 +5568,7 @@ mod tests {
         session.select_adjacent_table(-1).await?;
         assert_eq!(session.state().table_id, Some(TableId::new(2)));
 
-        session.state_mut().table_id = None;
+        session.state.lock().expect("state lock").table_id = None;
         session.select_adjacent_table(1).await?;
         assert_eq!(session.state().table_id, None);
 
@@ -5854,98 +5576,6 @@ mod tests {
         empty.select_adjacent_table(1).await?;
         assert!(empty.state().tables.is_empty());
         Ok(())
-    }
-
-    #[tokio::test]
-    async fn delta_undo_restores_value_and_widened_schema_and_redo_reapplies() -> Result<()> {
-        let session = SpreadsheetSession::opened(backend()).await?;
-        // Widening edit: 9999999999 does not fit the seeded I32 column.
-        session.start_edit();
-        session.set_edit_draft("9999999999");
-        session.dispatch(Command::Commit).await?;
-        {
-            let state = session.state();
-            assert_eq!(state.cells[0][0], "9999999999");
-            assert_eq!(
-                state.column_schemas[0].kind,
-                ColumnKind::Number(NumberKind::I64)
-            );
-        }
-        session.dispatch(Command::Undo).await?;
-        {
-            let state = session.state();
-            assert_eq!(state.cells[0][0], "0", "undo restores the cell");
-            assert_eq!(
-                state.column_schemas[0].kind,
-                ColumnKind::Number(NumberKind::I32),
-                "undo restores the pre-edit schema"
-            );
-        }
-        session.dispatch(Command::Redo).await?;
-        {
-            let state = session.state();
-            assert_eq!(state.cells[0][0], "9999999999", "redo reapplies");
-            assert_eq!(
-                state.column_schemas[0].kind,
-                ColumnKind::Number(NumberKind::I64)
-            );
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn delta_undo_recalculates_formula_dependents() -> Result<()> {
-        let session = SpreadsheetSession::opened(backend()).await?;
-        // B1 = A1 + 1, then edit A1: B's cache follows both ways.
-        session.select_cell(1, 0);
-        session.start_edit();
-        session.set_edit_draft("=A1+1");
-        session.dispatch(Command::Commit).await?;
-        assert_eq!(session.state().cells[0][1], "1");
-        session.select_cell(0, 0);
-        session.start_edit();
-        session.set_edit_draft("5");
-        session.dispatch(Command::Commit).await?;
-        assert_eq!(session.state().cells[0][1], "6");
-        session.dispatch(Command::Undo).await?;
-        {
-            let state = session.state();
-            assert_eq!(state.cells[0][0], "0");
-            assert_eq!(state.cells[0][1], "1", "dependent recalculated on undo");
-        }
-        session.dispatch(Command::Redo).await?;
-        {
-            let state = session.state();
-            assert_eq!(state.cells[0][0], "5");
-            assert_eq!(state.cells[0][1], "6", "dependent recalculated on redo");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn history_byte_cap_evicts_oldest_entries() {
-        let session = SpreadsheetSession::new(backend());
-        let entry = |restore_bytes: usize| HistoryEntry {
-            command: Command::AddRow,
-            replay: ReplayAction::AddRow,
-            target: HistoryTarget::Created,
-            restore: None,
-            restore_bytes,
-            backend_name: None,
-            workspace_dir: None,
-        };
-        session.push_undo_entry(entry(HISTORY_BYTE_LIMIT / 2));
-        session.push_undo_entry(entry(HISTORY_BYTE_LIMIT / 2));
-        assert_eq!(session.undo_stack.lock().expect("undo lock").len(), 2);
-        // A third half-cap entry pushes the total past the cap: the oldest
-        // is evicted, the newest two remain.
-        session.push_undo_entry(entry(HISTORY_BYTE_LIMIT / 2));
-        let undo = session.undo_stack.lock().expect("undo lock");
-        assert_eq!(undo.len(), 2);
-        assert_eq!(
-            undo.iter().map(|e| e.restore_bytes).sum::<usize>(),
-            HISTORY_BYTE_LIMIT
-        );
     }
 
     #[tokio::test]
@@ -5976,18 +5606,6 @@ mod tests {
         assert_eq!(
             session.with_state(|s| (s.table_id, s.input_mode())),
             (state.table_id, state.input_mode())
-        );
-        // Snapshots are stable: a later mutation copies-on-write and does
-        // not disturb a snapshot a frontend is still rendering from.
-        let snapshot = session.state();
-        session.select_cell(2, 2);
-        assert_eq!(snapshot.selected, Pos::default());
-        assert_eq!(
-            session.state().selected,
-            Pos {
-                column: Index::new(2),
-                row: Index::new(2)
-            }
         );
         Ok(())
     }
@@ -6125,19 +5743,6 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn cancel_delete_discards_the_pending_confirmation() -> Result<()> {
-        let session = SpreadsheetSession::opened(backend()).await?;
-        session.request_delete();
-        assert!(session.state().pending_delete.is_some());
-        assert_eq!(session.state().input_mode(), InputMode::ConfirmDelete);
-
-        session.cancel_delete();
-        assert_eq!(session.state().pending_delete, None);
-        assert_eq!(session.state().input_mode(), InputMode::Grid);
-        Ok(())
-    }
-
     #[test]
     fn column_headings_show_name_and_effective_schema() {
         let state = SpreadsheetState {
@@ -6162,7 +5767,6 @@ mod tests {
     #[test]
     fn input_mode_uses_one_priority_order_for_every_frontend() {
         let mut state = SpreadsheetState {
-            pending_delete: Some(TableId::new(1)),
             command_palette: Some(crate::command::CommandPalette::default()),
             column_editor: Some(ColumnEditor {
                 column: 0,
@@ -6173,14 +5777,9 @@ mod tests {
             editing: true,
             ..SpreadsheetState::default()
         };
-        assert_eq!(state.input_mode(), InputMode::ConfirmDelete);
-
-        state.pending_delete = None;
         assert_eq!(state.input_mode(), InputMode::CommandPalette);
+
         state.command_palette = None;
-        state.pending_column_delete = Some(1);
-        assert_eq!(state.input_mode(), InputMode::ConfirmColumnDelete);
-        state.pending_column_delete = None;
         assert_eq!(state.input_mode(), InputMode::ColumnEditor);
         state.column_editor = None;
         assert_eq!(state.input_mode(), InputMode::Renaming);
@@ -6191,17 +5790,6 @@ mod tests {
         assert_eq!(state.input_mode(), InputMode::Editing);
         state.editing = false;
         assert_eq!(state.input_mode(), InputMode::Grid);
-    }
-
-    #[test]
-    fn confirmations_replace_each_other_instead_of_stacking() {
-        let mut state = SpreadsheetState::default();
-        assert_eq!(state.input_mode(), InputMode::Grid);
-
-        state.pending_column_delete = Some(2);
-        assert_eq!(state.input_mode(), InputMode::ConfirmColumnDelete);
-        state.pending_delete = Some(TableId::new(1));
-        assert_eq!(state.input_mode(), InputMode::ConfirmDelete);
     }
 
     #[test]
@@ -6265,44 +5853,6 @@ mod tests {
             .collect::<Vec<_>>();
         let actual = state.desired_column_widths();
         assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn desired_column_widths_cache_tracks_version_and_view() {
-        let mut state = SpreadsheetState {
-            cells: vec![
-                vec!["short".to_string(), "x".to_string()],
-                vec!["a much longer cell value here".to_string(), "y".to_string()],
-            ],
-            column_names: vec!["A".to_string(), "B".to_string()],
-            column_schemas: vec![ColumnSchema::default(), ColumnSchema::default()],
-            row_order: vec![0, 1],
-            ..SpreadsheetState::default()
-        };
-        let initial = state.desired_column_widths();
-        assert_eq!(
-            state.desired_column_widths(),
-            initial,
-            "second call hits cache"
-        );
-
-        // A cell edit bumps cells_version: widths recompute (widest cell
-        // now clamps at 32).
-        state.cells[0][0] = "z".repeat(40);
-        state.cells_version += 1;
-        let after_edit = state.desired_column_widths();
-        assert_eq!(after_edit[0], 32, "edit recomputed widths: {after_edit:?}");
-
-        // Hiding the long row via the view changes widths without a
-        // cells_version bump (the key covers sort/filters/row order):
-        // only row 1 (29 chars) displays now.
-        state.row_order = vec![1];
-        let filtered = state.desired_column_widths();
-        assert!(
-            filtered[0] < after_edit[0],
-            "filtered widths shrink: {filtered:?} vs {after_edit:?}"
-        );
-        assert_eq!(state.desired_column_widths(), filtered);
     }
 
     #[test]
@@ -6398,8 +5948,7 @@ mod tests {
     #[tokio::test]
     async fn deleting_the_last_table_reseeds_sheet1() -> Result<()> {
         let session = SpreadsheetSession::opened(backend()).await?;
-        session.request_delete();
-        session.confirm_delete().await?;
+        session.delete_table().await?;
 
         let state = session.state();
         assert_eq!(state.tables, vec![summary(1, "Sheet1")]);
@@ -7096,22 +6645,12 @@ mod tests {
         session.select_column_editor_kind(0);
         session.cycle_column_editor_kind(-1);
         assert_eq!(
-            session
-                .state()
-                .column_editor
-                .clone()
-                .expect("editor")
-                .kind(),
+            session.state().column_editor.expect("editor").kind(),
             ColumnKind::Note
         );
         session.cycle_column_editor_kind(1);
         assert_eq!(
-            session
-                .state()
-                .column_editor
-                .clone()
-                .expect("editor")
-                .kind(),
+            session.state().column_editor.expect("editor").kind(),
             ColumnKind::Text
         );
         Ok(())
@@ -7135,10 +6674,6 @@ mod tests {
         session.cancel_column_editor();
         session.commit_column_editor().await?;
 
-        session.request_delete();
-        session.cancel_delete();
-        session.confirm_delete().await?;
-
         session.start_edit();
         session.push_edit_char('x');
         session.pop_edit_char();
@@ -7161,7 +6696,6 @@ mod tests {
         assert!(state.column_editor.is_none());
         assert!(!state.editing);
         assert!(!state.renaming);
-        assert_eq!(state.pending_delete, None);
         Ok(())
     }
 
@@ -7181,50 +6715,32 @@ mod tests {
         session.begin_column_editor(0);
         let state = session.state();
         assert_eq!(state.status, "ready");
-        let editor = state.column_editor.clone().expect("editor");
+        let editor = state.column_editor.expect("editor");
         assert_eq!(editor.name, "A");
         assert_eq!(editor.kind(), ColumnKind::Number(NumberKind::I16));
 
         session.push_column_editor_char('!');
-        assert_eq!(
-            session.state().column_editor.clone().expect("editor").name,
-            "A!"
-        );
+        assert_eq!(session.state().column_editor.expect("editor").name, "A!");
         session.pop_column_editor_char();
         session.set_column_editor_name("Amount");
         assert_eq!(
-            session.state().column_editor.clone().expect("editor").name,
+            session.state().column_editor.expect("editor").name,
             "Amount"
         );
 
         session.cycle_column_editor_kind(-1);
         assert_eq!(
-            session
-                .state()
-                .column_editor
-                .clone()
-                .expect("editor")
-                .kind(),
+            session.state().column_editor.expect("editor").kind(),
             ColumnKind::Number(NumberKind::I8)
         );
         session.select_column_editor_kind(2);
         assert_eq!(
-            session
-                .state()
-                .column_editor
-                .clone()
-                .expect("editor")
-                .kind(),
+            session.state().column_editor.expect("editor").kind(),
             ColumnKind::Number(NumberKind::I8)
         );
         session.select_column_editor_kind(usize::MAX);
         assert_eq!(
-            session
-                .state()
-                .column_editor
-                .clone()
-                .expect("editor")
-                .kind(),
+            session.state().column_editor.expect("editor").kind(),
             ColumnKind::Number(NumberKind::I8)
         );
 
@@ -7320,9 +6836,8 @@ mod tests {
         {
             let store = backend();
             let session = SpreadsheetSession::opened(store.clone()).await?;
-            session.request_delete();
             run_with_stale_table(&store, &session, Guard::All, |session| async move {
-                session.confirm_delete().await
+                session.delete_table().await
             })
             .await?;
             assert_eq!(session.state().status, "loading");
@@ -7355,11 +6870,10 @@ mod tests {
         {
             let session = SpreadsheetSession::opened(backend()).await?;
             {
-                let mut state = session.state_mut();
+                let mut state = session.state.lock().expect("session state lock");
                 state.table_id = Some(TableId::new(999));
-                state.pending_delete = Some(TableId::new(999));
             }
-            session.confirm_delete().await?;
+            session.delete_table().await?;
             assert!(session.state().status.starts_with("error:"));
         }
         {
@@ -7425,21 +6939,12 @@ mod tests {
     #[tokio::test]
     async fn stale_and_out_of_range_inputs_are_ignored() -> Result<()> {
         let session = SpreadsheetSession::opened(backend()).await?;
-        let active = session.state().table_id.expect("active table");
-
-        {
-            let mut state = session.state_mut();
-            state.pending_delete = Some(TableId::new(999));
-        }
-        session.confirm_delete().await?;
-        let state = session.state();
-        assert_eq!(state.table_id, Some(active));
-        assert_eq!(state.pending_delete, None);
-        assert_eq!(state.status, "ready");
 
         session.begin_column_editor(0);
         session
-            .state_mut()
+            .state
+            .lock()
+            .expect("session state lock")
             .column_editor
             .as_mut()
             .expect("editor")
@@ -7463,7 +6968,7 @@ mod tests {
     }
 
     fn set_test_cells(session: &SpreadsheetSession, cells: Vec<Vec<&str>>) {
-        let mut state = session.state_mut();
+        let mut state = session.state.lock().expect("session state lock");
         let columns = cells.first().map_or(0, Vec::len);
         state.cells = cells
             .into_iter()
@@ -7790,11 +7295,7 @@ mod tests {
         session.cycle_sort(0).await;
         assert_eq!(store.read().await.list_views(removed).await?.len(), 1);
 
-        {
-            let mut state = session.state_mut();
-            state.pending_delete = Some(removed);
-        }
-        session.confirm_delete().await?;
+        session.delete_table().await?;
 
         assert!(store.read().await.list_views(removed).await?.is_empty());
         Ok(())
@@ -8347,8 +7848,8 @@ mod tests {
             field_id: 1,
             predicate: Predicate::Contains("x".to_string()),
         }];
-        // The `▽` marker sits next to the sort marker: the column shows a subset of the rows.
-        assert_eq!(state.column_heading(0), "Value · text ▽");
+        // The `⊂` marker sits next to the sort marker: the column shows a subset of the rows.
+        assert_eq!(state.column_heading(0), "Value · text ⊂");
         assert_eq!(state.column_heading(1), "Other · text");
     }
 
@@ -8370,7 +7871,7 @@ mod tests {
         assert_eq!(state.row_order, vec![0, 3]);
         assert_eq!(state.displayed_cell(0, 0), "10");
         assert_eq!(state.displayed_cell(0, 1), "item10");
-        assert_eq!(state.column_heading(0), "A · text ▽");
+        assert_eq!(state.column_heading(0), "A · text ⊂");
         // Stored cells and their order are untouched.
         assert_eq!(
             state.cells,
@@ -8437,7 +7938,7 @@ mod tests {
         assert_eq!(state.displayed_cell(0, 1), "10");
         assert_eq!(state.displayed_cell(0, 2), "");
         assert_eq!(state.column_heading(0), "A · text ▲");
-        assert_eq!(state.column_heading(1), "B · text ▽");
+        assert_eq!(state.column_heading(1), "B · text ⊂");
         // The active view stores both the sort and the filter.
         let view = state.views.first().expect("active view");
         assert_eq!(view.spec.sorts, vec![(1, SortOrder::Ascending)]);
@@ -8520,7 +8021,7 @@ mod tests {
         assert!(session.state().filter_draft.is_none());
 
         session.begin_filter(1);
-        let draft = session.state().filter_draft.clone().expect("filter draft");
+        let draft = session.state().filter_draft.expect("filter draft");
         assert_eq!(draft.column, 1);
         assert_eq!(draft.text, "");
 
@@ -8528,12 +8029,7 @@ mod tests {
         session.push_filter_char('x');
         session.pop_filter_char();
         assert_eq!(
-            session
-                .state()
-                .filter_draft
-                .clone()
-                .expect("filter draft")
-                .text,
+            session.state().filter_draft.expect("filter draft").text,
             "!"
         );
 
@@ -8545,12 +8041,7 @@ mod tests {
         session.apply_filter().await?;
         session.begin_filter(0);
         assert_eq!(
-            session
-                .state()
-                .filter_draft
-                .clone()
-                .expect("filter draft")
-                .text,
+            session.state().filter_draft.expect("filter draft").text,
             "*"
         );
         session.cancel_filter();
@@ -8709,7 +8200,7 @@ mod tests {
         assert_eq!(state.row_order, vec![1]);
         assert_eq!(state.filters.len(), 1);
         assert_eq!(state.displayed_cell(0, 0), "10");
-        assert!(state.column_heading(0).ends_with("▽"));
+        assert!(state.column_heading(0).ends_with("⊂"));
         let view = state.views.first().expect("restored view");
         assert_eq!(
             view.spec.filters,
@@ -8868,7 +8359,7 @@ mod tests {
 
         let (missing, _absent) = csv_temp_file("missing.csv", "");
         session.import_csv(&missing).await?;
-        let status = session.state().status.clone();
+        let status = session.state().status;
         assert!(
             status.starts_with(&format!(
                 "error: CSV error: cannot read {}",
@@ -9561,28 +9052,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn requesting_and_cancelling_a_column_delete_changes_nothing() -> Result<()> {
+    async fn delete_column_removes_immediately_without_confirmation() -> Result<()> {
         let session = SpreadsheetSession::opened(backend()).await?;
-        session.request_delete();
-        assert_eq!(session.state().input_mode(), InputMode::ConfirmDelete);
-
         session.select_cell(1, 0);
-        session.request_delete_column();
+        session.delete_column().await?;
 
-        // One confirmation at a time: the column request replaces the table request.
+        // No confirmation state: the field is gone and the grid stays in Grid mode.
         let state = session.state();
-        assert_eq!(state.pending_delete, None);
-        assert_eq!(state.pending_column_delete, Some(2));
-        assert_eq!(state.input_mode(), InputMode::ConfirmColumnDelete);
-        assert_eq!(state.cells.len(), 4);
-        assert_eq!(state.column_field_ids, vec![1, 2, 3, 4]);
-
-        session.cancel_delete_column();
-        let state = session.state();
-        assert_eq!(state.pending_column_delete, None);
         assert_eq!(state.input_mode(), InputMode::Grid);
         assert_eq!(state.cells.len(), 4);
-        assert_eq!(state.column_names.len(), 4);
+        assert_eq!(state.column_field_ids, vec![1, 3, 4]);
+        assert_eq!(state.column_names.len(), 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn undoing_a_column_delete_restores_the_field() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.select_cell(1, 0);
+        session.dispatch(Command::DeleteColumn).await?;
+        assert_eq!(session.state().column_field_ids, vec![1, 3, 4]);
+
+        session.dispatch(Command::Undo).await?;
+        assert_eq!(session.state().column_field_ids, vec![1, 2, 3, 4]);
         Ok(())
     }
 
@@ -9600,12 +9092,10 @@ mod tests {
         );
 
         session.select_cell(1, 0);
-        session.request_delete_column();
-        session.confirm_delete_column().await?;
+        session.delete_column().await?;
 
         let state = session.state();
         assert_eq!(state.status, "saved");
-        assert_eq!(state.pending_column_delete, None);
         // The heading, schema, and cells for the column are gone.
         assert!(state.cells.iter().all(|cells| cells.len() == 3));
         assert_eq!(state.column_field_ids, vec![1, 3, 4]);
@@ -9825,8 +9315,7 @@ mod tests {
         let deleted = session.state().column_field_ids[1];
 
         session.select_cell(1, 0);
-        session.request_delete_column();
-        session.confirm_delete_column().await?;
+        session.delete_column().await?;
 
         let reopened =
             SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
@@ -9941,8 +9430,7 @@ mod tests {
         assert_mirror(&store, &options, id).await?;
 
         session.select_cell(1, 0);
-        session.request_delete_column();
-        session.confirm_delete_column().await?;
+        session.delete_column().await?;
         assert_mirror(&store, &options, id).await?;
 
         std::fs::remove_file(path).ok();
@@ -9970,8 +9458,7 @@ mod tests {
             session.select_cell(3, 2);
             session.delete_row().await?;
             session.select_cell(1, 0);
-            session.request_delete_column();
-            session.confirm_delete_column().await?;
+            session.delete_column().await?;
             Ok(())
         }
 
@@ -10083,8 +9570,7 @@ mod tests {
             .await?;
         session.create_view("Q3").await?;
 
-        session.dispatch(Command::RequestDelete).await?;
-        session.dispatch(Command::ConfirmDelete).await?;
+        session.dispatch(Command::DeleteTable).await?;
         assert!(
             session
                 .state()
