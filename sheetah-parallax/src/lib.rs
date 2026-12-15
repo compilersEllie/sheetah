@@ -4276,11 +4276,10 @@ impl Demo {
         let conversion_errors = self.conversion_errors();
         let primary = cx.theme().colors.primary;
         let primary_foreground = cx.theme().colors.primary_foreground;
-        let (tag_filter_editing, tag_filter_draft, tag_filter_active, tag_results) =
+        let (tag_filter_editing, tag_filter_active, tag_results) =
             self.session.with_state(|state| {
                 (
                     state.tag_filter_editing,
-                    state.tag_filter_draft.clone(),
                     state.tag_filter.clone(),
                     state.tag_results.clone(),
                 )
