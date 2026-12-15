@@ -353,8 +353,7 @@ fn workspace_switch_flow_lists_recents_and_new_workspace() {
 #[test]
 fn workspace_create_flow_prompts_for_directory() {
     let state = crate::session::SpreadsheetState::default();
-    let step =
-        multi_step_flow("workspace.create", &state).expect("workspace create flow exists");
+    let step = multi_step_flow("workspace.create", &state).expect("workspace create flow exists");
     assert!(step.free_text);
     assert_eq!(step.title, "Create workspace");
     assert_eq!(step.prompt, "Workspace directory");

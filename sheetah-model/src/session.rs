@@ -9111,11 +9111,7 @@ mod tests {
         session.dispatch(Command::Commit).await?;
 
         assert_eq!(session.state().workspace_dir, Some(dir_b.clone()));
-        assert_eq!(
-            session.state().tables.len(),
-            1,
-            "fresh workspace seeded"
-        );
+        assert_eq!(session.state().tables.len(), 1, "fresh workspace seeded");
         assert!(
             session
                 .state()
