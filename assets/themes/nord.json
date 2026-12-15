@@ -1,0 +1,21 @@
+{
+  "name": "Nord",
+  "mode": "dark",
+  "colors": {
+    "background": "#2e3440",
+    "foreground": "#d8dee9",
+    "panel.background": "#262b33",
+    "editor.background": "#3b4252",
+    "surface.background": "#434c5e",
+    "surface.hover": "#4c566a",
+    "border": "#4c566a",
+    "selected.background": "#5e81ac",
+    "accent": "#88c0d0",
+    "accent.foreground": "#2e3440",
+    "muted.foreground": "#7b88a1",
+    "danger.background": "#57414c",
+    "base.red": "#bf616a",
+    "link": "#81a1c1",
+    "code.background": "#ffffff14"
+  }
+}

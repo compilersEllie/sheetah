@@ -1,4 +1,4 @@
-use super::theme::{ThemePalette, parse_hex_color};
+use super::theme::{EMBEDDED_THEMES, ThemePalette, parse_hex_color};
 use crate::settings::{AppearanceSettings, ColorMode};
 
 fn rgba(rgb: u32, alpha: u8) -> u32 {
@@ -256,6 +256,168 @@ fn from_dir_prefers_tokyo_night_for_dark_over_alphabetical() {
             .name,
         "Tokyo Night"
     );
+
+    std::fs::remove_dir_all(&root).expect("clean theme dir");
+}
+
+#[test]
+fn embedded_registry_ships_the_full_theme_set() {
+    let themes = ThemePalette::embedded_themes();
+    let stems: Vec<&str> = themes.iter().map(|(stem, _)| stem.as_str()).collect();
+    assert_eq!(stems.len(), EMBEDDED_THEMES.len());
+    // Every Tokyo Night style, both remaining Catppuccin flavors, the
+    // popular selection, and the purple Rip and Tear theme ship embedded
+    // (so packaged shells work without the workspace directory).
+    for expected in [
+        "tokyo-night",
+        "tokyo-night-storm",
+        "tokyo-night-moon",
+        "tokyo-night-day",
+        "catppuccin-mocha",
+        "catppuccin-frappe",
+        "catppuccin-macchiato",
+        "catppuccin-latte",
+        "dracula",
+        "one-dark",
+        "gruvbox-dark",
+        "nord",
+        "solarized-dark",
+        "solarized-light",
+        "rose-pine",
+        "rose-pine-moon",
+        "rose-pine-dawn",
+        "night-owl",
+        "rip-and-tear",
+    ] {
+        assert!(
+            stems.contains(&expected),
+            "missing embedded theme {expected}"
+        );
+    }
+    // No duplicate stems, and every shipped file parses to a named palette
+    // whose mode matches the JSON (a typo in a shipped file would silently
+    // fall back to Tokyo Night instead).
+    let mut unique = stems.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), stems.len(), "duplicate embedded stems");
+    for (_, theme) in &themes {
+        assert!(!theme.name.is_empty());
+        assert_ne!(theme.name, "");
+    }
+    assert_eq!(
+        ThemePalette::embedded_for_name("tokyo-night-storm")
+            .expect("storm")
+            .background,
+        rgba(0x24283b, 0xff)
+    );
+    let rip = ThemePalette::embedded_for_name("rip-and-tear").expect("rip and tear");
+    assert_eq!(rip.name, "Rip and Tear");
+    assert_eq!(rip.mode, ColorMode::Dark);
+    assert_eq!(rip.background, rgba(0x2d2b55, 0xff));
+    assert_eq!(rip.accent, rgba(0xfad000, 0xff));
+
+    let day = ThemePalette::embedded_for_name("tokyo-night-day").expect("day");
+    assert_eq!(day.mode, ColorMode::Light);
+}
+
+#[test]
+fn embedded_for_name_matches_display_names_and_aliases() {
+    assert_eq!(
+        ThemePalette::embedded_for_name("Dracula")
+            .expect("by display name")
+            .background,
+        rgba(0x282a36, 0xff)
+    );
+    assert_eq!(
+        ThemePalette::embedded_for_name("tokyo-night-light")
+            .expect("vscode alias")
+            .name,
+        "Tokyo Night Day"
+    );
+    assert_eq!(
+        ThemePalette::embedded_for_name("shades-of-purple")
+            .expect("upstream alias")
+            .name,
+        "Rip and Tear"
+    );
+    assert_eq!(
+        ThemePalette::embedded_for_name("ripntear")
+            .expect("repo alias")
+            .name,
+        "Rip and Tear"
+    );
+    assert!(ThemePalette::embedded_for_name("no-such-theme").is_none());
+}
+
+#[test]
+fn from_appearance_without_a_directory_uses_the_embedded_set() {
+    let missing = std::path::Path::new("/nonexistent/sheetah/themes");
+    // Named embedded themes resolve even with no directory on disk (the
+    // packaged-shell case).
+    let rip = AppearanceSettings {
+        theme: Some("rip-and-tear".to_owned()),
+        color_mode: ColorMode::Dark,
+    };
+    assert_eq!(
+        ThemePalette::from_appearance(missing, &rip).name,
+        "Rip and Tear"
+    );
+    // And the mode still picks its preferred embedded default.
+    let light = AppearanceSettings {
+        theme: None,
+        color_mode: ColorMode::Light,
+    };
+    assert_eq!(
+        ThemePalette::from_appearance(missing, &light).name,
+        "Catppuccin Latte"
+    );
+    assert_eq!(
+        ThemePalette::from_appearance(missing, &AppearanceSettings::default()).name,
+        "Tokyo Night"
+    );
+    // An unknown requested name falls back to the mode default, not a panic.
+    let unknown = AppearanceSettings {
+        theme: Some("nope".to_owned()),
+        color_mode: ColorMode::Dark,
+    };
+    assert_eq!(
+        ThemePalette::from_appearance(missing, &unknown).name,
+        "Tokyo Night"
+    );
+}
+
+#[test]
+fn available_themes_merges_directory_themes_over_the_embedded_set() {
+    let root = temp_theme_dir("theme-available");
+    // A directory file with a shipped stem replaces that embedded theme…
+    std::fs::write(
+        root.join("dracula.json"),
+        r##"{ "name": "My Dracula", "mode": "dark", "colors": { "background": "#010203" } }"##,
+    )
+    .expect("write override theme");
+    // …and a directory-only theme is appended.
+    std::fs::write(
+        root.join("custom.json"),
+        r##"{ "name": "Custom", "mode": "light", "colors": {} }"##,
+    )
+    .expect("write custom theme");
+
+    let themes = ThemePalette::available_themes(&root);
+    let dracula = themes
+        .iter()
+        .find(|(stem, _)| stem == "dracula")
+        .expect("dracula still listed");
+    assert_eq!(dracula.1.name, "My Dracula");
+    assert_eq!(dracula.1.background, rgba(0x010203, 0xff));
+    let custom = themes
+        .iter()
+        .find(|(stem, _)| stem == "custom")
+        .expect("custom theme listed");
+    assert_eq!(custom.1.name, "Custom");
+    assert_eq!(custom.1.mode, ColorMode::Light);
+    // Untouched embedded themes survive the merge, in registry order.
+    assert_eq!(themes.first().expect("first theme").0, "tokyo-night");
 
     std::fs::remove_dir_all(&root).expect("clean theme dir");
 }

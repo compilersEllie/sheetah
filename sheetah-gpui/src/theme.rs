@@ -95,6 +95,7 @@ impl Theme {
     }
 
     /// The embedded default theme: the shipped Tokyo Night JSON.
+    #[cfg(test)]
     pub fn default_theme() -> Self {
         Self::from_palette(&ThemePalette::tokyo_night())
     }
@@ -121,13 +122,32 @@ impl ActiveTheme for App {
 
 /// Install the active theme before the first window renders.
 ///
-/// The embedded default is used as-is; when the workspace `assets/themes/` directory contains
-/// JSON files, the palette requested by [`AppearanceSettings`] wins, falling back to the first
-/// (alphabetically) theme matching the light/dark mode. Palettes can be swapped by dropping a
-/// file in — the same directory-driven flow as the gpui-starter theme system.
+/// Selection merges the workspace `assets/themes/` directory over the
+/// embedded set (see `ThemePalette::from_appearance`): an explicitly
+/// requested theme wins, then the preferred default for the mode. The
+/// embedded half keeps every shipped theme working in packaged installs
+/// where the compile-time directory does not exist.
 pub fn init(cx: &mut App, appearance: &AppearanceSettings) {
-    let active = theme_from_dir(theme_dir(), appearance).unwrap_or_else(Theme::default_theme);
+    let active = Theme::from_palette(&ThemePalette::from_appearance(theme_dir(), appearance));
     cx.set_global(active);
+}
+
+/// Every theme the Settings picker offers, as `(stem, palette)` in display
+/// order: the embedded themes, with workspace `assets/themes/` files merged
+/// over them (see `ThemePalette::available_themes`). Resolved once and
+/// cloned per call — the picker asks on every render, and picking a theme
+/// still re-resolves through `init`, so a palette edited on disk applies
+/// on the next pick/restart like the startup load always has.
+pub fn available_themes() -> Vec<(String, Theme)> {
+    static CACHE: std::sync::OnceLock<Vec<(String, Theme)>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            ThemePalette::available_themes(theme_dir())
+                .into_iter()
+                .map(|(stem, palette)| (stem, Theme::from_palette(&palette)))
+                .collect()
+        })
+        .clone()
 }
 
 /// Workspace `assets/themes/` directory, resolved from the crate manifest at compile time.
@@ -135,16 +155,16 @@ fn theme_dir() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/themes"))
 }
 
-/// Pick a theme from `dir` for `appearance`: an explicitly requested theme name (or file stem)
-/// wins, otherwise the first alphabetically sorted theme matching the light/dark mode, otherwise
-/// the first parseable theme at all. Selection lives in the shared model palette.
-fn theme_from_dir(dir: &Path, appearance: &AppearanceSettings) -> Option<Theme> {
-    ThemePalette::from_dir(dir, appearance).map(|palette| Theme::from_palette(&palette))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pick a theme from `dir` for `appearance` through the shared model
+    /// directory selection (the production picker uses `from_appearance`,
+    /// which merges the embedded set under the directory).
+    fn theme_from_dir(dir: &Path, appearance: &AppearanceSettings) -> Option<Theme> {
+        ThemePalette::from_dir(dir, appearance).map(|palette| Theme::from_palette(&palette))
+    }
 
     #[test]
     fn hex_color_parses_six_and_eight_digit_forms() {
@@ -306,6 +326,30 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&root).expect("clean theme dir");
+    }
+
+    #[test]
+    fn available_themes_lists_the_shipped_set() {
+        let themes = available_themes();
+        let stems: Vec<&str> = themes.iter().map(|(stem, _)| stem.as_str()).collect();
+        for expected in [
+            "tokyo-night-day",
+            "dracula",
+            "rip-and-tear",
+            "rose-pine-dawn",
+        ] {
+            assert!(stems.contains(&expected), "missing theme {expected}");
+        }
+        // The Rip and Tear palette round-trips into GPUI colors.
+        let rip = themes
+            .iter()
+            .find(|(stem, _)| stem == "rip-and-tear")
+            .expect("rip and tear listed")
+            .1
+            .clone();
+        assert_eq!(rip.name, "Rip and Tear");
+        assert_eq!(rip.background, color(0x2d2b55));
+        assert_eq!(rip.accent, color(0xfad000));
     }
 
     #[test]

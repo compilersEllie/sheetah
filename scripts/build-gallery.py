@@ -329,15 +329,35 @@ ENTRIES = [
         "state": "SettingsPage (--state settings)",
         "caption": (
             "The gear in the Files drawer (or the Settings tab) opens "
-            "Appearance (Auto/Light/Dark; palettes come from "
-            "assets/themes/, Tokyo Night active here), the shared "
+            "Appearance (Auto/Light/Dark, plus a scrollable Theme "
+            "picker with an Aa swatch per palette — Tokyo Night "
+            "active here; the page scrolls), the shared "
             "files.file_picker System/In-app choice, and the Storage "
             "paths for the database, notes vault, and backends. "
-            "Segmented changes apply immediately and persist globally; "
-            "a workspace overlay still wins on the next load."
+            "Changes apply immediately and persist globally; a "
+            "workspace overlay still wins on the next load."
         ),
         "trigger": "Click the gear in the Files drawer footer, or the Settings tab.",
         "detail": "screenshots.md#gpui-settings-tab",
+    },
+    {
+        "file": "docs/screenshots/gpui-theme-rip-and-tear.png",
+        "title": "Rip and Tear theme",
+        "surface": "desktop",
+        "capability": "Settings, storage & backends",
+        "golden": True,
+        "state": "RipAndTearTheme (--state theme-rip-and-tear)",
+        "caption": (
+            "The seeded grid rendered in Rip and Tear, the purple "
+            "Shades of Purple palette (deep violet surfaces, lavender "
+            "text, yellow accent on the selected cell). One of "
+            "nineteen shipped themes — every Tokyo Night style, all "
+            "Catppuccin flavors, Dracula, One Dark, Gruvbox, Nord, "
+            "Solarized, Rosé Pine, and Night Owl — picked from "
+            "Settings → Theme or the Switch theme… command."
+        ),
+        "trigger": "Settings → Theme → Rip and Tear, or : → Switch theme….",
+        "detail": "screenshots.md#gpui-themes",
     },
     # --- Terminal (manual tmux captures) ----------------------------------
     {

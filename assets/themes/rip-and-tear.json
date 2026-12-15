@@ -1,0 +1,21 @@
+{
+  "name": "Rip and Tear",
+  "mode": "dark",
+  "colors": {
+    "background": "#2d2b55",
+    "foreground": "#b8b2f2",
+    "panel.background": "#1e1e3f",
+    "editor.background": "#222244",
+    "surface.background": "#39366e",
+    "surface.hover": "#413a9e",
+    "border": "#4a4496",
+    "selected.background": "#4d21fc",
+    "accent": "#fad000",
+    "accent.foreground": "#2d2b55",
+    "muted.foreground": "#7f7cc0",
+    "danger.background": "#622f4d",
+    "base.red": "#ec3a37",
+    "link": "#b362ff",
+    "code.background": "#ffffff14"
+  }
+}

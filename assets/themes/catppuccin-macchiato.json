@@ -1,0 +1,21 @@
+{
+  "name": "Catppuccin Macchiato",
+  "mode": "dark",
+  "colors": {
+    "background": "#24273a",
+    "foreground": "#cad3f5",
+    "panel.background": "#181926",
+    "editor.background": "#1e2030",
+    "surface.background": "#363a4f",
+    "surface.hover": "#494d64",
+    "border": "#494d64",
+    "selected.background": "#5b6078",
+    "accent": "#f5a97f",
+    "accent.foreground": "#24273a",
+    "muted.foreground": "#6e738d",
+    "danger.background": "#5c4254",
+    "base.red": "#ed8796",
+    "link": "#8aadf4",
+    "code.background": "#ffffff14"
+  }
+}

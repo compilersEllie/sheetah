@@ -126,14 +126,31 @@ every supported kind, and Save/Cancel commit or discard the change.
 ![GPUI settings tab with appearance, file picker, and storage](screenshots/gpui-settings.png)
 
 The gear button in the Files drawer footer (or the ⚙ tab) opens the Settings page, mirroring
-the Parallax settings tab: app header, Appearance (Auto/Light/Dark segmented control; palettes
-come from `assets/themes/`), the shared `files.file_picker` System/In-app choice, and the
-Storage paths (database, notes vault, backends). Segmented changes apply immediately and
+the Parallax settings tab: app header, Appearance (Auto/Light/Dark segmented control plus a
+scrollable Theme picker — one row per shipped palette with an `Aa` preview swatch in the
+candidate's own colors, Dark/Light tag, and a ✓ on the active theme), the shared
+`files.file_picker` System/In-app choice, and the Storage paths (database, notes vault,
+backends). The page scrolls when the window is short. Changes apply immediately and
 persist to the global settings file; a workspace overlay still wins on the next load (see
 [`settings.md`](settings.md)):
 
 ```bash
 scripts/capture-screenshot.sh gpui-settings.png --state settings
+```
+
+## GPUI themes
+
+![GPUI grid in the purple Rip and Tear theme](screenshots/gpui-theme-rip-and-tear.png)
+
+Nineteen palettes ship embedded (every Tokyo Night style, all Catppuccin flavors, Dracula,
+One Dark, Gruvbox, Nord, Solarized, Rosé Pine, Night Owl, and Rip and Tear — the purple
+Shades of Purple palette). This capture is the seeded grid with Rip and Tear active: deep
+violet surfaces, lavender text, and the yellow accent on the selected cell. Pick a theme in
+Settings → Theme or via the palette's Switch theme… command; the settings-file stems are
+listed in [`settings.md`](settings.md):
+
+```bash
+scripts/capture-screenshot.sh gpui-theme-rip-and-tear.png --state theme-rip-and-tear
 ```
 
 ## GPUI view sorting
@@ -386,7 +403,7 @@ That writes `docs/screenshots/multi-table.png`. With no arguments it writes
 `editor` opens the column editor, `notes` switches to the notes view with a seeded temporary
 vault, `notes-editing` opens the notes editor with a cursor and selection, and
 `notes-quick-switch` / `notes-search` open the find overlays, `settings` opens the Settings
-tab, and `formula` seeds input cells plus `=SUM(A1:A4)` / `=A1*2+5` formula cells:
+tab, `theme-rip-and-tear` renders the grid in the Rip and Tear palette, and `formula` seeds input cells plus `=SUM(A1:A4)` / `=A1*2+5` formula cells:
 
 ```bash
 scripts/capture-screenshot.sh custom.png /tmp/screenshots --keep-db --state editor
