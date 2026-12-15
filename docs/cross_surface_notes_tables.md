@@ -1,6 +1,8 @@
 # Cross-surface notes and tables
 
-Status: **proposed** (planning only; no code changes in this document's PR).
+Status: **partially implemented** — UUID note identity and the `BackendNoteStore` adapter
+(§6.1) have landed; references, the note column kind, the surface stack and embeds remain
+proposed.
 
 Related: [`frontend_backend_traits.md`](frontend_backend_traits.md),
 [`AGENTS.md`](../AGENTS.md), [`feature_status.md`](feature_status.md),

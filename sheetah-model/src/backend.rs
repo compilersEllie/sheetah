@@ -47,6 +47,30 @@ pub struct TableSummary {
     pub name: String,
 }
 
+/// Prefix of table names Sheetah owns for its own storage (notes today, links
+/// and other cross-surface state later). Hidden from the session's table list;
+/// the owning adapter still finds its table through `list_tables`.
+pub const RESERVED_TABLE_PREFIX: &str = "_sheetah_";
+
+/// Whether a table name belongs to Sheetah rather than the user.
+pub fn is_reserved_table_name(name: &str) -> bool {
+    name.starts_with(RESERVED_TABLE_PREFIX)
+}
+
+/// The user's tables: every summary except Sheetah's own reserved ones.
+pub fn user_tables(tables: Vec<TableSummary>) -> Vec<TableSummary> {
+    tables
+        .into_iter()
+        .filter(|table| !is_reserved_table_name(&table.name))
+        .collect()
+}
+
+/// A free table id above every existing one, reserved tables included.
+pub fn next_table_id(tables: &[TableSummary]) -> TableId {
+    let highest = tables.iter().map(|table| table.id.raw()).max().unwrap_or(0);
+    TableId::new(highest.checked_add(1).expect("table id space exhausted"))
+}
+
 /// A named backend instance as shown in the navigation tree. `kind` is the storage adapter name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BackendSummary {

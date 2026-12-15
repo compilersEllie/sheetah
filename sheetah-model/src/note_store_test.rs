@@ -540,3 +540,301 @@ async fn file_store_put_under_taken_name_evicts_overwritten_note() {
     assert!(store.get_note(&alpha.uid).await.is_err());
     let _ = tokio::fs::remove_dir_all(root).await;
 }
+
+// ---------------------------------------------------------------------------
+// BackendNoteStore: notes in a reserved table through the Backend trait
+// (spec: docs/cross_surface_notes_tables.md §6.1).
+
+mod backend_note_store {
+    use crate::backend::{BackendOptions, TableSummary, user_tables};
+    use crate::backends::in_memory::InMemoryBackend;
+    use crate::note::{NoteId, NoteUid};
+    use crate::note_store::{BackendNoteStore, NoteStore, RESERVED_NOTES_TABLE};
+
+    use super::{note_id, temp_dir};
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    async fn memory_backend() -> Arc<RwLock<dyn crate::backend::Backend>> {
+        let backend = InMemoryBackend::new(BackendOptions {
+            name: "notes-test".to_string(),
+            version: "0".to_string(),
+            relative_path: "notes.sqlite".into(),
+        });
+        let handle: Arc<RwLock<dyn crate::backend::Backend>> = Arc::new(RwLock::new(backend));
+        handle.write().await.setup().await.expect("backend setup");
+        handle
+    }
+
+    #[tokio::test]
+    async fn round_trips_notes_through_the_reserved_table() {
+        let backend = memory_backend().await;
+        let mut store = BackendNoteStore::new(Arc::clone(&backend));
+
+        let created = store
+            .create_note(
+                "Meeting Notes",
+                "---\ntitle: Meeting\n---\n\nHello.\n".to_owned(),
+            )
+            .await
+            .expect("note should be created");
+        assert_eq!(created.id.as_str(), "meeting-notes");
+
+        let loaded = store.get_note(&created.id.uid).await.expect("note loads");
+        assert_eq!(loaded.id, created.id);
+        assert_eq!(loaded.body, "Hello.\n");
+        assert_eq!(loaded.frontmatter.title.as_deref(), Some("Meeting"));
+
+        let listed = store.list_notes().await.expect("lists");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, created.id);
+        assert_eq!(listed[0].title, "Meeting");
+
+        // The store resolves its own table by name, not a remembered id.
+        let reopened = BackendNoteStore::new(Arc::clone(&backend));
+        assert_eq!(
+            reopened.list_notes().await.expect("lists").len(),
+            1,
+            "a fresh store over the same backend sees the note"
+        );
+    }
+
+    #[tokio::test]
+    async fn put_note_renames_by_uid_and_replaces_a_taken_name() {
+        let backend = memory_backend().await;
+        let mut store = BackendNoteStore::new(Arc::clone(&backend));
+
+        let alpha = store
+            .create_note("Idea", "First.".to_owned())
+            .await
+            .expect("alpha created");
+        // Same uid under a new name: a rename, not a new note.
+        let renamed = store
+            .put_note(
+                &NoteId::new(alpha.id.uid, "Better Idea").expect("valid name"),
+                "First, better.".to_owned(),
+            )
+            .await
+            .expect("rename saves");
+        assert_eq!(renamed.id.uid, alpha.id.uid);
+        assert_eq!(renamed.id.as_str(), "better-idea");
+        assert_eq!(store.list_notes().await.expect("lists").len(), 1);
+
+        // A different uid under a name another note holds replaces that note,
+        // matching the file and in-memory stores' identity rules. (create_note
+        // on an existing name intentionally keeps the existing identity — the
+        // trait documents it — so replacement is exercised through put_note.)
+        let beta = NoteId::new(NoteUid::new(), "Better Idea").expect("valid name");
+        let beta = store
+            .put_note(&beta, "Beta wins.".to_owned())
+            .await
+            .expect("beta takes the name");
+        assert_ne!(beta.id.uid, alpha.id.uid);
+        let listed = store.list_notes().await.expect("lists");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id.uid, beta.id.uid);
+        assert!(store.get_note(&alpha.id.uid).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn remove_deletes_and_missing_lookups_error() {
+        let backend = memory_backend().await;
+        let mut store = BackendNoteStore::new(Arc::clone(&backend));
+        let created = store
+            .create_note("Gone", "Bye.".to_owned())
+            .await
+            .expect("created");
+
+        store.remove_note(&created.id.uid).await.expect("removed");
+        assert!(store.get_note(&created.id.uid).await.is_err());
+        assert!(store.list_notes().await.expect("lists").is_empty());
+        assert!(store.remove_note(&created.id.uid).await.is_err());
+
+        let unknown = crate::note::NoteUid::new();
+        assert!(store.get_note(&unknown).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn resolves_uid_name_and_alias_links_and_lists_backlinks() {
+        let backend = memory_backend().await;
+        let mut store = BackendNoteStore::new(Arc::clone(&backend));
+
+        let first = store
+            .create_note("First", "See [[Second Note|the follow-up]].\n".to_owned())
+            .await
+            .expect("first created");
+        let second = store
+            .create_note(
+                "Second Note",
+                "---\naliases: [two]\n---\n\nDone.\n".to_owned(),
+            )
+            .await
+            .expect("second created");
+
+        // Resolution order: a parseable uid string first, then names/aliases.
+        let by_uid = store
+            .resolve_link(&second.id.uid.to_string())
+            .await
+            .expect("resolves")
+            .expect("found by uid");
+        assert_eq!(by_uid, second.id);
+        let by_name = store
+            .resolve_link("second note")
+            .await
+            .expect("resolves")
+            .expect("found by name");
+        assert_eq!(by_uid, by_name);
+        let by_alias = store
+            .resolve_link("two")
+            .await
+            .expect("resolves")
+            .expect("found by alias");
+        assert_eq!(by_alias, second.id);
+        assert!(
+            store
+                .resolve_link("nope")
+                .await
+                .expect("resolves")
+                .is_none()
+        );
+
+        let backlinks = store.backlinks(&second.id.uid).await.expect("backlinks");
+        assert_eq!(backlinks.len(), 1);
+        assert_eq!(backlinks[0].id, first.id);
+    }
+
+    #[tokio::test]
+    async fn keeps_multiline_and_formula_like_source_verbatim() {
+        let backend = memory_backend().await;
+        let mut store = BackendNoteStore::new(Arc::clone(&backend));
+        let source = "---\ntitle: Sheet\n---\n\nA table formula:\n\n=SUM(A1:A4)\n\n- one\n- two\n";
+        // A leading `=` must stay stored text: the notes table is raw storage,
+        // not a spreadsheet view, so nothing may evaluate it.
+        let created = store
+            .create_note("Sheet", source.to_owned())
+            .await
+            .expect("created");
+        let loaded = store.get_note(&created.id.uid).await.expect("loads");
+        assert_eq!(loaded.source, source);
+    }
+
+    #[tokio::test]
+    async fn bodies_for_reads_the_requested_uids() {
+        let backend = memory_backend().await;
+        let mut store = BackendNoteStore::new(Arc::clone(&backend));
+        let one = store
+            .create_note("One", "One body.".to_owned())
+            .await
+            .expect("created");
+        let two = store
+            .create_note("Two", "Two body.".to_owned())
+            .await
+            .expect("created");
+
+        let bodies = store.bodies_for(&[two.id.uid, one.id.uid]).await;
+        assert_eq!(
+            bodies,
+            vec![
+                (two.id.uid, "Two body.".to_owned()),
+                (one.id.uid, "One body.".to_owned()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_reserved_table_is_hidden_from_user_table_lists() {
+        let backend = memory_backend().await;
+        let mut store = BackendNoteStore::new(Arc::clone(&backend));
+        store
+            .create_note("Hidden Owner", "Text.".to_owned())
+            .await
+            .expect("created");
+
+        let listed = backend.read().await.list_tables().await.expect("lists");
+        assert!(
+            listed
+                .iter()
+                .any(|table| table.name == RESERVED_NOTES_TABLE),
+            "the store's table exists in the backend"
+        );
+        let visible: Vec<String> = user_tables(listed)
+            .iter()
+            .map(|table: &TableSummary| table.name.clone())
+            .collect();
+        assert!(
+            !visible.iter().any(|name| name == RESERVED_NOTES_TABLE),
+            "the session's user list excludes the reserved table"
+        );
+    }
+
+    // The deterministic fixture helper is used by the identity assertions.
+    #[test]
+    fn deterministic_fixtures_still_work() {
+        assert_eq!(note_id("Meeting Notes").as_str(), "meeting-notes");
+        assert_ne!(note_id("A").uid, NoteUid::new());
+    }
+
+    #[cfg(all(test, feature = "backend-sqlite"))]
+    mod sqlite {
+        use super::*;
+        use crate::backends::sqlite::SqliteBackend;
+
+        async fn sqlite_backend(
+            path: std::path::PathBuf,
+        ) -> Arc<RwLock<dyn crate::backend::Backend>> {
+            let handle: Arc<RwLock<dyn crate::backend::Backend>> =
+                Arc::new(RwLock::new(SqliteBackend::new(BackendOptions {
+                    name: "notes-sqlite".to_string(),
+                    version: "0".to_string(),
+                    relative_path: path,
+                })));
+            handle.write().await.setup().await.expect("sqlite setup");
+            handle
+        }
+
+        #[tokio::test]
+        async fn notes_persist_across_store_instances_in_sqlite() {
+            let root = temp_dir("backend-note-store-sqlite");
+            std::fs::create_dir_all(&root).expect("temp dir");
+            let path = root.join("notes.sqlite");
+
+            let backend = sqlite_backend(path.clone()).await;
+            let mut store = BackendNoteStore::new(Arc::clone(&backend));
+            let source = "---\ntitle: Kept\n---\n\nAcross launches.\n\nA formula-looking line:\n\n=SUM(A1:A4)\n";
+            let created = store
+                .create_note("Persisted", source.to_owned())
+                .await
+                .expect("created");
+            store
+                .create_note("Linked", "See [[Persisted]].\n".to_owned())
+                .await
+                .expect("second created");
+            drop(store);
+
+            // A brand-new backend over the same file, as a relaunch would build it.
+            let reopened_backend = sqlite_backend(path).await;
+            let reopened = BackendNoteStore::new(Arc::clone(&reopened_backend));
+            let listed = reopened.list_notes().await.expect("lists");
+            assert_eq!(listed.len(), 2);
+            let loaded = reopened
+                .get_note(&created.id.uid)
+                .await
+                .expect("persisted note loads");
+            assert_eq!(loaded.frontmatter.title.as_deref(), Some("Kept"));
+            assert_eq!(
+                loaded.source, source,
+                "stored text survives sqlite verbatim, formula-looking lines included"
+            );
+            assert_eq!(
+                reopened
+                    .backlinks(&created.id.uid)
+                    .await
+                    .expect("backlinks")
+                    .len(),
+                1,
+                "links resolve after a reload"
+            );
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+}

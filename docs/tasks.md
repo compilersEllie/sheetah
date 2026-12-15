@@ -80,13 +80,13 @@ Detail: [`workspace_tree.md`](workspace_tree.md) §9.
 ## 5. Cross-surface notes ↔ tables
 
 Detail: [`cross_surface_notes_tables.md`](cross_surface_notes_tables.md).
-UUID note identity (step 1) has landed; the rest has not.
+UUID note identity (step 1) and the `BackendNoteStore` adapter (§6.1) have
+landed; the rest has not.
 
 - [ ] Reference types between notes and tables.
 - [ ] Note column kind.
 - [ ] `WorkspaceSession` surface stack (unified dispatch + navigation).
 - [ ] Embed rendering (note-in-table / table-in-note) in the shells.
-- [ ] `BackendNoteStore` (notes over a `Backend`).
 
 ## 6. Storage & backup
 
