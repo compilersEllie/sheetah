@@ -343,7 +343,7 @@ To check locally:
 
 ```bash
 SHEETAH_GOLDEN_SCREENSHOTS=1 cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --nocapture
-rm -f sheetah-gpui/sheetah.sqlite
+rm -f sheetah-gpui/sheetah/sheetah.sqlite
 ```
 
 To regenerate the goldens after an intentional UI change, run the same command with
@@ -351,7 +351,7 @@ To regenerate the goldens after an intentional UI change, run the same command w
 
 ```bash
 SHEETAH_UPDATE_GOLDENS=1 cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --nocapture
-rm -f sheetah-gpui/sheetah.sqlite
+rm -f sheetah-gpui/sheetah/sheetah.sqlite
 ```
 
 The golden set covers every state above plus the column pair (seeded exactly like
@@ -372,7 +372,7 @@ The capture harness is an opt-in test named `capture_screenshot_when_requested` 
 `sheetah-gpui/src/main.rs`. It does nothing unless `SHEETAH_SCREENSHOT_DIR` is set, so it is safe to
 leave in the normal test suite. In other words, it writes files only when that variable is set: if
 you export it globally, an ordinary `cargo test` will capture screenshots and touch the cargo-test
-database at `sheetah-gpui/sheetah.sqlite`.
+database at `sheetah-gpui/sheetah/sheetah.sqlite`.
 
 From the workspace root, run the helper script:
 
@@ -396,10 +396,10 @@ scripts/capture-screenshot.sh notes-quick-switch.png --state notes-quick-switch
 scripts/capture-screenshot.sh notes-search.png --state notes-search
 ```
 
-`--keep-db` preserves the cargo-test DB at `sheetah-gpui/sheetah.sqlite`, not the runtime DB at
+`--keep-db` preserves the cargo-test DB at `sheetah-gpui/sheetah/sheetah.sqlite`, not the runtime DB at
 workspace-root `sheetah.sqlite`; see [`current_state.md`](current_state.md) for the path split.
 
-Under the hood, the script deletes `sheetah-gpui/sheetah.sqlite` (unless `--keep-db` is passed) so
+Under the hood, the script deletes `sheetah-gpui/sheetah/sheetah.sqlite` (unless `--keep-db` is passed) so
 the app seeds a fresh `Sheet1` 4x4 grid, sets `SHEETAH_SCREENSHOT_DIR` and
 `SHEETAH_SCREENSHOT_NAME`, and runs the opt-in test. Those two variables enable capture and choose
 the output path; the test is a no-op without `SHEETAH_SCREENSHOT_DIR`.
@@ -407,7 +407,7 @@ the output path; the test is a no-op without `SHEETAH_SCREENSHOT_DIR`.
 The harness uses `HeadlessAppContext` with the platform headless renderer, loads the app fonts,
 opens a 900x560 client-decorated window, waits for startup to finish, then calls
 `capture_screenshot` and saves the PNG. At 2x scaling the output is 1800x1120. Because the test runs
-in `sheetah-gpui/`, the database it creates is `sheetah-gpui/sheetah.sqlite`.
+in `sheetah-gpui/`, the database it creates is `sheetah-gpui/sheetah/sheetah.sqlite`.
 
 The GPUI column screenshot pair is regenerated with:
 

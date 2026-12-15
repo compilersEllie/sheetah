@@ -5242,9 +5242,9 @@ mod tests {
                 app.open_window(app_window_options(bounds), |_, cx| {
                     cx.new(|cx| match &notes_root {
                         Some(root) => {
-                            SheetahApp::with_notes_root(Settings::default(), root.clone(), cx)
+                            SheetahApp::with_notes_root(screenshot_settings(), root.clone(), cx)
                         }
-                        None => SheetahApp::new(Settings::default(), cx),
+                        None => SheetahApp::new(screenshot_settings(), cx),
                     })
                 })
             })
@@ -5622,11 +5622,29 @@ mod tests {
             .expect("save screenshot");
     }
 
-    /// Remove the test database so the next render seeds a fresh Sheet1, matching what
-    /// `scripts/capture-screenshot.sh` does between captures.
+    /// Settings for screenshot renders: a fixed relative workspace dir so the
+    /// sidebar workspace label renders identically on every machine (the
+    /// checkout path must never leak into a golden) and the test database
+    /// lives at a known location (`screenshot_workspace_dir`).
+    fn screenshot_settings() -> Settings {
+        Settings {
+            active_workspace: Some(PathBuf::from("sheetah")),
+            ..Settings::default()
+        }
+    }
+
+    /// The screenshot workspace directory under the crate manifest dir:
+    /// `screenshot_settings`' relative dir resolved against the test cwd
+    /// (cargo runs unit tests with cwd at the package root).
+    fn screenshot_workspace_dir() -> PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sheetah")
+    }
+
+    /// Remove the screenshot workspace (test database included) so the next
+    /// render seeds a fresh Sheet1, matching what `scripts/capture-screenshot.sh`
+    /// does between captures.
     fn reset_screenshot_db() {
-        let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sheetah.sqlite");
-        let _ = std::fs::remove_file(db);
+        let _ = std::fs::remove_dir_all(screenshot_workspace_dir());
     }
 
     /// Compare one rendered golden against its committed PNG. In update mode the render
@@ -5726,7 +5744,7 @@ mod tests {
     /// `scripts/capture-gpui-column-shots.sh` (the bootstrap render must have created the
     /// test database first).
     fn seed_column_shots_db() {
-        let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sheetah.sqlite");
+        let db = screenshot_workspace_dir().join("sheetah.sqlite");
         let sql = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); \
             c.execute(\"UPDATE sheetah_meta_fields SET name='Amount', source='manual', column_kind='text', number_kind=NULL WHERE field_id=1\"); \
             c.execute(\"UPDATE sheetah_meta_fields SET name='Active', source='manual', column_kind='bool', number_kind=NULL WHERE field_id=2\"); \

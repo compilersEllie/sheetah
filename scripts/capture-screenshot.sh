@@ -13,7 +13,7 @@ Capture a Sheetah screenshot with the headless GPUI renderer.
 
   NAME        PNG filename (default: sheetah.png)
   OUTPUT_DIR  Destination directory (default: docs/screenshots)
-  --keep-db   Keep the existing sheetah-gpui/sheetah.sqlite instead of
+  --keep-db   Keep the existing sheetah-gpui/sheetah/sheetah.sqlite instead of
               deleting it to seed a fresh Sheet1 grid.
   --state     Render a prepared UI state: default, editor, notes, notes-editing,
               notes-quick-switch, notes-search, sort, sort-desc, filter-draft,
@@ -74,7 +74,7 @@ mkdir -p "$output_dir"
 output_dir=$(cd -- "$output_dir" && pwd)
 
 if [[ $keep_db -eq 0 ]]; then
-    rm -f "$workspace_root/sheetah-gpui/sheetah.sqlite"
+    rm -f "$workspace_root/sheetah-gpui/sheetah/sheetah.sqlite"
 fi
 
 SHEETAH_SCREENSHOT_DIR="$output_dir" \
