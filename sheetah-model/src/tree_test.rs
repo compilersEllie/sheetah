@@ -659,7 +659,7 @@ mod persistence {
         // A hand edit straight into the reserved table: garbage node text.
         {
             let mut backend = backend_handle.write().await;
-            let table = crate::backend::find_reserved_table(&mut *backend, RESERVED_TREE_TABLE)
+            let table = crate::backend::find_reserved_table(&*backend, RESERVED_TREE_TABLE)
                 .await
                 .expect("find table")
                 .expect("table exists");
@@ -670,7 +670,6 @@ mod persistence {
                 Box::new("directory".to_string()),
                 Box::new(String::new()),
             ];
-            use crate::backend::Backend as _;
             backend
                 .add_row(table, 99, crate::editor::Index::new(1), row)
                 .await
