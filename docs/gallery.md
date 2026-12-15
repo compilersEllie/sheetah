@@ -15,7 +15,7 @@ Prefer browsing? The same manifest renders a standalone
 paths, no build step) and filter by surface.
 
 **37 views** · 38 committed PNGs (one golden is
-committed under two filenames) · 17 CI-golden renders · 17 desktop (golden) · 8 terminal · 11 android · 1 legacy
+committed under two filenames) · 17 CI-golden renders · 17 desktop (verified) · 8 terminal · 11 android · 1 legacy
 
 ## At a glance
 
@@ -31,38 +31,38 @@ Capability rows link to the shot that shows it on each surface.
 | Validation & editing safety |  | [Invalid drafts stay editable](#invalid-drafts-stay-editable) |  |
 | Notes & PKM | [Notes: rendered Markdown and PKM links](#notes-rendered-markdown-and-pkm-links)<br>[Notes editor: live preview with cursor](#notes-editor-live-preview-with-cursor) |  | [Note editor on Android](#note-editor-on-android)<br>[Rendered guide note on Android](#rendered-guide-note-on-android)<br>[Tappable links and backlinks on Android](#tappable-links-and-backlinks-on-android) |
 | Note search & switching | [Notes quick switcher](#notes-quick-switcher)<br>[Full-text note search](#full-text-note-search) |  |  |
-| Settings, storage & backends | [Settings tab](#settings-tab)<br>[Rip and Tear theme](#rip-and-tear-theme)<br>[Burgundy theme](#burgundy-theme)<br>[Theme picker dropdown](#theme-picker-dropdown) | [Backend tree in the terminal](#backend-tree-in-the-terminal) | [Theme picker on Android](#theme-picker-on-android)<br>[Settings on Android](#settings-on-android) |
+| Settings & storage | [Settings tab](#settings-tab)<br>[Rip and Tear theme](#rip-and-tear-theme)<br>[Burgundy theme](#burgundy-theme)<br>[Theme picker dropdown](#theme-picker-dropdown) | [Files and databases in the terminal](#files-and-databases-in-the-terminal) | [Theme picker on Android](#theme-picker-on-android)<br>[Settings on Android](#settings-on-android) |
 
 ## Contents
 
-- [Desktop — GPUI golden tour](#desktop--gpui-golden-tour) (17 views)
-- [Terminal — ratatui TUI](#terminal--ratatui-tui) (8 views)
-- [Android — Parallax shell](#android--parallax-shell) (11 views)
+- [Desktop app, screen by screen](#desktop-app-screen-by-screen) (17 views)
+- [Terminal app](#terminal-app) (8 views)
+- [Android app (experimental)](#android-app-experimental) (11 views)
 - [Where it started](#where-it-started) (1 view)
 - [Not pictured](#not-pictured)
 
-## Desktop — GPUI golden tour
+## Desktop app, screen by screen
 
-The GPUI shell, in the order a new user meets it. Every image in this section is a CI golden: `golden_screenshots_match_committed` re-renders the state headlessly and fails the build if the committed PNG drifts, so what you see is what ships.
+The desktop app in the order a new user meets it. Every image here is re-rendered straight from the app on every change, and the build fails if one of these screens stops matching, so what you see is what ships.
 
 ### Spreadsheet workspace
 
 ![Spreadsheet workspace](screenshots/multi-table.png)
 
-**Desktop (golden)** · CI golden · `Default (--state default)` · capability: Workspace, tables & views
+**Desktop (verified)** · CI golden · `Default view` · capability: Workspace, tables & views
 Committed twice: also as `backend-tree-tags-gpui.png` — the golden test renders the same Default state to both filenames and they are byte-identical, so it is shown once.
 
-The desktop shell at rest: Files drawer with the local backend, Sheet1 and its default view (with new-view/rename/delete), table-tag and note-tag searches, and the grid with typed headings, inverted A1 selection, structural commands (Row / Column / Save icon buttons, insert/delete/move, Import/Export CSV), the A1 navigation pad, and the bottom bar with the new note, new table, and command-palette buttons.
+The desktop app at rest: Files drawer with the local database, Sheet1 and its default view (with new-view/rename/delete), table-tag and note-tag searches, and the grid with typed headings, inverted A1 selection, structural commands (Row / Column / Save icon buttons, insert/delete/move, Import/Export CSV), the A1 navigation pad, and the bottom bar with the new note, new table, and command-palette buttons.
 
-*Get there:* Launch the desktop shell (cargo run -p sheetah-gpui) and open a table tab. [Full caption and regeneration](screenshots.md#current-ui)
+*Get there:* Launch the desktop app (cargo run -p sheetah-gpui) and open a table tab. [Full caption and regeneration](screenshots.md#current-ui)
 
 ### Typed headings: inferred and manual schema
 
 ![Typed headings: inferred and manual schema](screenshots/gpui-column-headings.png)
 
-**Desktop (golden)** · CI golden · `Default on a seeded manual-schema DB` · capability: Typed columns & schema
+**Desktop (verified)** · CI golden · `Default view, typed columns` · capability: Typed columns & schema
 
-Each heading shows the stored column name and its effective type. Amount (text, manual) and Active (bool, manual) are seeded manual overrides pinned beside the inferred i32 columns C and D, so a column keeps its kind regardless of what gets typed into it.
+Each heading shows the stored column name and its effective type. Amount (text, manual) and Active (bool, manual) are demo manual overrides pinned beside the inferred i32 columns C and D, so a column keeps its kind regardless of what gets typed into it.
 
 *Get there:* Inspect any grid's heading row; click a heading to change its schema. [Full caption and regeneration](screenshots.md#gpui-column-headings-and-editor)
 
@@ -70,7 +70,7 @@ Each heading shows the stored column name and its effective type. Amount (text, 
 
 ![Column editor](screenshots/gpui-column-editor.png)
 
-**Desktop (golden)** · CI golden · `Editor (--state editor)` · capability: Typed columns & schema
+**Desktop (verified)** · CI golden · `Column editor` · capability: Typed columns & schema
 
 Clicking a heading opens the shared column editor under the header row: a name field (Amount) and one type control whose expanded list offers Text, Bool, Number (I8 through F64), Date, and Note. Save commits, Cancel discards.
 
@@ -80,7 +80,7 @@ Clicking a heading opens the shared column editor under the header row: a name f
 
 ![View sort ascending](screenshots/gpui-sort-ascending.png)
 
-**Desktop (golden)** · CI golden · `SortAscending (--state sort)` · capability: Sorting & filtering
+**Desktop (verified)** · CI golden · `Sorted ascending` · capability: Sorting & filtering
 
 Clicking the Item heading (or pressing o) cycles the view sort: ascending, descending, then off. The up-triangle marks the heading, rows reorder for display only, and comparison is numeric- and natural-aware: 2 before 10, item2 before item10. Blanks sort last in both directions.
 
@@ -90,7 +90,7 @@ Clicking the Item heading (or pressing o) cycles the view sort: ascending, desce
 
 ![View sort descending](screenshots/gpui-sort-descending.png)
 
-**Desktop (golden)** · CI golden · `SortDescending (--state sort-desc)` · capability: Sorting & filtering
+**Desktop (verified)** · CI golden · `Sorted descending` · capability: Sorting & filtering
 
 The second sort cycle reverses the order (down-triangle in the heading) without touching the stored row order.
 
@@ -100,7 +100,7 @@ The second sort cycle reverses the order (down-triangle in the heading) without 
 
 ![Column filter draft](screenshots/filter-draft.png)
 
-**Desktop (golden)** · CI golden · `FilterDraft (--state filter-draft)` · capability: Sorting & filtering
+**Desktop (verified)** · CI golden · `Filter draft` · capability: Sorting & filtering
 
 Pressing / (or the subset button beside a heading) opens a per-column filter draft: plain text is a case-insensitive substring, =text is an exact match (here =0 on column A), and * matches non-blank cells. Enter applies, Esc cancels, an empty draft clears; the subset marker shows an active filter.
 
@@ -110,7 +110,7 @@ Pressing / (or the subset button beside a heading) opens a per-column filter dra
 
 ![Formulas](screenshots/formulas.png)
 
-**Desktop (golden)** · CI golden · `Formula (--state formula)` · capability: Formulas & CSV
+**Desktop (verified)** · CI golden · `Formulas` · capability: Formulas & CSV
 
 A cell draft starting with = is a formula: B1 holds =SUM(A1:A4) over 10/20/30/40 and displays 100, B2 holds =A1*2+5 and displays 25. The stored cell keeps the formula text; results recompute in dependency order on commit and load. Supported: arithmetic, cell references, and SUM, AVG, MIN, MAX, COUNT.
 
@@ -120,7 +120,7 @@ A cell draft starting with = is a formula: B1 holds =SUM(A1:A4) over 10/20/30/40
 
 ![CSV import prompt](screenshots/csv-path-prompt.png)
 
-**Desktop (golden)** · CI golden · `CsvPathPrompt (--state csv-path-prompt)` · capability: Formulas & CSV
+**Desktop (verified)** · CI golden · `CSV import prompt` · capability: Formulas & CSV
 
 Import CSV opens a path prompt above the sheet's toolbar (leads.csv here); Enter runs it, Esc cancels. With the default system file-picker setting the OS dialog opens instead and this typed prompt is the fallback; import creates a table named after the file stem, export writes RFC 4180 CSV.
 
@@ -130,9 +130,9 @@ Import CSV opens a path prompt above the sheet's toolbar (leads.csv here); Enter
 
 ![Command palette](screenshots/gpui-command-palette.png)
 
-**Desktop (golden)** · CI golden · `CommandPalette (--state command-palette)` · capability: Command palette
+**Desktop (verified)** · CI golden · `Command palette` · capability: Command palette
 
-Pressing : in the grid (or the Rising Bars button, from any tab) opens the shared command palette as a bottom sheet: fuzzy-filtered ranked rows (csv leaves Import CSV and Export CSV) above the query field. Up/Down chooses, Enter runs, Esc closes; the star toggles a pin, and pinned then recently-run commands lead when the query is empty. It is the same Command registry the TUI, CLI, and Android shells dispatch.
+Pressing : in the grid (or the Rising Bars button, from any tab) opens the shared command palette as a bottom sheet: fuzzy-filtered ranked rows (csv leaves Import CSV and Export CSV) above the query field. Up/Down chooses, Enter runs, Esc closes; the star toggles a pin, and pinned then recently-run commands lead when the query is empty. It is the same command list behind the terminal app, the CLI, and the Android app.
 
 *Get there:* Press : in the grid, or click the Rising Bars commands button. [Full caption and regeneration](screenshots.md#command-palette)
 
@@ -140,7 +140,7 @@ Pressing : in the grid (or the Rising Bars button, from any tab) opens the share
 
 ![Notes: rendered Markdown and PKM links](screenshots/notes-view.png)
 
-**Desktop (golden)** · CI golden · `Notes (--state notes)` · capability: Notes & PKM
+**Desktop (verified)** · CI golden · `Notes` · capability: Notes & PKM
 
 Selecting a note renders frontmatter as editable property rows (Title, Tags, Aliases) above live-preview Markdown: scaled headings, a styled wiki link, strikethrough, clickable task checkboxes, an aligned GFM table, a rendered media embed, and a one-level note transclusion. The drawer carries the note list, its outgoing links, and its backlinks; Edit, Save, Delete, Quick switch, and Find sit under the document.
 
@@ -150,7 +150,7 @@ Selecting a note renders frontmatter as editable property rows (Title, Tags, Ali
 
 ![Notes editor: live preview with cursor](screenshots/notes-editing.png)
 
-**Desktop (golden)** · CI golden · `NotesEditing (--state notes-editing)` · capability: Notes & PKM
+**Desktop (verified)** · CI golden · `Notes editing` · capability: Notes & PKM
 
 There is one notes surface: the body stays pretty-rendered except the cursor/selection lines, which show raw source. This draft line (double-check the tent seams) carries the selection while the rest renders normally, and the status line marks it edited. Arrows, Home, and End move; Shift extends; Enter inserts a newline; Ctrl+S saves, Ctrl+V pastes, Ctrl+A selects all, Ctrl+Z/Y undo and redo.
 
@@ -160,7 +160,7 @@ There is one notes surface: the body stays pretty-rendered except the cursor/sel
 
 ![Notes quick switcher](screenshots/notes-quick-switch.png)
 
-**Desktop (golden)** · CI golden · `NotesQuickSwitch (--state notes-quick-switch)` · capability: Note search & switching
+**Desktop (verified)** · CI golden · `Notes quick switch` · capability: Note search & switching
 
 Ctrl+P (or the Quick switch button) fuzzy-matches note titles, ids, frontmatter aliases, and tags over the note: falls finds Spring Trip through its Falls alias, with a body snippet as the second line. Up/Down moves, Enter opens, Esc closes.
 
@@ -170,7 +170,7 @@ Ctrl+P (or the Quick switch button) fuzzy-matches note titles, ids, frontmatter 
 
 ![Full-text note search](screenshots/notes-search.png)
 
-**Desktop (golden)** · CI golden · `NotesSearch (--state notes-search)` · capability: Note search & switching
+**Desktop (verified)** · CI golden · `Notes search` · capability: Note search & switching
 
 Ctrl+F (or the Find button) searches note bodies through the same overlay: tent lands on line 7 of Spring Trip (the Checklist), one row per matching note with line number and snippet, ranked by title. Enter or a click opens the note.
 
@@ -180,9 +180,9 @@ Ctrl+F (or the Find button) searches note bodies through the same overlay: tent 
 
 ![Settings tab](screenshots/gpui-settings.png)
 
-**Desktop (golden)** · CI golden · `SettingsPage (--state settings)` · capability: Settings, storage & backends
+**Desktop (verified)** · CI golden · `Settings` · capability: Settings & storage
 
-The gear in the Files drawer (or the Settings tab) opens Appearance (Auto/Light/Dark, plus a scrollable Theme picker with an Aa swatch per palette — Tokyo Night active here; the page scrolls), the shared files.file_picker System/In-app choice, and the Storage paths for the database, notes vault, and backends. Changes apply immediately and persist globally; a workspace overlay still wins on the next load.
+The gear in the Files drawer (or the Settings tab) opens Appearance (Auto/Light/Dark, plus a scrollable Theme picker with an Aa swatch per palette — Tokyo Night active here; the page scrolls), the shared files.file_picker System/In-app choice, and the Storage paths for the database, the notes vault, and extra databases. Changes apply immediately and persist globally; a workspace overlay still wins on the next load.
 
 *Get there:* Click the gear in the Files drawer footer, or the Settings tab. [Full caption and regeneration](screenshots.md#gpui-settings-tab)
 
@@ -190,9 +190,9 @@ The gear in the Files drawer (or the Settings tab) opens Appearance (Auto/Light/
 
 ![Rip and Tear theme](screenshots/gpui-theme-rip-and-tear.png)
 
-**Desktop (golden)** · CI golden · `RipAndTearTheme (--state theme-rip-and-tear)` · capability: Settings, storage & backends
+**Desktop (verified)** · CI golden · `Theme: Rip and Tear` · capability: Settings & storage
 
-The seeded grid rendered in Rip and Tear, the purple Shades of Purple palette (deep violet surfaces, lavender text, yellow accent on the selected cell). One of twenty-one shipped themes — every Tokyo Night style, all Catppuccin flavors, Dracula, One Dark, Gruvbox, Nord, Solarized, Rosé Pine, Night Owl, Burgundy, and Monokai Pro Ristretto — picked from Settings → Theme or the Switch theme… command.
+The demo grid rendered in Rip and Tear, the purple Shades of Purple palette (deep violet surfaces, lavender text, yellow accent on the selected cell). One of twenty-one shipped themes — every Tokyo Night style, all Catppuccin flavors, Dracula, One Dark, Gruvbox, Nord, Solarized, Rosé Pine, Night Owl, Burgundy, and Monokai Pro Ristretto — picked from Settings → Theme or the Switch theme… command.
 
 *Get there:* Settings → Theme → Rip and Tear, or : → Switch theme…. [Full caption and regeneration](screenshots.md#gpui-themes)
 
@@ -200,9 +200,9 @@ The seeded grid rendered in Rip and Tear, the purple Shades of Purple palette (d
 
 ![Burgundy theme](screenshots/gpui-theme-burgundy.png)
 
-**Desktop (golden)** · CI golden · `BurgundyTheme (--state theme-burgundy)` · capability: Settings, storage & backends
+**Desktop (verified)** · CI golden · `Theme: Burgundy` · capability: Settings & storage
 
-The seeded grid rendered in Burgundy, the deep-wine entry: near-black maroon surfaces, pale rose text, and a crimson accent filling the selected cell. Monokai Pro Ristretto ships alongside it as the warm burgundy-brown named palette.
+The demo grid rendered in Burgundy, the deep-wine entry: near-black maroon surfaces, pale rose text, and a crimson accent filling the selected cell. Monokai Pro Ristretto ships alongside it as the warm burgundy-brown named palette.
 
 *Get there:* Settings → Theme → Burgundy, or : → Switch theme…. [Full caption and regeneration](screenshots.md#gpui-themes)
 
@@ -210,16 +210,16 @@ The seeded grid rendered in Burgundy, the deep-wine entry: near-black maroon sur
 
 ![Theme picker dropdown](screenshots/gpui-theme-picker.png)
 
-**Desktop (golden)** · CI golden · `ThemePicker (--state theme-picker)` · capability: Settings, storage & backends
+**Desktop (verified)** · CI golden · `Theme picker` · capability: Settings & storage
 
-The Switch theme… command opens the shared answer-selection dropdown with a live preview per row: an Aa chip in the candidate's own colors plus a dot in its accent (Tokyo Night Storm's blue, Catppuccin Mocha's yellow), Light themes included. The same previews ride the normal step rows in the TUI and Parallax shells; type to filter, Enter applies.
+The Switch theme… command opens the shared answer-selection dropdown with a live preview per row: an Aa chip in the candidate's own colors plus a dot in its accent (Tokyo Night Storm's blue, Catppuccin Mocha's yellow), Light themes included. The same previews ride the normal step rows in the terminal and Android apps; type to filter, Enter applies.
 
 *Get there:* Press : in the grid, run Switch theme…, or use the Commands button's palette. [Full caption and regeneration](screenshots.md#gpui-themes)
 
 
-## Terminal — ratatui TUI
+## Terminal app
 
-The same model and commands in a tmux pane: workspace tree, grid, validation, column editor, sorting, and the shared command palette, captured from the real `sheetah-tui` binary. These are manual captures (scripts/capture-tui-*.sh), not CI goldens.
+The same model and commands in a tmux pane: workspace tree, grid, validation, column editor, sorting, and the shared command palette, captured by hand from a live `sheetah-tui` session.
 
 ### Terminal workspace and grid
 
@@ -227,19 +227,19 @@ The same model and commands in a tmux pane: workspace tree, grid, validation, co
 
 **Terminal** · manual capture · capability: Workspace, tables & views
 
-The terminal frontend over the shared workspace tree: the local backend with Sheet1 active and Budget beside it, Sheet1's grid with two edited cells (42, and hello in the manual-text column B), a saved status line, and the key help footer (arrows move, Enter edits, e edits the column, o sorts, / filters, : opens commands).
+The terminal frontend over the shared workspace tree: the local database with Sheet1 active and Budget beside it, Sheet1's grid with two edited cells (42, and hello in the manual-text column B), a saved status line, and the key help footer (arrows move, Enter edits, e edits the column, o sorts, / filters, : opens commands).
 
 *Get there:* cargo run -p sheetah-tui, then move with the arrow keys and press Enter to edit. [Full caption and regeneration](screenshots.md#terminal-ui)
 
-### Backend tree in the terminal
+### Files and databases in the terminal
 
-![Backend tree in the terminal](screenshots/backend-tree-tags-tui.png)
+![Files and databases in the terminal](screenshots/backend-tree-tags-tui.png)
 
-**Terminal** · manual capture · capability: Settings, storage & backends
+**Terminal** · manual capture · capability: Settings & storage
 
-An earlier terminal capture of the Tables pane expanded over backend local (SQLite): Budget above the active Sheet1, with the grid's invalid hello draft still open in the i32 column B. The backend manager palette flows (add/switch/remove) are how backends are managed; this capture predates the current TUI palette, which the shots above and below show.
+An earlier terminal capture of the Tables pane expanded over the local (SQLite) database: Budget above the active Sheet1, with the grid's invalid hello draft still open in the i32 column B. Adding, switching, and removing databases all happen from the command palette; this capture predates the current terminal palette, which the shots above and below show.
 
-*Get there:* Open the backend manager from the command palette in the TUI. [Full caption and regeneration](screenshots.md#terminal-ui)
+*Get there:* Manage databases from the command palette in the terminal app. [Full caption and regeneration](screenshots.md#terminal-ui)
 
 ### Command palette in the terminal
 
@@ -247,9 +247,9 @@ An earlier terminal capture of the Tables pane expanded over backend local (SQLi
 
 **Terminal** · manual capture · capability: Command palette
 
-The same shared palette over the TUI grid: typing csv fuzzy-filters the registry to Import CSV and Export CSV, with the key hint (arrows choose, Enter runs, Esc closes) in the panel.
+The same shared palette over the terminal grid: typing csv fuzzy-filters the registry to Import CSV and Export CSV, with the key hint (arrows choose, Enter runs, Esc closes) in the panel.
 
-*Get there:* Press : in the TUI grid. [Full caption and regeneration](screenshots.md#command-palette)
+*Get there:* Press : in the terminal grid. [Full caption and regeneration](screenshots.md#command-palette)
 
 ### Invalid drafts stay editable
 
@@ -277,7 +277,7 @@ Pressing e opens the shared column editor as a keyboard panel: the name field (h
 
 **Terminal** · manual capture · capability: Typed columns & schema
 
-TUI headings carry the same kind-and-source labels as the desktop: Amount reads text (manual) and Active reads bool (manual), with false values in the bool column, beside inferred i32 columns.
+Terminal headings carry the same kind-and-source labels as the desktop: Amount reads text (manual) and Active reads bool (manual), with false values in the bool column, beside inferred i32 columns.
 
 *Get there:* Set a column type from the column editor, then look at its heading. [Full caption and regeneration](screenshots.md#invalid-draft-column-headings-and-column-editor)
 
@@ -302,9 +302,9 @@ Pressing o again sorts descending (100, 33, 10, 2); blanks stay last in both dir
 *Get there:* Press o a second time on the sorted column. [Full caption and regeneration](screenshots.md#terminal-view-sorting)
 
 
-## Android — Parallax shell
+## Android app (experimental)
 
-The touch shell on the Pixel_7 emulator (1080x2400, dark mode), one `screenshot-state` per capture. Manual emulator captures, not goldens — kept honest by review; see docs/screenshots.md.
+The touch app on the Pixel_7 emulator (1080x2400, dark mode), one `screenshot-state` per capture. These are captured by hand, so treat them as early previews; docs/screenshots.md has the recipe.
 
 ### Files tree on Android
 
@@ -312,7 +312,7 @@ The touch shell on the Pixel_7 emulator (1080x2400, dark mode), one `screenshot-
 
 **Android** · manual capture · capability: Workspace, tables & views
 
-The Files drawer on the touch shell: a notes folder (guide.md, ideas.md, inbox.md) and a sheets folder (Sheet1.csv) under the Rising Bars header, with folder import/export and the Settings gear in the footer.
+The Files drawer on the touch app: a notes folder (guide.md, ideas.md, inbox.md) and a sheets folder (Sheet1.csv) under the Rising Bars header, with folder import/export and the Settings gear in the footer.
 
 *Get there:* Tap the hamburger button in the bottom bar. [Full caption and regeneration](screenshots.md#parallax-android-screenshots)
 
@@ -332,7 +332,7 @@ The sheet tab at rest: document tabs (inbox, Sheet1), the tap-to-select grid, + 
 
 **Android** · manual capture · capability: Notes & PKM
 
-The seeded inbox note in the editor: frontmatter uid lines raw at the top, then the rendered Inbox list (Buy milk, Fix the build, Reply to Ellie), with the character/line count in the bottom bar.
+The demo inbox note in the editor: frontmatter uid lines raw at the top, then the rendered Inbox list (Buy milk, Fix the build, Reply to Ellie), with the character/line count in the bottom bar.
 
 *Get there:* Tap the inbox note tab. [Full caption and regeneration](screenshots.md#parallax-android-screenshots)
 
@@ -342,7 +342,7 @@ The seeded inbox note in the editor: frontmatter uid lines raw at the top, then 
 
 **Android** · manual capture · capability: Notes & PKM
 
-The seeded Sheetah guide note rendered on device: headings, bullets for moving around (cell field autosave, arrow pad, tap a heading to edit its schema), and the Storage section's table starting below the fold.
+The demo Sheetah guide note rendered on device: headings, bullets for moving around (cell field autosave, arrow pad, tap a heading to edit its schema), and the Storage section's table starting below the fold.
 
 *Get there:* Open the guide note from the Files tree. [Full caption and regeneration](screenshots.md#parallax-android-screenshots)
 
@@ -362,7 +362,7 @@ The alpha note on Android: inline links (Beta, Gamma) are tappable in place, and
 
 **Android** · manual capture · capability: Command palette
 
-The palette button (Rising Bars) opens the shared command list over the grid on the touch shell: New table, New named table, Rename/Delete table, Import/Export CSV, Export table to file, Save, each starrable, with the query field at the bottom.
+The palette button (Rising Bars) opens the shared command list over the grid on the touch app: New table, New named table, Rename/Delete table, Import/Export CSV, Export table to file, Save, each starrable, with the query field at the bottom.
 
 *Get there:* Tap the Rising Bars palette button in the bottom bar. [Full caption and regeneration](screenshots.md#parallax-android-screenshots)
 
@@ -370,9 +370,9 @@ The palette button (Rising Bars) opens the shared command list over the grid on 
 
 ![Theme picker on Android](../sheetah-parallax/docs/screenshots/theme-picker-dark.png)
 
-**Android** · manual capture · capability: Settings, storage & backends
+**Android** · manual capture · capability: Settings & storage
 
-Switch theme… in the palette opens the shared answer-selection dropdown on the touch shell: every shipped palette with a live preview chip (Tokyo Night Day's pale swatch, Catppuccin Mocha's yellow accent dot), the list scrolling inside its capped panel. Tapping a row applies the palette across the shell.
+Switch theme… in the palette opens the shared answer-selection dropdown on the touch app: every shipped palette with a live preview chip (Tokyo Night Day's pale swatch, Catppuccin Mocha's yellow accent dot), the list scrolling inside its capped panel. Tapping a row applies the palette across the app.
 
 *Get there:* Tap the Rising Bars palette button, run Switch theme…, tap a theme. [Full caption and regeneration](screenshots.md#parallax-android-screenshots)
 
@@ -410,9 +410,9 @@ The same sheet after committing the rename: the tab now reads Budget and the sta
 
 ![Settings on Android](../sheetah-parallax/docs/screenshots/settings-dark.png)
 
-**Android** · manual capture · capability: Settings, storage & backends
+**Android** · manual capture · capability: Settings & storage
 
-The Settings tab on the touch shell, mirroring the desktop page: Appearance segmented control (Auto follows the OS light/dark setting), the System/In-app file picker choice, and the Storage section explaining that persistent builds store the workspace on disk.
+The Settings tab on the touch app, mirroring the desktop page: Appearance segmented control (Auto follows the OS light/dark setting), the System/In-app file picker choice, and the Storage section explaining that persistent builds store the workspace on disk.
 
 *Get there:* Tap the Settings gear in the Files drawer footer. [Full caption and regeneration](screenshots.md#parallax-android-screenshots)
 

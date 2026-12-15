@@ -10,7 +10,7 @@ Every real project has a structured half and a thinking half. The list you track
 
 <p class="hero-cta"><a class="btn btn-primary" href="use-cases/index.md">Find your use case</a> <a class="btn" href="install.md">Install Sheetah</a></p>
 
-<p class="hero-note">Pre-alpha · Linux desktop, terminal, CLI, and an experimental Android shell</p>
+<p class="hero-note">Pre-alpha · Linux desktop, terminal, CLI, and an experimental Android app</p>
 
 </div>
 
@@ -142,7 +142,7 @@ Stock counts in a typed table, supplier terms and reorder steps in the notebook.
 - Markdown previews with headings, tables, and links
 - A fuzzy quick switcher and full-text search
 - A vault of plain files you can open anywhere
-- A command palette, keymap, and CLI over one command layer
+- A command palette, keyboard shortcuts, and a scriptable command line
 
 </div>
 
@@ -204,7 +204,7 @@ Stock levels and costs live in a table; the terms you agreed and the reorder pro
 
 <p class="label">Today</p>
 
-A desktop shell, a terminal UI, a headless CLI, and an experimental Android shell. Underneath both sit one local SQLite grid with typed columns, formulas, and views, and one Markdown vault with links, backlinks, and search.
+A desktop app, a terminal app, a command-line tool, and an experimental Android build. Underneath both sit one local SQLite grid with typed columns, formulas, and views, and one Markdown vault with links, backlinks, and search.
 
 </div>
 
@@ -218,7 +218,7 @@ Direct table ↔ note links, charts, forms, a query console, and a graph view. P
 
 </div>
 
-<p class="muted">Sheetah is pre-alpha (0.x): features land incrementally and the storage format may still change. The honest per-shell matrix lives in <a href="../docs/feature_status.md">Features &amp; status</a>; the plan lives on the <a href="roadmap.md">roadmap</a>.</p>
+<p class="muted">Sheetah is pre-alpha (0.x): features land incrementally and the storage format may still change. The honest feature-by-feature status lives in <a href="../docs/feature_status.md">Features &amp; status</a>; the plan lives on the <a href="roadmap.md">roadmap</a>.</p>
 
 </section>
 
@@ -226,10 +226,10 @@ Direct table ↔ note links, charts, forms, a query console, and a graph view. P
 
 ## Start in two minutes
 
-From the workspace root, both shells open the same local database and the same notes vault:
+From the workspace root, both apps open the same local database and the same notes vault:
 
 ```bash
-cargo run -p sheetah-gpui   # desktop shell
+cargo run -p sheetah-gpui   # desktop app
 cargo run -p sheetah-tui    # terminal UI
 ```
 

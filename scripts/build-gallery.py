@@ -41,27 +41,27 @@ SCREENSHOT_DIRS = [
 # surface key -> (section title, filter label, section blurb)
 SURFACES = {
     "desktop": (
-        "Desktop — GPUI golden tour",
-        "Desktop (golden)",
-        "The GPUI shell, in the order a new user meets it. Every image in "
-        "this section is a CI golden: `golden_screenshots_match_committed` "
-        "re-renders the state headlessly and fails the build if the "
-        "committed PNG drifts, so what you see is what ships.",
+        "Desktop app, screen by screen",
+        "Desktop (verified)",
+        "The desktop app in the order a new user meets it. Every image here "
+        "is re-rendered straight from the app on every change, and the "
+        "build fails if one of these screens stops matching, so what you "
+        "see is what ships.",
     ),
     "terminal": (
-        "Terminal — ratatui TUI",
+        "Terminal app",
         "Terminal",
         "The same model and commands in a tmux pane: workspace tree, grid, "
         "validation, column editor, sorting, and the shared command "
-        "palette, captured from the real `sheetah-tui` binary. These are "
-        "manual captures (scripts/capture-tui-*.sh), not CI goldens.",
+        "palette, captured by hand from a live `sheetah-tui` session.",
     ),
     "android": (
-        "Android — Parallax shell",
+        "Android app (experimental)",
         "Android",
-        "The touch shell on the Pixel_7 emulator (1080x2400, dark mode), "
-        "one `screenshot-state` per capture. Manual emulator captures, not "
-        "goldens — kept honest by review; see docs/screenshots.md.",
+        "The touch app on the Pixel_7 emulator (1080x2400, dark mode), one "
+        "`screenshot-state` per capture. These are captured by hand, so "
+        "treat them as early previews; docs/screenshots.md has the "
+        "recipe.",
     ),
     "legacy": (
         "Where it started",
@@ -79,7 +79,7 @@ CAPABILITIES = [
     "Validation & editing safety",
     "Notes & PKM",
     "Note search & switching",
-    "Settings, storage & backends",
+    "Settings & storage",
 ]
 
 # Each entry: file (repo-relative), title, surface, capability, caption,
@@ -96,9 +96,9 @@ ENTRIES = [
         "surface": "desktop",
         "capability": "Workspace, tables & views",
         "golden": True,
-        "state": "Default (--state default)",
+        "state": "Default view",
         "caption": (
-            "The desktop shell at rest: Files drawer with the local backend, "
+            "The desktop app at rest: Files drawer with the local database, "
             "Sheet1 and its default view (with new-view/rename/delete), "
             "table-tag and note-tag searches, and the grid with typed "
             "headings, inverted A1 selection, structural commands "
@@ -106,7 +106,7 @@ ENTRIES = [
             "CSV), the A1 navigation pad, and the bottom bar with the new "
             "note, new table, and command-palette buttons."
         ),
-        "trigger": "Launch the desktop shell (cargo run -p sheetah-gpui) and open a table tab.",
+        "trigger": "Launch the desktop app (cargo run -p sheetah-gpui) and open a table tab.",
         "detail": "screenshots.md#current-ui",
     },
     {
@@ -115,11 +115,11 @@ ENTRIES = [
         "surface": "desktop",
         "capability": "Typed columns & schema",
         "golden": True,
-        "state": "Default on a seeded manual-schema DB",
+        "state": "Default view, typed columns",
         "caption": (
             "Each heading shows the stored column name and its effective "
             "type. Amount (text, manual) and Active (bool, manual) are "
-            "seeded manual overrides pinned beside the inferred i32 "
+            "demo manual overrides pinned beside the inferred i32 "
             "columns C and D, so a column keeps its kind regardless of "
             "what gets typed into it."
         ),
@@ -132,7 +132,7 @@ ENTRIES = [
         "surface": "desktop",
         "capability": "Typed columns & schema",
         "golden": True,
-        "state": "Editor (--state editor)",
+        "state": "Column editor",
         "caption": (
             "Clicking a heading opens the shared column editor under the "
             "header row: a name field (Amount) and one type control whose "
@@ -148,7 +148,7 @@ ENTRIES = [
         "surface": "desktop",
         "capability": "Sorting & filtering",
         "golden": True,
-        "state": "SortAscending (--state sort)",
+        "state": "Sorted ascending",
         "caption": (
             "Clicking the Item heading (or pressing o) cycles the view "
             "sort: ascending, descending, then off. The up-triangle marks "
@@ -165,7 +165,7 @@ ENTRIES = [
         "surface": "desktop",
         "capability": "Sorting & filtering",
         "golden": True,
-        "state": "SortDescending (--state sort-desc)",
+        "state": "Sorted descending",
         "caption": (
             "The second sort cycle reverses the order (down-triangle in "
             "the heading) without touching the stored row order."
@@ -179,7 +179,7 @@ ENTRIES = [
         "surface": "desktop",
         "capability": "Sorting & filtering",
         "golden": True,
-        "state": "FilterDraft (--state filter-draft)",
+        "state": "Filter draft",
         "caption": (
             "Pressing / (or the subset button beside a heading) opens a "
             "per-column filter draft: plain text is a case-insensitive "
@@ -197,7 +197,7 @@ ENTRIES = [
         "surface": "desktop",
         "capability": "Formulas & CSV",
         "golden": True,
-        "state": "Formula (--state formula)",
+        "state": "Formulas",
         "caption": (
             "A cell draft starting with = is a formula: B1 holds "
             "=SUM(A1:A4) over 10/20/30/40 and displays 100, B2 holds "
@@ -215,7 +215,7 @@ ENTRIES = [
         "surface": "desktop",
         "capability": "Formulas & CSV",
         "golden": True,
-        "state": "CsvPathPrompt (--state csv-path-prompt)",
+        "state": "CSV import prompt",
         "caption": (
             "Import CSV opens a path prompt above the sheet's toolbar "
             "(leads.csv here); Enter runs it, Esc cancels. With the "
@@ -233,7 +233,7 @@ ENTRIES = [
         "surface": "desktop",
         "capability": "Command palette",
         "golden": True,
-        "state": "CommandPalette (--state command-palette)",
+        "state": "Command palette",
         "caption": (
             "Pressing : in the grid (or the Rising Bars button, from any "
             "tab) opens the shared command palette as a bottom sheet: "
@@ -241,8 +241,8 @@ ENTRIES = [
             "Export CSV) above the query field. Up/Down chooses, Enter "
             "runs, Esc closes; the star toggles a pin, and pinned then "
             "recently-run commands lead when the query is empty. It is "
-            "the same Command registry the TUI, CLI, and Android shells "
-            "dispatch."
+            "the same command list behind the terminal app, the CLI, "
+            "and the Android app."
         ),
         "trigger": "Press : in the grid, or click the Rising Bars commands button.",
         "detail": "screenshots.md#command-palette",
@@ -253,7 +253,7 @@ ENTRIES = [
         "surface": "desktop",
         "capability": "Notes & PKM",
         "golden": True,
-        "state": "Notes (--state notes)",
+        "state": "Notes",
         "caption": (
             "Selecting a note renders frontmatter as editable property "
             "rows (Title, Tags, Aliases) above live-preview Markdown: "
@@ -273,7 +273,7 @@ ENTRIES = [
         "surface": "desktop",
         "capability": "Notes & PKM",
         "golden": True,
-        "state": "NotesEditing (--state notes-editing)",
+        "state": "Notes editing",
         "caption": (
             "There is one notes surface: the body stays pretty-rendered "
             "except the cursor/selection lines, which show raw source. "
@@ -292,7 +292,7 @@ ENTRIES = [
         "surface": "desktop",
         "capability": "Note search & switching",
         "golden": True,
-        "state": "NotesQuickSwitch (--state notes-quick-switch)",
+        "state": "Notes quick switch",
         "caption": (
             "Ctrl+P (or the Quick switch button) fuzzy-matches note "
             "titles, ids, frontmatter aliases, and tags over the note: "
@@ -309,7 +309,7 @@ ENTRIES = [
         "surface": "desktop",
         "capability": "Note search & switching",
         "golden": True,
-        "state": "NotesSearch (--state notes-search)",
+        "state": "Notes search",
         "caption": (
             "Ctrl+F (or the Find button) searches note bodies through "
             "the same overlay: tent lands on line 7 of Spring Trip "
@@ -324,16 +324,16 @@ ENTRIES = [
         "file": "docs/screenshots/gpui-settings.png",
         "title": "Settings tab",
         "surface": "desktop",
-        "capability": "Settings, storage & backends",
+        "capability": "Settings & storage",
         "golden": True,
-        "state": "SettingsPage (--state settings)",
+        "state": "Settings",
         "caption": (
             "The gear in the Files drawer (or the Settings tab) opens "
             "Appearance (Auto/Light/Dark, plus a scrollable Theme "
             "picker with an Aa swatch per palette — Tokyo Night "
             "active here; the page scrolls), the shared "
             "files.file_picker System/In-app choice, and the Storage "
-            "paths for the database, notes vault, and backends. "
+            "paths for the database, the notes vault, and extra databases. "
             "Changes apply immediately and persist globally; a "
             "workspace overlay still wins on the next load."
         ),
@@ -344,11 +344,11 @@ ENTRIES = [
         "file": "docs/screenshots/gpui-theme-rip-and-tear.png",
         "title": "Rip and Tear theme",
         "surface": "desktop",
-        "capability": "Settings, storage & backends",
+        "capability": "Settings & storage",
         "golden": True,
-        "state": "RipAndTearTheme (--state theme-rip-and-tear)",
+        "state": "Theme: Rip and Tear",
         "caption": (
-            "The seeded grid rendered in Rip and Tear, the purple "
+            "The demo grid rendered in Rip and Tear, the purple "
             "Shades of Purple palette (deep violet surfaces, lavender "
             "text, yellow accent on the selected cell). One of "
             "twenty-one shipped themes — every Tokyo Night style, all "
@@ -364,11 +364,11 @@ ENTRIES = [
         "file": "docs/screenshots/gpui-theme-burgundy.png",
         "title": "Burgundy theme",
         "surface": "desktop",
-        "capability": "Settings, storage & backends",
+        "capability": "Settings & storage",
         "golden": True,
-        "state": "BurgundyTheme (--state theme-burgundy)",
+        "state": "Theme: Burgundy",
         "caption": (
-            "The seeded grid rendered in Burgundy, the deep-wine "
+            "The demo grid rendered in Burgundy, the deep-wine "
             "entry: near-black maroon surfaces, pale rose text, and "
             "a crimson accent filling the selected cell. Monokai "
             "Pro Ristretto ships alongside it as the warm "
@@ -381,16 +381,16 @@ ENTRIES = [
         "file": "docs/screenshots/gpui-theme-picker.png",
         "title": "Theme picker dropdown",
         "surface": "desktop",
-        "capability": "Settings, storage & backends",
+        "capability": "Settings & storage",
         "golden": True,
-        "state": "ThemePicker (--state theme-picker)",
+        "state": "Theme picker",
         "caption": (
             "The Switch theme… command opens the shared answer-"
             "selection dropdown with a live preview per row: an Aa "
             "chip in the candidate's own colors plus a dot in its "
             "accent (Tokyo Night Storm's blue, Catppuccin Mocha's "
             "yellow), Light themes included. The same previews ride "
-            "the normal step rows in the TUI and Parallax shells; "
+            "the normal step rows in the terminal and Android apps; "
             "type to filter, Enter applies."
         ),
         "trigger": "Press : in the grid, run Switch theme…, or use the Commands button's palette.",
@@ -404,7 +404,7 @@ ENTRIES = [
         "capability": "Workspace, tables & views",
         "caption": (
             "The terminal frontend over the shared workspace tree: the "
-            "local backend with Sheet1 active and Budget beside it, "
+            "local database with Sheet1 active and Budget beside it, "
             "Sheet1's grid with two edited cells (42, and hello in the "
             "manual-text column B), a saved status line, and the key "
             "help footer (arrows move, Enter edits, e edits the column, "
@@ -415,19 +415,19 @@ ENTRIES = [
     },
     {
         "file": "docs/screenshots/backend-tree-tags-tui.png",
-        "title": "Backend tree in the terminal",
+        "title": "Files and databases in the terminal",
         "surface": "terminal",
-        "capability": "Settings, storage & backends",
+        "capability": "Settings & storage",
         "caption": (
             "An earlier terminal capture of the Tables pane expanded "
-            "over backend local (SQLite): Budget above the active "
+            "over the local (SQLite) database: Budget above the active "
             "Sheet1, with the grid's invalid hello draft still open in "
-            "the i32 column B. The backend manager palette flows "
-            "(add/switch/remove) are how backends are managed; this "
-            "capture predates the current TUI palette, which the shots "
-            "above and below show."
+            "the i32 column B. Adding, switching, and removing databases "
+            "all happen from the command palette; this capture predates "
+            "the current terminal palette, which the shots above and "
+            "below show."
         ),
-        "trigger": "Open the backend manager from the command palette in the TUI.",
+        "trigger": "Manage databases from the command palette in the terminal app.",
         "detail": "screenshots.md#terminal-ui",
     },
     {
@@ -436,12 +436,12 @@ ENTRIES = [
         "surface": "terminal",
         "capability": "Command palette",
         "caption": (
-            "The same shared palette over the TUI grid: typing csv "
+            "The same shared palette over the terminal grid: typing csv "
             "fuzzy-filters the registry to Import CSV and Export CSV, "
             "with the key hint (arrows choose, Enter runs, Esc closes) "
             "in the panel."
         ),
-        "trigger": "Press : in the TUI grid.",
+        "trigger": "Press : in the terminal grid.",
         "detail": "screenshots.md#command-palette",
     },
     {
@@ -479,7 +479,7 @@ ENTRIES = [
         "surface": "terminal",
         "capability": "Typed columns & schema",
         "caption": (
-            "TUI headings carry the same kind-and-source labels as the "
+            "Terminal headings carry the same kind-and-source labels as the "
             "desktop: Amount reads text (manual) and Active reads "
             "bool (manual), with false values in the bool column, "
             "beside inferred i32 columns."
@@ -520,7 +520,7 @@ ENTRIES = [
         "surface": "android",
         "capability": "Workspace, tables & views",
         "caption": (
-            "The Files drawer on the touch shell: a notes folder "
+            "The Files drawer on the touch app: a notes folder "
             "(guide.md, ideas.md, inbox.md) and a sheets folder "
             "(Sheet1.csv) under the Rising Bars header, with folder "
             "import/export and the Settings gear in the footer."
@@ -548,7 +548,7 @@ ENTRIES = [
         "surface": "android",
         "capability": "Notes & PKM",
         "caption": (
-            "The seeded inbox note in the editor: frontmatter uid "
+            "The demo inbox note in the editor: frontmatter uid "
             "lines raw at the top, then the rendered Inbox list "
             "(Buy milk, Fix the build, Reply to Ellie), with the "
             "character/line count in the bottom bar."
@@ -562,7 +562,7 @@ ENTRIES = [
         "surface": "android",
         "capability": "Notes & PKM",
         "caption": (
-            "The seeded Sheetah guide note rendered on device: "
+            "The demo Sheetah guide note rendered on device: "
             "headings, bullets for moving around (cell field autosave, "
             "arrow pad, tap a heading to edit its schema), and the "
             "Storage section's table starting below the fold."
@@ -591,7 +591,7 @@ ENTRIES = [
         "capability": "Command palette",
         "caption": (
             "The palette button (Rising Bars) opens the shared command "
-            "list over the grid on the touch shell: New table, New "
+            "list over the grid on the touch app: New table, New "
             "named table, Rename/Delete table, Import/Export CSV, "
             "Export table to file, Save, each starrable, with the "
             "query field at the bottom."
@@ -603,14 +603,14 @@ ENTRIES = [
         "file": "sheetah-parallax/docs/screenshots/theme-picker-dark.png",
         "title": "Theme picker on Android",
         "surface": "android",
-        "capability": "Settings, storage & backends",
+        "capability": "Settings & storage",
         "caption": (
             "Switch theme… in the palette opens the shared "
-            "answer-selection dropdown on the touch shell: every "
+            "answer-selection dropdown on the touch app: every "
             "shipped palette with a live preview chip (Tokyo Night "
             "Day's pale swatch, Catppuccin Mocha's yellow accent "
             "dot), the list scrolling inside its capped panel. "
-            "Tapping a row applies the palette across the shell."
+            "Tapping a row applies the palette across the app."
         ),
         "trigger": "Tap the Rising Bars palette button, run Switch theme…, tap a theme.",
         "detail": "screenshots.md#parallax-android-screenshots",
@@ -660,9 +660,9 @@ ENTRIES = [
         "file": "sheetah-parallax/docs/screenshots/settings-dark.png",
         "title": "Settings on Android",
         "surface": "android",
-        "capability": "Settings, storage & backends",
+        "capability": "Settings & storage",
         "caption": (
-            "The Settings tab on the touch shell, mirroring the "
+            "The Settings tab on the touch app, mirroring the "
             "desktop page: Appearance segmented control (Auto follows "
             "the OS light/dark setting), the System/In-app file "
             "picker choice, and the Storage section explaining that "
@@ -973,7 +973,7 @@ def render_html():
                 continue
             rel = "/".join(docs_rel(entry["file"]).split("/"))
             golden_badge = (
-                '<span class="badge golden">CI golden</span>'
+                '<span class="badge golden">auto-verified</span>'
                 if entry.get("golden")
                 else '<span class="badge">manual capture</span>'
             )
@@ -982,7 +982,7 @@ def render_html():
             )
             alias_note = (
                 f'<p class="trigger">Also committed as {esc(Path(entry["alias"]).name)} '
-                "(byte-identical render under a second golden filename, shown once).</p>"
+                "(the same image is also committed under a second filename; shown once).</p>"
                 if entry.get("alias")
                 else ""
             )
@@ -1006,23 +1006,22 @@ def render_html():
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sheetah gallery — every interface in one place</title>
-<meta name="description" content="Desktop goldens, terminal and Android captures of Sheetah: spreadsheets, typed columns, sorting, filters, formulas, CSV, the command palette, notes/PKM, search, and settings.">
+<meta name="description" content="Desktop, terminal, and Android screens of Sheetah: spreadsheets, typed columns, sorting, filters, formulas, CSV, the command palette, notes/PKM, search, and settings.">
 <style>{CSS}</style></head><body data-surface="all">
 <header><img src="../packaging/icons/sheetah.svg" alt="Sheetah app icon: five rising bars">
 <h1>Sheetah gallery</h1>
-<p>Everything Sheetah's interfaces can do, in one scroll — the desktop CI
-goldens first, then the same model in the terminal and on Android.
-{len(ENTRIES)} views from {files} committed PNGs; {goldens} are re-rendered
-and diffed by <code>golden_screenshots_match_committed</code> on every CI run.
+<p>Everything Sheetah can do, in one scroll — the desktop app first,
+then the same core in the terminal and on Android. {len(ENTRIES)} views
+from {files} committed PNGs; the desktop ones are re-rendered
+automatically on every change, so they never drift from what ships.
 Click any image to view it full-size.</p></header>
 <nav class="controls" aria-label="Filter gallery">{''.join(filter_buttons)}
 <input id="q" type="search" placeholder="Search captions, keys, features…" aria-label="Search gallery"></nav>
 <main>{''.join(sections)}
 <section><h2>Not pictured</h2>{not_pictured}
-<p>How this page stays honest: regenerate desktop goldens with
-<code>SHEETAH_UPDATE_GOLDENS=1 cargo test -p sheetah-gpui --locked golden_screenshots_match_committed</code>,
-then run <code>python3 scripts/build-gallery.py</code>; CI runs its
-<code>--check</code> mode beside the Markdown link check. Details in
+<p>How this page stays honest: the desktop screens are re-rendered from
+the app on every change, and the build fails if any of them stops
+matching. The full recipe lives in the repo's
 <a href="screenshots.md">screenshots.md</a>.</p></section></main>
 <dialog id="viewer"><img id="full" alt=""><figcaption id="cap"></figcaption></dialog>
 <footer>Sheetah is local-first: tables, notes, and settings live on your machine.
