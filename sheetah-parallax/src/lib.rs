@@ -161,6 +161,14 @@ async fn dispatch_add_column(session: &SpreadsheetSession) {
     dispatch(session, Command::AddColumn).await;
 }
 
+async fn dispatch_cycle_sort_at(session: &SpreadsheetSession, column: u32) {
+    dispatch(session, Command::CycleSortAt(column)).await;
+}
+
+async fn dispatch_begin_filter_at(session: &SpreadsheetSession, column: u32) {
+    dispatch(session, Command::BeginFilterAt(column)).await;
+}
+
 async fn dispatch_delete_row(session: &SpreadsheetSession) {
     dispatch(session, Command::DeleteRow).await;
 }
@@ -1152,6 +1160,7 @@ struct Demo {
     line_field: Entity<TextField>,
     cell_field: Entity<TextField>,
     rename_field: Entity<TextField>,
+    filter_field: Entity<TextField>,
     column_field: Entity<TextField>,
     palette_field: Entity<TextField>,
     tag_filter_field: Entity<TextField>,
@@ -1191,6 +1200,8 @@ struct Demo {
     /// Set when a palette run opened the rename/column form; consumed in
     /// `render` (which has the window needed to seed the field).
     seed_rename_field: bool,
+    seed_filter_field: bool,
+    pending_filter_clear: bool,
     seed_column_field: bool,
     seed_tag_filter_field: bool,
     /// Set by worker completions that changed the selection/table; consumed
@@ -2082,6 +2093,9 @@ impl Demo {
         let rename_field = cx.new(|cx| {
             TextField::new("rename", cx).configuration(ime_configuration(FieldKind::Rename))
         });
+        let filter_field = cx.new(|cx| {
+            TextField::new("filter", cx).configuration(ime_configuration(FieldKind::Rename))
+        });
         let column_field = cx.new(|cx| {
             TextField::new("column", cx).configuration(ime_configuration(FieldKind::Column))
         });
@@ -2114,6 +2128,7 @@ impl Demo {
             line_field,
             cell_field,
             rename_field,
+            filter_field,
             column_field,
             palette_field,
             tag_filter_field,
@@ -2136,6 +2151,8 @@ impl Demo {
             seed_palette_for_note_search: false,
             seed_palette_for_tag_filter: false,
             seed_rename_field: false,
+            seed_filter_field: false,
+            pending_filter_clear: false,
             seed_column_field: false,
             seed_tag_filter_field: false,
             pending_cell_sync: false,
@@ -2236,6 +2253,24 @@ impl Demo {
                 this.commit_table_rename(cx);
             }
         });
+        let filter_sub = cx.subscribe(
+            &demo.filter_field,
+            |this, field, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::Change => {
+                    let text = field.read(cx).text().to_string();
+                    this.session.set_filter_draft(text);
+                    cx.notify();
+                }
+                TextFieldEvent::Submit => {
+                    this.dispatch_command(Command::Commit, cx, |this, cx| {
+                        this.pending_filter_clear = true;
+                        this.seed_filter_field = false;
+                        cx.notify();
+                    });
+                }
+                _ => {}
+            },
+        );
         let column_sub = cx.subscribe(&demo.column_field, |this, _, event: &TextFieldEvent, cx| {
             if matches!(event, TextFieldEvent::Submit) {
                 this.commit_column_editor(cx);
@@ -2338,6 +2373,7 @@ impl Demo {
             note_sub,
             cell_sub,
             rename_sub,
+            filter_sub,
             column_sub,
             palette_sub,
             folder_sub,
@@ -3046,6 +3082,44 @@ impl Demo {
 
     fn cancel_table_rename(&mut self, cx: &mut Context<Self>) {
         self.dispatch_command(Command::Cancel, cx, |_, cx| cx.notify());
+    }
+
+    fn cycle_sort_at(&mut self, column: u32, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { dispatch_cycle_sort_at(&session, column).await },
+            |this, cx, ()| this.after_table_command(cx),
+        );
+    }
+
+    fn begin_filter_at(&mut self, column: u32, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.run_on_worker(
+            cx,
+            async move { dispatch_begin_filter_at(&session, column).await },
+            |this, cx, ()| {
+                this.seed_filter_field = true;
+                this.pending_filter_clear = false;
+                this.after_table_command(cx);
+            },
+        );
+    }
+
+    fn cancel_filter(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_command(Command::Cancel, cx, |this, cx| {
+            this.pending_filter_clear = true;
+            this.seed_filter_field = false;
+            cx.notify();
+        });
+    }
+
+    fn commit_filter(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_command(Command::Commit, cx, |this, cx| {
+            this.pending_filter_clear = true;
+            this.seed_filter_field = false;
+            cx.notify();
+        });
     }
 
     /// Open the column editor for `column` and seed its name field.
@@ -5546,6 +5620,26 @@ impl Demo {
             .gap_1()
             .children(view_chips);
 
+        let filter_row = state.filter_draft.as_ref().map(|draft| {
+            let heading = state.column_heading(draft.column);
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().text_sm().child(format!("Filter {heading}:")))
+                .child(div().flex_1().child(self.filter_field.clone()))
+                .child(
+                    Button::new("filter-apply")
+                        .child("Apply")
+                        .on_click(cx.listener(|this, _, _window, cx| this.commit_filter(cx))),
+                )
+                .child(
+                    Button::new("filter-cancel")
+                        .child("Cancel")
+                        .on_click(cx.listener(|this, _, _window, cx| this.cancel_filter(cx))),
+                )
+        });
+
         let editor_column = state.column_editor.as_ref().map(|editor| editor.column);
         let all_widths: Vec<u16> = state
             .desired_column_widths()
@@ -5817,6 +5911,7 @@ impl Demo {
             .gap_2()
             .p_4()
             .child(views_row)
+            .children(filter_row)
             .child(header)
             .children(editor_row)
             .child(
@@ -5978,6 +6073,18 @@ impl Render for Demo {
             self.palette_field
                 .update(cx, |field, cx| field.set_text(&draft, window, cx));
         }
+        if self.pending_filter_clear {
+            self.pending_filter_clear = false;
+            let draft = self.session.with_state(|state| {
+                state
+                    .filter_draft
+                    .as_ref()
+                    .map(|d| d.text.clone())
+                    .unwrap_or_default()
+            });
+            self.filter_field
+                .update(cx, |field, cx| field.set_text(&draft, window, cx));
+        }
         if self.seed_rename_field {
             self.seed_rename_field = false;
             let draft = self.session.state().rename_draft;
@@ -5990,6 +6097,26 @@ impl Render for Demo {
                 self.column_field
                     .update(cx, |field, cx| field.set_text(&editor.name, window, cx));
             }
+        }
+        if self.seed_filter_field {
+            self.seed_filter_field = false;
+            let draft = self.session.with_state(|state| {
+                state
+                    .filter_draft
+                    .as_ref()
+                    .map(|d| d.text.clone())
+                    .unwrap_or_default()
+            });
+            self.filter_field
+                .update(cx, |field, cx| field.set_text(&draft, window, cx));
+        }
+        if self.seed_tag_filter_field {
+            self.seed_tag_filter_field = false;
+            let draft = self
+                .session
+                .with_state(|state| state.tag_filter_draft.clone());
+            self.tag_filter_field
+                .update(cx, |field, cx| field.set_text(&draft, window, cx));
         }
         if self.pending_cell_sync {
             self.pending_cell_sync = false;
@@ -6648,6 +6775,20 @@ mod tests {
         assert_eq!(state.column_names.len(), before_cols);
         // Move dispatch ran through the command layer; selection follows.
         assert_eq!(state.selected_column(), 1);
+    }
+
+    #[test]
+    fn sort_and_filter_dispatches_update_state() {
+        let session = session();
+        let before = session.state().column_heading(0);
+        pollster::block_on(dispatch_cycle_sort_at(&session, 0));
+        let after = session.state().column_heading(0);
+        assert_ne!(before, after, "sort should change the column heading");
+
+        pollster::block_on(dispatch_begin_filter_at(&session, 0));
+        let state = session.state();
+        let draft = state.filter_draft.as_ref().expect("filter draft opened");
+        assert_eq!(draft.column, 0);
     }
 
     #[test]
