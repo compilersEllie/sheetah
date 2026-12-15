@@ -335,6 +335,8 @@ mod tests {
         for expected in [
             "tokyo-night-day",
             "dracula",
+            "burgundy",
+            "monokai-pro-ristretto",
             "rip-and-tear",
             "rose-pine-dawn",
         ] {

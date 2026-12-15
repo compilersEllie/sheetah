@@ -287,6 +287,8 @@ fn embedded_registry_ships_the_full_theme_set() {
         "rose-pine-moon",
         "rose-pine-dawn",
         "night-owl",
+        "burgundy",
+        "monokai-pro-ristretto",
         "rip-and-tear",
     ] {
         assert!(
@@ -319,6 +321,13 @@ fn embedded_registry_ships_the_full_theme_set() {
 
     let day = ThemePalette::embedded_for_name("tokyo-night-day").expect("day");
     assert_eq!(day.mode, ColorMode::Light);
+
+    let burgundy = ThemePalette::embedded_for_name("burgundy").expect("burgundy");
+    assert_eq!(burgundy.background, rgba(0x2e0b16, 0xff));
+    assert_eq!(burgundy.accent, rgba(0xf43f5e, 0xff));
+    let ristretto = ThemePalette::embedded_for_name("monokai-pro-ristretto").expect("ristretto");
+    assert_eq!(ristretto.background, rgba(0x2c2525, 0xff));
+    assert_eq!(ristretto.accent, rgba(0xfd6883, 0xff));
 }
 
 #[test]

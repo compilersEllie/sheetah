@@ -93,11 +93,11 @@ canonicalized to ids on write.
   (`docs/frontend_contract.md`, landing with #122), using the facade
   (`WorkspaceConfig`, `ColorMode` are exported). Palette command flows
   `workspace.switch` and `workspace.create` land in the model; GPUI/Parallax
-  handle the path step (native picker / in-app browser) and re-root notes;
-  TUI drives the generic step and re-roots notes; CLI exposes
-  `workspace show|create|switch`. Still missing: a dedicated workspace
-  switcher/create affordance in the GPUI sidebar and Parallax/TUI chrome
-  (palette is the current UI).
+  drawers expose a workspace switcher row and handle the path step (native
+  picker / in-app browser) and re-root notes; TUI shows the workspace in the
+  tree pane and drives the generic step; CLI exposes
+  `workspace show|create|switch`. Still missing: a richer dedicated switcher
+  view (recent list/management outside the palette).
 - File tree sidebar fed by the Phase B loader on every shell; appearance
   settings persisted through the config from Phase A.
 

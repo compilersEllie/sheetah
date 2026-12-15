@@ -4703,6 +4703,32 @@ impl Demo {
                     .child(rising_bars(28.))
                     .child(div().flex_1().text_sm().child("Files")),
             )
+            .child({
+                let ws_name = self
+                    .session
+                    .state()
+                    .workspace_dir
+                    .as_ref()
+                    .and_then(|dir| dir.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Workspace".to_string());
+                div()
+                    .id("workspace-switcher")
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                        this.dispatch_command(
+                            Command::BeginMultiStep("workspace.switch"),
+                            cx,
+                            |this, cx| {
+                                this.finish_palette_run(cx);
+                            },
+                        );
+                    }))
+                    .child(div().text_xs().child(format!("Workspace: {ws_name}")))
+            })
             .child(
                 div()
                     .flex()

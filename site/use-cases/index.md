@@ -8,7 +8,7 @@ Eight workflows where a table and a notebook belong together. Each page shows th
 
 <p class="hero-cta"><a class="btn btn-primary" href="../install.md">Install Sheetah</a> <a class="btn" href="../../docs/gallery.html">See every screen</a></p>
 
-<p class="hero-note">Illustrative workflows with seeded sample data. No invented testimonials, no fake logos.</p>
+<p class="hero-note">Illustrative workflows with sample data. No invented testimonials, no fake logos.</p>
 
 </div>
 
