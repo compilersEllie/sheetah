@@ -3,7 +3,10 @@
 //! Frontends own input mapping and rendering only. Table lifecycle, cell editing, growth,
 //! persistence, and the resulting UI state live here so the GPUI shell and TUI cannot drift.
 
-use crate::backend::{Backend, BackendOptions, BackendSummary, TableSummary};
+use crate::backend::{
+    Backend, BackendOptions, BackendSummary, TableSummary, is_reserved_table_name, next_table_id,
+    user_tables,
+};
 use crate::command::{Command, CommandOutcome};
 use crate::csv::csv_error;
 use crate::editor::{Index, Pos, Rect, View};
@@ -1153,7 +1156,7 @@ impl SpreadsheetSession {
                 .clone()
                 .unwrap_or_default();
             let backend = self.backend().await;
-            let tables = backend.read().await.list_tables().await.unwrap_or_default();
+            let tables = user_tables(backend.read().await.list_tables().await.unwrap_or_default());
             let mut state = self.state_mut();
             state.workspace_attached = false;
             state.backend_kinds.clear();
@@ -1186,7 +1189,7 @@ impl SpreadsheetSession {
                 continue;
             };
             if let Ok(listed) = handle.read().await.list_tables().await {
-                tables.extend(listed.into_iter().map(|table| WorkspaceTable {
+                tables.extend(user_tables(listed).into_iter().map(|table| WorkspaceTable {
                     backend: summary.name.clone(),
                     table_id: table.id,
                     name: table.name,
@@ -1299,7 +1302,9 @@ impl SpreadsheetSession {
             guard.setup().await?;
             let stored_tables = guard.list_tables().await?;
             let active = guard.active_table().await?;
-            let id = match startup_table_id(active, &stored_tables) {
+            // Reserved tables never auto-select, and a notes-only workspace
+            // still seeds a first user table; ids allocate over every table.
+            let id = match startup_table_id(active, &user_tables(stored_tables.clone())) {
                 Some(id) => id,
                 None => {
                     let id = next_table_id(&stored_tables);
@@ -1311,7 +1316,7 @@ impl SpreadsheetSession {
             };
             let loaded = load_table(&mut *guard, id).await?;
             guard.set_active_table(Some(id)).await?;
-            let tables = guard.list_tables().await?;
+            let tables = user_tables(guard.list_tables().await?);
             let selected_table_tags = guard.tags_for(TaggedItem::Table(id)).await?;
             let available_tags = available_tags_from_summaries(&guard.list_tags().await?);
             let backend = BackendSummary {
@@ -1754,20 +1759,26 @@ impl SpreadsheetSession {
         }
         let expected = self.bump(Guard::All);
         self.set_status("loading");
+        if requested_name.is_some_and(is_reserved_table_name) {
+            let mut state = self.state_mut();
+            state.status = "error: that name is reserved".to_string();
+            return Ok(());
+        }
         let result = async {
             let backend = self.backend().await;
             let mut guard = backend.write().await;
-            let tables = guard.list_tables().await?;
+            let stored = guard.list_tables().await?;
+            let tables = user_tables(stored.clone());
             let name = match requested_name {
                 Some(name) if !name.is_empty() => unique_table_name(name, &tables),
                 _ => next_table_name(&tables),
             };
-            let id = next_table_id(&tables);
+            let id = next_table_id(&stored);
             guard.insert(id, new_table(&name, 4, 4)?).await?;
             guard.flush().await?;
             guard.set_active_table(Some(id)).await?;
             let loaded = load_table(&mut *guard, id).await?;
-            let tables = guard.list_tables().await?;
+            let tables = user_tables(guard.list_tables().await?);
             let selected_table_tags = guard.tags_for(TaggedItem::Table(id)).await?;
             let available_tags = available_tags_from_summaries(&guard.list_tags().await?);
             Ok::<_, SheetahError>((tables, loaded, selected_table_tags, available_tags))
@@ -2111,6 +2122,10 @@ impl SpreadsheetSession {
                 state.status = "error: table name cannot be empty".to_string();
                 return Ok(());
             }
+            if is_reserved_table_name(&name) {
+                state.status = "error: that name is reserved".to_string();
+                return Ok(());
+            }
             (id, name)
         };
         let expected = self.bump(Guard::Rename);
@@ -2121,7 +2136,7 @@ impl SpreadsheetSession {
             let mut guard = backend.write().await;
             guard.rename_table(id, name).await?;
             guard.flush().await?;
-            guard.list_tables().await
+            Ok(user_tables(guard.list_tables().await?))
         }
         .await;
 
@@ -2363,7 +2378,8 @@ impl SpreadsheetSession {
             let backend = self.backend().await;
             let mut guard = backend.write().await;
             guard.remove_table(id).await?;
-            let mut tables = guard.list_tables().await?;
+            let stored = guard.list_tables().await?;
+            let mut tables = user_tables(stored.clone());
             let preferred = guard
                 .active_table()
                 .await?
@@ -2377,9 +2393,9 @@ impl SpreadsheetSession {
             let next_id = match preferred.or_else(|| tables.first().map(|table| table.id)) {
                 Some(id) => id,
                 None => {
-                    let id = next_table_id(&tables);
+                    let id = next_table_id(&stored);
                     guard.insert(id, new_table("Sheet1", 4, 4)?).await?;
-                    tables = guard.list_tables().await?;
+                    tables = user_tables(guard.list_tables().await?);
                     id
                 }
             };
@@ -3014,7 +3030,7 @@ impl SpreadsheetSession {
         let result = async move {
             let guard = backend.read().await;
             let items = guard.items_with_tag(&tag).await?;
-            let tables = guard.list_tables().await?;
+            let tables = user_tables(guard.list_tables().await?);
             Ok::<_, SheetahError>((tag, items, tables))
         }
         .await;
@@ -3196,9 +3212,10 @@ impl SpreadsheetSession {
 
             let backend = self.backend().await;
             let mut guard = backend.write().await;
-            let tables = guard.list_tables().await?;
+            let stored = guard.list_tables().await?;
+            let tables = user_tables(stored.clone());
             let name = imported_table_name(&path, &tables)?;
-            let id = next_table_id(&tables);
+            let id = next_table_id(&stored);
             guard
                 .insert(id, new_table(&name, columns as usize, rows as usize)?)
                 .await?;
@@ -3212,7 +3229,7 @@ impl SpreadsheetSession {
             guard.flush().await?;
             guard.set_active_table(Some(id)).await?;
             let loaded = load_table(&mut *guard, id).await?;
-            let tables = guard.list_tables().await?;
+            let tables = user_tables(guard.list_tables().await?);
             let selected_table_tags = guard.tags_for(TaggedItem::Table(id)).await?;
             let available_tags = available_tags_from_summaries(&guard.list_tags().await?);
             Ok::<_, SheetahError>((tables, loaded, selected_table_tags, available_tags))
@@ -3699,7 +3716,7 @@ impl SpreadsheetSession {
                     .set_tags(TaggedItem::Table(point.table_id), point.tags.clone())
                     .await?;
                 guard.flush().await?;
-                let tables = guard.list_tables().await?;
+                let tables = user_tables(guard.list_tables().await?);
                 let target = point
                     .active_table
                     .filter(|id| tables.iter().any(|table| table.id == *id))
@@ -3742,14 +3759,15 @@ impl SpreadsheetSession {
                     guard.remove_table(*created).await?;
                 }
                 guard.flush().await?;
-                let tables = guard.list_tables().await?;
+                let stored = guard.list_tables().await?;
+                let tables = user_tables(stored.clone());
                 let target = match active_before
                     .filter(|id| tables.iter().any(|table| table.id == *id))
                     .or_else(|| tables.first().map(|table| table.id))
                 {
                     Some(id) => id,
                     None => {
-                        let id = next_table_id(&tables);
+                        let id = next_table_id(&stored);
                         guard.insert(id, seed_table()?).await?;
                         guard.flush().await?;
                         id
@@ -5597,11 +5615,6 @@ fn next_view_ordinal(views: &[crate::view::ViewDefinition]) -> u32 {
 
 /// Storage ids are independent of table content: reusing a freed display name must not reuse the
 /// old stored id.
-pub fn next_table_id(tables: &[TableSummary]) -> TableId {
-    let highest = tables.iter().map(|table| table.id.raw()).max().unwrap_or(0);
-    TableId::new(highest.checked_add(1).expect("table id space exhausted"))
-}
-
 /// Spreadsheet-style labels (`A`, `B`, … `AA`) used until a column is renamed.
 pub fn spreadsheet_column_name(index: usize) -> String {
     let mut label = String::new();
@@ -10417,6 +10430,86 @@ mod tests {
         assert_eq!(reopened.state().cells[0][0], seeded.to_string());
         assert_eq!(reopened.state().column_schemas[0].kind, ColumnKind::Note);
         std::fs::remove_file(path).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reserved_notes_table_stays_hidden_from_the_session() -> Result<()> {
+        use crate::note_store::{BackendNoteStore, NoteStore, RESERVED_NOTES_TABLE};
+
+        let handle: Arc<RwLock<dyn Backend>> =
+            Arc::new(RwLock::new(InMemoryBackend::new(BackendOptions {
+                name: "reserved-notes".to_string(),
+                version: "0".to_string(),
+                relative_path: "reserved.sqlite".into(),
+            })));
+        {
+            let mut notes = BackendNoteStore::new(Arc::clone(&handle));
+            notes
+                .create_note("Hidden Owner", "Stored, not shown.".to_owned())
+                .await?;
+        }
+
+        // The backend has the reserved table and nothing else: the session
+        // must not select it, list it, or skip seeding a first user table.
+        let listed = handle.read().await.list_tables().await?;
+        assert!(
+            listed
+                .iter()
+                .any(|table| table.name == RESERVED_NOTES_TABLE),
+            "the store created its table"
+        );
+        let session = SpreadsheetSession::opened(Arc::clone(&handle)).await?;
+        let state = session.state();
+        assert!(
+            !state
+                .tables
+                .iter()
+                .any(|table| table.name == RESERVED_NOTES_TABLE),
+            "the reserved table is hidden from the session list"
+        );
+        assert_eq!(state.tables.len(), 1, "a user table is still seeded");
+        assert_eq!(state.tables[0].name, "Sheet1");
+        assert_eq!(
+            state.workspace_tables.len(),
+            1,
+            "the workspace tree list is filtered too"
+        );
+        assert_eq!(state.workspace_tables[0].name, "Sheet1");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reserved_table_names_are_rejected_for_create_and_rename() -> Result<()> {
+        let session = SpreadsheetSession::opened(backend()).await?;
+
+        session.create_table_named("_sheetah_notes").await?;
+        assert_eq!(
+            session.state().status,
+            "error: that name is reserved",
+            "create refuses to shadow the notes table"
+        );
+        assert!(
+            !session
+                .state()
+                .tables
+                .iter()
+                .any(|table| table.name == "_sheetah_notes")
+        );
+
+        session.begin_rename();
+        session.set_rename_draft("_sheetah_links");
+        session.commit_rename().await?;
+        assert_eq!(
+            session.state().status,
+            "error: that name is reserved",
+            "rename refuses reserved names too"
+        );
+        assert_eq!(
+            session.state().tables[0].name,
+            "Sheet1",
+            "the active table kept its name"
+        );
         Ok(())
     }
 }

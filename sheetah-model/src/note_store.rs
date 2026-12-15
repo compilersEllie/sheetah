@@ -6,17 +6,23 @@
 //! [`NoteStore::resolve_link`] searches. Implementations must return the same uid for a note
 //! across calls — the file store persists it in frontmatter, the in-memory store as its map key.
 
+use crate::backend::{Backend, next_table_id};
+use crate::editor::{Index, Pos};
 use crate::error::{Result, SheetahError};
 use crate::note::{
     LinkKind, NoteId, NoteSummary, NoteUid, ParsedNote, UidStatus, ensure_note_uid,
     frontmatter_uid_status, normalize_note_id, parse_note,
 };
+use crate::shape::{FieldId, FieldInfo};
+use crate::table::{Table, TableId, TableName};
+use crate::value::{Value, Values, Values2D};
 use async_trait::async_trait;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
+use tokio::sync::RwLock;
 
 /// Whether `path` names a Markdown note file (case-insensitive `.md`), the
 /// predicate vault watchers use to decide whether a filesystem event matters.
@@ -897,4 +903,348 @@ fn slug_of(path: &Path) -> String {
 
 fn store_error(error: impl std::fmt::Display) -> SheetahError {
     SheetahError::NoteStoreError(error.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Backend store
+//
+// Notes in a reserved table through the plain `Backend` trait, for platforms
+// without a filesystem or for indexed search (spec:
+// docs/cross_surface_notes_tables.md §6.1). No new Backend methods: the table
+// is a normal table, lazily created, with the column order below as its
+// contract. Desktop keeps the file store as the source of truth; a frontend
+// or platform selects this adapter instead.
+
+/// The reserved table name the store owns. Hidden from the session's table
+/// list by [`crate::backend::user_tables`].
+pub const RESERVED_NOTES_TABLE: &str = "_sheetah_notes";
+
+/// Column order of the reserved table: the store's storage contract.
+const COL_UID: usize = 0;
+const COL_NAME: usize = 1;
+const COL_SOURCE: usize = 2;
+const COL_TITLE: usize = 3;
+const COL_TAGS: usize = 4;
+const COL_UPDATED: usize = 5;
+const NOTE_COLUMNS: u32 = 6;
+
+/// One row of the reserved table, in storage order.
+struct NoteRow {
+    /// Grid row position, for update and remove calls.
+    index: u32,
+    uid: String,
+    name: String,
+    source: String,
+    #[allow(dead_code)]
+    title: String,
+    #[allow(dead_code)]
+    tags: String,
+    #[allow(dead_code)]
+    updated: String,
+}
+
+/// The empty reserved table: six text columns, no rows. Column ids draw from
+/// the same space the session uses, so a note row's dimension id starts above
+/// them (see [`BackendNoteStore::next_row_field_id`]).
+fn notes_table() -> Result<Table> {
+    let mut table = Table::named(TableName {
+        name: Some(RESERVED_NOTES_TABLE.to_owned()),
+        clash: 0,
+    });
+    for field_id in 1..=NOTE_COLUMNS {
+        table.shape.add_field(FieldInfo::new(
+            field_id,
+            None,
+            Value::make_info(&String::new()),
+        ))?;
+        table.shape.columns.add(None, field_id)?;
+    }
+    Ok(table)
+}
+
+/// Find the reserved table by name: the store re-resolves it per call, the
+/// same way a relaunch would, so it never persists a stale id.
+async fn find_notes_table(backend: &dyn Backend) -> Result<Option<TableId>> {
+    Ok(backend
+        .list_tables()
+        .await?
+        .into_iter()
+        .find(|table| table.name == RESERVED_NOTES_TABLE)
+        .map(|table| table.id))
+}
+
+/// The reserved table's id, creating it when the backend does not have it.
+/// Callers hold the backend lock; this never locks again.
+async fn ensure_notes_table(backend: &mut dyn Backend) -> Result<TableId> {
+    if let Some(found) = find_notes_table(backend).await? {
+        return Ok(found);
+    }
+    let id = next_table_id(&backend.list_tables().await?);
+    backend.insert(id, notes_table()?).await?;
+    backend.flush().await?;
+    Ok(id)
+}
+
+/// Read every stored row. Rows whose uid cell does not parse are skipped and
+/// reported (a hidden table should still explain its holes); the report
+/// reflects the most recent scan.
+async fn scan_rows(
+    backend: &dyn Backend,
+    table: &TableId,
+    report: &Mutex<Vec<String>>,
+) -> Result<Vec<NoteRow>> {
+    let grid = backend.snapshot(table).await?;
+    let mut skipped = Vec::new();
+    let rows = grid
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, cells)| {
+            let cell = |column: usize| cells.get(column).cloned().unwrap_or_default();
+            let row = NoteRow {
+                index: index as u32,
+                uid: cell(COL_UID),
+                name: cell(COL_NAME),
+                source: cell(COL_SOURCE),
+                title: cell(COL_TITLE),
+                tags: cell(COL_TAGS),
+                updated: cell(COL_UPDATED),
+            };
+            if NoteUid::parse(&row.uid).is_err() {
+                skipped.push(format!(
+                    "notes table row {}: invalid uid {:?}",
+                    index + 1,
+                    row.uid
+                ));
+                return None;
+            }
+            Some(row)
+        })
+        .collect();
+    *report.lock().expect("notes report lock") = skipped;
+    Ok(rows)
+}
+
+/// Parse stored rows into notes, applying the shared frontmatter and link
+/// rules exactly like the file store's scan.
+fn parse_rows(rows: &[NoteRow]) -> Vec<ParsedNote> {
+    rows.iter()
+        .filter_map(|row| {
+            let uid = NoteUid::parse(&row.uid).ok()?;
+            let mut parsed = parse_note(&row.name, &row.source).ok()?;
+            parsed.bind_uid(uid);
+            Some(parsed)
+        })
+        .collect()
+}
+
+/// The stored row for one note: six text cells in contract order.
+fn note_row_values(parsed: &ParsedNote, updated: &str) -> Result<Values> {
+    let cells = vec![
+        parsed.id.uid.to_string(),
+        parsed.id.as_str().to_owned(),
+        parsed.source.clone(),
+        parsed.title().to_owned(),
+        parsed.frontmatter.tags.join(","),
+        updated.to_owned(),
+    ];
+    Ok(cells
+        .into_iter()
+        .map(|cell| Box::new(cell) as Box<dyn Value>)
+        .collect())
+}
+
+/// A free dimension id for a new note row: above every id the table already
+/// uses, rows and columns alike, since one shared space feeds both axes.
+async fn next_row_field_id(backend: &dyn Backend, table: &TableId) -> Result<FieldId> {
+    let table = backend.get(table).await?;
+    let highest = table
+        .shape
+        .columns
+        .order()
+        .iter()
+        .chain(table.shape.rows.order())
+        .copied()
+        .max()
+        .unwrap_or(0);
+    Ok(highest.saturating_add(1))
+}
+
+/// Notes in a backend's reserved table. Clones share the backend and the
+/// scan report, mirroring how sessions clone their store handle.
+#[derive(Clone, Debug)]
+pub struct BackendNoteStore {
+    backend: Arc<RwLock<dyn Backend>>,
+    /// Rows skipped by the most recent scan: uid cells that did not parse.
+    report: Arc<Mutex<Vec<String>>>,
+}
+
+impl BackendNoteStore {
+    /// A store over a backend the workspace (or platform) also uses for tables;
+    /// notes and tables then share one database and one flush lifecycle.
+    pub fn new(backend: Arc<RwLock<dyn Backend>>) -> Self {
+        Self {
+            backend,
+            report: Arc::default(),
+        }
+    }
+
+    fn report(&self) -> Vec<String> {
+        self.report.lock().expect("notes report lock").clone()
+    }
+}
+
+#[async_trait]
+impl NoteStore for BackendNoteStore {
+    async fn list_notes(&self) -> Result<Vec<NoteSummary>> {
+        let backend = self.backend.read().await;
+        let Some(table) = find_notes_table(&*backend).await? else {
+            return Ok(Vec::new());
+        };
+        let rows = scan_rows(&*backend, &table, &self.report).await?;
+        let mut summaries: Vec<_> = parse_rows(&rows)
+            .iter()
+            .map(|note| note.summary())
+            .collect();
+        sort_summaries(&mut summaries);
+        Ok(summaries)
+    }
+
+    async fn get_note(&self, uid: &NoteUid) -> Result<ParsedNote> {
+        let backend = self.backend.read().await;
+        let Some(table) = find_notes_table(&*backend).await? else {
+            return Err(SheetahError::NoteNotFound(*uid));
+        };
+        let rows = scan_rows(&*backend, &table, &self.report).await?;
+        let wanted = uid.to_string();
+        let row = rows
+            .iter()
+            .find(|row| row.uid == wanted)
+            .ok_or(SheetahError::NoteNotFound(*uid))?;
+        let mut parsed = parse_note(&row.name, &row.source)?;
+        parsed.bind_uid(*uid);
+        Ok(parsed)
+    }
+
+    async fn put_note(&mut self, id: &NoteId, source: String) -> Result<ParsedNote> {
+        // Parse before writing: an invalid source never reaches storage.
+        let mut parsed = parse_note(id.as_str(), &source)?;
+        parsed.bind_uid(id.uid);
+        let updated = time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default();
+        let values = note_row_values(&parsed, &updated)?;
+
+        let mut backend = self.backend.write().await;
+        let table = ensure_notes_table(&mut *backend).await?;
+        let rows = scan_rows(&*backend, &table, &self.report).await?;
+        let uid = id.uid.to_string();
+
+        // A different uid holding this name loses it, exactly like the other
+        // stores: the uid is the identity, the name only a label.
+        let mut holder_removed = false;
+        if let Some(holder) = rows
+            .iter()
+            .find(|row| row.name == id.as_str() && row.uid != uid)
+        {
+            backend.remove_row(table, Index::new(holder.index)).await?;
+            holder_removed = true;
+        }
+        // Row positions shifted above; re-read before choosing update or append.
+        let rows = if holder_removed {
+            scan_rows(&*backend, &table, &self.report).await?
+        } else {
+            rows
+        };
+        match rows.iter().find(|row| row.uid == uid) {
+            Some(row) => {
+                backend
+                    .set_data(
+                        table,
+                        &Pos {
+                            column: Index::new(0),
+                            row: Index::new(row.index),
+                        },
+                        Values2D::new(Index::new(NOTE_COLUMNS), Index::new(1), values)?,
+                    )
+                    .await?;
+            }
+            None => {
+                let field_id = next_row_field_id(&*backend, &table).await?;
+                backend
+                    .add_row(table, field_id, Index::new(rows.len() as u32), values)
+                    .await?;
+            }
+        }
+        backend.flush().await?;
+        Ok(parsed)
+    }
+
+    async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
+        let mut backend = self.backend.write().await;
+        let Some(table) = find_notes_table(&*backend).await? else {
+            return Err(SheetahError::NoteNotFound(*uid));
+        };
+        let rows = scan_rows(&*backend, &table, &self.report).await?;
+        let wanted = uid.to_string();
+        let row = rows
+            .iter()
+            .find(|row| row.uid == wanted)
+            .ok_or(SheetahError::NoteNotFound(*uid))?;
+        backend.remove_row(table, Index::new(row.index)).await?;
+        backend.flush().await?;
+        Ok(())
+    }
+
+    async fn bodies_for(&self, uids: &[NoteUid]) -> Vec<(NoteUid, String)> {
+        let backend = self.backend.read().await;
+        let Ok(Some(table)) = find_notes_table(&*backend).await else {
+            return Vec::new();
+        };
+        let Ok(rows) = scan_rows(&*backend, &table, &self.report).await else {
+            return Vec::new();
+        };
+        let by_uid: HashMap<NoteUid, String> = parse_rows(&rows)
+            .iter()
+            .map(|note| (note.id.uid, note.body.clone()))
+            .collect();
+        uids.iter()
+            .filter_map(|uid| by_uid.get(uid).map(|body| (*uid, body.clone())))
+            .collect()
+    }
+
+    async fn backlinks(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
+        let backend = self.backend.read().await;
+        let Some(table) = find_notes_table(&*backend).await? else {
+            return Ok(Vec::new());
+        };
+        let rows = scan_rows(&*backend, &table, &self.report).await?;
+        let all = parse_rows(&rows);
+        let names = all
+            .iter()
+            .find(|note| note.id.uid == *uid)
+            .map(note_names)
+            .unwrap_or_default();
+        let mut backlinks: Vec<_> = all
+            .iter()
+            .filter(|note| is_backlink(note, &names))
+            .map(|note| note.summary())
+            .collect();
+        sort_summaries(&mut backlinks);
+        Ok(backlinks)
+    }
+
+    async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
+        let backend = self.backend.read().await;
+        let Some(table) = find_notes_table(&*backend).await? else {
+            return Ok(None);
+        };
+        let rows = scan_rows(&*backend, &table, &self.report).await?;
+        let all = parse_rows(&rows);
+        let refs: Vec<&ParsedNote> = all.iter().collect();
+        Ok(resolve_in_notes(&refs, target))
+    }
+
+    fn identity_report(&self) -> Vec<String> {
+        self.report()
+    }
 }

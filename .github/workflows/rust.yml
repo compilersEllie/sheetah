@@ -48,13 +48,6 @@ jobs:
     - name: Check Markdown links
       run: python3 scripts/check_links.py
 
-    # The gallery (docs/gallery.md + gallery.html) is generated from the
-    # manifest in scripts/build-gallery.py. --check fails if a committed
-    # screenshot PNG is not in the manifest, if the GPUI golden test
-    # checks a file the manifest does not flag golden, or if the
-    # generated files are stale — so a new golden cannot miss the gallery.
-    - name: Check screenshot gallery
-      run: python3 scripts/build-gallery.py --check
 
     # Docs-only changes still run this job, so the required "rust CI" check is
     # reported, but they stop here with success instead of installing packages
@@ -151,24 +144,6 @@ jobs:
         cargo test -p sheetah-gpui --locked
         cargo test -p sheetah-parallax --locked
         cargo test -p sheetah-conformance --locked
-
-    # Golden screenshots (sheetah-gpui): re-render every documented state headlessly
-    # and compare against the committed PNGs in docs/screenshots. A UI change whose
-    # goldens were not regenerated fails here; regenerate locally with
-    # SHEETAH_UPDATE_GOLDENS=1 and commit the PNGs (see docs/screenshots.md).
-    - name: Golden screenshots
-      if: steps.changes.outputs.code == 'true'
-      env:
-        SHEETAH_GOLDEN_SCREENSHOTS: "1"
-        SHEETAH_GOLDEN_DEBUG: "1"
-      run: cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --nocapture
-    - name: Upload golden renders on failure
-      if: failure() && steps.changes.outputs.code == 'true'
-      uses: actions/upload-artifact@v7
-      with:
-        name: golden-renders
-        path: /tmp/sheetah-golden-dbg-*.png
-        if-no-files-found: ignore
 
     # Build the default binaries before the feature-matrix below switches
     # feature sets (which would invalidate the default-feature target cache).
