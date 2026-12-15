@@ -1580,6 +1580,42 @@ mod tests {
     }
 
     #[test]
+    fn draw_keeps_far_selection_visible_in_large_grid() {
+        let columns = 40usize;
+        let rows = 200usize;
+        let mut cells = Vec::new();
+        let mut row_order = Vec::new();
+        for r in 0..rows {
+            row_order.push(r as u32);
+            let mut row = Vec::new();
+            for c in 0..columns {
+                row.push(format!("r{r}c{c}"));
+            }
+            cells.push(row);
+        }
+        let mut state = state();
+        state.cells = cells;
+        state.row_order = row_order;
+        state.column_names = (0..columns).map(|c| format!("C{c}")).collect();
+        state.column_schemas = vec![ColumnSchema::default(); columns];
+        state.column_field_ids = (1..=columns as u32).collect();
+        state.next_field_id = columns as u32 + 1;
+        state.selected = Pos {
+            column: Index::new(35),
+            row: Index::new(150),
+        };
+        let screen = render_text(&state, 80, 24);
+        assert!(
+            screen.contains("r150c35"),
+            "selected far cell should be rendered:\n{screen}"
+        );
+        assert!(
+            screen.contains("C35"),
+            "selected far column header should be rendered:\n{screen}"
+        );
+    }
+
+    #[test]
     fn draw_renders_status_tables_and_grid() {
         let screen = render_text(&state(), 80, 24);
         assert!(screen.contains("Budget"));
