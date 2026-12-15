@@ -1952,7 +1952,8 @@ impl Demo {
         let sync = self.session.with_state(|state| {
             state.command_step.as_ref().map(|step| {
                 (
-                    step.flow_id == "workspace.switch" && step.free_text,
+                    (step.flow_id == "workspace.switch" || step.flow_id == "workspace.create")
+                        && step.free_text,
                     command_step_signature(state),
                 )
             })
@@ -3996,7 +3997,10 @@ impl Demo {
         // The workspace-directory step browses the real filesystem (the
         // folders this build can actually read/write) instead of relying on
         // a typed path, with read errors shown inline.
-        let browser_rows = if step.flow_id == "workspace.switch" && step.free_text {
+        let browser_rows = if (step.flow_id == "workspace.switch"
+            || step.flow_id == "workspace.create")
+            && step.free_text
+        {
             self.fs_browser_rows(cx, FsBrowserAction::Workspace)
         } else {
             Vec::new()

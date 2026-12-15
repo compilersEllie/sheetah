@@ -265,7 +265,12 @@ fn palette_entries_follow_the_active_table() {
     // Only the Always-context entries are usable with no tables at all.
     assert_eq!(
         ids,
-        vec!["table.new", "table.new-named", "workspace.switch"]
+        vec![
+            "table.new",
+            "table.new-named",
+            "workspace.switch",
+            "workspace.create"
+        ]
     );
 
     let state = crate::session::SpreadsheetState {
@@ -343,6 +348,17 @@ fn workspace_switch_flow_lists_recents_and_new_workspace() {
     let second = next_command_step(&first, new_option.value, &state).expect("path step follows");
     assert!(second.free_text);
     assert_eq!(second.prompt, "Workspace directory");
+}
+
+#[test]
+fn workspace_create_flow_prompts_for_directory() {
+    let state = crate::session::SpreadsheetState::default();
+    let step =
+        multi_step_flow("workspace.create", &state).expect("workspace create flow exists");
+    assert!(step.free_text);
+    assert_eq!(step.title, "Create workspace");
+    assert_eq!(step.prompt, "Workspace directory");
+    assert!(next_command_step(&step, "/tmp/new-ws".to_string(), &state).is_none());
 }
 
 #[test]

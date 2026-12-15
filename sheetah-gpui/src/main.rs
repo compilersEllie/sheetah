@@ -1087,7 +1087,7 @@ impl SheetahApp {
         }
         // (success label, failure label) for the status-line notice.
         let (picked_label, failed_label) = match (step.flow_id, step.answers.len()) {
-            ("workspace.switch", 1) => ("Workspace", "Workspace switch failed"),
+            ("workspace.switch", 1) | ("workspace.create", 0) => ("Workspace", "Workspace switch failed"),
             ("table.import", 1) => ("Imported", "Import failed"),
             ("table.export", 1) => ("Exported to", "Export failed"),
             ("backend.add", 2) => ("Backend added", "Add backend failed"),
@@ -1099,10 +1099,15 @@ impl SheetahApp {
             .unwrap_or_else(|| PathBuf::from("."));
         let session = self.session.clone();
         match (step.flow_id, step.answers.len()) {
-            ("workspace.switch", 1) => {
+            ("workspace.switch", 1) | ("workspace.create", 0) => {
+                let title = if step.flow_id == "workspace.create" {
+                    "Create workspace"
+                } else {
+                    "Switch workspace"
+                };
                 cx.spawn(async move |this, cx| {
                     let picked = rfd::AsyncFileDialog::new()
-                        .set_title("Switch workspace")
+                        .set_title(title)
                         .pick_folder()
                         .await
                         .map(|file| file.path().to_path_buf());

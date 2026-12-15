@@ -391,6 +391,12 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             context: Always,
         },
         PaletteEntry {
+            id: "workspace.create",
+            label: "Create workspace…",
+            command: Command::BeginMultiStep("workspace.create"),
+            context: Always,
+        },
+        PaletteEntry {
             id: "tag.filter",
             label: "Filter by tag",
             command: Command::BeginTagFilter,
@@ -720,6 +726,17 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
                 false,
             ))
         }
+        "workspace.create" => Some(CommandStep {
+            flow_id: "workspace.create",
+            title: "Create workspace",
+            prompt: "Workspace directory".to_string(),
+            draft: String::new(),
+            answers: Vec::new(),
+            options: Vec::new(),
+            selected: 0,
+            free_text: true,
+            allow_blank: true,
+        }),
         _ => None,
     }
 }
