@@ -4198,29 +4198,71 @@ impl Demo {
                 );
             }
             for (ix, option) in options.iter().enumerate() {
+                // Theme answers carry a live preview chip (Aa swatch in the
+                // candidate's own colors + accent dot) in the normal
+                // answer-selection rows, like the GPUI/TUI dropdowns.
+                let preview = if step.flow_id == "appearance.theme" {
+                    ThemePalette::embedded_for_name(&option.value)
+                } else {
+                    None
+                };
+                let mut row = div().text_sm().px_2().py_1().rounded_sm();
+                row = match &preview {
+                    Some(candidate) => row
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(28.))
+                                        .h(px(18.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(Self::packed_color(candidate.border))
+                                        .bg(Self::packed_color(candidate.background))
+                                        .text_color(Self::packed_color(candidate.foreground))
+                                        .text_sm()
+                                        .child("Aa"),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(6.))
+                                        .h(px(6.))
+                                        .rounded_sm()
+                                        .bg(Self::packed_color(candidate.accent)),
+                                ),
+                        )
+                        .child(div().flex_1().text_sm().child(option.label.clone())),
+                    None => row.child(option.label.clone()),
+                };
                 rows.push(
-                    div()
-                        .text_sm()
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .when(ix == step.selected, |row| {
-                            row.bg(primary).text_color(primary_foreground)
-                        })
-                        .child(option.label.clone())
-                        .id(ElementId::named_usize("command-step-option", ix))
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            cx.stop_propagation();
-                            this.dispatch_command(
-                                Command::RunCommandStepOptionAt(ix),
-                                cx,
-                                |this, cx| {
-                                    this.pending_palette_clear = true;
-                                    this.finish_palette_run(cx);
-                                },
-                            );
-                        }))
-                        .into_any_element(),
+                    row.when(ix == step.selected, |row| {
+                        row.bg(primary).text_color(primary_foreground)
+                    })
+                    .id(ElementId::named_usize("command-step-option", ix))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        cx.stop_propagation();
+                        this.dispatch_command(
+                            Command::RunCommandStepOptionAt(ix),
+                            cx,
+                            |this, cx| {
+                                this.pending_palette_clear = true;
+                                this.finish_palette_run(cx);
+                            },
+                        );
+                    }))
+                    .into_any_element(),
                 );
             }
         }
@@ -4234,6 +4276,26 @@ impl Demo {
             self.fs_browser_rows(cx, FsBrowserAction::Workspace)
         } else {
             Vec::new()
+        };
+        // The theme dropdown lists every shipped palette, so its rows
+        // scroll inside a capped height (the phone panel is only 320 tall);
+        // other flows keep their plain stacked rows.
+        let rows_container = if step.flow_id == "appearance.theme" {
+            div()
+                .id("command-step-scroll")
+                .h(px(240.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(rows)
+        } else {
+            div()
+                .id("command-step-rows")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(rows)
         };
         div()
             .flex()
@@ -4253,7 +4315,7 @@ impl Demo {
                     .py_1()
                     .child(format!("{}: {}", step.title, step.prompt)),
             )
-            .child(div().flex().flex_col().gap_1().children(rows))
+            .child(rows_container)
             .child(
                 div()
                     .id("fs-browser-scroll")

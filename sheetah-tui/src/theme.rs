@@ -49,6 +49,19 @@ impl Palette {
         Self::from_theme(&ThemePalette::from_appearance(dir, appearance))
     }
 
+    /// The preview swatch for a candidate theme: its `(background,
+    /// foreground, accent)` as truecolor, for the `Aa` chips in the
+    /// theme picker dropdown. Translucent tokens blend over the
+    /// candidate background, same rule as [`Self::from_theme`].
+    pub fn swatch(theme: &ThemePalette) -> (Color, Color, Color) {
+        let background = channels(theme.background);
+        (
+            Color::Rgb(background.0, background.1, background.2),
+            blended(theme.foreground, background),
+            blended(theme.accent, background),
+        )
+    }
+
     /// Convert a shared model palette, blending translucent tokens over
     /// the palette background.
     pub fn from_theme(theme: &ThemePalette) -> Self {
@@ -133,6 +146,19 @@ mod tests {
             color_mode: ColorMode::Dark,
         });
         assert_eq!(storm.background, Color::Rgb(0x24, 0x28, 0x3b));
+    }
+
+    #[test]
+    fn swatch_carries_the_candidate_colors() {
+        let rip = ThemePalette::embedded_for_name("rip-and-tear").expect("rip theme");
+        assert_eq!(
+            Palette::swatch(&rip),
+            (
+                Color::Rgb(0x2d, 0x2b, 0x55),
+                Color::Rgb(0xb8, 0xb2, 0xf2),
+                Color::Rgb(0xfa, 0xd0, 0x00),
+            )
+        );
     }
 
     #[test]

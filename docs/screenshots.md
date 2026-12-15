@@ -153,6 +153,20 @@ listed in [`settings.md`](settings.md):
 scripts/capture-screenshot.sh gpui-theme-rip-and-tear.png --state theme-rip-and-tear
 ```
 
+![GPUI Switch theme dropdown with per-theme previews](screenshots/gpui-theme-picker.png)
+
+The Switch theme… command's dropdown is the normal answer-selection UI every multi-step
+flow uses, with a live preview on each theme row: an `Aa` chip in the candidate's own
+background/foreground plus a dot in its accent color (visible even on the highlighted row,
+and light themes like Tokyo Night Day carry their pale chip). The TUI renders the same
+chips as truecolor spans and Parallax draws the same chip + dot rows (scrollable, since
+nineteen rows do not fit the phone panel); all three apply on Enter/tap and persist the
+choice:
+
+```bash
+scripts/capture-screenshot.sh gpui-theme-picker.png --state theme-picker
+```
+
 ## GPUI view sorting
 
 ![GPUI grid sorted ascending with the ▲ heading marker](screenshots/gpui-sort-ascending.png)
@@ -403,7 +417,8 @@ That writes `docs/screenshots/multi-table.png`. With no arguments it writes
 `editor` opens the column editor, `notes` switches to the notes view with a seeded temporary
 vault, `notes-editing` opens the notes editor with a cursor and selection, and
 `notes-quick-switch` / `notes-search` open the find overlays, `settings` opens the Settings
-tab, `theme-rip-and-tear` renders the grid in the Rip and Tear palette, and `formula` seeds input cells plus `=SUM(A1:A4)` / `=A1*2+5` formula cells:
+tab, `theme-rip-and-tear` renders the grid in the Rip and Tear palette, `theme-picker`
+opens the Switch theme… dropdown with its preview chips, and `formula` seeds input cells plus `=SUM(A1:A4)` / `=A1*2+5` formula cells:
 
 ```bash
 scripts/capture-screenshot.sh custom.png /tmp/screenshots --keep-db --state editor
