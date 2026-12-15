@@ -6,15 +6,14 @@
 //! [`NoteStore::resolve_link`] searches. Implementations must return the same uid for a note
 //! across calls — the file store persists it in frontmatter, the in-memory store as its map key.
 
-use crate::backend::{Backend, next_table_id};
+use crate::backend::{Backend, ensure_reserved_table, find_reserved_table, next_row_field_id};
 use crate::editor::{Index, Pos};
 use crate::error::{Result, SheetahError};
 use crate::note::{
     LinkKind, NoteId, NoteSummary, NoteUid, ParsedNote, UidStatus, ensure_note_uid,
     frontmatter_uid_status, normalize_note_id, parse_note,
 };
-use crate::shape::{FieldId, FieldInfo};
-use crate::table::{Table, TableId, TableName};
+use crate::table::TableId;
 use crate::value::{Value, Values, Values2D};
 use async_trait::async_trait;
 use std::collections::{BTreeMap, HashMap};
@@ -943,48 +942,6 @@ struct NoteRow {
     updated: String,
 }
 
-/// The empty reserved table: six text columns, no rows. Column ids draw from
-/// the same space the session uses, so a note row's dimension id starts above
-/// them (see [`BackendNoteStore::next_row_field_id`]).
-fn notes_table() -> Result<Table> {
-    let mut table = Table::named(TableName {
-        name: Some(RESERVED_NOTES_TABLE.to_owned()),
-        clash: 0,
-    });
-    for field_id in 1..=NOTE_COLUMNS {
-        table.shape.add_field(FieldInfo::new(
-            field_id,
-            None,
-            Value::make_info(&String::new()),
-        ))?;
-        table.shape.columns.add(None, field_id)?;
-    }
-    Ok(table)
-}
-
-/// Find the reserved table by name: the store re-resolves it per call, the
-/// same way a relaunch would, so it never persists a stale id.
-async fn find_notes_table(backend: &dyn Backend) -> Result<Option<TableId>> {
-    Ok(backend
-        .list_tables()
-        .await?
-        .into_iter()
-        .find(|table| table.name == RESERVED_NOTES_TABLE)
-        .map(|table| table.id))
-}
-
-/// The reserved table's id, creating it when the backend does not have it.
-/// Callers hold the backend lock; this never locks again.
-async fn ensure_notes_table(backend: &mut dyn Backend) -> Result<TableId> {
-    if let Some(found) = find_notes_table(backend).await? {
-        return Ok(found);
-    }
-    let id = next_table_id(&backend.list_tables().await?);
-    backend.insert(id, notes_table()?).await?;
-    backend.flush().await?;
-    Ok(id)
-}
-
 /// Read every stored row. Rows whose uid cell does not parse are skipped and
 /// reported (a hidden table should still explain its holes); the report
 /// reflects the most recent scan.
@@ -1053,22 +1010,6 @@ fn note_row_values(parsed: &ParsedNote, updated: &str) -> Result<Values> {
         .collect())
 }
 
-/// A free dimension id for a new note row: above every id the table already
-/// uses, rows and columns alike, since one shared space feeds both axes.
-async fn next_row_field_id(backend: &dyn Backend, table: &TableId) -> Result<FieldId> {
-    let table = backend.get(table).await?;
-    let highest = table
-        .shape
-        .columns
-        .order()
-        .iter()
-        .chain(table.shape.rows.order())
-        .copied()
-        .max()
-        .unwrap_or(0);
-    Ok(highest.saturating_add(1))
-}
-
 /// Notes in a backend's reserved table. Clones share the backend and the
 /// scan report, mirroring how sessions clone their store handle.
 #[derive(Clone, Debug)]
@@ -1097,7 +1038,7 @@ impl BackendNoteStore {
 impl NoteStore for BackendNoteStore {
     async fn list_notes(&self) -> Result<Vec<NoteSummary>> {
         let backend = self.backend.read().await;
-        let Some(table) = find_notes_table(&*backend).await? else {
+        let Some(table) = find_reserved_table(&*backend, RESERVED_NOTES_TABLE).await? else {
             return Ok(Vec::new());
         };
         let rows = scan_rows(&*backend, &table, &self.report).await?;
@@ -1111,7 +1052,7 @@ impl NoteStore for BackendNoteStore {
 
     async fn get_note(&self, uid: &NoteUid) -> Result<ParsedNote> {
         let backend = self.backend.read().await;
-        let Some(table) = find_notes_table(&*backend).await? else {
+        let Some(table) = find_reserved_table(&*backend, RESERVED_NOTES_TABLE).await? else {
             return Err(SheetahError::NoteNotFound(*uid));
         };
         let rows = scan_rows(&*backend, &table, &self.report).await?;
@@ -1135,7 +1076,8 @@ impl NoteStore for BackendNoteStore {
         let values = note_row_values(&parsed, &updated)?;
 
         let mut backend = self.backend.write().await;
-        let table = ensure_notes_table(&mut *backend).await?;
+        let table =
+            ensure_reserved_table(&mut *backend, RESERVED_NOTES_TABLE, NOTE_COLUMNS).await?;
         let rows = scan_rows(&*backend, &table, &self.report).await?;
         let uid = id.uid.to_string();
 
@@ -1181,7 +1123,7 @@ impl NoteStore for BackendNoteStore {
 
     async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
         let mut backend = self.backend.write().await;
-        let Some(table) = find_notes_table(&*backend).await? else {
+        let Some(table) = find_reserved_table(&*backend, RESERVED_NOTES_TABLE).await? else {
             return Err(SheetahError::NoteNotFound(*uid));
         };
         let rows = scan_rows(&*backend, &table, &self.report).await?;
@@ -1197,7 +1139,7 @@ impl NoteStore for BackendNoteStore {
 
     async fn bodies_for(&self, uids: &[NoteUid]) -> Vec<(NoteUid, String)> {
         let backend = self.backend.read().await;
-        let Ok(Some(table)) = find_notes_table(&*backend).await else {
+        let Ok(Some(table)) = find_reserved_table(&*backend, RESERVED_NOTES_TABLE).await else {
             return Vec::new();
         };
         let Ok(rows) = scan_rows(&*backend, &table, &self.report).await else {
@@ -1214,7 +1156,7 @@ impl NoteStore for BackendNoteStore {
 
     async fn backlinks(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
         let backend = self.backend.read().await;
-        let Some(table) = find_notes_table(&*backend).await? else {
+        let Some(table) = find_reserved_table(&*backend, RESERVED_NOTES_TABLE).await? else {
             return Ok(Vec::new());
         };
         let rows = scan_rows(&*backend, &table, &self.report).await?;
@@ -1235,7 +1177,7 @@ impl NoteStore for BackendNoteStore {
 
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
         let backend = self.backend.read().await;
-        let Some(table) = find_notes_table(&*backend).await? else {
+        let Some(table) = find_reserved_table(&*backend, RESERVED_NOTES_TABLE).await? else {
             return Ok(None);
         };
         let rows = scan_rows(&*backend, &table, &self.report).await?;

@@ -185,7 +185,15 @@ pub enum TreeEvent {
 6. 🚧 GPUI tree sidebar shipped, synced from spreadsheet state; entity-subscription polish
    pending.
 7. ⏳ Parallax tree renderer.
-8. ⏳ Persist directories, links and file ids.
+8. ✅ Persist directories, links and file ids: `TreePersistence` writes the
+   persisted subset (directories and files, with their tree-allocated ids) to the reserved
+   `_sheetah_tree` table and every link to `_sheetah_links`, re-resolving both tables by name
+   per call; `WorkspaceTree::restore_*` replays rows with their original ids, provisions
+   backend/vault roots on demand, resumes allocation above every persisted id, and skips
+   (with a warning) rows whose parent or link endpoints are missing. `WorkspaceSession`
+   saves after every applied `Command::Tree` (write-through). See
+   [`cross_surface_notes_tables.md`](cross_surface_notes_tables.md) §6.1 for the reserved
+   table pattern.
 9. ✅ `TreeCommand` folded into `Command::Tree` and dispatched by `WorkspaceSession`; remaining
    sync/controller wiring follows from slices 4–8.
 
@@ -204,8 +212,12 @@ pub enum TreeEvent {
 
 ## 11. Open questions
 
-1. Should directories be persisted per backend or reconstructed from file paths?
-2. Should links live in frontmatter, a reserved link table, or both?
+1. Answered (slice 8): directories persist in the reserved `_sheetah_tree` table. Path
+   reconstruction is not possible — tables have no paths and the note vault is flat — and the
+   reserved-table pattern matches the notes store.
+2. Answered (slice 8): user-created tree links persist in the reserved `_sheetah_links`
+   table. Note-to-note links stay in note sources (frontmatter/wiki links), which are
+   persisted by being the notes themselves.
 3. Should attachment content be content-addressed (hash) from the start?
 4. Does the CLI gain tree subcommands, or stay table-oriented until the TUI tree ships?
 5. When should `TreeCommand` move into `Command::Tree` and `WorkspaceSession`?

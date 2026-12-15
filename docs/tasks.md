@@ -75,7 +75,6 @@ Detail: [`workspace_tree.md`](workspace_tree.md) §9.
 - [ ] Slice 6 remainder: GPUI tree entity-subscription polish.
 - [ ] Slice 7: shared-model tree renderer for Parallax (today's tree is a
       shell-local synthetic model over session snapshots).
-- [ ] Slice 8: persist directories, links and file ids across launches.
 
 ## 5. Cross-surface notes ↔ tables
 
@@ -150,7 +149,8 @@ slices close what still blocks primary, multi-device, attachment-rich use.
        `Backend` like tables (§5 `BackendNoteStore`), and a real vault
        choice on Parallax instead of config-file/app-private defaults
        (§1.1, §3 vault row). Backup of shell-local or launch-volatile state
-       does not count.
+       does not count. Landed so far: `BackendNoteStore` (§5) and tree persistence
+       (§4 slice 8); the Parallax vault choice remains.
 2. [ ] **Backup/restore (Borg, encrypted repos).** Data safety before
        primary use; also the prerequisite for trusting any later sync.
        Depends on slice 1: back up the persisted, uniform state, not
