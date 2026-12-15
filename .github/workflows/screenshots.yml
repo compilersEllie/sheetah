@@ -1,0 +1,61 @@
+name: screenshots
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    name: regenerate screenshots and gallery
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install system packages
+        uses: awalsh128/cache-apt-pkgs-action@v2
+        with:
+          packages: >-
+            libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers fonts-noto-core
+          version: ubuntu-latest-4
+
+      - name: Regenerate GPUI golden screenshots
+        env:
+          SHEETAH_UPDATE_GOLDENS: "1"
+        run: cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --nocapture
+
+      - name: Regenerate screenshot gallery
+        run: python3 scripts/build-gallery.py
+
+      - name: Check screenshot gallery
+        run: python3 scripts/build-gallery.py --check
+
+      - name: Upload regenerated screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: |
+            docs/screenshots/*.png
+            sheetah-parallax/docs/screenshots/*.png
+            docs/gallery.md
+            docs/gallery.html
