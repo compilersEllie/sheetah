@@ -28,7 +28,7 @@ Stock counts belong in a table. Supplier terms, incidents, and the reorder proce
 
 <section markdown="1">
 
-## The split-brain version
+## The count and the know-how
 
 The stock count is in a spreadsheet. The supplier terms are in an email. The reorder procedure is in someone's head. The incident where a delivery came up short is in a message thread. The count says what you have; nothing says what to do about it.
 

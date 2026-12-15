@@ -28,9 +28,9 @@ The task table is the plan. The notes are the reasons. Sheetah keeps the list yo
 
 <section markdown="1">
 
-## The split-brain version
+## The plan and the reasons
 
-The task list is in a project app. The decision log is in a document. The reason you cut a feature is in a chat thread. The release checklist is in a note nobody opens. The plan and the thinking drift apart until the plan is just a list of words.
+The task list lives in a project app while the decisions behind it scatter across documents and chat threads. The release checklist is a note nobody opens, and the plan and the thinking drift apart until the plan is just a list of words.
 
 For a solo project, the overhead of a full project tool is the problem. You do not need sprints, permissions, and five views. You need a trustworthy list and a place to write down why.
 

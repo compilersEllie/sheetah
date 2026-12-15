@@ -28,11 +28,11 @@ A job search is a pipeline with people in it. The leads table holds the stage an
 
 <section markdown="1">
 
-## The split-brain version
+## The spreadsheet and the human part
 
-The application tracker is a spreadsheet. The interview notes are in a document, a notes app, or your head. The recruiter's name is in an email. The thing you meant to ask about on-call is in a message to yourself.
+The application tracker is one spreadsheet, and everything human about the search spreads across emails, notes apps, and messages you send yourself. The question you meant to ask about on-call is still in your drafts.
 
-The table is good at the pipeline: stage, next step, date. The notebook is good at the human part: who you met, what they cared about, what you want to ask next. Separating them is how follow-ups get missed.
+The table is good at the pipeline: stage, next step, date. The notebook is good at the human part: who you met, what they cared about, what you want to ask next. When they live apart, follow-ups are the first thing to slip.
 
 </section>
 

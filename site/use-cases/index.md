@@ -4,7 +4,7 @@
 
 # Pick the work you're doing.
 
-Eight workflows where a table and a notebook belong together — knowledge work, life and home, and business ops. Each page shows the split, the two halves in Sheetah, three user stories, and exactly what works today versus what is still on the roadmap.
+Eight workflows where a table and a notebook belong together. Each page shows the split, the two halves in Sheetah, three user stories, and exactly what works today versus what is still on the roadmap.
 
 <p class="hero-cta"><a class="btn btn-primary" href="../install.md">Install Sheetah</a> <a class="btn" href="../../docs/gallery.html">See every screen</a></p>
 
@@ -154,10 +154,10 @@ Counts, costs, and reorder points live in the table. Terms, contacts, incidents,
 
 ## Don't see your workflow?
 
-The pattern is the same: anything with a status column, a queue, or a count wants a table. Anything with a reason, a source, or a decision wants a note. If your work lives in both, Sheetah is for you.
+The pattern holds everywhere: counts and statuses want a table, and reasons want a note. If your work lives in both, Sheetah is for you.
 
 <p class="hero-cta"><a class="btn btn-primary" href="../install.md">Install Sheetah</a> <a class="btn" href="../roadmap.md">What's next</a></p>
 
-<p class="muted">Your workflow isn't here yet? <a href="https://discord.gg/sRyBUerCc6">Tell us in the Discord</a> — the next use-case page starts as a conversation.</p>
+<p class="muted">Your workflow isn't here yet? <a href="https://discord.gg/sRyBUerCc6">Tell us in the Discord</a>: the next use-case page starts as a conversation.</p>
 
 </section>
