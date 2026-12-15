@@ -65,7 +65,7 @@ migration PR fills the column.
 | Table switching | ✅ | ✅ | ✅ | ✅ | 🚧 | Partial | GPUI click; TUI `[`/`]`; CLI `show TABLE`. Parallax switches via tree sheets entries and tabs; no dedicated switcher chrome. |
 | Column schema inference and manual override | ✅ | ✅ | ✅ | ➖ | 🚧 | Partial | Column editor in GPUI/TUI/Parallax (manual override); inference is session-side. See [`auto_schema.md`](auto_schema.md). |
 | Column editor (rename + type) | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Tap a column header in Parallax. The edit pencil (`✎` Parallax, pencil glyph GPUI) shows only on the selected column. |
-| Display sort and filters | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Persisted per view. |
+| Display sort and filters | ✅ | ✅ | ✅ | ➖ | 🚧 | Partial | Persisted per view. Parallax: selected-column sort/filter controls and a filter draft row (text field + apply/cancel). |
 | Named views | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Multiple named views per table (create/rename/delete/switch, `v` cycles in TUI); active view persisted per table. Parallax: chip strip above the grid. See [`table_roadmap.md`](table_roadmap.md) slice 4. |
 | Table tag filter | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Drawer filter field (begin/apply/cancel/clear) dispatches shared commands; tag results open the matching table. |
 | CSV import/export | ✅ | ✅ | ✅ | ✅ | 🚧 | Partial | GPUI native file dialogs (import/export, workspace directory); TUI path prompts; CLI takes paths. Parallax uses the Android document picker for CSV import/export with status feedback; workspace directories are browsed in-app over readable roots (the platform layer has no folder picker yet). |

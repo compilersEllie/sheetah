@@ -1406,6 +1406,18 @@ impl SpreadsheetSession {
         }
     }
 
+    pub fn set_filter_draft(&self, text: impl Into<String>) {
+        if let Some(draft) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .filter_draft
+            .as_mut()
+        {
+            draft.text = text.into();
+        }
+    }
+
     pub fn pop_filter_char(&self) {
         if let Some(draft) = self
             .state
