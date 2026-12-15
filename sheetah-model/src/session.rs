@@ -9055,6 +9055,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_switch_multi_step_flow_creates_new_workspace() -> Result<()> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let dir_a = std::env::temp_dir().join(format!("sheetah-flow-a-{unique}"));
+        let dir_b = std::env::temp_dir().join(format!("sheetah-flow-b-{unique}"));
+        std::fs::create_dir_all(&dir_a).expect("create workspace a");
+        std::fs::create_dir_all(&dir_b).expect("create workspace b");
+
+        let session = SpreadsheetSession::opened(backend()).await?;
+        session.switch_workspace(&dir_a).await?;
+        session.create_table().await?;
+        assert_eq!(session.state().tables.len(), 2);
+
+        session
+            .dispatch(Command::BeginMultiStep("workspace.switch"))
+            .await?;
+        let step = session
+            .state()
+            .command_step
+            .clone()
+            .expect("workspace switch step open");
+        let new_ix = step
+            .options
+            .iter()
+            .position(|option| option.value == "\u{1}new")
+            .expect("new workspace option");
+        session
+            .dispatch(Command::RunCommandStepOptionAt(new_ix))
+            .await?;
+
+        let step = session.state().command_step.clone().expect("path step");
+        assert!(step.free_text);
+        assert_eq!(step.prompt, "Workspace directory");
+        session.set_command_step_draft(dir_b.to_string_lossy().into_owned());
+        session.dispatch(Command::Commit).await?;
+
+        assert_eq!(session.state().workspace_dir, Some(dir_b.clone()));
+        assert_eq!(
+            session.state().tables.len(),
+            1,
+            "fresh workspace seeded"
+        );
+        assert!(
+            session
+                .state()
+                .recent_workspaces
+                .iter()
+                .any(|dir| dir == &dir_b),
+            "switched workspace recorded in recents"
+        );
+
+        std::fs::remove_dir_all(&dir_a).ok();
+        std::fs::remove_dir_all(&dir_b).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn persist_workspace_config_writes_backend_list() -> Result<()> {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
