@@ -190,8 +190,9 @@ fn hot_paths(c: &mut Criterion) {
         b.iter(|| black_box(state.clone()));
     });
 
-    // The 2b measure: session.state() is an Arc refcount bump since the
-    // copy-on-write snapshot landed (was a full deep clone, ~367µs).
+    // session.state() is an owned clone of the one open table's session
+    // state (the Arc copy-on-write snapshot was removed with it): guard
+    // its cost against accidental deepening beyond that one table.
     let session = futures::executor::block_on(async {
         let session = memory();
         session.open().await.expect("memory session opens");
@@ -200,7 +201,7 @@ fn hot_paths(c: &mut Criterion) {
         }
         session
     });
-    c.bench_function("session.state() Arc snapshot (1k rows)", |b| {
+    c.bench_function("session.state() owned clone (1k rows)", |b| {
         b.iter(|| black_box(session.state()));
     });
 
