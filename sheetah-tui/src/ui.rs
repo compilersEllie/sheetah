@@ -149,9 +149,15 @@ fn draw_tree(
     } else {
         Style::default().fg(palette.border)
     };
+    let title = state
+        .workspace_dir
+        .as_ref()
+        .and_then(|dir| dir.file_name())
+        .map(|name| format!(" Workspace: {} ", name.to_string_lossy()))
+        .unwrap_or_else(|| " Workspace ".to_string());
     let list = List::new(items).block(
         Block::default()
-            .title(" Workspace ")
+            .title(title)
             .borders(Borders::ALL)
             .border_style(border),
     );
