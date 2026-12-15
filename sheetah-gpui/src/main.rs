@@ -2551,6 +2551,7 @@ impl SheetahApp {
                         let mut row_element = div().flex().child(
                             div()
                                 .w(px(32.))
+                                .h(px(28.))
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
@@ -2580,12 +2581,13 @@ impl SheetahApp {
                                 )
                                 .flex_1()
                                 .min_w(width)
+                                .h(px(28.))
                                 .px_2()
-                                .py_1()
                                 .border_1()
                                 .border_color(grid_theme.border)
                                 .flex()
                                 .items_center()
+                                .overflow_hidden()
                                 .text_sm()
                                 .child(markdown_cell_text(
                                     grid_state.as_ref(),
