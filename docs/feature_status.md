@@ -107,6 +107,7 @@ persistent builds).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Local SQLite persistence | ✅ | ✅ | ✅ | ✅ | ✅ | Shipped | `sheetah.sqlite` by default in the workspace; shells attach the workspace config at startup. Parallax persists to the workspace dir (desktop) or app-private files dir (Android). |
 | Multiple workspace backends | ✅ | ✅ | ✅ | ✅ | 🚧 | Partial | Backend manager palette flows (add/switch/remove with confirmation) in GPUI/TUI/Parallax, persisted to `sheetah.workspace.json`; CLI `backends` list/add/remove (`--yes` required). Import targets a chosen backend; export reads any backend's tables. Parallax: model multi-step flows render in the palette panel; no dedicated switcher UI. |
+| Workspace switch/create | ✅ | 🚧 | 🚧 | ✅ | 🚧 | Partial | Model `workspace.switch`/`workspace.create` palette flows; GPUI/Parallax handle the path step and re-root notes; TUI drives the generic step and re-roots notes; CLI `workspace show|create|switch` records the active workspace. No dedicated workspace switcher/create UI yet (palette/CLI only). |
 | In-memory backend | ✅ | ➖ | ➖ | ➖ | ✅ | Shipped | Tests and conformance. Parallax fallback for builds without the SQLite feature. |
 | CSV backend | 🚧 | ➖ | ➖ | ➖ | ⏳ | Partial | Planned stub in `backends/`. |
 | Postgres / `sqlx` | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | Planned | |

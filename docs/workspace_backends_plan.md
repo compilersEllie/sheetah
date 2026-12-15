@@ -88,10 +88,16 @@ canonicalized to ids on write.
   the workspace file. Wired in GPUI/TUI/Parallax palette flows and the CLI
   (`backends` subcommands, removal requires `--yes`). Import targets a
   chosen backend; export reads any backend's tables.
-- Workspace switcher + create-workspace flow in every shell (GPUI
+- 🚧 Workspace switcher + create-workspace flow in every shell (GPUI
   sidebar, TUI, Parallax), backed by `Command`s per the frontend contract
   (`docs/frontend_contract.md`, landing with #122), using the facade
-  (`WorkspaceConfig`, `ColorMode` are exported).
+  (`WorkspaceConfig`, `ColorMode` are exported). Palette command flows
+  `workspace.switch` and `workspace.create` land in the model; GPUI/Parallax
+  handle the path step (native picker / in-app browser) and re-root notes;
+  TUI drives the generic step and re-roots notes; CLI exposes
+  `workspace show|create|switch`. Still missing: a dedicated workspace
+  switcher/create affordance in the GPUI sidebar and Parallax/TUI chrome
+  (palette is the current UI).
 - File tree sidebar fed by the Phase B loader on every shell; appearance
   settings persisted through the config from Phase A.
 
