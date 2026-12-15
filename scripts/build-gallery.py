@@ -582,6 +582,22 @@ ENTRIES = [
         "detail": "screenshots.md#parallax-android-screenshots",
     },
     {
+        "file": "sheetah-parallax/docs/screenshots/theme-picker-dark.png",
+        "title": "Theme picker on Android",
+        "surface": "android",
+        "capability": "Settings, storage & backends",
+        "caption": (
+            "Switch theme… in the palette opens the shared "
+            "answer-selection dropdown on the touch shell: every "
+            "shipped palette with a live preview chip (Tokyo Night "
+            "Day's pale swatch, Catppuccin Mocha's yellow accent "
+            "dot), the list scrolling inside its capped panel. "
+            "Tapping a row applies the palette across the shell."
+        ),
+        "trigger": "Tap the Rising Bars palette button, run Switch theme…, tap a theme.",
+        "detail": "screenshots.md#parallax-android-screenshots",
+    },
+    {
         "file": "sheetah-parallax/docs/screenshots/column-editor-dark.png",
         "title": "Column editor on Android",
         "surface": "android",
