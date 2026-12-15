@@ -91,7 +91,6 @@ canonicalized to ids on write.
 - 🚧 Workspace switcher + create-workspace flow in every shell (GPUI
   sidebar, TUI, Parallax), backed by `Command`s per the frontend contract
   (`docs/frontend_contract.md`, landing with #122), using the facade
-<<<<<<< HEAD
   (`WorkspaceConfig`, `ColorMode` are exported). Palette command flows
   `workspace.switch` and `workspace.create` land in the model; GPUI/Parallax
   drawers expose a workspace switcher row and handle the path step (native

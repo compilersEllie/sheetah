@@ -1619,12 +1619,6 @@ impl SheetahApp {
             drawer = drawer.child(
                 div()
                     .id("workspace-switcher")
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.surface_hover))
                     .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
@@ -1632,16 +1626,9 @@ impl SheetahApp {
                     }))
                     .child(
                         div()
-                            .flex_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(format!("Workspace: {shown}")),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("Switch"),
                     ),
             );
         }
