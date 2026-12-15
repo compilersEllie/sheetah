@@ -35,7 +35,7 @@ mkdir -p "$output_dir"
 work=$(mktemp -d /tmp/opencode/sheetah-gpui-shots.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 
-database="$workspace_root/sheetah-gpui/sheetah.sqlite"
+database="$workspace_root/sheetah-gpui/sheetah/sheetah.sqlite"
 rm -f "$database"
 
 # Let the app seed a fresh Sheet1 database before applying the demo schema overrides.
