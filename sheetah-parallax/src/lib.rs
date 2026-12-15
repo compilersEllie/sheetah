@@ -4443,10 +4443,14 @@ impl Demo {
                                     .child("Filter")
                                     .on_click(cx.listener(|this, _, _window, cx| {
                                         this.seed_tag_filter_field = true;
-                                        this.dispatch_command(Command::BeginTagFilter, cx, |this, cx| {
-                                            this.show_menu = true;
-                                            cx.notify();
-                                        });
+                                        this.dispatch_command(
+                                            Command::BeginTagFilter,
+                                            cx,
+                                            |this, cx| {
+                                                this.show_menu = true;
+                                                cx.notify();
+                                            },
+                                        );
                                     })),
                             )
                             .when(tag_filter_active.is_some(), |row| {
@@ -4480,11 +4484,15 @@ impl Demo {
                                         .size(ControlSize::Small)
                                         .child("Apply")
                                         .on_click(cx.listener(|this, _, _window, cx| {
-                                            this.dispatch_command(Command::Commit, cx, |this, cx| {
-                                                this.pending_tag_filter_clear = true;
-                                                this.seed_tag_filter_field = false;
-                                                cx.notify();
-                                            });
+                                            this.dispatch_command(
+                                                Command::Commit,
+                                                cx,
+                                                |this, cx| {
+                                                    this.pending_tag_filter_clear = true;
+                                                    this.seed_tag_filter_field = false;
+                                                    cx.notify();
+                                                },
+                                            );
                                         })),
                                 )
                                 .child(
@@ -4492,11 +4500,15 @@ impl Demo {
                                         .size(ControlSize::Small)
                                         .child(glyph("✕"))
                                         .on_click(cx.listener(|this, _, _window, cx| {
-                                            this.dispatch_command(Command::Cancel, cx, |this, cx| {
-                                                this.pending_tag_filter_clear = true;
-                                                this.seed_tag_filter_field = false;
-                                                cx.notify();
-                                            });
+                                            this.dispatch_command(
+                                                Command::Cancel,
+                                                cx,
+                                                |this, cx| {
+                                                    this.pending_tag_filter_clear = true;
+                                                    this.seed_tag_filter_field = false;
+                                                    cx.notify();
+                                                },
+                                            );
                                         })),
                                 ),
                         )
@@ -6636,6 +6648,7 @@ mod tests {
             assert_eq!(state.tag_filter, None);
             assert!(state.tag_results.is_empty());
             assert!(!state.tag_filter_editing);
+            assert!(state.tag_filter_draft.is_empty());
         });
     }
 
