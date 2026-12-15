@@ -2808,6 +2808,14 @@ impl Demo {
         self.dispatch_command(Command::Cancel, cx, |_, cx| cx.notify());
     }
 
+    fn begin_tag_filter(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_command(Command::BeginTagFilter, cx, |_, cx| cx.notify());
+    }
+
+    fn clear_tag_filter(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_command(Command::ClearTagFilter, cx, |_, cx| cx.notify());
+    }
+
     /// Open the column editor for `column` and seed its name field.
     fn begin_column_editor(&mut self, column: u32, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(name) = open_column_editor(&self.session, column) {
@@ -4814,6 +4822,47 @@ impl Demo {
             .gap_1()
             .children(view_chips);
 
+        let tag_filter_row =
+            {
+                let active = state.tag_filter.clone();
+                let editing = state.tag_filter_editing;
+                let draft = state.tag_filter_draft.clone();
+                let mut row =
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_sm().child("Tag:"))
+                        .child(div().text_sm().child(match &active {
+                            Some(tag) => format!("#{tag}"),
+                            None => "(none)".to_string(),
+                        }))
+                        .child(Button::new("tag-filter-begin").child("Filter").on_click(
+                            cx.listener(|this, _, _window, cx| this.begin_tag_filter(cx)),
+                        ));
+                if active.is_some() {
+                    row =
+                        row.child(Button::new("tag-filter-clear").child("Clear").on_click(
+                            cx.listener(|this, _, _window, cx| this.clear_tag_filter(cx)),
+                        ));
+                }
+                if editing {
+                    row = row
+                        .child(div().text_sm().child(format!("draft: {draft}")))
+                        .child(Button::new("tag-filter-apply").child("Apply").on_click(
+                            cx.listener(|this, _, _window, cx| {
+                                this.dispatch_command(Command::Commit, cx, |_, cx| cx.notify())
+                            }),
+                        ))
+                        .child(Button::new("tag-filter-cancel").child("Cancel").on_click(
+                            cx.listener(|this, _, _window, cx| {
+                                this.dispatch_command(Command::Cancel, cx, |_, cx| cx.notify())
+                            }),
+                        ));
+                }
+                row
+            };
+
         let editor_column = state.column_editor.as_ref().map(|editor| editor.column);
         let all_widths: Vec<u16> = state
             .desired_column_widths()
@@ -5085,6 +5134,7 @@ impl Demo {
             .gap_2()
             .p_4()
             .child(views_row)
+            .child(tag_filter_row)
             .child(header)
             .children(editor_row)
             .child(

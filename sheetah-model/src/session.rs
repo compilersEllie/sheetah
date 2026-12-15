@@ -1907,7 +1907,7 @@ impl SpreadsheetSession {
     }
 
     pub fn set_tag_filter_draft(&self, text: impl Into<String>) {
-        let mut state = self.state_mut();
+        let mut state = self.state.lock().expect("session state lock");
         state.tag_filter_editing = true;
         state.tag_filter_draft = text.into();
     }
