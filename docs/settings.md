@@ -83,7 +83,8 @@ chosen workspace directory.
   `tokyo-night-day`* — every Catppuccin flavor — `catppuccin-mocha`, `catppuccin-frappe`,
   `catppuccin-macchiato`, `catppuccin-latte`* — and a selection of widely used themes:
   `dracula`, `one-dark`, `gruvbox-dark`, `nord`, `solarized-dark`, `solarized-light`*,
-  `rose-pine`, `rose-pine-moon`, `rose-pine-dawn`*, `night-owl`, plus `rip-and-tear`, the
+  `rose-pine`, `rose-pine-moon`, `rose-pine-dawn`*, `night-owl`, `burgundy`,
+  `monokai-pro-ristretto`, plus `rip-and-tear`, the
   purple Shades of Purple palette from
   [`erwstout/ripntear-vscode`](https://github.com/erwstout/ripntear-vscode) (aliases
   `shades-of-purple` and `ripntear` also resolve; `tokyo-night-light` aliases

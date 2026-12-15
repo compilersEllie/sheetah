@@ -342,6 +342,8 @@ fn theme_flow_lists_every_embedded_theme() {
         "tokyo-night-storm",
         "tokyo-night-day",
         "dracula",
+        "burgundy",
+        "monokai-pro-ristretto",
         "rip-and-tear",
     ] {
         assert!(values.contains(&expected), "theme flow missing {expected}");

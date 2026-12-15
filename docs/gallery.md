@@ -14,8 +14,8 @@ Prefer browsing? The same manifest renders a standalone
 [HTML gallery](gallery.html) — open it directly (relative image
 paths, no build step) and filter by surface.
 
-**36 views** · 37 committed PNGs (one golden is
-committed under two filenames) · 16 CI-golden renders · 16 desktop (golden) · 8 terminal · 11 android · 1 legacy
+**37 views** · 38 committed PNGs (one golden is
+committed under two filenames) · 17 CI-golden renders · 17 desktop (golden) · 8 terminal · 11 android · 1 legacy
 
 ## At a glance
 
@@ -31,11 +31,11 @@ Capability rows link to the shot that shows it on each surface.
 | Validation & editing safety |  | [Invalid drafts stay editable](#invalid-drafts-stay-editable) |  |
 | Notes & PKM | [Notes: rendered Markdown and PKM links](#notes-rendered-markdown-and-pkm-links)<br>[Notes editor: live preview with cursor](#notes-editor-live-preview-with-cursor) |  | [Note editor on Android](#note-editor-on-android)<br>[Rendered guide note on Android](#rendered-guide-note-on-android)<br>[Tappable links and backlinks on Android](#tappable-links-and-backlinks-on-android) |
 | Note search & switching | [Notes quick switcher](#notes-quick-switcher)<br>[Full-text note search](#full-text-note-search) |  |  |
-| Settings, storage & backends | [Settings tab](#settings-tab)<br>[Rip and Tear theme](#rip-and-tear-theme)<br>[Theme picker dropdown](#theme-picker-dropdown) | [Backend tree in the terminal](#backend-tree-in-the-terminal) | [Theme picker on Android](#theme-picker-on-android)<br>[Settings on Android](#settings-on-android) |
+| Settings, storage & backends | [Settings tab](#settings-tab)<br>[Rip and Tear theme](#rip-and-tear-theme)<br>[Burgundy theme](#burgundy-theme)<br>[Theme picker dropdown](#theme-picker-dropdown) | [Backend tree in the terminal](#backend-tree-in-the-terminal) | [Theme picker on Android](#theme-picker-on-android)<br>[Settings on Android](#settings-on-android) |
 
 ## Contents
 
-- [Desktop — GPUI golden tour](#desktop--gpui-golden-tour) (16 views)
+- [Desktop — GPUI golden tour](#desktop--gpui-golden-tour) (17 views)
 - [Terminal — ratatui TUI](#terminal--ratatui-tui) (8 views)
 - [Android — Parallax shell](#android--parallax-shell) (11 views)
 - [Where it started](#where-it-started) (1 view)
@@ -192,9 +192,19 @@ The gear in the Files drawer (or the Settings tab) opens Appearance (Auto/Light/
 
 **Desktop (golden)** · CI golden · `RipAndTearTheme (--state theme-rip-and-tear)` · capability: Settings, storage & backends
 
-The seeded grid rendered in Rip and Tear, the purple Shades of Purple palette (deep violet surfaces, lavender text, yellow accent on the selected cell). One of nineteen shipped themes — every Tokyo Night style, all Catppuccin flavors, Dracula, One Dark, Gruvbox, Nord, Solarized, Rosé Pine, and Night Owl — picked from Settings → Theme or the Switch theme… command.
+The seeded grid rendered in Rip and Tear, the purple Shades of Purple palette (deep violet surfaces, lavender text, yellow accent on the selected cell). One of twenty-one shipped themes — every Tokyo Night style, all Catppuccin flavors, Dracula, One Dark, Gruvbox, Nord, Solarized, Rosé Pine, Night Owl, Burgundy, and Monokai Pro Ristretto — picked from Settings → Theme or the Switch theme… command.
 
 *Get there:* Settings → Theme → Rip and Tear, or : → Switch theme…. [Full caption and regeneration](screenshots.md#gpui-themes)
+
+### Burgundy theme
+
+![Burgundy theme](screenshots/gpui-theme-burgundy.png)
+
+**Desktop (golden)** · CI golden · `BurgundyTheme (--state theme-burgundy)` · capability: Settings, storage & backends
+
+The seeded grid rendered in Burgundy, the deep-wine entry: near-black maroon surfaces, pale rose text, and a crimson accent filling the selected cell. Monokai Pro Ristretto ships alongside it as the warm burgundy-brown named palette.
+
+*Get there:* Settings → Theme → Burgundy, or : → Switch theme…. [Full caption and regeneration](screenshots.md#gpui-themes)
 
 ### Theme picker dropdown
 

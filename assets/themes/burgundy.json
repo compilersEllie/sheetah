@@ -1,0 +1,21 @@
+{
+  "name": "Burgundy",
+  "mode": "dark",
+  "colors": {
+    "background": "#2e0b16",
+    "foreground": "#f7e6eb",
+    "panel.background": "#200711",
+    "editor.background": "#3b1120",
+    "surface.background": "#471827",
+    "surface.hover": "#551f31",
+    "border": "#74304a",
+    "selected.background": "#83283f",
+    "accent": "#f43f5e",
+    "accent.foreground": "#2e0b16",
+    "muted.foreground": "#b48395",
+    "danger.background": "#691c28",
+    "base.red": "#ff4757",
+    "link": "#ff8fa3",
+    "code.background": "#ffffff14"
+  }
+}

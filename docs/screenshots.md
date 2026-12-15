@@ -142,15 +142,26 @@ scripts/capture-screenshot.sh gpui-settings.png --state settings
 
 ![GPUI grid in the purple Rip and Tear theme](screenshots/gpui-theme-rip-and-tear.png)
 
-Nineteen palettes ship embedded (every Tokyo Night style, all Catppuccin flavors, Dracula,
-One Dark, Gruvbox, Nord, Solarized, Rosé Pine, Night Owl, and Rip and Tear — the purple
-Shades of Purple palette). This capture is the seeded grid with Rip and Tear active: deep
-violet surfaces, lavender text, and the yellow accent on the selected cell. Pick a theme in
-Settings → Theme or via the palette's Switch theme… command; the settings-file stems are
-listed in [`settings.md`](settings.md):
+Twenty-one palettes ship embedded (every Tokyo Night style, all Catppuccin flavors, Dracula,
+One Dark, Gruvbox, Nord, Solarized, Rosé Pine, Night Owl, Burgundy and Monokai Pro
+Ristretto — the reds — and Rip and Tear, the purple Shades of Purple palette). This
+capture is the seeded grid with Rip and Tear active: deep violet surfaces, lavender text,
+and the yellow accent on the selected cell. Pick a theme in Settings → Theme or via the
+palette's Switch theme… command; the settings-file stems are listed in
+[`settings.md`](settings.md):
 
 ```bash
 scripts/capture-screenshot.sh gpui-theme-rip-and-tear.png --state theme-rip-and-tear
+```
+
+![GPUI grid in the Burgundy theme](screenshots/gpui-theme-burgundy.png)
+
+Burgundy is the deep-wine entry (near-black maroon surfaces, crimson accent on the selected
+cell); Monokai Pro Ristretto is its warm burgundy-brown named counterpart. Both ride the
+same picker/dropdown previews as every other theme:
+
+```bash
+scripts/capture-screenshot.sh gpui-theme-burgundy.png --state theme-burgundy
 ```
 
 ![GPUI Switch theme dropdown with per-theme previews](screenshots/gpui-theme-picker.png)
@@ -160,7 +171,7 @@ flow uses, with a live preview on each theme row: an `Aa` chip in the candidate'
 background/foreground plus a dot in its accent color (visible even on the highlighted row,
 and light themes like Tokyo Night Day carry their pale chip). The TUI renders the same
 chips as truecolor spans and Parallax draws the same chip + dot rows (scrollable, since
-nineteen rows do not fit the phone panel); all three apply on Enter/tap and persist the
+twenty-one rows do not fit the phone panel); all three apply on Enter/tap and persist the
 choice:
 
 ```bash
@@ -418,7 +429,8 @@ That writes `docs/screenshots/multi-table.png`. With no arguments it writes
 `editor` opens the column editor, `notes` switches to the notes view with a seeded temporary
 vault, `notes-editing` opens the notes editor with a cursor and selection, and
 `notes-quick-switch` / `notes-search` open the find overlays, `settings` opens the Settings
-tab, `theme-rip-and-tear` renders the grid in the Rip and Tear palette, `theme-picker`
+tab, `theme-rip-and-tear` renders the grid in the Rip and Tear palette, `theme-burgundy`
+renders it in Burgundy, `theme-picker`
 opens the Switch theme… dropdown with its preview chips, and `formula` seeds input cells plus `=SUM(A1:A4)` / `=A1*2+5` formula cells:
 
 ```bash
