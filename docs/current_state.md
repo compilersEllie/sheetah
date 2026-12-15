@@ -44,7 +44,9 @@ are historical/future targets; the shipped thin slice is described in
   `TreeView`) and its capability groups; `content` syncs workspace backends/tables and the note
   vault into the tree, and `workspace_session` coordinates tree commands with spreadsheet
   dispatch (notes commands are dispatched by `NotesSession` directly until its keymap moves into
-  the model). See [`workspace_tree.md`](workspace_tree.md).
+  the model). See [`workspace_tree.md`](workspace_tree.md). Workspace switching/creation is exposed
+  as `workspace.switch`/`workspace.create` command flows (and the CLI `workspace show|create|switch`
+  subcommand), switching the active workspace and re-rooting notes.
   `BackendOptions::local_sqlite()` supplies the default database options (the settings layer can
   override the path), and table navigation wraps in the session. The persistence seam is `Backend` (`insert`, `get`,
   `list_tables`, `rename_table`, `remove_table`, tag methods, `set_column_schema`, `active_table`,
