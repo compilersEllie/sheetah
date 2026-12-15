@@ -1,6 +1,6 @@
 //! Tests for command dispatch across the workspace tree and spreadsheet sessions.
 
-use crate::backend::BackendOptions;
+use crate::backend::{Backend, BackendOptions};
 use crate::backends::in_memory::InMemoryBackend;
 use crate::command::{Command, CommandOutcome};
 use crate::note_store::InMemoryNoteStore;
@@ -62,4 +62,76 @@ async fn the_spreadsheet_session_rejects_tree_commands() {
         }))
         .await;
     assert!(error.is_err(), "tree commands belong to WorkspaceSession");
+}
+
+#[tokio::test]
+async fn tree_structure_persists_across_a_relaunch() {
+    let handle: Arc<RwLock<dyn Backend>> =
+        Arc::new(RwLock::new(InMemoryBackend::new(BackendOptions {
+            name: "persisted".to_string(),
+            version: "0".to_string(),
+            relative_path: "memory".into(),
+        })));
+    let notes = || NotesSession::new(Arc::new(RwLock::new(InMemoryNoteStore::new())));
+
+    let directory_id;
+    {
+        let spreadsheet = SpreadsheetSession::opened(Arc::clone(&handle))
+            .await
+            .expect("open spreadsheet");
+        let mut session = WorkspaceSession::persisted(spreadsheet, notes(), Arc::clone(&handle));
+        assert!(
+            session.open_tree().await.expect("open tree").is_empty(),
+            "a fresh backend has no rows"
+        );
+        session
+            .dispatch(Command::Tree(TreeCommand::AddBackend {
+                name: "Finance".to_string(),
+            }))
+            .await
+            .expect("add backend");
+        session
+            .dispatch(Command::Tree(TreeCommand::CreateDirectory {
+                parent: NodeId::Backend("Finance".to_string()),
+                name: "2026".to_string(),
+            }))
+            .await
+            .expect("create directory");
+        let _ = session.take_tree_deltas();
+        directory_id = session
+            .tree()
+            .roots()
+            .first()
+            .and_then(|root| session.tree().children(root).first().cloned())
+            .expect("directory under the backend root");
+    }
+
+    // A relaunch: same backend, brand-new session.
+    let spreadsheet = SpreadsheetSession::opened(Arc::clone(&handle))
+        .await
+        .expect("reopen spreadsheet");
+    let mut relaunched = WorkspaceSession::persisted(spreadsheet, notes(), Arc::clone(&handle));
+    assert!(
+        relaunched.open_tree().await.expect("open tree").is_empty(),
+        "the directory and its root are restored silently; there is nothing dangling"
+    );
+    let root = relaunched
+        .tree()
+        .roots()
+        .into_iter()
+        .find(|node| matches!(node, NodeId::Backend(name) if name == "Finance"))
+        .expect("backend root restored");
+    let restored = relaunched.tree().children(&root).first().cloned();
+    assert_eq!(
+        restored.as_ref(),
+        Some(&directory_id),
+        "ids keep their meaning"
+    );
+    assert_eq!(
+        relaunched
+            .tree()
+            .node(&directory_id)
+            .map(|node| node.name.as_str()),
+        Some("2026")
+    );
 }
