@@ -174,10 +174,7 @@ async fn dispatch_insert_column_at(session: &SpreadsheetSession) {
 }
 
 async fn dispatch_delete_column(session: &SpreadsheetSession) {
-    // Main still models column delete as request+confirm; chain both so touch
-    // dispatch is immediate like the existing table-delete path.
-    dispatch(session, Command::RequestDeleteColumn).await;
-    dispatch(session, Command::Commit).await;
+    dispatch(session, Command::DeleteColumn).await;
 }
 
 async fn dispatch_move_column(session: &SpreadsheetSession, delta: i32) {
