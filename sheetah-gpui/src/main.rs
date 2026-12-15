@@ -2172,20 +2172,7 @@ impl SheetahApp {
         for (ix, (stem, candidate)) in crate::theme::available_themes().into_iter().enumerate() {
             let selected = theme.name == candidate.name;
             let mode_label = candidate.mode.label();
-            let swatch = div()
-                .flex_none()
-                .w(px(30.))
-                .h(px(20.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_sm()
-                .border_1()
-                .border_color(candidate.border)
-                .bg(candidate.background)
-                .text_color(candidate.foreground)
-                .text_xs()
-                .child("Aa");
+            let swatch = theme_preview_chip(&candidate);
             let mut row = div()
                 .id(format!("theme-option-{ix}"))
                 .flex()
@@ -3126,7 +3113,19 @@ impl SheetahApp {
                         .into_any_element(),
                 );
             } else {
+                // Theme answers carry a live preview chip in the normal
+                // dropdown rows (the Switch theme… flow): resolve each
+                // option stem to its palette once for the whole panel.
+                let theme_candidates = if step.flow_id == "appearance.theme" {
+                    crate::theme::available_themes()
+                } else {
+                    Vec::new()
+                };
                 for (index, option) in options.iter().enumerate() {
+                    let preview = theme_candidates
+                        .iter()
+                        .find(|(stem, _)| stem.eq_ignore_ascii_case(&option.value))
+                        .map(|(_, candidate)| candidate);
                     let mut row = div()
                         .id(format!("command-step-option-{index}"))
                         .px_2()
@@ -3135,8 +3134,16 @@ impl SheetahApp {
                         .cursor_pointer()
                         .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                             this.run_command(Command::RunCommandStepOptionAt(index), cx);
-                        }))
-                        .child(option.label.clone());
+                        }));
+                    row = match preview {
+                        Some(candidate) => row
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(theme_preview_chip(candidate))
+                            .child(div().flex_1().min_w_0().child(option.label.clone())),
+                        None => row.child(option.label.clone()),
+                    };
                     row = if index == step.selected {
                         row.bg(theme.accent).text_color(theme.accent_foreground)
                     } else {
@@ -3921,6 +3928,7 @@ enum ScreenshotState {
     CommandPalette,
     SettingsPage,
     RipAndTearTheme,
+    ThemePicker,
 }
 
 #[cfg(test)]
@@ -3939,6 +3947,7 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "command-palette" => ScreenshotState::CommandPalette,
         "settings" => ScreenshotState::SettingsPage,
         "theme-rip-and-tear" => ScreenshotState::RipAndTearTheme,
+        "theme-picker" => ScreenshotState::ThemePicker,
         _ => ScreenshotState::Default,
     }
 }
@@ -3980,6 +3989,42 @@ fn app_window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
         window_decorations: Some(WindowDecorations::Client),
         ..Default::default()
     }
+}
+
+/// A theme preview chip: an `Aa` swatch in the candidate palette's own
+/// background/foreground/border, plus a dot in its accent (the signature
+/// color that distinguishes otherwise-similar dark themes). Shared by the
+/// Settings theme picker and the Switch theme… dropdown rows.
+fn theme_preview_chip(candidate: &Theme) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .flex_none()
+                .w(px(30.))
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .border_1()
+                .border_color(candidate.border)
+                .bg(candidate.background)
+                .text_color(candidate.foreground)
+                .text_xs()
+                .child("Aa"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .w(px(6.))
+                .h(px(6.))
+                .rounded_sm()
+                .bg(candidate.accent),
+        )
 }
 
 fn button(
@@ -4956,6 +5001,10 @@ mod tests {
             screenshot_state("theme-rip-and-tear"),
             ScreenshotState::RipAndTearTheme
         );
+        assert_eq!(
+            screenshot_state("theme-picker"),
+            ScreenshotState::ThemePicker
+        );
         assert_eq!(screenshot_state("notes"), ScreenshotState::Notes);
         assert_eq!(
             screenshot_state("notes-editing"),
@@ -5731,6 +5780,25 @@ mod tests {
                 });
                 cx.run_until_parked();
             }
+            ScreenshotState::ThemePicker => {
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.session.begin_multi_step("appearance.theme");
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                // A late-completing startup `open()` can reset the session
+                // state during the park above; reopen if so (see the
+                // command-palette arm).
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    if this.session.state().command_step.is_none() {
+                        this.session.begin_multi_step("appearance.theme");
+                        cx.notify();
+                    }
+                });
+                cx.run_until_parked();
+            }
             ScreenshotState::Default => {}
         }
         cx.update(|app| app.refresh_windows());
@@ -5943,6 +6011,7 @@ mod tests {
                 ScreenshotState::RipAndTearTheme,
                 &["gpui-theme-rip-and-tear.png"],
             ),
+            (ScreenshotState::ThemePicker, &["gpui-theme-picker.png"]),
         ];
         for (state, files) in cases {
             reset_screenshot_db();

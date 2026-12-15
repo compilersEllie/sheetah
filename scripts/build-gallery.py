@@ -359,6 +359,25 @@ ENTRIES = [
         "trigger": "Settings → Theme → Rip and Tear, or : → Switch theme….",
         "detail": "screenshots.md#gpui-themes",
     },
+    {
+        "file": "docs/screenshots/gpui-theme-picker.png",
+        "title": "Theme picker dropdown",
+        "surface": "desktop",
+        "capability": "Settings, storage & backends",
+        "golden": True,
+        "state": "ThemePicker (--state theme-picker)",
+        "caption": (
+            "The Switch theme… command opens the shared answer-"
+            "selection dropdown with a live preview per row: an Aa "
+            "chip in the candidate's own colors plus a dot in its "
+            "accent (Tokyo Night Storm's blue, Catppuccin Mocha's "
+            "yellow), Light themes included. The same previews ride "
+            "the normal step rows in the TUI and Parallax shells; "
+            "type to filter, Enter applies."
+        ),
+        "trigger": "Press : in the grid, run Switch theme…, or use the Commands button's palette.",
+        "detail": "screenshots.md#gpui-themes",
+    },
     # --- Terminal (manual tmux captures) ----------------------------------
     {
         "file": "docs/screenshots/tui.png",
