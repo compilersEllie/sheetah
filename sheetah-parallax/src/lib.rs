@@ -4714,9 +4714,6 @@ impl Demo {
                     .unwrap_or_else(|| "Workspace".to_string());
                 div()
                     .id("workspace-switcher")
-                    .flex()
-                    .items_center()
-                    .gap_2()
                     .px_2()
                     .py_1()
                     .rounded_sm()
@@ -4730,13 +4727,7 @@ impl Demo {
                             },
                         );
                     }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .child(format!("Workspace: {ws_name}")),
-                    )
-                    .child(div().text_xs().child("Switch"))
+                    .child(div().text_xs().child(format!("Workspace: {ws_name}")))
             })
             .child(
                 div()
