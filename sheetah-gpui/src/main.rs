@@ -1321,7 +1321,11 @@ impl Render for SheetahApp {
             root = root.child(titlebar(window, cx));
         }
         let main = match self.view {
-            AppView::Tables => self.tables_main(Arc::new(spreadsheet.clone()), cx),
+            AppView::Tables => self.tables_main(
+                Arc::new(spreadsheet.clone()),
+                f32::from(window.viewport_size().width),
+                cx,
+            ),
             AppView::Notes => self.notes_main(&notes, cx),
             AppView::Settings => self.settings_main(&spreadsheet, cx),
         };
@@ -2284,14 +2288,23 @@ impl SheetahApp {
         cx.notify();
     }
 
-    fn tables_main(&self, state: Arc<SpreadsheetState>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn tables_main(
+        &self,
+        state: Arc<SpreadsheetState>,
+        viewport_width_px: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let theme = cx.theme().clone();
         let all_column_widths = state.desired_column_widths();
         let editor_column = state.column_editor.as_ref().map(|editor| editor.column);
         // Horizontal window: render only columns around the selection so wide
         // tables don't build thousands of elements. Budget is in character
         // widths (same unit as desired_column_widths).
-        let column_budget: u16 = 160;
+        let gutter_px = 32.0;
+        let padding_px = 48.0;
+        let char_w = self.settings.editor.column_width_per_char.max(1.0);
+        let column_budget =
+            (((viewport_width_px - gutter_px - padding_px) / char_w).max(20.0) as u16).min(400);
         let (start_col, end_col) = visible_column_range(
             state.selected_column() as usize,
             &all_column_widths
