@@ -14,8 +14,8 @@ Prefer browsing? The same manifest renders a standalone
 [HTML gallery](gallery.html) — open it directly (relative image
 paths, no build step) and filter by surface.
 
-**35 views** · 36 committed PNGs (one golden is
-committed under two filenames) · 16 CI-golden renders · 16 desktop (golden) · 8 terminal · 10 android · 1 legacy
+**36 views** · 37 committed PNGs (one golden is
+committed under two filenames) · 16 CI-golden renders · 16 desktop (golden) · 8 terminal · 11 android · 1 legacy
 
 ## At a glance
 
@@ -31,13 +31,13 @@ Capability rows link to the shot that shows it on each surface.
 | Validation & editing safety |  | [Invalid drafts stay editable](#invalid-drafts-stay-editable) |  |
 | Notes & PKM | [Notes: rendered Markdown and PKM links](#notes-rendered-markdown-and-pkm-links)<br>[Notes editor: live preview with cursor](#notes-editor-live-preview-with-cursor) |  | [Note editor on Android](#note-editor-on-android)<br>[Rendered guide note on Android](#rendered-guide-note-on-android)<br>[Tappable links and backlinks on Android](#tappable-links-and-backlinks-on-android) |
 | Note search & switching | [Notes quick switcher](#notes-quick-switcher)<br>[Full-text note search](#full-text-note-search) |  |  |
-| Settings, storage & backends | [Settings tab](#settings-tab)<br>[Rip and Tear theme](#rip-and-tear-theme)<br>[Theme picker dropdown](#theme-picker-dropdown) | [Backend tree in the terminal](#backend-tree-in-the-terminal) | [Settings on Android](#settings-on-android) |
+| Settings, storage & backends | [Settings tab](#settings-tab)<br>[Rip and Tear theme](#rip-and-tear-theme)<br>[Theme picker dropdown](#theme-picker-dropdown) | [Backend tree in the terminal](#backend-tree-in-the-terminal) | [Theme picker on Android](#theme-picker-on-android)<br>[Settings on Android](#settings-on-android) |
 
 ## Contents
 
 - [Desktop — GPUI golden tour](#desktop--gpui-golden-tour) (16 views)
 - [Terminal — ratatui TUI](#terminal--ratatui-tui) (8 views)
-- [Android — Parallax shell](#android--parallax-shell) (10 views)
+- [Android — Parallax shell](#android--parallax-shell) (11 views)
 - [Where it started](#where-it-started) (1 view)
 - [Not pictured](#not-pictured)
 
@@ -355,6 +355,16 @@ The alpha note on Android: inline links (Beta, Gamma) are tappable in place, and
 The palette button (Rising Bars) opens the shared command list over the grid on the touch shell: New table, New named table, Rename/Delete table, Import/Export CSV, Export table to file, Save, each starrable, with the query field at the bottom.
 
 *Get there:* Tap the Rising Bars palette button in the bottom bar. [Full caption and regeneration](screenshots.md#parallax-android-screenshots)
+
+### Theme picker on Android
+
+![Theme picker on Android](../sheetah-parallax/docs/screenshots/theme-picker-dark.png)
+
+**Android** · manual capture · capability: Settings, storage & backends
+
+Switch theme… in the palette opens the shared answer-selection dropdown on the touch shell: every shipped palette with a live preview chip (Tokyo Night Day's pale swatch, Catppuccin Mocha's yellow accent dot), the list scrolling inside its capped panel. Tapping a row applies the palette across the shell.
+
+*Get there:* Tap the Rising Bars palette button, run Switch theme…, tap a theme. [Full caption and regeneration](screenshots.md#parallax-android-screenshots)
 
 ### Column editor on Android
 

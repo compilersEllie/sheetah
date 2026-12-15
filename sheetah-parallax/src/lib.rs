@@ -2382,6 +2382,19 @@ impl Demo {
                     |_, cx, ()| cx.notify(),
                 );
             }
+            "theme-picker" => {
+                if let Some(ix) = sheet_ix {
+                    self.activate_tab(ix, cx);
+                }
+                let session = self.session.clone();
+                self.run_on_worker(
+                    cx,
+                    async move {
+                        dispatch(&session, Command::BeginMultiStep("appearance.theme")).await
+                    },
+                    |_, cx, ()| cx.notify(),
+                );
+            }
             "column-editor" => {
                 if let Some(ix) = sheet_ix {
                     self.activate_tab(ix, cx);
@@ -4279,11 +4292,12 @@ impl Demo {
         };
         // The theme dropdown lists every shipped palette, so its rows
         // scroll inside a capped height (the phone panel is only 320 tall);
-        // other flows keep their plain stacked rows.
+        // other flows keep their plain stacked rows. Sized so title +
+        // rows + field fit the 320 cap without flex compression.
         let rows_container = if step.flow_id == "appearance.theme" {
             div()
                 .id("command-step-scroll")
-                .h(px(240.))
+                .h(px(224.))
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
@@ -4296,6 +4310,22 @@ impl Demo {
                 .flex_col()
                 .gap_1()
                 .children(rows)
+        };
+        // The filesystem browser only belongs to the workspace-directory
+        // steps; rendering its (empty) 150px scroll box for every other
+        // flow ate panel height and compressed the rows above it.
+        let browser_panel: AnyElement = if browser_rows.is_empty() {
+            div().into_any_element()
+        } else {
+            div()
+                .id("fs-browser-scroll")
+                .h(px(150.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(browser_rows)
+                .into_any_element()
         };
         div()
             .flex()
@@ -4316,16 +4346,7 @@ impl Demo {
                     .child(format!("{}: {}", step.title, step.prompt)),
             )
             .child(rows_container)
-            .child(
-                div()
-                    .id("fs-browser-scroll")
-                    .h(px(150.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .children(browser_rows),
-            )
+            .child(browser_panel)
             .child(
                 div()
                     .flex()

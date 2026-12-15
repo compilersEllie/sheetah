@@ -314,7 +314,8 @@ one-shot `screenshot-state` file into the app's workspace dir, launches, and scr
 the app applies the state at startup (see `apply_screenshot_state` in
 `sheetah-parallax/src/lib.rs`) and consumes the file, so normal launches are unaffected.
 States: `notes`, `notes-guide`, `sheet`, `files`, `palette`, `settings`, `column-editor`,
-`rename`, `renamed`.
+`rename`, `renamed`, `theme-picker` (the Switch theme… dropdown with its per-theme
+preview chips).
 
 ## Marketing use-case captures
 
