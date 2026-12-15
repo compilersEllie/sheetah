@@ -1183,6 +1183,10 @@ struct Demo {
     pending_palette_clear: bool,
     /// Clear `tag_filter_field` on next render (needs `window`).
     pending_tag_filter_clear: bool,
+    /// Seed `palette_field` for note search on next render (needs `window`).
+    seed_palette_for_note_search: bool,
+    /// Seed `palette_field` for table tag filter on next render (needs `window`).
+    seed_palette_for_tag_filter: bool,
 
     /// Set when a palette run opened the rename/column form; consumed in
     /// `render` (which has the window needed to seed the field).
@@ -1664,8 +1668,7 @@ impl Demo {
             async move { dispatch(&session, command).await },
             move |this, cx, ()| {
                 if opens_tag_filter {
-                    this.show_menu = true;
-                    this.seed_tag_filter_field = true;
+                    this.seed_palette_for_tag_filter = true;
                 }
                 on_done(this, cx)
             },
@@ -2130,6 +2133,8 @@ impl Demo {
             conversion_error_cursor: 0,
             pending_palette_clear: false,
             pending_tag_filter_clear: false,
+            seed_palette_for_note_search: false,
+            seed_palette_for_tag_filter: false,
             seed_rename_field: false,
             seed_column_field: false,
             seed_tag_filter_field: false,
@@ -2242,20 +2247,57 @@ impl Demo {
                 TextFieldEvent::Change => {
                     let text = field.read(cx).text().to_string();
                     this.dialog_notice = None;
-                    if let Some(flow) = this.palette_flow.as_mut() {
+                    if this.session.with_state(|s| s.tag_filter_editing) {
+                        this.session.set_tag_filter_draft(text);
+                        cx.notify();
+                    } else if this.notes.with_state(|state| state.search_mode.is_some()) {
+                        let notes = this.notes.clone();
+                        this.notes.set_search_query(text);
+                        this.run_on_worker(
+                            cx,
+                            async move {
+                                if let Err(error) = notes.run_search().await {
+                                    log::error!("note search failed: {error}");
+                                }
+                            },
+                            |_, cx, ()| cx.notify(),
+                        );
+                    } else if let Some(flow) = this.palette_flow.as_mut() {
                         flow.query = text;
                         flow.selected = 0;
+                        cx.notify();
                     } else if this.session.has_command_step() {
                         // No set-draft command: the field delivers the whole
                         // text on every change (see the draft adapters).
                         this.session.set_command_step_draft(text);
+                        cx.notify();
                     } else {
                         this.session.set_palette_query(text);
+                        cx.notify();
                     }
-                    cx.notify();
                 }
                 TextFieldEvent::Submit => {
-                    if this.palette_flow.is_some() {
+                    if this.session.with_state(|s| s.tag_filter_editing) {
+                        this.dispatch_command(Command::Commit, cx, |this, cx| {
+                            this.pending_palette_clear = true;
+                            cx.notify();
+                        });
+                    } else if this.notes.with_state(|state| state.search_mode.is_some()) {
+                        let notes = this.notes.clone();
+                        this.run_on_worker(
+                            cx,
+                            async move {
+                                if let Err(error) = notes.open_selected_search_result().await {
+                                    log::error!("open note search result failed: {error}");
+                                }
+                            },
+                            |this, cx, ()| {
+                                this.sync_note_tab_to_selection(cx);
+                                this.pending_palette_clear = true;
+                                cx.notify();
+                            },
+                        );
+                    } else if this.palette_flow.is_some() {
                         this.submit_palette_flow(cx);
                     } else if this.session.has_command_step() {
                         this.dispatch_command(Command::Commit, cx, |this, cx| {
@@ -2272,24 +2314,6 @@ impl Demo {
                         });
                         this.run_palette_ix(selected, cx);
                     }
-                }
-                _ => {}
-            },
-        );
-        let tag_filter_sub = cx.subscribe(
-            &demo.tag_filter_field,
-            |this, field, event: &TextFieldEvent, cx| match event {
-                TextFieldEvent::Change => {
-                    let text = field.read(cx).text().to_string();
-                    this.session.set_tag_filter_draft(text);
-                    cx.notify();
-                }
-                TextFieldEvent::Submit => {
-                    this.dispatch_command(Command::Commit, cx, |this, cx| {
-                        this.pending_tag_filter_clear = true;
-                        this.seed_tag_filter_field = false;
-                        cx.notify();
-                    });
                 }
                 _ => {}
             },
@@ -2316,7 +2340,6 @@ impl Demo {
             rename_sub,
             column_sub,
             palette_sub,
-            tag_filter_sub,
             folder_sub,
             tree_rename_sub,
         ];
@@ -2659,6 +2682,36 @@ impl Demo {
                 cx.notify();
             },
         );
+    }
+
+    fn sync_note_tab_to_selection(&mut self, cx: &mut Context<Self>) {
+        let name = self
+            .notes
+            .with_state(|state| state.selected.as_ref().map(|id| id.as_str().to_owned()));
+        if let Some(name) = name {
+            self.open_tab(Pane::Note(name), cx);
+        }
+    }
+
+    fn open_note_search(&mut self, cx: &mut Context<Self>) {
+        self.notes.begin_search();
+        self.seed_palette_for_note_search = true;
+        let notes = self.notes.clone();
+        self.run_on_worker(
+            cx,
+            async move {
+                if let Err(error) = notes.run_search().await {
+                    log::error!("note search failed: {error}");
+                }
+            },
+            |_, cx, ()| cx.notify(),
+        );
+    }
+
+    fn close_note_search(&mut self, cx: &mut Context<Self>) {
+        self.notes.cancel_search();
+        self.pending_palette_clear = true;
+        cx.notify();
     }
 
     fn open_tab(&mut self, pane: Pane, cx: &mut Context<Self>) {
@@ -4357,7 +4410,158 @@ impl Demo {
             .into_any_element()
     }
 
+    fn render_note_search_panel(
+        &mut self,
+        _query: String,
+        results: Vec<sheetah_model::frontend::SearchHit>,
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let primary = cx.theme().colors.primary;
+        let primary_foreground = cx.theme().colors.primary_foreground;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if results.is_empty() {
+            rows.push(
+                div()
+                    .text_sm()
+                    .child("No matching notes")
+                    .into_any_element(),
+            );
+        }
+        for (ix, hit) in results.iter().enumerate() {
+            let title = hit.title.clone();
+            let detail = hit.detail.clone();
+            let id = hit.id.clone();
+            rows.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .when(ix == selected, |row| {
+                        row.bg(primary).text_color(primary_foreground)
+                    })
+                    .child(div().text_sm().child(title))
+                    .when(!detail.is_empty(), |row| {
+                        row.child(div().text_xs().child(detail))
+                    })
+                    .id(ElementId::named_usize("note-search-hit", ix))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        cx.stop_propagation();
+                        let notes = this.notes.clone();
+                        let id = id.clone();
+                        this.run_on_worker(
+                            cx,
+                            async move {
+                                let _ = notes.select_note(id).await;
+                            },
+                            |this, cx, ()| {
+                                this.notes.cancel_search();
+                                this.sync_note_tab_to_selection(cx);
+                                this.pending_palette_clear = true;
+                                this.show_menu = false;
+                                cx.notify();
+                            },
+                        );
+                    }))
+                    .into_any_element(),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .rounded_md()
+            .bg(cx.theme().colors.surface)
+            .border_1()
+            .border_color(cx.theme().colors.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().text_sm().child("Search notes"))
+                    .child(
+                        Button::new("note-search-close")
+                            .size(ControlSize::Small)
+                            .child("Close")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.close_note_search(cx);
+                            })),
+                    ),
+            )
+            .child(div().flex_1().child(self.palette_field.clone()))
+            .child(
+                ScrollView::new("note-search-results")
+                    .max_h(px(220.))
+                    .child(div().flex().flex_col().gap_1().children(rows)),
+            )
+            .into_any_element()
+    }
+
     fn palette_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.session.with_state(|s| s.tag_filter_editing) {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .bg(cx.theme().colors.surface)
+                .border_1()
+                .border_color(cx.theme().colors.border)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().text_sm().child("Filter tables by tag"))
+                        .child(
+                            Button::new("tag-filter-apply")
+                                .size(ControlSize::Small)
+                                .child("Apply")
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.dispatch_command(Command::Commit, cx, |this, cx| {
+                                        this.pending_palette_clear = true;
+                                        cx.notify();
+                                    });
+                                })),
+                        )
+                        .child(
+                            Button::new("tag-filter-cancel")
+                                .size(ControlSize::Small)
+                                .child("Cancel")
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.dispatch_command(Command::Cancel, cx, |this, cx| {
+                                        this.pending_palette_clear = true;
+                                        cx.notify();
+                                    });
+                                })),
+                        ),
+                )
+                .child(div().flex_1().child(self.palette_field.clone()))
+                .into_any_element();
+        }
+        let (note_search_active, note_search_results, note_search_selected, note_search_query) =
+            self.notes.with_state(|state| {
+                (
+                    state.search_mode.is_some(),
+                    state.search_results.clone(),
+                    state.search_selected,
+                    state.search_query.clone(),
+                )
+            });
+        if note_search_active {
+            return self.render_note_search_panel(
+                note_search_query,
+                note_search_results,
+                note_search_selected,
+                cx,
+            );
+        }
         if self.file_picker_mode == FilePickerMode::InApp
             && let Some(kind) = self.session.state().path_prompt
         {
@@ -4552,6 +4756,8 @@ impl Demo {
                 )
             });
 
+        let note_search_active = self.notes.with_state(|state| state.search_mode.is_some());
+
         let tree: Vec<AnyElement> = rows
             .into_iter()
             .enumerate()
@@ -4745,7 +4951,6 @@ impl Demo {
                                     .size(ControlSize::Small)
                                     .child("Filter")
                                     .on_click(cx.listener(|this, _, _window, cx| {
-                                        this.seed_tag_filter_field = true;
                                         this.dispatch_command(
                                             Command::BeginTagFilter,
                                             cx,
@@ -4765,8 +4970,7 @@ impl Demo {
                                             this.dispatch_command(
                                                 Command::ClearTagFilter,
                                                 cx,
-                                                |this, cx| {
-                                                    this.pending_tag_filter_clear = true;
+                                                |_, cx| {
                                                     cx.notify();
                                                 },
                                             );
@@ -4853,6 +5057,25 @@ impl Demo {
                             }))
                             .into_any_element()
                     })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().text_sm().child("Search"))
+                    .child(
+                        Button::new("note-search-open")
+                            .size(ControlSize::Small)
+                            .child(if note_search_active { "Close" } else { "Open" })
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                if this.notes.with_state(|state| state.search_mode.is_some()) {
+                                    this.close_note_search(cx);
+                                } else {
+                                    this.open_note_search(cx);
+                                }
+                            })),
+                    ),
             )
             .child(
                 ScrollView::new("file-tree")
@@ -5741,12 +5964,18 @@ impl Render for Demo {
             self.palette_field
                 .update(cx, |field, cx| field.set_text("", window, cx));
         }
-        if self.pending_tag_filter_clear {
-            self.pending_tag_filter_clear = false;
+        if self.seed_palette_for_note_search {
+            self.seed_palette_for_note_search = false;
+            let draft = self.notes.with_state(|state| state.search_query.clone());
+            self.palette_field
+                .update(cx, |field, cx| field.set_text(&draft, window, cx));
+        }
+        if self.seed_palette_for_tag_filter {
+            self.seed_palette_for_tag_filter = false;
             let draft = self
                 .session
                 .with_state(|state| state.tag_filter_draft.clone());
-            self.tag_filter_field
+            self.palette_field
                 .update(cx, |field, cx| field.set_text(&draft, window, cx));
         }
         if self.seed_rename_field {
@@ -5762,14 +5991,6 @@ impl Render for Demo {
                     .update(cx, |field, cx| field.set_text(&editor.name, window, cx));
             }
         }
-        if self.seed_tag_filter_field {
-            self.seed_tag_filter_field = false;
-            let draft = self
-                .session
-                .with_state(|state| state.tag_filter_draft.clone());
-            self.tag_filter_field
-                .update(cx, |field, cx| field.set_text(&draft, window, cx));
-        }
         if self.pending_cell_sync {
             self.pending_cell_sync = false;
             self.sync_cell_field(window, cx);
@@ -5777,9 +5998,13 @@ impl Render for Demo {
         let colors = cx.theme().colors;
         let insets = window.insets().effective();
         let note_active = matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_)));
+        let note_search_active = self.notes.with_state(|state| state.search_mode.is_some());
+        let tag_filter_editing = self.session.with_state(|s| s.tag_filter_editing);
         let palette_open = self.session.state().command_palette.is_some()
             || self.session.state().command_step.is_some()
-            || self.palette_flow.is_some();
+            || self.palette_flow.is_some()
+            || note_search_active
+            || tag_filter_editing;
         let note_status = if note_active {
             let source = self.notes.state().displayed_source().to_string();
             let (chars, line_count) = note_counts(&source);
@@ -7057,6 +7282,24 @@ mod tests {
             assert!(state.tag_results.is_empty());
             assert!(!state.tag_filter_editing);
             assert!(state.tag_filter_draft.is_empty());
+        });
+    }
+
+    #[test]
+    fn note_search_opens_the_selected_result() {
+        let notes = frontend::memory_notes();
+        pollster::block_on(async {
+            notes.refresh().await.unwrap();
+            notes.create_note("Alpha", "first").await.unwrap();
+            notes.create_note("Beta", "second").await.unwrap();
+            notes.begin_search();
+            notes.set_search_query("Beta");
+            notes.run_search().await.unwrap();
+            notes.open_selected_search_result().await.unwrap();
+            let state = notes.state();
+            assert_eq!(state.selected.as_ref().map(|id| id.as_str()), Some("beta"));
+            assert!(state.search_mode.is_none());
+            assert!(state.search_results.is_empty());
         });
     }
 

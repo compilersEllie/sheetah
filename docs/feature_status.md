@@ -45,7 +45,7 @@ migration PR fills the column.
 | Command palette `command-palette` | ✅ | ✅ | 🚧 | ⏳ |
 | Notes browsing, links and backlinks `notes-browse` | ✅ | ✅ | ✅ | ✅ |
 | Notes editing and Markdown rendering `notes-edit` | ✅ | ✅ | ➖ | ✅ |
-| Notes quick switch and full-text search `notes-search` | ✅ | ✅ | 🚧 | ⏳ |
+| Notes quick switch and full-text search `notes-search` | ✅ | ✅ | 🚧 | ✅ |
 | Clipboard `clipboard` | ⏳ | ➖ | ➖ | ⏳ |
 | Native file dialog `file-dialog` | ✅ | ➖ | ➖ | ⏳ |
 | Async task spawning `task-spawn` | ⏳ | ➖ | ➖ | ⏳ |
@@ -94,8 +94,8 @@ persistent builds).
 | Wiki links, standard links, embeds | ✅ | ✅ | 🚧 | ✅ | ✅ | Partial | Embeds are parsed everywhere; GPUI resolves them to a media image or a one-level transclusion (rows below). TUI lists links, underlines inline links, and follows the first note link with `f` (`gf` in vim mode) but has no per-link cursor; CLI `notes links` lists them and `show` resolves name/alias. Parallax notes show a tappable Links section (note links follow, creating missing targets; media/external do not navigate) and pretty links are tappable in place (`notes-links-dark.png`). |
 | Backlinks | ✅ | ✅ | 🚧 | ✅ | ✅ | Partial | TUI shows a Backlinks pane (display only); CLI `notes backlinks` lists linking notes; Parallax notes show a tappable Backlinks section (`notes-links-dark.png`). |
 | Notes tag filtering | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | |
-| Quick switcher | ✅ | ✅ | ✅ | ➖ | ⏳ | Partial | Fuzzy title/alias/tag matching in the one unified search overlay (shared with full-text below; both chords open it). Parallax has tabs and a tree, not the quick switcher. |
-| Full-text note search | ✅ | ✅ | ✅ | ✅ | ⏳ | Partial | Snippets and click-to-open in GPUI/TUI via the unified search overlay; CLI `notes search` prints slug/line/snippet. Backed by a session-cached trigram `TextSearchIndex` (built once, invalidated on mutation); `/regex/` queries narrow by required literal (see [`search.md`](search.md)). |
+| Quick switcher | ✅ | ✅ | ✅ | ➖ | ✅ | Shipped | Fuzzy title/alias/tag matching in the one unified search overlay (shared with full-text below; both chords open it). Parallax: drawer search panel runs the shared unified search and opens the selected note. |
+| Full-text note search | ✅ | ✅ | ✅ | ✅ | ✅ | Shipped | Snippets and click-to-open in GPUI/TUI via the unified search overlay; CLI `notes search` prints slug/line/snippet. Parallax uses the same shared search (title/alias/tag + body hits) from the drawer panel. Backed by a session-cached trigram `TextSearchIndex` (built once, invalidated on mutation); `/regex/` queries narrow by required literal (see [`search.md`](search.md)). |
 | Editor cursor, selection, paste, undo/redo | ✅ | ✅ | ⏳ | ➖ | 🚧 | Partial | Shared editor slice is done in the model. Parallax uses the widget text field cursor/selection. |
 | Task-list checkboxes | ✅ | ✅ | 🚧 | ➖ | 🚧 | Partial | Model parses the markers and `NotesSession::toggle_task` writes toggles back (`toggling_a_task_writes_back_to_the_note_source`); GPUI checkboxes are clickable in the rendered view. TUI colors the marker by state but has no toggle key (notes commands are the known command-layer exception); Parallax renders plain text. Slice D. |
 | Properties panel (frontmatter editing) | ✅ | ✅ | ⏳ | ➖ | ⏳ | Partial | Model `begin/commit_property_edit` (`edits_a_frontmatter_property_from_the_panel`); the panel UI is GPUI-only (`notes_key_action_maps_property_editing`). Slice D. |
