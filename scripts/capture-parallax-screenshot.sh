@@ -13,7 +13,7 @@ Capture the Parallax Android (sheetah-parallax) screenshots on an emulator
 and save them to OUTPUT_DIR (default: sheetah-parallax/docs/screenshots).
 With no STATE arguments, captures every shot; otherwise only the named
 states (notes, notes-guide, sheet, files, palette, settings,
-column-editor, rename, renamed).
+column-editor, rename, renamed, theme-picker).
 
 How it works: builds the debug APK, installs it on the emulator
 ($ANDROID_SERIAL, default emulator-5554; starts Pixel_7 headless via the
@@ -39,11 +39,12 @@ declare -A STATE_FILES=(
     [column-editor]=column-editor-dark.png
     [rename]=rename-dark.png
     [renamed]=renamed-dark.png
+    [theme-picker]=theme-picker-dark.png
 )
 if [[ $# -gt 0 ]]; then
     states=("$@")
 else
-    states=(notes notes-guide sheet files palette settings column-editor rename renamed)
+    states=(notes notes-guide sheet files palette settings column-editor rename renamed theme-picker)
 fi
 for state in "${states[@]}"; do
     if [[ -z "${STATE_FILES[$state]:-}" ]]; then

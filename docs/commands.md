@@ -47,7 +47,14 @@ the same commands with the same semantics.
     table to a chosen path, `table.search` searches the active table's cells and selects the
     first hit, `backend.switch`/`backend.add`/`backend.remove` manage the attached
     workspace's backends — remove asks a confirmation step (keep vs delete data) — and
-    `table.import` imports into a chosen backend). `InputMode::CommandStep` outranks every editor but the palette.
+    `table.import` imports into a chosen backend). `appearance.theme` (palette entry
+    `theme.switch`, label "Switch theme…") lists the embedded themes in the normal
+    answer-selection dropdown, each row carrying a preview chip (an `Aa` swatch in the
+    candidate's colors plus its accent) in every shell; its final action
+    records the chosen stem in `SpreadsheetState.theme_request` for the frontend to pick up
+    with `SpreadsheetSession::take_theme_request` after dispatch, swap its palette, and
+    persist it — the palette is shell-global rendering state, so, like the Settings
+    pickers, the session only records the choice). `InputMode::CommandStep` outranks every editor but the palette.
 
 ## Frontends
 

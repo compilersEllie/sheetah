@@ -1,0 +1,21 @@
+{
+  "name": "Tokyo Night Day",
+  "mode": "light",
+  "colors": {
+    "background": "#e6e7ed",
+    "foreground": "#343b59",
+    "panel.background": "#d6d8df",
+    "editor.background": "#eef0f4",
+    "surface.background": "#dcdde3",
+    "surface.hover": "#cfd2da",
+    "border": "#b9bdc9",
+    "selected.background": "#b8c4e4",
+    "accent": "#2959aa",
+    "accent.foreground": "#ffffff",
+    "muted.foreground": "#707280",
+    "danger.background": "#cdb9c1",
+    "base.red": "#8c4351",
+    "link": "#2959aa",
+    "code.background": "#00000014"
+  }
+}

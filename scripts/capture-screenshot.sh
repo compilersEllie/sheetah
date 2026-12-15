@@ -17,7 +17,8 @@ Capture a Sheetah screenshot with the headless GPUI renderer.
               deleting it to seed a fresh Sheet1 grid.
   --state     Render a prepared UI state: default, editor, notes, notes-editing,
               notes-quick-switch, notes-search, sort, sort-desc, filter-draft,
-              csv-path-prompt, or command-palette.
+              csv-path-prompt, command-palette, settings, theme-rip-and-tear,
+              or theme-picker.
 
 Examples:
   scripts/capture-screenshot.sh multi-table.png

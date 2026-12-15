@@ -12,9 +12,9 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use sheetah_model::{
     frontend::CursorMovement,
     frontend::is_markdown_path,
+    frontend::{AppearanceSettings, KeyModifiers as ChordModifiers, Settings, ThemePalette},
     frontend::{CommandOutcome, FileNoteStore, Key},
     frontend::{InputMode, SpreadsheetSession},
-    frontend::{KeyModifiers as ChordModifiers, Settings},
     frontend::{NodeId, TreeView, WorkspaceTree},
     frontend::{NotesInputMode, NotesSession},
 };
@@ -357,7 +357,28 @@ async fn handle_app_key(
         View::Notes => handle_notes_key(app, key, settings.keybindings.vim_mode).await,
     };
     sync_workspace_notes(app).await;
+    sync_theme_request(app);
     result
+}
+
+/// When the command palette's `appearance.theme` flow recorded a choice,
+/// swap the terminal palette now and persist it to the global settings
+/// file (the same landing spot as GPUI's Settings theme picker).
+fn sync_theme_request(app: &mut App) {
+    let Some(stem) = app.spreadsheet.take_theme_request() else {
+        return;
+    };
+    let mode = ThemePalette::embedded_for_name(&stem)
+        .unwrap_or_else(ThemePalette::fallback)
+        .mode;
+    app.palette = theme::Palette::load(&AppearanceSettings {
+        theme: Some(stem.clone()),
+        color_mode: mode,
+    });
+    Settings::update_global(|settings| {
+        settings.appearance.theme = Some(stem.clone());
+        settings.appearance.color_mode = mode;
+    });
 }
 
 /// When the spreadsheet session switched workspace (palette flow), point the

@@ -18,7 +18,7 @@ use parallax::widgets::{ControlSize, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
     self, ColorMode, Command, CursorMovement, FilePickerMode, InlineStyle, InputMode, LinkKind,
     MarkdownLineKind, NoteId, NotesSession, PathPrompt, SessionWorker, SpreadsheetSession, TableId,
-    TableSummary, ViewId, close_tab, column_editor_heading, command_step_signature,
+    TableSummary, ThemePalette, ViewId, close_tab, column_editor_heading, command_step_signature,
     csv_file_name_for_table, filtered_options, looks_like_markdown, note_counts,
     open_or_activate_tab, ordered_entry_indexes, record_recent, render_markdown_cached,
     selected_cell_address, spreadsheet_column_name, table_title, toggle_pin,
@@ -1233,6 +1233,11 @@ struct Demo {
     /// Auto (the default) follows the OS light/dark setting; Light/Dark force a mode.
     /// Chosen from the sidebar settings, not from app-bar chrome.
     appearance_mode: ColorMode,
+    /// Named shipped theme (stem) chosen in settings or via the command
+    /// palette, when one is active. While set it wins over
+    /// `appearance_mode` (which it keeps synced to the theme's own mode);
+    /// picking Auto/Light/Dark clears it back to the neutral palette.
+    theme_stem: Option<String>,
     _appearance: Option<Subscription>,
     _subs: Vec<Subscription>,
 }
@@ -1251,12 +1256,14 @@ fn initial_appearance_mode() -> ColorMode {
     DEFAULT_APPEARANCE_MODE
 }
 
-/// Persist an appearance choice into the attached workspace's config file
-/// (desktop persistent builds only; a best-effort write).
+/// Persist an appearance choice (mode plus optional named theme) into the
+/// attached workspace's config file (desktop persistent builds only; a
+/// best-effort write).
 #[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
-fn persist_appearance_mode(dir: &std::path::Path, mode: ColorMode) {
+fn persist_appearance_mode(dir: &std::path::Path, mode: ColorMode, theme: Option<String>) {
     if let Err(error) = sheetah_model::frontend::WorkspaceConfig::update_at(dir, |settings| {
         settings.appearance.color_mode = mode;
+        settings.appearance.theme = theme;
     }) {
         log::warn!("cannot persist appearance choice: {error}");
     }
@@ -1345,6 +1352,20 @@ impl PersistentRoot {
         #[cfg(not(feature = "backend-sqlite"))]
         {
             FilePickerMode::System
+        }
+    }
+
+    /// The named theme from the overlaid settings, if a persistent build
+    /// recorded one (`None` on builds without settings, and whenever the
+    /// user last chose a plain Auto/Light/Dark mode).
+    fn theme(&self) -> Option<String> {
+        #[cfg(feature = "backend-sqlite")]
+        {
+            self.settings.appearance.theme.clone()
+        }
+        #[cfg(not(feature = "backend-sqlite"))]
+        {
+            None
         }
     }
 }
@@ -1613,6 +1634,12 @@ impl Demo {
             if let Ok(value) = receiver.await {
                 this.update(cx, move |this, cx| {
                     on_done(this, cx, value);
+                    // The `appearance.theme` flow records its choice on the
+                    // session; apply it here so every worker completion
+                    // (palette runs included) lands it exactly once.
+                    if let Some(stem) = this.session.take_theme_request() {
+                        this.set_theme(stem, cx);
+                    }
                     // A dispatch may have opened a CSV path prompt or a
                     // workspace-directory step inside the session.
                     this.open_path_prompt_dialog(prompt_before, cx);
@@ -2073,6 +2100,7 @@ impl Demo {
         // pane rather than blocking the UI thread).
         let (notes, session, root) = session_handles(android_dir);
         let file_picker_mode = root.file_picker();
+        let theme_stem = root.theme();
         let mut demo = Self {
             tabs: Vec::new(),
             active_tab: 0,
@@ -2124,6 +2152,7 @@ impl Demo {
             session,
             behaviour: None,
             appearance_mode: initial_appearance_mode(),
+            theme_stem,
             _appearance: None,
             _subs: Vec::new(),
         };
@@ -2353,6 +2382,19 @@ impl Demo {
                     |_, cx, ()| cx.notify(),
                 );
             }
+            "theme-picker" => {
+                if let Some(ix) = sheet_ix {
+                    self.activate_tab(ix, cx);
+                }
+                let session = self.session.clone();
+                self.run_on_worker(
+                    cx,
+                    async move {
+                        dispatch(&session, Command::BeginMultiStep("appearance.theme")).await
+                    },
+                    |_, cx, ()| cx.notify(),
+                );
+            }
             "column-editor" => {
                 if let Some(ix) = sheet_ix {
                     self.activate_tab(ix, cx);
@@ -2447,13 +2489,81 @@ impl Demo {
         }
     }
 
-    /// Apply the current appearance mode: Auto (re)subscribes to OS appearance
-    /// changes; Light/Dark force that palette and drop the subscription.
+    /// A packed model token (`0xRRGGBBAA`) as a Parallax color.
+    fn packed_color(packed: u32) -> parallax::gpui::Hsla {
+        if packed & 0xff == 0xff {
+            parallax::gpui::rgb(packed >> 8).into()
+        } else {
+            parallax::gpui::rgba(packed).into()
+        }
+    }
+
+    /// Apply the named shipped theme (when `theme_stem` resolves): start
+    /// from the framework's neutral tokens for the theme's mode, then map
+    /// the shared palette onto the color tokens this shell draws with.
+    /// The Auto/Light/Dark neutral path is untouched, so the default
+    /// (no named theme) renders exactly as before.
+    fn apply_named_theme(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.behaviour else {
+            return;
+        };
+        let Some(stem) = self.theme_stem.clone() else {
+            return;
+        };
+        let Some(palette) = ThemePalette::embedded_for_name(&stem) else {
+            return;
+        };
+        self.appearance_mode = palette.mode;
+        let appearance = match palette.mode {
+            ColorMode::Light => Appearance::Light,
+            _ => Appearance::Dark,
+        };
+        let mut theme = Theme::neutral(appearance, &row);
+        let colors = &mut theme.colors;
+        colors.background = Self::packed_color(palette.background);
+        colors.foreground = Self::packed_color(palette.foreground);
+        colors.surface = Self::packed_color(palette.surface);
+        colors.surface_foreground = Self::packed_color(palette.foreground);
+        colors.primary = Self::packed_color(palette.accent);
+        colors.primary_foreground = Self::packed_color(palette.accent_foreground);
+        colors.primary_hover = Self::packed_color(palette.accent);
+        colors.primary_active = Self::packed_color(palette.accent);
+        colors.secondary = Self::packed_color(palette.surface);
+        colors.secondary_foreground = Self::packed_color(palette.foreground);
+        colors.secondary_hover = Self::packed_color(palette.surface_hover);
+        colors.secondary_active = Self::packed_color(palette.surface_hover);
+        colors.muted = Self::packed_color(palette.surface);
+        colors.muted_foreground = Self::packed_color(palette.muted_foreground);
+        colors.accent = Self::packed_color(palette.accent);
+        colors.accent_foreground = Self::packed_color(palette.accent_foreground);
+        colors.danger = Self::packed_color(palette.danger);
+        colors.danger_foreground = Self::packed_color(palette.accent_foreground);
+        colors.danger_hover = Self::packed_color(palette.danger);
+        colors.danger_active = Self::packed_color(palette.danger);
+        colors.border = Self::packed_color(palette.border);
+        colors.input = Self::packed_color(palette.surface_hover);
+        colors.ring = Self::packed_color(palette.accent);
+        colors.overlay = Self::packed_color((palette.background & 0xffff_ff00) | 0x80);
+        colors.selection = Self::packed_color(palette.selected);
+        theme.set(cx);
+    }
+
+    /// Apply the current appearance: a named theme (when one is active)
+    /// wins outright; otherwise Auto (re)subscribes to OS appearance
+    /// changes and Light/Dark force the neutral palette.
     fn apply_appearance_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.behaviour else {
             return;
         };
         self._appearance = None;
+        let named_active = self
+            .theme_stem
+            .as_deref()
+            .is_some_and(|stem| ThemePalette::embedded_for_name(stem).is_some());
+        if named_active {
+            self.apply_named_theme(cx);
+            return;
+        }
         // The shared palette's `accent` token (Tokyo Night blue in Dark,
         // Latte orange in Light) replaces the neutral primary, so selection,
         // focus, and primary actions render in accent — the same semantics as
@@ -2583,11 +2693,32 @@ impl Demo {
         cx: &mut Context<Self>,
     ) {
         self.appearance_mode = mode;
+        // A mode pick clears any named theme (same rule as the GPUI shell).
+        self.theme_stem = None;
         #[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
         if let Some(dir) = self.session.workspace_dir() {
-            persist_appearance_mode(&dir, mode);
+            persist_appearance_mode(&dir, mode, None);
         }
         self.apply_appearance_mode(window, cx);
+        cx.notify();
+    }
+
+    /// Apply a named shipped theme by stem (Settings picker, or the
+    /// command palette's `appearance.theme` flow picked up in
+    /// `run_on_worker`): swap the palette now, sync the mode to the
+    /// theme's own, and persist both on desktop persistent builds.
+    fn set_theme(&mut self, stem: String, cx: &mut Context<Self>) {
+        let Some(palette) = ThemePalette::embedded_for_name(&stem) else {
+            return;
+        };
+        self.theme_stem = Some(stem.clone());
+        self.appearance_mode = palette.mode;
+        self._appearance = None;
+        #[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
+        if let Some(dir) = self.session.workspace_dir() {
+            persist_appearance_mode(&dir, palette.mode, Some(stem.clone()));
+        }
+        self.apply_named_theme(cx);
         cx.notify();
     }
 
@@ -4080,29 +4211,71 @@ impl Demo {
                 );
             }
             for (ix, option) in options.iter().enumerate() {
+                // Theme answers carry a live preview chip (Aa swatch in the
+                // candidate's own colors + accent dot) in the normal
+                // answer-selection rows, like the GPUI/TUI dropdowns.
+                let preview = if step.flow_id == "appearance.theme" {
+                    ThemePalette::embedded_for_name(&option.value)
+                } else {
+                    None
+                };
+                let mut row = div().text_sm().px_2().py_1().rounded_sm();
+                row = match &preview {
+                    Some(candidate) => row
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(28.))
+                                        .h(px(18.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(Self::packed_color(candidate.border))
+                                        .bg(Self::packed_color(candidate.background))
+                                        .text_color(Self::packed_color(candidate.foreground))
+                                        .text_sm()
+                                        .child("Aa"),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(6.))
+                                        .h(px(6.))
+                                        .rounded_sm()
+                                        .bg(Self::packed_color(candidate.accent)),
+                                ),
+                        )
+                        .child(div().flex_1().text_sm().child(option.label.clone())),
+                    None => row.child(option.label.clone()),
+                };
                 rows.push(
-                    div()
-                        .text_sm()
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .when(ix == step.selected, |row| {
-                            row.bg(primary).text_color(primary_foreground)
-                        })
-                        .child(option.label.clone())
-                        .id(ElementId::named_usize("command-step-option", ix))
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            cx.stop_propagation();
-                            this.dispatch_command(
-                                Command::RunCommandStepOptionAt(ix),
-                                cx,
-                                |this, cx| {
-                                    this.pending_palette_clear = true;
-                                    this.finish_palette_run(cx);
-                                },
-                            );
-                        }))
-                        .into_any_element(),
+                    row.when(ix == step.selected, |row| {
+                        row.bg(primary).text_color(primary_foreground)
+                    })
+                    .id(ElementId::named_usize("command-step-option", ix))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        cx.stop_propagation();
+                        this.dispatch_command(
+                            Command::RunCommandStepOptionAt(ix),
+                            cx,
+                            |this, cx| {
+                                this.pending_palette_clear = true;
+                                this.finish_palette_run(cx);
+                            },
+                        );
+                    }))
+                    .into_any_element(),
                 );
             }
         }
@@ -4116,6 +4289,43 @@ impl Demo {
             self.fs_browser_rows(cx, FsBrowserAction::Workspace)
         } else {
             Vec::new()
+        };
+        // The theme dropdown lists every shipped palette, so its rows
+        // scroll inside a capped height (the phone panel is only 320 tall);
+        // other flows keep their plain stacked rows. Sized so title +
+        // rows + field fit the 320 cap without flex compression.
+        let rows_container = if step.flow_id == "appearance.theme" {
+            div()
+                .id("command-step-scroll")
+                .h(px(224.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(rows)
+        } else {
+            div()
+                .id("command-step-rows")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(rows)
+        };
+        // The filesystem browser only belongs to the workspace-directory
+        // steps; rendering its (empty) 150px scroll box for every other
+        // flow ate panel height and compressed the rows above it.
+        let browser_panel: AnyElement = if browser_rows.is_empty() {
+            div().into_any_element()
+        } else {
+            div()
+                .id("fs-browser-scroll")
+                .h(px(150.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(browser_rows)
+                .into_any_element()
         };
         div()
             .flex()
@@ -4135,17 +4345,8 @@ impl Demo {
                     .py_1()
                     .child(format!("{}: {}", step.title, step.prompt)),
             )
-            .child(div().flex().flex_col().gap_1().children(rows))
-            .child(
-                div()
-                    .id("fs-browser-scroll")
-                    .h(px(150.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .children(browser_rows),
-            )
+            .child(rows_container)
+            .child(browser_panel)
             .child(
                 div()
                     .flex()
@@ -4881,6 +5082,43 @@ impl Demo {
     /// mode lives here (its persistent home is the app config/workspace file;
     /// see `docs/workspace_backends_plan.md`).
     fn settings_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // Theme picker rows: every shipped palette, active one checked.
+        // The list scrolls inside a capped height so the File picker and
+        // Storage sections stay reachable on short screens.
+        let mut theme_rows: Vec<AnyElement> = Vec::new();
+        for (ix, (stem, palette)) in ThemePalette::embedded_themes().into_iter().enumerate() {
+            let active = self.theme_stem.as_deref() == Some(stem.as_str());
+            let row_stem = stem.clone();
+            let mut row = div()
+                .id(ElementId::named_usize("theme-option", ix))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_theme(row_stem.clone(), cx);
+                }))
+                .child(div().flex_1().text_sm().child(palette.name.clone()))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().colors.muted_foreground)
+                        .child(palette.mode.label()),
+                )
+                .child(div().text_sm().child(if active { "✓" } else { "" }));
+            if active {
+                row = row
+                    .bg(cx.theme().colors.primary)
+                    .text_color(cx.theme().colors.primary_foreground);
+            }
+            theme_rows.push(row.into_any_element());
+        }
+        let theme_picker = ScrollView::new("theme-picker")
+            .max_h(px(220.))
+            .child(div().flex().flex_col().gap_1().children(theme_rows));
+
         div()
             .size_full()
             .flex()
@@ -4930,6 +5168,16 @@ impl Demo {
                 div()
                     .text_sm()
                     .child("Auto follows the OS light/dark setting."),
+            )
+            .child(div().text_sm().child("Theme"))
+            .child(theme_picker)
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().colors.muted_foreground)
+                    .child(
+                        "A named theme wins over Auto/Light/Dark; picking a mode above clears it.",
+                    ),
             )
             .child(div().text_sm().child("File picker"))
             .child(
