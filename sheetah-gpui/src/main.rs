@@ -1618,9 +1618,31 @@ impl SheetahApp {
             };
             drawer = drawer.child(
                 div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("Workspace: {shown}")),
+                    .id("workspace-switcher")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.surface_hover))
+                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                        this.run_command(Command::BeginMultiStep("workspace.switch"), cx)
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("Workspace: {shown}")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Switch"),
+                    ),
             );
         }
         // One tag search for both lists: clicking it begins the filter for the
