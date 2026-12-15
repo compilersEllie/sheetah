@@ -3457,6 +3457,10 @@ impl SpreadsheetSession {
                 };
                 self.switch_workspace(std::path::Path::new(&dir)).await
             }
+            "workspace.create" => {
+                let dir = answers[0].clone();
+                self.switch_workspace(std::path::Path::new(&dir)).await
+            }
             "backend.add" => {
                 let kind = answers[0].clone();
                 let name = answers[1].clone();
