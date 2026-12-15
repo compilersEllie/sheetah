@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   screenshots:
-    name: regenerate screenshots and gallery
+    name: check screenshots and gallery
     runs-on: ubuntu-latest
 
     steps:
@@ -38,24 +38,18 @@ jobs:
             libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers fonts-noto-core
           version: ubuntu-latest-4
 
-      - name: Regenerate GPUI golden screenshots
-        env:
-          SHEETAH_UPDATE_GOLDENS: "1"
-        run: cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --nocapture
-
-      - name: Regenerate screenshot gallery
-        run: python3 scripts/build-gallery.py
-
       - name: Check screenshot gallery
         run: python3 scripts/build-gallery.py --check
 
-      - name: Upload regenerated screenshots
-        if: always()
+      - name: Golden screenshots
+        env:
+          SHEETAH_GOLDEN_SCREENSHOTS: "1"
+          SHEETAH_GOLDEN_DEBUG: "1"
+        run: cargo test -p sheetah-gpui --locked golden_screenshots_match_committed -- --nocapture
+
+      - name: Upload golden renders on failure
+        if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: screenshots
-          path: |
-            docs/screenshots/*.png
-            sheetah-parallax/docs/screenshots/*.png
-            docs/gallery.md
-            docs/gallery.html
+          name: golden-renders
+          path: /tmp/sheetah-golden-dbg-*.png
