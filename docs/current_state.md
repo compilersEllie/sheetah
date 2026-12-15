@@ -82,7 +82,7 @@ are historical/future targets; the shipped thin slice is described in
   and the grid, `ui.rs` contains pure rendering helpers for the spreadsheet, the workspace tree,
   the rendered notes view, the notes editor, and the Markdown cell renderer, `theme.rs` derives
   the terminal truecolor palette from the same shared model theme GPUI uses (selected by
-  `AppearanceSettings` over the embedded nineteen-theme registry merged with
+  `AppearanceSettings` over the embedded twenty-one-theme registry merged with
   `assets/themes/`), and `cli.rs` is the
   headless frontend (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`,
   `notes list/show/search/links/backlinks`, `completions`, `help`). `frontend.rs` holds the CLI's

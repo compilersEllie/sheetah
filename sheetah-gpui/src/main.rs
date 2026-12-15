@@ -3941,6 +3941,7 @@ enum ScreenshotState {
     CommandPalette,
     SettingsPage,
     RipAndTearTheme,
+    BurgundyTheme,
     ThemePicker,
 }
 
@@ -3960,6 +3961,7 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "command-palette" => ScreenshotState::CommandPalette,
         "settings" => ScreenshotState::SettingsPage,
         "theme-rip-and-tear" => ScreenshotState::RipAndTearTheme,
+        "theme-burgundy" => ScreenshotState::BurgundyTheme,
         "theme-picker" => ScreenshotState::ThemePicker,
         _ => ScreenshotState::Default,
     }
@@ -5015,6 +5017,10 @@ mod tests {
             ScreenshotState::RipAndTearTheme
         );
         assert_eq!(
+            screenshot_state("theme-burgundy"),
+            ScreenshotState::BurgundyTheme
+        );
+        assert_eq!(
             screenshot_state("theme-picker"),
             ScreenshotState::ThemePicker
         );
@@ -5406,16 +5412,20 @@ mod tests {
             Arc::new(Assets),
             gpui_platform::current_headless_renderer,
         );
-        // The Rip and Tear state renders the whole shell in that palette:
-        // install it as the active theme before the window opens (the
-        // settings snapshot below keeps the app's own appearance in sync).
-        let capture_appearance = if prepared == ScreenshotState::RipAndTearTheme {
-            sheetah_model::frontend::AppearanceSettings {
-                theme: Some("rip-and-tear".to_owned()),
+        // The Rip and Tear / Burgundy states render the whole shell in
+        // that palette: install it as the active theme before the window
+        // opens (the settings snapshot below keeps the app in sync).
+        let capture_stem = match prepared {
+            ScreenshotState::RipAndTearTheme => Some("rip-and-tear"),
+            ScreenshotState::BurgundyTheme => Some("burgundy"),
+            _ => None,
+        };
+        let capture_appearance = match capture_stem {
+            Some(stem) => sheetah_model::frontend::AppearanceSettings {
+                theme: Some(stem.to_owned()),
                 color_mode: ColorMode::Dark,
-            }
-        } else {
-            sheetah_model::frontend::AppearanceSettings::default()
+            },
+            None => sheetah_model::frontend::AppearanceSettings::default(),
         };
         assert!(cx.update(|app| {
             theme::init(app, &capture_appearance);
@@ -5779,14 +5789,19 @@ mod tests {
                 });
                 cx.run_until_parked();
             }
-            ScreenshotState::RipAndTearTheme => {
+            ScreenshotState::RipAndTearTheme | ScreenshotState::BurgundyTheme => {
                 // The palette was installed before the window opened; mirror
                 // it into the app's snapshot (without persisting, unlike a
                 // real pick) so any settings surface agrees.
+                let stem = if prepared == ScreenshotState::BurgundyTheme {
+                    "burgundy"
+                } else {
+                    "rip-and-tear"
+                };
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
                     this.settings.appearance = sheetah_model::frontend::AppearanceSettings {
-                        theme: Some("rip-and-tear".to_owned()),
+                        theme: Some(stem.to_owned()),
                         color_mode: ColorMode::Dark,
                     };
                     cx.notify();
@@ -6024,6 +6039,7 @@ mod tests {
                 ScreenshotState::RipAndTearTheme,
                 &["gpui-theme-rip-and-tear.png"],
             ),
+            (ScreenshotState::BurgundyTheme, &["gpui-theme-burgundy.png"]),
             (ScreenshotState::ThemePicker, &["gpui-theme-picker.png"]),
         ];
         for (state, files) in cases {

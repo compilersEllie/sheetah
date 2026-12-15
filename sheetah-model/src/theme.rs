@@ -2,8 +2,9 @@
 //! `assets/themes/`. The shipped set is the Tokyo Night family (Night, the
 //! dark default, plus Storm/Moon/Day), every Catppuccin flavor, a selection
 //! of widely used themes (Dracula, One Dark, Gruvbox, Nord, Solarized,
-//! Rosé Pine, Night Owl), and Rip and Tear, the purple Shades of Purple
-//! palette from `erwstout/ripntear-vscode`. Every shipped theme is embedded
+//! Rosé Pine, Night Owl), the reds (Burgundy, Monokai Pro Ristretto), and
+//! Rip and Tear, the purple Shades of Purple palette from
+//! `erwstout/ripntear-vscode`. Every shipped theme is embedded
 //! ([`ThemePalette::embedded_themes`]) so packaged shells work without the
 //! workspace directory; user-supplied files dropped into `assets/themes/`
 //! merge over the embedded set ([`ThemePalette::available_themes`]).
@@ -56,6 +57,11 @@ pub const ROSE_PINE_MOON_JSON: &str = include_str!("../../assets/themes/rose-pin
 pub const ROSE_PINE_DAWN_JSON: &str = include_str!("../../assets/themes/rose-pine-dawn.json");
 /// The embedded Night Owl theme.
 pub const NIGHT_OWL_JSON: &str = include_str!("../../assets/themes/night-owl.json");
+/// The embedded Burgundy theme (deep wine red).
+pub const BURGUNDY_JSON: &str = include_str!("../../assets/themes/burgundy.json");
+/// The embedded Monokai Pro Ristretto theme (warm burgundy-brown).
+pub const MONOKAI_PRO_RISTRETTO_JSON: &str =
+    include_str!("../../assets/themes/monokai-pro-ristretto.json");
 /// The embedded Rip and Tear theme (purple Shades of Purple palette).
 pub const RIP_AND_TEAR_JSON: &str = include_str!("../../assets/themes/rip-and-tear.json");
 
@@ -81,6 +87,8 @@ pub const EMBEDDED_THEMES: &[(&str, &str)] = &[
     ("rose-pine-moon", ROSE_PINE_MOON_JSON),
     ("rose-pine-dawn", ROSE_PINE_DAWN_JSON),
     ("night-owl", NIGHT_OWL_JSON),
+    ("burgundy", BURGUNDY_JSON),
+    ("monokai-pro-ristretto", MONOKAI_PRO_RISTRETTO_JSON),
     ("rip-and-tear", RIP_AND_TEAR_JSON),
 ];
 
