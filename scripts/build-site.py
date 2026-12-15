@@ -493,10 +493,15 @@ class SiteBuilder:
             if absolute
             else rel_url(site_dir, "assets/icons/sheetah.svg")
         )
+        # The search page renders its own focused search box; don't duplicate it.
         search = (
-            f'<form class="site-search" action="{url_for("search")}" method="get">'
-            f'<input name="q" type="search" placeholder="Search docs…" '
-            f'aria-label="Search documentation"></form>'
+            ""
+            if site_dir == "search"
+            else (
+                f'<form class="site-search" action="{url_for("search")}" method="get">'
+                f'<input name="q" type="search" placeholder="Search docs…" '
+                f'aria-label="Search documentation"></form>'
+            )
         )
         return (
             f'<header class="site-header"><a class="brand" '
