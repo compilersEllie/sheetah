@@ -6,18 +6,24 @@
 //! directly until its keymap moves into the model.
 
 #![allow(dead_code)] // WorkspaceSession is in place ahead of the shell migration slices.
+use crate::backend::Backend;
 use crate::command::{Command, CommandOutcome};
 use crate::error::Result;
 use crate::note_store::NoteStore;
 use crate::notes_session::NotesSession;
 use crate::session::SpreadsheetSession;
-use crate::tree::{TreeDelta, WorkspaceTree};
+use crate::tree::{TreeDelta, TreePersistence, WorkspaceTree};
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
 pub struct WorkspaceSession<N: NoteStore> {
     spreadsheet: SpreadsheetSession,
     notes: NotesSession<N>,
     tree: WorkspaceTree,
     pending_tree_deltas: Vec<TreeDelta>,
+    /// Reserved-table persistence for the tree, when the platform backs the
+    /// workspace with a [`Backend`]. `None` keeps the tree in memory.
+    tree_store: Option<TreePersistence>,
 }
 
 impl<N: NoteStore> WorkspaceSession<N> {
@@ -27,6 +33,32 @@ impl<N: NoteStore> WorkspaceSession<N> {
             notes,
             tree: WorkspaceTree::new(),
             pending_tree_deltas: Vec::new(),
+            tree_store: None,
+        }
+    }
+
+    /// A session whose tree structure (directories, files, links) persists in
+    /// the given backend's reserved tables, surviving relaunches. The
+    /// caller owns the backend handle, the same one the spreadsheet uses.
+    pub fn persisted(
+        spreadsheet: SpreadsheetSession,
+        notes: NotesSession<N>,
+        backend: Arc<RwLock<dyn Backend>>,
+    ) -> Self {
+        Self {
+            tree_store: Some(TreePersistence::new(backend)),
+            ..Self::new(spreadsheet, notes)
+        }
+    }
+
+    /// Load the persisted tree structure and resume id allocation above
+    /// every persisted id. Rows whose parent or link endpoints are missing
+    /// (a hand edit, or a table/note a not-yet-synced session will attach
+    /// later) are skipped and returned as warnings; the tree still loads.
+    pub async fn open_tree(&mut self) -> Result<Vec<String>> {
+        match &self.tree_store {
+            Some(store) => store.load(&mut self.tree).await,
+            None => Ok(Vec::new()),
         }
     }
 
@@ -55,6 +87,10 @@ impl<N: NoteStore> WorkspaceSession<N> {
             Command::Tree(tree_command) => {
                 self.pending_tree_deltas
                     .push(tree_command.apply(&mut self.tree)?);
+                // Write-through: storage and memory cannot drift apart.
+                if let Some(store) = &self.tree_store {
+                    store.save(&self.tree).await?;
+                }
                 Ok(CommandOutcome::Continue)
             }
             other => self.spreadsheet.dispatch(other).await,

@@ -25,7 +25,9 @@ are historical/future targets; the shipped thin slice is described in
   [`cross_surface_notes_tables.md`](cross_surface_notes_tables.md) §5. `notes_session` owns note
   selection, editing, links/backlinks, tag filtering, the find overlays, media-embed path
   resolution against the vault root, one-level note transclusion, task-checkbox toggling, and
-  frontmatter property editing; every frontend calls `refresh()` when entering the notes surface
+  frontmatter property editing, and immediate note deletion that undo/redo restores by uid
+  (no confirmation step anywhere: table, column, and note deletes are all undoable); every
+  frontend calls `refresh()` when entering the notes surface
   so external edits/renames resync by uid, and GPUI/TUI also watch the vault (debounced
   `refresh()` off the UI thread, PR #148). `note_search` ranks fuzzy quick-switch matches and full-text body
   hits.
@@ -201,8 +203,8 @@ unmerged branches.
 - **Shell convergence:** GPUI (desktop) and Parallax (Android) both maintained for now;
   Parallax is the convergence target once desktop parity lands (storage, notes editor,
   icons, keyboard, packaging, screenshot script) — decision and gate in
-  [`parallax_alignment.md`](parallax_alignment.md). Parallax parity gaps (named views,
-  structural edits, tag filter, quick switch, search) are tracked in
+  [`parallax_alignment.md`](parallax_alignment.md). Parallax parity gaps (structural
+  edits, quick switch, search) are tracked in
   [`feature_status.md`](feature_status.md)'s Parallax column.
 - **Frontend/backend trait migration:** GPUI, TUI, and Parallax still have to implement the
   `Frontend` trait (the CLI declaration exists); shared conformance key scripts and golden tests

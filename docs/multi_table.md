@@ -21,7 +21,7 @@ frontends follow the same rules.
 | New table | Create the lowest unused `SheetN` and make it active. |
 | Rename | Open a rename draft shown below the sidebar buttons for the active table's name. |
 | Enter / Escape (in rename draft) | Commit the name / cancel without changing it. |
-| Delete | Show a confirmation bar with Confirm and Cancel. |
+| Delete | Delete the table immediately; Ctrl+Z restores it. |
 
 Deleting the active table makes the first remaining table active.
 

@@ -8,8 +8,8 @@ machine-independent:
 - every expected benchmark ran (executor, tree, and the perf-queue
   ``hot_paths`` measures for slices 1-3),
 - architectural ratio checks hold on any machine (incremental tree path
-  beats a full flatten; the ``Arc`` session snapshot stays a small fraction
-  of an owned deep clone; a one-cell flush in a 4-table database stays
+  beats a full flatten; a one-table session clone stays well below an
+  8-table owned clone; a one-cell flush in a 4-table database stays
   within 2x of the same flush in a 1-table database because dirty tracking
   rewrites only the touched table; a vault listing after one own write
   stays within 2x of the warm-cache listing),
@@ -47,7 +47,7 @@ EXPECTED = [
     "dependency_order (1k chain)",
     "desired_column_widths (1k x 8)",
     "SpreadsheetState owned clone (1k x 8)",
-    "session.state() Arc snapshot (1k rows)",
+    "session.state() owned clone (1k rows)",
     "TextSearchIndex find_literal (500 docs)",
     "TextSearchIndex find regex (500 docs)",
     "render_markdown_cached hit",
@@ -67,8 +67,13 @@ CEILING_NS = 100e6
 # on shared runners, where these paths run far slower than release):
 #   dependency_order      20.1ms median (landed slice 1; pre-slice >>60ms)
 #   desired_column_widths 0.36ms
-#   session.state() Arc   47ns (a deep-clone regression is ~0.4ms, also
-#                         caught by the ratio check below)
+#   session.state()       135-176us across five 2026-12-15 CI runs (dev
+#                         profile, shared runners; it is an owned clone
+#                         since the Arc snapshot was removed, ~150us is
+#                         normal there, so the ceiling is ~3x the worst
+#                         observed median — a blowup toward cloning more
+#                         than the one open table trips it, also caught
+#                         by the ratio check below)
 #   find_literal          3.8ms (landed slice 1; pre-slice 1.35ms in release)
 #   find regex            9.3ms
 #   markdown cache hit    17us
@@ -76,7 +81,7 @@ CEILING_NS = 100e6
 CEILINGS_NS = {
     "dependency_order (1k chain)": 60e6,
     "desired_column_widths (1k x 8)": 2e6,
-    "session.state() Arc snapshot (1k rows)": 100e3,
+    "session.state() owned clone (1k rows)": 500e3,
     "TextSearchIndex find_literal (500 docs)": 15e6,
     "TextSearchIndex find regex (500 docs)": 40e6,
     "render_markdown_cached hit": 200e3,
@@ -89,7 +94,7 @@ CEILINGS_NS = {
 
 # (faster, slower, max_ratio): the first must stay below the second by at
 # least this factor on any machine. Losing the underlying architecture
-# (incremental tree cache, Arc snapshots, dirty-tracked flush) collapses
+# (incremental tree cache, single-table session clone, dirty-tracked flush) collapses
 # the ratio toward 1.
 RATIO_CHECKS = [
     (
@@ -98,9 +103,12 @@ RATIO_CHECKS = [
         1.0,
     ),
     (
-        "session.state() Arc snapshot (1k rows)",
+        # One-table owned session clone vs an 8-table owned clone:
+        # observed 0.27-0.39x across 2026-12-15 CI runs; 0.6 catches a
+        # regression to cloning every table (~1x) with noise headroom.
+        "session.state() owned clone (1k rows)",
         "SpreadsheetState owned clone (1k x 8)",
-        0.1,
+        0.6,
     ),
     (
         "sqlite flush after set_data one cell (4 tables x 1k rows)",

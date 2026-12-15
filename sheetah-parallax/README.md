@@ -113,7 +113,7 @@ workspace. Memory-only builds (`--no-default-features --features
 backend-memory`) stay in-memory everywhere. See
 [`docs/workspace_backends_plan.md`](../docs/workspace_backends_plan.md) and
 [`docs/parallax_alignment.md`](../docs/parallax_alignment.md).
-Next: tag filter, quick switch and full-text search.
+Next: quick switch and full-text search.
 
 
 ## Android metadata + packaging

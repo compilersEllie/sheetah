@@ -61,8 +61,9 @@ pub use crate::session::{
 pub use crate::shape::SortOrder;
 pub use crate::table::TableId;
 pub use crate::tree::{
-    ContentRef, FileKind, NodeId, NodeKind, NodeLink, NodeLinkKind, TreeCommand, TreeDelta,
-    TreeEvent, TreeView, VisibleNode, WorkspaceTree,
+    ContentRef, FileKind, NodeId, NodeKind, NodeLink, NodeLinkKind, RESERVED_LINKS_TABLE,
+    RESERVED_TREE_TABLE, TreeCommand, TreeDelta, TreeEvent, TreePersistence, TreeView, VisibleNode,
+    WorkspaceTree,
 };
 pub use crate::view::{Predicate, ViewDefinition, ViewId, ViewSpec};
 pub use crate::workspace::Workspace;

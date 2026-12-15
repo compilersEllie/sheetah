@@ -99,8 +99,8 @@ pub enum Command {
     InsertRowAt,
     /// Insert a column at the selection.
     InsertColumnAt,
-    /// Ask to delete the selected column, pending confirmation.
-    RequestDeleteColumn,
+    /// Delete the selected column immediately; undo restores it.
+    DeleteColumn,
     /// Move the selected column by a delta; moves past either edge are ignored.
     MoveColumn(i32),
     StartEdit,
@@ -114,12 +114,14 @@ pub enum Command {
     /// Open a filter draft for an absolute column; see [`Command::CycleSortAt`].
     BeginFilterAt(u32),
     BeginTagFilter,
+    /// Clear the active table tag filter.
+    ClearTagFilter,
     CreateTable,
     BeginRename,
     BeginImportCsv,
     BeginExportCsv,
-    RequestDelete,
-    ConfirmDelete,
+    /// Delete the active table immediately; undo restores it.
+    DeleteTable,
     AddRow,
     AddColumn,
     Save,
@@ -194,6 +196,8 @@ pub enum CommandContext {
     UndoAvailable,
     /// The session's redo history is non-empty.
     RedoAvailable,
+    /// A table tag filter is active.
+    TagFilterActive,
 }
 
 impl CommandContext {
@@ -212,6 +216,7 @@ impl CommandContext {
             Self::WorkspaceAttached => state.workspace_attached,
             Self::UndoAvailable => state.can_undo,
             Self::RedoAvailable => state.can_redo,
+            Self::TagFilterActive => state.tag_filter.is_some(),
         }
     }
 }
@@ -243,7 +248,7 @@ impl PaletteEntry {
 pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
     use CommandContext::{
         ActiveTable, ActiveTableWithColumns, Always, AnyTable, MultipleBackends, MultipleTables,
-        RedoAvailable, UndoAvailable, WorkspaceAttached,
+        RedoAvailable, TagFilterActive, UndoAvailable, WorkspaceAttached,
     };
     let entries = vec![
         PaletteEntry {
@@ -273,7 +278,7 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
         PaletteEntry {
             id: "table.delete",
             label: "Delete table",
-            command: Command::RequestDelete,
+            command: Command::DeleteTable,
             context: ActiveTable,
         },
         PaletteEntry {
@@ -401,6 +406,12 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             label: "Filter by tag",
             command: Command::BeginTagFilter,
             context: AnyTable,
+        },
+        PaletteEntry {
+            id: "tag.clear-filter",
+            label: "Clear tag filter",
+            command: Command::ClearTagFilter,
+            context: TagFilterActive,
         },
         PaletteEntry {
             id: "edit.undo",
@@ -886,22 +897,6 @@ pub fn next_command_step(
 pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
     use crate::session::InputMode;
     match state.input_mode() {
-        InputMode::ConfirmDelete => match key {
-            Key::Enter => Some(Command::ConfirmDelete),
-            Key::Escape => Some(Command::Cancel),
-            Key::Text(text) if text.eq_ignore_ascii_case("y") => Some(Command::ConfirmDelete),
-            Key::Text(text) if text.eq_ignore_ascii_case("n") => Some(Command::Cancel),
-            Key::Text(text) if text == "q" => Some(Command::Quit),
-            _ => None,
-        },
-        InputMode::ConfirmColumnDelete => match key {
-            Key::Enter => Some(Command::Commit),
-            Key::Escape => Some(Command::Cancel),
-            Key::Text(text) if text.eq_ignore_ascii_case("y") => Some(Command::Commit),
-            Key::Text(text) if text.eq_ignore_ascii_case("n") => Some(Command::Cancel),
-            Key::Text(text) if text == "q" => Some(Command::Quit),
-            _ => None,
-        },
         InputMode::CommandPalette => match key {
             Key::Enter => Some(Command::Commit),
             Key::Escape => Some(Command::Cancel),
@@ -973,7 +968,7 @@ pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
                 "r" => Some(Command::BeginRename),
                 "i" => Some(Command::BeginImportCsv),
                 "w" => Some(Command::BeginExportCsv),
-                "d" => Some(Command::RequestDelete),
+                "d" => Some(Command::DeleteTable),
                 "a" => Some(Command::AddRow),
                 "c" => Some(Command::AddColumn),
                 "s" => Some(Command::Save),
@@ -981,7 +976,7 @@ pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
                 "]" => Some(Command::SelectAdjacentTable(1)),
                 "v" => Some(Command::SelectAdjacentView(1)),
                 "x" => Some(Command::DeleteRow),
-                "X" => Some(Command::RequestDeleteColumn),
+                "X" => Some(Command::DeleteColumn),
                 "A" => Some(Command::InsertRowAt),
                 "C" => Some(Command::InsertColumnAt),
                 "<" => Some(Command::MoveColumn(-1)),

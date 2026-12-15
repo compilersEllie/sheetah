@@ -474,3 +474,303 @@ async fn sync_tables_leaves_other_backends_alone() {
         std::slice::from_ref(&table)
     );
 }
+
+// ---------------------------------------------------------------------------
+// Persistence (slice 8): reserved tables, the notes store's pattern.
+
+mod persistence {
+    use super::*;
+    use crate::backend::{Backend, BackendOptions};
+    use crate::backends::in_memory::InMemoryBackend;
+    use crate::tree::{NodeKind, RESERVED_TREE_TABLE, TreePersistence};
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    async fn memory_backend() -> Arc<RwLock<dyn Backend>> {
+        let handle: Arc<RwLock<dyn Backend>> =
+            Arc::new(RwLock::new(InMemoryBackend::new(BackendOptions {
+                name: "tree-test".to_string(),
+                version: "0".to_string(),
+                relative_path: "tree.sqlite".into(),
+            })));
+        handle.write().await.setup().await.expect("backend setup");
+        handle
+    }
+
+    fn apply(tree: &mut WorkspaceTree, command: TreeCommand) -> TreeDelta {
+        command.apply(tree).expect("tree command")
+    }
+
+    /// A tree worth persisting: a backend, two directories (one moved under a
+    /// later-created one), a file attachment, a note, and a link to it.
+    async fn populated_tree() -> (WorkspaceTree, NodeId, NodeId, NodeId, NoteUid) {
+        let mut tree = WorkspaceTree::new();
+        let root = backend(&mut tree, "Finance");
+        let year = directory(&mut tree, &root, "2026");
+        let imports = directory(&mut tree, &root, "Imports");
+        let moved = directory(&mut tree, &root, "Scanned");
+        apply(
+            &mut tree,
+            TreeCommand::Move {
+                node: year.clone(),
+                parent: imports.clone(),
+            },
+        );
+        let file = match added(&apply(
+            &mut tree,
+            TreeCommand::AttachFile {
+                parent: moved,
+                name: "statements.csv".to_string(),
+                kind: FileKind::Csv,
+                content: ContentRef::File(std::path::PathBuf::from("/tmp/statements.csv")),
+            },
+        )) {
+            NodeId::File(id) => NodeId::File(id),
+            other => panic!("attach file returns a file node, got {other:?}"),
+        };
+        let note = NoteUid::from_u128(0xABCD_0000_0000_0000_0000_0000_0000_0001);
+        apply(
+            &mut tree,
+            TreeCommand::AttachNote {
+                parent: imports.clone(),
+                note,
+                name: "Import log".to_string(),
+            },
+        );
+        apply(
+            &mut tree,
+            TreeCommand::Link {
+                from: file.clone(),
+                to: NodeId::Note(note),
+                kind: NodeLinkKind::Link,
+            },
+        );
+        (tree, imports, year, file, note)
+    }
+
+    #[tokio::test]
+    async fn round_trips_directories_files_and_links_with_stable_ids() {
+        let backend_handle = memory_backend().await;
+        let (tree, imports, year, file, note) = populated_tree().await;
+        let store = TreePersistence::new(Arc::clone(&backend_handle));
+        store.save(&tree).await.expect("save");
+
+        // A relaunch: a fresh tree over the same backend.
+        let mut reloaded = WorkspaceTree::new();
+        let warnings = store.load(&mut reloaded).await.expect("load");
+
+        // The backend root was auto-provisioned; the note is not restored
+        // (sessions mirror notes), so the link is reported, not lost silently.
+        assert!(
+            reloaded
+                .node(&NodeId::Backend("Finance".to_string()))
+                .is_some()
+        );
+        assert_eq!(
+            reloaded.node(&year).map(|node| node.name.as_str()),
+            Some("2026"),
+            "ids keep their meaning across a relaunch"
+        );
+        assert_eq!(
+            reloaded.node(&year).and_then(|node| node.parent.clone()),
+            Some(imports),
+            "the move survived: the re-parented directory loads"
+        );
+        let file_node = reloaded.node(&file).expect("file restored");
+        assert_eq!(file_node.name, "statements.csv");
+        assert!(matches!(file_node.kind, NodeKind::File(FileKind::Csv)));
+        assert_eq!(
+            file_node.content,
+            Some(ContentRef::File(std::path::PathBuf::from(
+                "/tmp/statements.csv"
+            )))
+        );
+        assert!(reloaded.node(&NodeId::Note(note)).is_none());
+        assert_eq!(
+            warnings,
+            vec![format!(
+                "link {file} -> {}: an endpoint is missing",
+                NodeId::Note(note)
+            )],
+            "exactly the not-yet-mirrored note link warns"
+        );
+    }
+
+    #[tokio::test]
+    async fn links_to_nodes_the_loader_provisioned_are_restored() {
+        let backend_handle = memory_backend().await;
+        let mut tree = WorkspaceTree::new();
+        let root = backend(&mut tree, "Finance");
+        let dir = directory(&mut tree, &root, "2026");
+        let note = NoteUid::from_u128(0xABCD_0000_0000_0000_0000_0000_0000_0002);
+        apply(
+            &mut tree,
+            TreeCommand::AttachNote {
+                parent: dir.clone(),
+                note,
+                name: "Log".to_string(),
+            },
+        );
+        apply(
+            &mut tree,
+            TreeCommand::Link {
+                from: dir.clone(),
+                to: NodeId::Note(note),
+                kind: NodeLinkKind::Embed,
+            },
+        );
+        let store = TreePersistence::new(Arc::clone(&backend_handle));
+        store.save(&tree).await.expect("save");
+
+        // The directory survives a reload; the link to the not-yet-mirrored
+        // note is skipped and reported.
+        let mut reloaded = WorkspaceTree::new();
+        let warnings = store.load(&mut reloaded).await.expect("load");
+        assert_eq!(warnings.len(), 1, "the dangling link is the only warning");
+        assert!(warnings[0].contains("endpoint is missing"));
+        assert!(reloaded.node(&dir).is_some());
+    }
+
+    #[tokio::test]
+    async fn resumes_allocation_above_persisted_ids() {
+        let backend_handle = memory_backend().await;
+        let (tree, _, year, _, _) = populated_tree().await;
+        let store = TreePersistence::new(Arc::clone(&backend_handle));
+        store.save(&tree).await.expect("save");
+
+        let mut reloaded = WorkspaceTree::new();
+        store.load(&mut reloaded).await.expect("load");
+        let root = NodeId::Backend("Finance".to_string());
+        let fresh = directory(&mut reloaded, &root, "2027");
+        assert_ne!(fresh, year, "a new directory cannot reuse a persisted id");
+        assert!(reloaded.node(&fresh).is_some());
+        assert!(reloaded.node(&year).is_some(), "the persisted one stays");
+    }
+
+    #[tokio::test]
+    async fn corrupt_rows_are_reported_and_skipped() {
+        let backend_handle = memory_backend().await;
+        let mut tree = WorkspaceTree::new();
+        let root = backend(&mut tree, "Finance");
+        directory(&mut tree, &root, "2026");
+        let store = TreePersistence::new(Arc::clone(&backend_handle));
+        store.save(&tree).await.expect("save");
+
+        // A hand edit straight into the reserved table: garbage node text.
+        {
+            let mut backend = backend_handle.write().await;
+            let table = crate::backend::find_reserved_table(&*backend, RESERVED_TREE_TABLE)
+                .await
+                .expect("find table")
+                .expect("table exists");
+            let row: crate::value::Values = vec![
+                Box::new("directory:not-a-number".to_string()),
+                Box::new("backend:Finance".to_string()),
+                Box::new("Broken".to_string()),
+                Box::new("directory".to_string()),
+                Box::new(String::new()),
+            ];
+            backend
+                .add_row(table, 99, crate::editor::Index::new(1), row)
+                .await
+                .expect("append corrupt row");
+        }
+
+        let mut reloaded = WorkspaceTree::new();
+        let warnings = store.load(&mut reloaded).await.expect("load");
+        assert!(
+            warnings.iter().any(|warning| warning.contains("invalid")),
+            "the corrupt row is reported: {warnings:?}"
+        );
+        assert_eq!(
+            reloaded
+                .node(&NodeId::Backend("Finance".to_string()))
+                .expect("root provisioned")
+                .children
+                .len(),
+            1,
+            "the healthy row still loaded"
+        );
+    }
+
+    #[cfg(all(test, feature = "backend-sqlite"))]
+    mod sqlite {
+        use super::*;
+        use crate::backends::sqlite::SqliteBackend;
+
+        #[tokio::test]
+        async fn the_tree_survives_a_backend_relaunch() {
+            let root_path =
+                std::env::temp_dir().join(format!("sheetah-tree-persist-{}", std::process::id()));
+            std::fs::create_dir_all(&root_path).expect("temp dir");
+            let path = root_path.join("tree.sqlite");
+
+            let note = NoteUid::from_u128(0xABCD_0000_0000_0000_0000_0000_0000_0003);
+            let imports;
+            let year;
+            {
+                let handle: Arc<RwLock<dyn Backend>> =
+                    Arc::new(RwLock::new(SqliteBackend::new(BackendOptions {
+                        name: "tree-sqlite".to_string(),
+                        version: "0".to_string(),
+                        relative_path: path.clone(),
+                    })));
+                handle.write().await.setup().await.expect("setup");
+                let mut tree = WorkspaceTree::new();
+                let root = backend(&mut tree, "Finance");
+                year = directory(&mut tree, &root, "2026");
+                imports = directory(&mut tree, &root, "Imports");
+                apply(
+                    &mut tree,
+                    TreeCommand::AttachFile {
+                        parent: imports.clone(),
+                        name: "leads.csv".to_string(),
+                        kind: FileKind::Csv,
+                        content: ContentRef::Url("https://example.test/leads.csv".to_string()),
+                    },
+                );
+                apply(
+                    &mut tree,
+                    TreeCommand::AttachNote {
+                        parent: imports.clone(),
+                        note,
+                        name: "Log".to_string(),
+                    },
+                );
+                TreePersistence::new(Arc::clone(&handle))
+                    .save(&tree)
+                    .await
+                    .expect("save");
+            }
+
+            // A relaunch builds a brand-new backend over the same file.
+            let handle: Arc<RwLock<dyn Backend>> =
+                Arc::new(RwLock::new(SqliteBackend::new(BackendOptions {
+                    name: "tree-sqlite".to_string(),
+                    version: "0".to_string(),
+                    relative_path: path,
+                })));
+            handle.write().await.setup().await.expect("setup");
+            let mut reloaded = WorkspaceTree::new();
+            let warnings = TreePersistence::new(Arc::clone(&handle))
+                .load(&mut reloaded)
+                .await
+                .expect("load");
+            assert!(
+                warnings.iter().all(|warning| warning.contains("endpoint")),
+                "only the not-yet-mirrored note link warns: {warnings:?}"
+            );
+            assert!(reloaded.node(&year).is_some());
+            assert!(reloaded.node(&imports).is_some());
+            assert_eq!(
+                reloaded
+                    .node(&NodeId::Backend("Finance".to_string()))
+                    .expect("root")
+                    .children
+                    .len(),
+                2
+            );
+            let _ = std::fs::remove_dir_all(root_path);
+        }
+    }
+}

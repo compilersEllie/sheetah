@@ -26,13 +26,14 @@ machine-independent so shared runners do not flake:
   `dependency_order` 60ms (dev median 20.1ms), `desired_column_widths` 2ms
   (0.36ms), `find_literal` 15ms (3.8ms), `find` regex 40ms (9.3ms),
   `render_markdown_cached hit` 200µs (17µs), `fuzzy_score` 5µs (0.5µs),
-  `session.state()` Arc snapshot 100µs (47ns), vault listings 10ms
+  `session.state()` owned clone 500µs (dev medians 135–176µs on shared
+  CI runners, 2026-12-15), vault listings 10ms
   (1.6ms warm / 1.8ms after one put_note). Everything else keeps the
   generic 100ms ceiling.
 - **Ratio guards** (the architectural wins, on any machine):
-  incremental tree rename < full flatten; `session.state()` Arc snapshot
-  ≤ 0.1× an owned deep clone (slice 2b — a deep-clone regression collapses
-  this to ~1); 4-table one-cell flush ≤ 2× the 1-table flush (slice 3 —
+  incremental tree rename < full flatten; `session.state()` owned clone
+  ≤ 0.6× an 8-table owned clone (one-table clone — cloning every table
+  collapses this to ~1); 4-table one-cell flush ≤ 2× the 1-table flush (slice 3 —
   measured 20.8ms vs 20.3ms in dev, since only the touched table rewrites);
   vault listing after one own write ≤ 2× the warm-cache listing (slice 4 —
   1.78ms vs 1.56ms in dev; a full rescan made it ~4× in release).

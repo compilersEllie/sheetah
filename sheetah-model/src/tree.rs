@@ -5,15 +5,22 @@
 //! mutation is a [`TreeCommand`], and [`TreeView`] turns the resulting [`TreeDelta`] into
 //! incremental visible-row updates. See `docs/workspace_tree.md`.
 
-use crate::backend::TableSummary;
+use crate::backend::{
+    Backend, TableSummary, ensure_reserved_table, find_reserved_table, next_row_field_id,
+};
+use crate::editor::Index;
 use crate::error::{Result, SheetahError};
 use crate::note::NoteUid;
 use crate::note_store::NoteStore;
 use crate::table::TableId;
+use crate::value::Value;
+use crate::value::Values;
 use crate::workspace::Workspace;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
 /// Identity of a directory or attachment allocated by the tree.
 macro_rules! tree_id {
@@ -986,5 +993,421 @@ impl TreeView {
                 self.collect(tree, child.clone(), depth + 1, out);
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persistence (slice 8): directories, files and links survive a relaunch
+// in reserved tables, the same pattern as the notes store
+// (docs/cross_surface_notes_tables.md §6.1). Tables and notes are mirrored
+// from live sessions at runtime and are never persisted here; a link whose
+// endpoints are missing at load time is skipped and reported.
+
+/// The reserved table holding persisted tree nodes (directories and files).
+pub const RESERVED_TREE_TABLE: &str = "_sheetah_tree";
+/// The reserved table holding persisted links between any two nodes.
+pub const RESERVED_LINKS_TABLE: &str = "_sheetah_links";
+
+/// Column orders of the reserved tables: the adapter's storage contract.
+const TREE_COLUMNS: u32 = 5;
+const LINK_COLUMNS: u32 = 4;
+
+impl std::str::FromStr for NodeId {
+    type Err = SheetahError;
+
+    /// Inverse of [`NodeId::Display`]: `backend:Finance`, `vault:Notes`,
+    /// `directory:3`, `table:7`, `note:<uid>`, `file:5`. A name may itself
+    /// contain colons; only the first separates the kind.
+    fn from_str(text: &str) -> Result<Self> {
+        let (kind, rest) = text
+            .split_once(':')
+            .ok_or_else(|| SheetahError::InvalidTreeOperation(format!("invalid node {text:?}")))?;
+        match kind {
+            "backend" => Ok(Self::Backend(rest.to_string())),
+            "vault" => Ok(Self::Vault(rest.to_string())),
+            "directory" => Ok(Self::Directory(DirectoryId::new(parse_id(kind, rest)?))),
+            "table" => Ok(Self::Table(TableId::new(parse_id(kind, rest)?))),
+            "file" => Ok(Self::File(FileId::new(parse_id(kind, rest)?))),
+            "note" => NoteUid::parse(rest).map(Self::Note),
+            _ => Err(SheetahError::InvalidTreeOperation(format!(
+                "invalid node {text:?}"
+            ))),
+        }
+    }
+}
+
+fn parse_id<T: std::str::FromStr>(kind: &str, text: &str) -> Result<T> {
+    text.parse::<T>()
+        .map_err(|_| SheetahError::InvalidTreeOperation(format!("invalid {kind} id {text:?}")))
+}
+
+/// Text form of a persisted node kind. Backend and vault roots are
+/// auto-provisioned at load (their id already carries their name), and
+/// table/note nodes are mirrored from live sessions, so only directories
+/// and files are stored.
+fn encode_persisted_kind(kind: &NodeKind) -> Option<String> {
+    match kind {
+        NodeKind::Directory => Some("directory".to_string()),
+        NodeKind::File(file) => Some(format!("file:{}", encode_file_kind(*file))),
+        _ => None,
+    }
+}
+
+fn parse_persisted_kind(text: &str) -> Result<NodeKind> {
+    match text {
+        "directory" => Ok(NodeKind::Directory),
+        _ => {
+            let (kind, rest) = text.split_once(':').ok_or_else(|| {
+                SheetahError::InvalidTreeOperation(format!("invalid persisted kind {text:?}"))
+            })?;
+            if kind != "file" {
+                return Err(SheetahError::InvalidTreeOperation(format!(
+                    "invalid persisted kind {text:?}"
+                )));
+            }
+            Ok(NodeKind::File(parse_file_kind(rest)?))
+        }
+    }
+}
+
+fn encode_file_kind(kind: FileKind) -> &'static str {
+    match kind {
+        FileKind::Csv => "csv",
+        FileKind::Image => "image",
+        FileKind::Pdf => "pdf",
+        FileKind::Other => "other",
+    }
+}
+
+fn parse_file_kind(text: &str) -> Result<FileKind> {
+    match text {
+        "csv" => Ok(FileKind::Csv),
+        "image" => Ok(FileKind::Image),
+        "pdf" => Ok(FileKind::Pdf),
+        "other" => Ok(FileKind::Other),
+        _ => Err(SheetahError::InvalidTreeOperation(format!(
+            "invalid file kind {text:?}"
+        ))),
+    }
+}
+
+fn encode_content(content: &Option<ContentRef>) -> String {
+    match content {
+        None => String::new(),
+        Some(ContentRef::File(path)) => format!("path:{}", path.display()),
+        Some(ContentRef::Url(url)) => format!("url:{url}"),
+    }
+}
+
+fn parse_content(text: &str) -> Result<Option<ContentRef>> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let (kind, rest) = text
+        .split_once(':')
+        .ok_or_else(|| SheetahError::InvalidTreeOperation(format!("invalid content {text:?}")))?;
+    match kind {
+        "path" => Ok(Some(ContentRef::File(std::path::PathBuf::from(rest)))),
+        "url" => Ok(Some(ContentRef::Url(rest.to_string()))),
+        _ => Err(SheetahError::InvalidTreeOperation(format!(
+            "invalid content {text:?}"
+        ))),
+    }
+}
+
+fn encode_link_kind(kind: NodeLinkKind) -> &'static str {
+    match kind {
+        NodeLinkKind::Link => "link",
+        NodeLinkKind::Embed => "embed",
+        NodeLinkKind::Attachment => "attachment",
+    }
+}
+
+fn parse_link_kind(text: &str) -> Result<NodeLinkKind> {
+    match text {
+        "link" => Ok(NodeLinkKind::Link),
+        "embed" => Ok(NodeLinkKind::Embed),
+        "attachment" => Ok(NodeLinkKind::Attachment),
+        _ => Err(SheetahError::InvalidTreeOperation(format!(
+            "invalid link kind {text:?}"
+        ))),
+    }
+}
+
+impl WorkspaceTree {
+    /// Replay a persisted node under its original id. Only persistence
+    /// adapters call this while loading; user mutation stays
+    /// [`TreeCommand::apply`], which allocates fresh ids.
+    pub fn restore_node(
+        &mut self,
+        parent: Option<NodeId>,
+        name: String,
+        kind: NodeKind,
+        id: NodeId,
+        content: Option<ContentRef>,
+    ) -> Result<()> {
+        self.insert(parent, name, kind, id, content).map(|_| ())
+    }
+
+    /// Replay a persisted link. Both endpoints must already exist: the
+    /// loader provisions roots first and skips what it cannot resolve.
+    pub fn restore_link(&mut self, from: NodeId, link: NodeLink) -> Result<()> {
+        let events = self.link(&from, &link.target, link.kind)?;
+        debug_assert!(events.is_empty() || events.len() == 2);
+        if let Some(label) = link.label
+            && let Some(node) = self.nodes.get_mut(&from)
+            && let Some(stored) = node.links.iter_mut().find(|l| l.target == link.target)
+        {
+            stored.label = Some(label);
+        }
+        Ok(())
+    }
+
+    /// Resume id allocation above every persisted id, and never below the
+    /// current counter.
+    pub fn restore_allocators(&mut self, next_directory: u64, next_file: u64) {
+        self.next_directory = self.next_directory.max(next_directory);
+        self.next_file = self.next_file.max(next_file);
+    }
+
+    /// The persisted subset: directory and file nodes, in id order.
+    pub fn persisted_nodes(
+        &self,
+    ) -> impl Iterator<Item = (&NodeId, &TreeNode, &Option<ContentRef>)> {
+        self.nodes.iter().filter_map(|(id, node)| {
+            encode_persisted_kind(&node.kind).map(|_| (id, node, &node.content))
+        })
+    }
+
+    /// Every link from every node, for saving.
+    pub fn all_links(&self) -> impl Iterator<Item = (&NodeId, &NodeLink)> {
+        self.nodes
+            .iter()
+            .flat_map(|(id, node)| node.links.iter().map(move |link| (id, link)))
+    }
+
+    /// The highest directory and file ids in the tree, for allocator restore.
+    pub fn highest_tree_ids(&self) -> (u64, u64) {
+        let mut directory = 0;
+        let mut file = 0;
+        for id in self.nodes.keys() {
+            match id {
+                NodeId::Directory(DirectoryId(raw)) => directory = directory.max(*raw),
+                NodeId::File(FileId(raw)) => file = file.max(*raw),
+                _ => {}
+            }
+        }
+        (directory, file)
+    }
+}
+
+/// One parsed row of the reserved tree table, awaiting a topological slot.
+struct PendingNode {
+    id: NodeId,
+    parent: Option<NodeId>,
+    name: String,
+    kind: NodeKind,
+    content: Option<ContentRef>,
+}
+
+fn parse_node_row(cells: &[String]) -> Option<PendingNode> {
+    let cell = |column: usize| cells.get(column).cloned().unwrap_or_default();
+    let id: NodeId = cell(0).parse().ok()?;
+    let parent_text = cell(1);
+    let parent = (!parent_text.is_empty())
+        .then(|| parent_text.parse().ok())
+        .flatten();
+    Some(PendingNode {
+        id,
+        parent,
+        name: cell(2),
+        kind: parse_persisted_kind(&cell(3)).ok()?,
+        content: parse_content(&cell(4)).ok()?,
+    })
+}
+
+/// Reserved-table persistence for a [`WorkspaceTree`], following the notes
+/// store's pattern (docs/cross_surface_notes_tables.md §6.1): directories
+/// and files (with their tree-allocated ids) and links between any two
+/// nodes, re-resolved by table name on every call. A full rewrite per
+/// mutation keeps the tables trivially consistent with the tree.
+#[derive(Clone, Debug)]
+pub struct TreePersistence {
+    backend: Arc<RwLock<dyn Backend>>,
+}
+
+impl TreePersistence {
+    /// Persist into the backend that backs the workspace, so the tree rows
+    /// ride with the same database and flush lifecycle as its tables.
+    pub fn new(backend: Arc<RwLock<dyn Backend>>) -> Self {
+        Self { backend }
+    }
+
+    /// Load persisted nodes and links into a tree. Rows that reference a
+    /// missing parent or link endpoints (a hand edit, or a table/note a
+    /// not-yet-synced session will attach later) are skipped and reported;
+    /// everything else loads. Backend and vault roots are provisioned on
+    /// demand, since their id already carries their name.
+    pub async fn load(&self, tree: &mut WorkspaceTree) -> Result<Vec<String>> {
+        let backend = self.backend.read().await;
+        let mut warnings = Vec::new();
+
+        let mut pending = Vec::new();
+        if let Some(table) = find_reserved_table(&*backend, RESERVED_TREE_TABLE).await? {
+            for (row, cells) in backend.snapshot(&table).await?.into_iter().enumerate() {
+                match parse_node_row(&cells) {
+                    Some(node) => pending.push(node),
+                    None => warnings.push(format!("tree table row {}: invalid", row + 1)),
+                }
+            }
+        }
+
+        // Parents first, until no row can progress; what remains references
+        // a parent that no row and no session provides.
+        loop {
+            let before = pending.len();
+            pending.retain(|node| {
+                let Some(parent) = &node.parent else {
+                    return true; // a stored directory/file is never a root; leave to warn
+                };
+                if tree.node(parent).is_none()
+                    && matches!(parent, NodeId::Backend(_) | NodeId::Vault(_))
+                {
+                    let (name, kind) = match parent {
+                        NodeId::Backend(name) => (name.clone(), NodeKind::Backend),
+                        NodeId::Vault(name) => (name.clone(), NodeKind::Vault),
+                        _ => unreachable!("matched above"),
+                    };
+                    let _ = tree.restore_node(None, name, kind, parent.clone(), None);
+                }
+                if tree.node(parent).is_none() {
+                    return true;
+                }
+                match tree.restore_node(
+                    node.parent.clone(),
+                    node.name.clone(),
+                    node.kind,
+                    node.id.clone(),
+                    node.content.clone(),
+                ) {
+                    Ok(()) => false,
+                    Err(error) => {
+                        warnings.push(format!("tree node {}: {error}", node.id));
+                        false
+                    }
+                }
+            });
+            if pending.len() == before {
+                break;
+            }
+        }
+        for node in &pending {
+            warnings.push(format!(
+                "tree node {}: parent {} is missing",
+                node.id,
+                node.parent
+                    .as_ref()
+                    .map_or("<root>".to_string(), ToString::to_string)
+            ));
+        }
+
+        if let Some(table) = find_reserved_table(&*backend, RESERVED_LINKS_TABLE).await? {
+            let (max_directory, max_file) = tree.highest_tree_ids();
+            tree.restore_allocators(max_directory + 1, max_file + 1);
+            for (row, cells) in backend.snapshot(&table).await?.into_iter().enumerate() {
+                let cell = |column: usize| cells.get(column).cloned().unwrap_or_default();
+                let from: NodeId = match cell(0).parse() {
+                    Ok(id) => id,
+                    Err(_) => {
+                        warnings.push(format!("links table row {}: invalid source", row + 1));
+                        continue;
+                    }
+                };
+                let to: NodeId = match cell(1).parse() {
+                    Ok(id) => id,
+                    Err(_) => {
+                        warnings.push(format!("links table row {}: invalid target", row + 1));
+                        continue;
+                    }
+                };
+                let Ok(kind) = parse_link_kind(&cell(2)) else {
+                    warnings.push(format!("links table row {}: invalid kind", row + 1));
+                    continue;
+                };
+                let label = (!cell(3).is_empty()).then_some(cell(3));
+                if tree.node(&from).is_none() || tree.node(&to).is_none() {
+                    warnings.push(format!("link {from} -> {to}: an endpoint is missing"));
+                    continue;
+                }
+                if let Err(error) = tree.restore_link(
+                    from.clone(),
+                    NodeLink {
+                        target: to,
+                        kind,
+                        label,
+                    },
+                ) {
+                    warnings.push(format!("link {from}: {error}"));
+                }
+            }
+        } else {
+            let (max_directory, max_file) = tree.highest_tree_ids();
+            tree.restore_allocators(max_directory + 1, max_file + 1);
+        }
+        Ok(warnings)
+    }
+
+    /// Rewrite both reserved tables from the tree, then flush. Called after
+    /// every applied tree command, so storage and memory cannot drift.
+    pub async fn save(&self, tree: &WorkspaceTree) -> Result<()> {
+        let mut backend = self.backend.write().await;
+        for (name, _) in [
+            (RESERVED_TREE_TABLE, TREE_COLUMNS),
+            (RESERVED_LINKS_TABLE, LINK_COLUMNS),
+        ] {
+            if let Some(old) = find_reserved_table(&*backend, name).await? {
+                backend.remove_table(old).await?;
+            }
+        }
+        let nodes_table =
+            ensure_reserved_table(&mut *backend, RESERVED_TREE_TABLE, TREE_COLUMNS).await?;
+        let mut nodes_field = next_row_field_id(&*backend, &nodes_table).await?;
+        let mut nodes_row: u32 = 0;
+        for (id, node, content) in tree.persisted_nodes() {
+            let row: Values = vec![
+                Box::new(id.to_string()) as Box<dyn Value>,
+                Box::new(node.parent.as_ref().map_or_default(ToString::to_string)),
+                Box::new(node.name.clone()),
+                Box::new(
+                    encode_persisted_kind(&node.kind)
+                        .expect("persisted_nodes yields only persistable kinds"),
+                ),
+                Box::new(encode_content(content)),
+            ];
+            backend
+                .add_row(nodes_table, nodes_field, Index::new(nodes_row), row)
+                .await?;
+            nodes_field = nodes_field.saturating_add(1);
+            nodes_row = nodes_row.saturating_add(1);
+        }
+        let links_table =
+            ensure_reserved_table(&mut *backend, RESERVED_LINKS_TABLE, LINK_COLUMNS).await?;
+        let mut links_field = next_row_field_id(&*backend, &links_table).await?;
+        let mut links_row: u32 = 0;
+        for (from, link) in tree.all_links() {
+            let row: Values = vec![
+                Box::new(from.to_string()) as Box<dyn Value>,
+                Box::new(link.target.to_string()),
+                Box::new(encode_link_kind(link.kind).to_string()),
+                Box::new(link.label.clone().unwrap_or_default()),
+            ];
+            backend
+                .add_row(links_table, links_field, Index::new(links_row), row)
+                .await?;
+            links_field = links_field.saturating_add(1);
+            links_row = links_row.saturating_add(1);
+        }
+        backend.flush().await?;
+        Ok(())
     }
 }

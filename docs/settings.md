@@ -70,14 +70,16 @@ chosen workspace directory.
 
 ### `appearance`
 
-- `theme`: theme file stem or display name (`catppuccin-mocha`, `Catppuccin Latte`, ...). `null`
-  (the default) picks the first theme matching `color_mode`.
+- `theme`: theme file stem or display name (`tokyo-night`, `catppuccin-mocha`, `Catppuccin Latte`,
+  ...). `null` (the default) picks the preferred theme for `color_mode` (Tokyo Night for dark,
+  Catppuccin Latte for light).
 - `color_mode`: `"dark"` (default), `"light"`, or `"auto"` (follow the OS light/dark setting
   where the shell supports it; the desktop shell resolves `auto` to dark for now). Shipped themes
-  are Catppuccin Mocha (dark) and Catppuccin Latte (light); more can be dropped into
-  `assets/themes/`. The GPUI and TUI shells load the same shared palette (the model's
-  `ThemePalette`): a theme from `assets/themes/` wins, then the embedded Mocha/Latte for
-  the requested mode, with `auto` resolving to dark on both. The Parallax shell defaults
+  are Tokyo Night (dark, the default), Catppuccin Mocha (dark alternate), and Catppuccin Latte
+  (light); more can be dropped into `assets/themes/`. The GPUI and TUI shells load the same shared
+  palette (the model's `ThemePalette`): a theme from `assets/themes/` wins, then the embedded
+  Tokyo Night/Mocha/Latte for the requested mode, with `auto` resolving to dark on both. The
+  Parallax shell defaults
   to `auto` and exposes the choice as an
   Auto/Light/Dark setting in its Files sidebar; see
   [`parallax_shell_spec.md`](parallax_shell_spec.md).

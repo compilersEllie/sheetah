@@ -23,8 +23,10 @@ rewritten to their site locations; referenced screenshots/icons are
 copied into the output.
 
 After writing, the builder verifies every internal link, image, and
-#anchor in the output resolves; it exits nonzero listing broken ones, so
-CI fails rather than publishing a broken docs site. Heading ids use the
+#anchor in the output resolves, and audits that every page carries the
+one shared theme and chrome stylesheet (no page-local colour schemes, no
+chrome variable the theme fails to define); it exits nonzero listing the
+problems, so CI fails rather than publishing a broken or mismatched site. Heading ids use the
 same GitHub-style slugs as scripts/check_links.py, so intra-doc anchors
 keep working.
 
@@ -690,11 +692,15 @@ class SiteBuilder:
             if old not in page:
                 self.broken.append(f"gallery: expected pattern not found: {old}")
             page = page.replace(old, new)
-        # The shared chrome (class selectors, so stylesheet order is
-        # irrelevant) plus the gallery's own fit rules, which must come
-        # after build-gallery's stylesheet to adjust its sticky bar.
+        # The shared theme first (its :root wins by source order over the
+        # gallery's dark-only palette), then the shared chrome (class
+        # selectors, so stylesheet order is irrelevant), then the gallery's
+        # own fit rules, which must come after build-gallery's stylesheet to
+        # adjust its sticky bar.
         page = page.replace(
-            "</head>", f"<style>{CHROME_CSS}{GALLERY_FIT_CSS}</style></head>", 1
+            "</head>",
+            f"<style>{THEME_CSS}{CHROME_CSS}{GALLERY_FIT_CSS}</style></head>",
+            1,
         )
         # Social/search metadata (the standalone render already carries a
         # description meta; replace it with the site-canonical set).
@@ -894,6 +900,52 @@ class SiteBuilder:
 
         problems = list(self.broken)
         problems += self.verify()
+        problems += self.audit_theme()
+        return problems
+
+    def audit_theme(self):
+        """The one palette and the one chrome, on every built page.
+
+        Two failure classes from the site's history: a page shipping its
+        own colour scheme (the gallery wore a dark-only palette while every
+        other page was light-first), and a chrome rule referencing a
+        variable the theme does not define (the gallery's nav hover pointed
+        at an undefined --code).
+        """
+        problems = []
+        expected_light = re.search(r":root\{[^}]*\}", THEME_CSS).group(0)
+        expected_dark = re.search(
+            r"(?<=dark\)\{):root\{[^}]*\}", THEME_CSS
+        ).group(0)
+        # Chrome must be theme-var driven, never a literal colour.
+        for literal in re.findall(r"#[0-9a-fA-F]{3,8}\b", CHROME_CSS):
+            problems.append(f"chrome rules must use theme variables, not {literal}")
+        # And every variable it references must exist in both palettes.
+        for name in sorted(set(re.findall(r"var\((--?[\w-]+)\)", CHROME_CSS + GALLERY_FIT_CSS))):
+            for block in (expected_light, expected_dark):
+                if f"{name}:" not in block:
+                    problems.append(
+                        f"chrome references {name}, missing from the shared theme"
+                    )
+        for html_file in sorted(self.out.rglob("*.html")):
+            css = "".join(
+                re.findall(r"<style>(.*?)</style>", html_file.read_text(encoding="utf-8"), re.S)
+            )
+            roots = [m.group(0) for m in re.finditer(r":root\{[^}]*\}", css)]
+            if not (
+                len(roots) >= 2
+                and roots[-2] == expected_light
+                and roots[-1] == expected_dark
+            ):
+                problems.append(
+                    f"{html_file.relative_to(self.out)}: the shared theme is "
+                    "missing or overridden by a page-local palette"
+                )
+            if CHROME_CSS not in css:
+                problems.append(
+                    f"{html_file.relative_to(self.out)}: the shared chrome "
+                    "stylesheet is missing"
+                )
         return problems
 
     def verify(self):
@@ -970,9 +1022,16 @@ footer.site-footer .tagline{margin:0 0 .4rem;font-size:1.02rem;color:var(--ink)}
 footer.site-footer a{color:var(--accent)}
 """
 
-CSS = """
+# The site's theme tokens, verbatim on every page: CSS composes them, and
+# integrated_gallery() injects them over build-gallery's own stylesheet
+# (a dark-only palette), so /gallery/ wears the same light/dark palette as
+# every other page instead of a third colour scheme.
+THEME_CSS = """
 :root{color-scheme:light dark;--bg:#f6f6fa;--panel:#fff;--ink:#1e1e2e;--muted:#6c6f85;--accent:#b45a1b;--line:#dcdce6;--code:#ececf4}
 @media (prefers-color-scheme:dark){:root{--bg:#181825;--panel:#1e1e2e;--ink:#cdd6f4;--muted:#a6adc8;--accent:#fab387;--line:#313244;--code:#313244}}
+"""
+
+CSS = THEME_CSS + """
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);line-height:1.65}
 """ + CHROME_CSS + """
 main{max-width:54rem;margin:0 auto;padding:1.5rem 1rem 3rem;background:transparent}

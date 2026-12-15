@@ -59,7 +59,7 @@ The facade is a deliberate re-export wall, grouped by concern:
   `render_markdown`, `render_markdown_cached`), plus the shared shell
   presentation helpers (tab operations, `table_title`/`note_title`,
   `note_counts`, palette ordering/pinning/recents, `filtered_options`,
-  status lines, search-panel vocabulary, delete-confirmation names,
+  status lines, search-panel vocabulary,
   `next_note_name`, `resolve_table_id`, and the like) that keep the shells'
   tabs, palette, and status chrome from drifting into separate implementations.
 
