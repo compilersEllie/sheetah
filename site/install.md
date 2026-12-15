@@ -10,10 +10,10 @@ Grab the latest `.deb`, `.rpm`, `.tar.gz`, or shell installer from [GitHub Relea
 
 ```bash
 cargo install sheetah-tui    # terminal UI + headless CLI
-cargo install sheetah-gpui   # desktop shell
+cargo install sheetah-gpui   # desktop app
 ```
 
-The desktop shell needs a few Linux system libraries first:
+The desktop app needs a few Linux system libraries first:
 
 ```bash
 sudo apt install libfontconfig-dev librust-xkbcommon-dev
@@ -24,7 +24,7 @@ sudo apt install libfontconfig-dev librust-xkbcommon-dev
 From a checkout of the repo:
 
 ```bash
-cargo run -p sheetah-gpui   # desktop shell
+cargo run -p sheetah-gpui   # desktop app
 cargo run -p sheetah-tui    # terminal UI
 ```
 
@@ -32,7 +32,7 @@ Both open the same `sheetah.sqlite` in the current directory and seed a first ta
 
 ## Android
 
-The Android (Parallax) shell builds from source — see its [README](../sheetah-parallax/README.md) for the toolchain (Rust, JDK 17, Android SDK/NDK, `cargo-parallax`).
+The Android app (Parallax) builds from source — see its [README](../sheetah-parallax/README.md) for the toolchain (Rust, JDK 17, Android SDK/NDK, `cargo-parallax`).
 
 ## Headless CLI
 
