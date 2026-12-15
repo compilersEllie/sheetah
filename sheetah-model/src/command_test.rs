@@ -235,7 +235,8 @@ fn palette_entries_follow_the_active_table() {
             "table.new",
             "table.new-named",
             "workspace.switch",
-            "workspace.create"
+            "workspace.create",
+            "theme.switch"
         ]
     );
 
@@ -324,6 +325,43 @@ fn workspace_create_flow_prompts_for_directory() {
     assert_eq!(step.title, "Create workspace");
     assert_eq!(step.prompt, "Workspace directory");
     assert!(next_command_step(&step, "/tmp/new-ws".to_string(), &state).is_none());
+}
+
+#[test]
+fn theme_flow_lists_every_embedded_theme() {
+    let state = crate::session::SpreadsheetState::default();
+    let step = multi_step_flow("appearance.theme", &state).expect("theme flow exists");
+    assert!(!step.free_text);
+    assert_eq!(step.title, "Switch theme");
+    let values: Vec<&str> = step
+        .options
+        .iter()
+        .map(|option| option.value.as_str())
+        .collect();
+    for expected in [
+        "tokyo-night-storm",
+        "tokyo-night-day",
+        "dracula",
+        "rip-and-tear",
+    ] {
+        assert!(values.contains(&expected), "theme flow missing {expected}");
+    }
+    // Labels carry the display name and mode.
+    let rip = step
+        .options
+        .iter()
+        .find(|option| option.value == "rip-and-tear")
+        .expect("rip and tear option");
+    assert_eq!(rip.label, "Rip and Tear (Dark)");
+    // One step only: choosing a theme completes the flow.
+    assert!(next_command_step(&step, "rip-and-tear".to_string(), &state).is_none());
+
+    // The palette offers the flow in every state.
+    let ids: Vec<&str> = palette_entries(&state)
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert!(ids.contains(&"theme.switch"));
 }
 
 #[test]
@@ -1509,6 +1547,31 @@ async fn backend_remove_flow_confirms_and_switches_away_from_active() -> Result<
     let state = session.state();
     assert_eq!(state.backends.len(), 1);
     assert_eq!(session.active_backend_name().as_deref(), Some("beta"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn theme_flow_records_a_request_for_the_frontend() -> Result<()> {
+    let session = opened_session().await?;
+    session
+        .dispatch(Command::BeginMultiStep("appearance.theme"))
+        .await?;
+    let ix = step_option_index(
+        &session.state().command_step.expect("theme step"),
+        "rip-and-tear",
+    );
+    session.select_command_step_option(ix);
+    session.dispatch(Command::Commit).await?;
+    let state = session.state();
+    assert!(state.command_step.is_none());
+    assert_eq!(state.theme_request.as_deref(), Some("rip-and-tear"));
+    assert_eq!(state.status, "theme: Rip and Tear");
+    // The frontend takes (and clears) the request exactly once.
+    assert_eq!(
+        session.take_theme_request().as_deref(),
+        Some("rip-and-tear")
+    );
+    assert_eq!(session.take_theme_request(), None);
     Ok(())
 }
 

@@ -22,7 +22,7 @@ use sheetah_model::{
         ColumnAlignment, InlineStyle, MarkdownLine, MarkdownLineKind, MarkdownTableRow,
         looks_like_markdown, render_markdown_cached,
     },
-    frontend::{FileKind, NodeId, NodeKind, TreeView, WorkspaceTree},
+    frontend::{FileKind, NodeId, NodeKind, ThemePalette, TreeView, WorkspaceTree},
     frontend::{NotesInputMode, NotesState},
     frontend::{
         frontmatter_panel_value, search_empty_message, search_hit_detail, search_placeholder,
@@ -555,17 +555,72 @@ pub fn command_step_lines(state: &SpreadsheetState) -> Option<Vec<String>> {
     Some(lines)
 }
 
+/// Styled lines for the theme-picker dropdown: the plain step lines, but
+/// each theme option carries a preview — an `Aa` chip in the candidate's
+/// own background/foreground plus an accent dot in its signature color.
+fn theme_step_lines(state: &SpreadsheetState) -> Vec<Line<'static>> {
+    let Some(step) = state.command_step.as_ref() else {
+        return Vec::new();
+    };
+    let mut lines: Vec<Line<'static>> = vec![
+        Line::from(step.prompt.clone()),
+        Line::from(format!("> {}", step.draft)),
+        Line::from(""),
+    ];
+    let options = step.filtered_options();
+    if options.is_empty() {
+        lines.push(Line::from("No matching choices"));
+    } else {
+        for (index, option) in options.iter().enumerate() {
+            let marker = if index == step.selected { ">" } else { " " };
+            let mut spans = vec![Span::raw(format!("{marker} "))];
+            if let Some(candidate) = ThemePalette::embedded_for_name(&option.value) {
+                let (background, foreground, accent) = Palette::swatch(&candidate);
+                spans.push(Span::styled(
+                    " Aa ",
+                    Style::default().fg(foreground).bg(background),
+                ));
+                spans.push(Span::raw(" "));
+                spans.push(Span::styled("●", Style::default().fg(accent)));
+                spans.push(Span::raw(" "));
+            }
+            spans.push(Span::raw(option.label.clone()));
+            lines.push(Line::from(spans));
+        }
+    }
+    lines.push(Line::from(
+        "Type to answer/filter  ↑↓ choose  Enter next  Esc cancel".to_string(),
+    ));
+    lines
+}
+
 fn draw_command_step(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: Palette) {
     let Some(step) = state.command_step.as_ref() else {
         return;
     };
+    let title = format!(" {} ", step.title);
+    if step.flow_id == "appearance.theme" && !step.free_text {
+        draw_styled_popup(frame, theme_step_lines(state), &title, area, palette);
+        return;
+    }
     let Some(lines) = command_step_lines(state) else {
         return;
     };
-    draw_popup(frame, &lines, &format!(" {} ", step.title), area, palette);
+    draw_popup(frame, &lines, &title, area, palette);
 }
 
 fn draw_popup(frame: &mut Frame, lines: &[String], title: &str, area: Rect, palette: Palette) {
+    let styled: Vec<Line<'static>> = lines.iter().map(|line| Line::from(line.clone())).collect();
+    draw_styled_popup(frame, styled, title, area, palette);
+}
+
+fn draw_styled_popup(
+    frame: &mut Frame,
+    lines: Vec<Line<'static>>,
+    title: &str,
+    area: Rect,
+    palette: Palette,
+) {
     let width = area.width.saturating_sub(4).min(52);
     let height = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
     if width < 20 || height == 0 {
@@ -579,7 +634,7 @@ fn draw_popup(frame: &mut Frame, lines: &[String], title: &str, area: Rect, pale
     };
     frame.render_widget(Clear, popup);
     frame.render_widget(
-        Paragraph::new(lines.join("\n"))
+        Paragraph::new(Text::from(lines))
             .style(
                 Style::default()
                     .fg(palette.foreground)
@@ -1442,6 +1497,44 @@ mod tests {
         let lines = command_step_lines(&named).expect("free-text step lines");
         assert_eq!(lines[0], "Table name");
         assert!(!lines.iter().any(|line| line.contains("Budget")));
+    }
+
+    #[test]
+    fn theme_step_lines_carry_preview_swatches() {
+        let mut themed = state();
+        themed.command_step = sheetah_model::frontend::multi_step_flow("appearance.theme", &themed);
+        let lines = theme_step_lines(&themed);
+        let rip_line = lines
+            .iter()
+            .find(|line| {
+                line.spans
+                    .iter()
+                    .any(|span| span.content.contains("Rip and Tear"))
+            })
+            .expect("rip and tear option line");
+        // The Aa chip paints Rip and Tear's own bg/fg; the dot its accent.
+        let chip = rip_line
+            .spans
+            .iter()
+            .find(|span| span.content.contains("Aa"))
+            .expect("preview chip span");
+        assert_eq!(
+            chip.style.bg,
+            Some(ratatui::style::Color::Rgb(0x2d, 0x2b, 0x55))
+        );
+        assert_eq!(
+            chip.style.fg,
+            Some(ratatui::style::Color::Rgb(0xb8, 0xb2, 0xf2))
+        );
+        let dot = rip_line
+            .spans
+            .iter()
+            .find(|span| span.content.contains('●'))
+            .expect("accent dot span");
+        assert_eq!(
+            dot.style.fg,
+            Some(ratatui::style::Color::Rgb(0xfa, 0xd0, 0x00))
+        );
     }
 
     #[test]

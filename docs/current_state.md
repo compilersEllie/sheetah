@@ -82,7 +82,8 @@ are historical/future targets; the shipped thin slice is described in
   and the grid, `ui.rs` contains pure rendering helpers for the spreadsheet, the workspace tree,
   the rendered notes view, the notes editor, and the Markdown cell renderer, `theme.rs` derives
   the terminal truecolor palette from the same shared model theme GPUI uses (selected by
-  `AppearanceSettings`, embedded Catppuccin fallbacks), and `cli.rs` is the
+  `AppearanceSettings` over the embedded nineteen-theme registry merged with
+  `assets/themes/`), and `cli.rs` is the
   headless frontend (`commands`, `tables`, `show`, `new`, `delete`, `import`, `export`,
   `notes list/show/search/links/backlinks`, `completions`, `help`). `frontend.rs` holds the CLI's
   `Frontend`-trait capability declaration.
@@ -119,7 +120,7 @@ cargo fmt --all -- --check
 cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm
 ```
 
-The suite currently has 718 `sheetah-model` tests (including schema inference/parsing, the session
+The suite currently has 758 `sheetah-model` tests (including schema inference/parsing, the session
 layer, spreadsheet undo/redo on both backends, native-column SQLite persistence, legacy-format
 rejection, typed SQLite conversion, tags, markdown rendering, view sorting/filtering,
 named-view management, structural row/column
@@ -129,23 +130,21 @@ content sync/session, note parsing/store/session with `NoteUid` identity, media-
 resolution, note transclusion, task-checkbox toggling, frontmatter property editing, fuzzy
 quick-switch ranking, trigram full-text/regex search, layered settings with global/workspace
 overlays and key chords, shared theme-palette parsing/selection, contract-doc cross-checks,
-and defensive no-op/error paths), 37
-`sheetah-gpui` tests (one of them the env-gated golden-screenshot test CI sets explicitly), 76
-`sheetah-tui` tests, and 58 `sheetah-parallax` tests (session edit
+and defensive no-op/error paths), 39
+`sheetah-gpui` tests (one of them the env-gated golden-screenshot test CI sets explicitly), 78
+`sheetah-tui` tests, and 61 `sheetah-parallax` tests (session edit
 bridge, table rename/delete, column schema, navigation and absolute selection through the
 command layer, async startup seeding, note counts, note commit and the vault tree; host runs need
-`libxkbcommon-x11-dev`, which CI installs). Counts verified 2026-12-13 with
+`libxkbcommon-x11-dev`, which CI installs). Counts verified 2026-12-15 with
 `cargo test --locked -- --list` per crate. The frontend
 tests cover key mapping (spreadsheet and notes, including Ctrl+P/Ctrl+F), presentation helpers,
 titlebar/window options, fonts, icons, themes, and TUI rendering with `TestBackend`; GPUI
 window/render wiring remains covered by the opt-in screenshot harness.
-Coverage was regenerated 2026-12-13: tarpaulin prints 8588/9708 lines (88.46%) for
+Coverage was regenerated 2026-12-15: tarpaulin prints 9234/10495 lines (87.98%) for
 `sheetah-model` with the documented LLVM engine (including frontend/conformance lines the
-command pulls in), with the new shared theme module at 82/84; of the critical-core modules in
+command pulls in), with the shared theme module at 125/126; of the critical-core modules in
 `AGENTS.md`, value/optic/shape/table/editor are at 100% in this run and workspace.rs is at
-109/121. The frontend ptrace figures quoted here before (2026-12-12) predate the theme-palette
-extraction (GPUI `theme.rs` now delegates to the model palette; the TUI gained `theme.rs`), so
-regenerate them rather than quoting the old figures after structural changes.
+109/121.
 `cargo fmt --all -- --check`, `cargo test --locked`, `cargo clippy --all-features -- -D
 warnings`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` all pass. The TUI was also smoke-tested in a pty:
 it renders the workspace tree, table list, grid, and status line and quits on `q`. `tarpaulin` defaults to the
