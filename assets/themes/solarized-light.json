@@ -1,0 +1,21 @@
+{
+  "name": "Solarized Light",
+  "mode": "light",
+  "colors": {
+    "background": "#fdf6e3",
+    "foreground": "#657b83",
+    "panel.background": "#eee8d5",
+    "editor.background": "#f5efdc",
+    "surface.background": "#e9e1ca",
+    "surface.hover": "#ddd2b2",
+    "border": "#93a1a1",
+    "selected.background": "#d8cfb0",
+    "accent": "#268bd2",
+    "accent.foreground": "#fdf6e3",
+    "muted.foreground": "#93a1a1",
+    "danger.background": "#f4bfb1",
+    "base.red": "#dc322f",
+    "link": "#2aa198",
+    "code.background": "#00000014"
+  }
+}

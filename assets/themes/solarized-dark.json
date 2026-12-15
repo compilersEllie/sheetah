@@ -1,0 +1,21 @@
+{
+  "name": "Solarized Dark",
+  "mode": "dark",
+  "colors": {
+    "background": "#002b36",
+    "foreground": "#839496",
+    "panel.background": "#002129",
+    "editor.background": "#073642",
+    "surface.background": "#0d3d4d",
+    "surface.hover": "#12485c",
+    "border": "#586e75",
+    "selected.background": "#0a354d",
+    "accent": "#268bd2",
+    "accent.foreground": "#002b36",
+    "muted.foreground": "#586e75",
+    "danger.background": "#3e2d34",
+    "base.red": "#dc322f",
+    "link": "#2aa198",
+    "code.background": "#ffffff14"
+  }
+}

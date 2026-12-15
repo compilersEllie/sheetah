@@ -1,0 +1,21 @@
+{
+  "name": "One Dark",
+  "mode": "dark",
+  "colors": {
+    "background": "#282c34",
+    "foreground": "#abb2bf",
+    "panel.background": "#21252b",
+    "editor.background": "#2c313a",
+    "surface.background": "#343a46",
+    "surface.hover": "#3e4451",
+    "border": "#4b5261",
+    "selected.background": "#414a5c",
+    "accent": "#61afef",
+    "accent.foreground": "#282c34",
+    "muted.foreground": "#828997",
+    "danger.background": "#5c3e46",
+    "base.red": "#e06c75",
+    "link": "#61afef",
+    "code.background": "#ffffff14"
+  }
+}

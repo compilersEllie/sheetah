@@ -70,19 +70,37 @@ chosen workspace directory.
 
 ### `appearance`
 
-- `theme`: theme file stem or display name (`tokyo-night`, `catppuccin-mocha`, `Catppuccin Latte`,
-  ...). `null` (the default) picks the preferred theme for `color_mode` (Tokyo Night for dark,
-  Catppuccin Latte for light).
+- `theme`: theme file stem or display name (`tokyo-night-storm`, `Dracula`, `rip-and-tear`, ...).
+  `null` (the default) picks the preferred theme for `color_mode` (Tokyo Night for dark,
+  Catppuccin Latte for light). A named theme wins over `color_mode`; picking a theme in a
+  settings UI also syncs `color_mode` to the theme's own mode, and picking a mode clears the
+  named theme.
 - `color_mode`: `"dark"` (default), `"light"`, or `"auto"` (follow the OS light/dark setting
-  where the shell supports it; the desktop shell resolves `auto` to dark for now). Shipped themes
-  are Tokyo Night (dark, the default), Catppuccin Mocha (dark alternate), and Catppuccin Latte
-  (light); more can be dropped into `assets/themes/`. The GPUI and TUI shells load the same shared
-  palette (the model's `ThemePalette`): a theme from `assets/themes/` wins, then the embedded
-  Tokyo Night/Mocha/Latte for the requested mode, with `auto` resolving to dark on both. The
-  Parallax shell defaults
-  to `auto` and exposes the choice as an
-  Auto/Light/Dark setting in its Files sidebar; see
-  [`parallax_shell_spec.md`](parallax_shell_spec.md).
+  where the shell supports it; the desktop shell resolves `auto` to dark for now).
+
+  Shipped themes (stems in display order; `*` = light): every Tokyo Night style —
+  `tokyo-night` (dark, the default), `tokyo-night-storm`, `tokyo-night-moon`,
+  `tokyo-night-day`* — every Catppuccin flavor — `catppuccin-mocha`, `catppuccin-frappe`,
+  `catppuccin-macchiato`, `catppuccin-latte`* — and a selection of widely used themes:
+  `dracula`, `one-dark`, `gruvbox-dark`, `nord`, `solarized-dark`, `solarized-light`*,
+  `rose-pine`, `rose-pine-moon`, `rose-pine-dawn`*, `night-owl`, plus `rip-and-tear`, the
+  purple Shades of Purple palette from
+  [`erwstout/ripntear-vscode`](https://github.com/erwstout/ripntear-vscode) (aliases
+  `shades-of-purple` and `ripntear` also resolve; `tokyo-night-light` aliases
+  `tokyo-night-day`). More themes can be dropped into `assets/themes/` as JSON files with
+  the same token keys; a directory file replaces the embedded theme of the same stem and
+  directory-only themes are listed after the shipped set.
+
+  Switch themes without editing files: the GPUI Settings tab (Appearance → Theme) and the
+  Parallax settings tab list every theme with a preview swatch and apply instantly; the
+  shared command palette's **Switch theme…** entry (`appearance.theme`, available in every
+  shell) asks once and records the choice for the shell to apply and persist. The GPUI and
+  TUI shells load the same shared palette (the model's `ThemePalette`): directory themes
+  merged over the embedded set (so packaged installs still resolve every shipped theme),
+  then the preferred default for the mode, with `auto` resolving to dark on both. The
+  Parallax shell defaults to `auto` with the neutral framework palette, maps a named
+  theme's tokens onto its color tokens when one is picked, and exposes both choices in
+  its Settings tab; see [`parallax_shell_spec.md`](parallax_shell_spec.md).
 
 ### `files`
 
@@ -149,7 +167,8 @@ Rules:
 - `sheetah-gpui`: database path, notes vault, appearance, file picker, editor sizing, and both
   keybinding groups.
 - `sheetah-tui`: database path (interactive and CLI) and grid keybindings.
-- `sheetah-parallax`: appearance mode (Auto/Light/Dark, Auto by default) and the file-picker
+- `sheetah-parallax`: appearance mode (Auto/Light/Dark, Auto by default), the named theme
+  (Settings picker or command palette; its mode syncs into `color_mode`), and the file-picker
   choice. The Android shell otherwise runs on in-memory sessions on builds without the
   SQLite feature, and persists to the app-private files directory on persistent builds.
 

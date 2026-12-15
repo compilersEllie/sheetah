@@ -1,6 +1,12 @@
 //! Shared theme palette: the platform-neutral form of the JSON themes in
-//! `assets/themes/` (Tokyo Night, the dark default; Catppuccin Mocha/Latte
-//! and any user-supplied files).
+//! `assets/themes/`. The shipped set is the Tokyo Night family (Night, the
+//! dark default, plus Storm/Moon/Day), every Catppuccin flavor, a selection
+//! of widely used themes (Dracula, One Dark, Gruvbox, Nord, Solarized,
+//! Rosé Pine, Night Owl), and Rip and Tear, the purple Shades of Purple
+//! palette from `erwstout/ripntear-vscode`. Every shipped theme is embedded
+//! ([`ThemePalette::embedded_themes`]) so packaged shells work without the
+//! workspace directory; user-supplied files dropped into `assets/themes/`
+//! merge over the embedded set ([`ThemePalette::available_themes`]).
 //!
 //! GPUI maps these tokens to `Hsla`, the TUI to truecolor `Rgb`; parsing,
 //! fallback inheritance, and directory selection live here once so every
@@ -15,10 +21,68 @@ use std::path::Path;
 
 /// The embedded Tokyo Night theme (the shipped dark default).
 pub const TOKYO_NIGHT_JSON: &str = include_str!("../../assets/themes/tokyo-night.json");
+/// The embedded Tokyo Night Storm theme.
+pub const TOKYO_NIGHT_STORM_JSON: &str = include_str!("../../assets/themes/tokyo-night-storm.json");
+/// The embedded Tokyo Night Moon theme.
+pub const TOKYO_NIGHT_MOON_JSON: &str = include_str!("../../assets/themes/tokyo-night-moon.json");
+/// The embedded Tokyo Night Day theme (light).
+pub const TOKYO_NIGHT_DAY_JSON: &str = include_str!("../../assets/themes/tokyo-night-day.json");
 /// The embedded Catppuccin Mocha theme (alternate dark palette).
 pub const CATPPUCCIN_MOCHA_JSON: &str = include_str!("../../assets/themes/catppuccin-mocha.json");
+/// The embedded Catppuccin Frappé theme.
+pub const CATPPUCCIN_FRAPPE_JSON: &str = include_str!("../../assets/themes/catppuccin-frappe.json");
+/// The embedded Catppuccin Macchiato theme.
+pub const CATPPUCCIN_MACCHIATO_JSON: &str =
+    include_str!("../../assets/themes/catppuccin-macchiato.json");
 /// The embedded Catppuccin Latte theme (light counterpart).
 pub const CATPPUCCIN_LATTE_JSON: &str = include_str!("../../assets/themes/catppuccin-latte.json");
+/// The embedded Dracula theme.
+pub const DRACULA_JSON: &str = include_str!("../../assets/themes/dracula.json");
+/// The embedded One Dark theme.
+pub const ONE_DARK_JSON: &str = include_str!("../../assets/themes/one-dark.json");
+/// The embedded Gruvbox Dark theme.
+pub const GRUVBOX_DARK_JSON: &str = include_str!("../../assets/themes/gruvbox-dark.json");
+/// The embedded Nord theme.
+pub const NORD_JSON: &str = include_str!("../../assets/themes/nord.json");
+/// The embedded Solarized Dark theme.
+pub const SOLARIZED_DARK_JSON: &str = include_str!("../../assets/themes/solarized-dark.json");
+/// The embedded Solarized Light theme.
+pub const SOLARIZED_LIGHT_JSON: &str = include_str!("../../assets/themes/solarized-light.json");
+/// The embedded Rosé Pine theme.
+pub const ROSE_PINE_JSON: &str = include_str!("../../assets/themes/rose-pine.json");
+/// The embedded Rosé Pine Moon theme.
+pub const ROSE_PINE_MOON_JSON: &str = include_str!("../../assets/themes/rose-pine-moon.json");
+/// The embedded Rosé Pine Dawn theme (light).
+pub const ROSE_PINE_DAWN_JSON: &str = include_str!("../../assets/themes/rose-pine-dawn.json");
+/// The embedded Night Owl theme.
+pub const NIGHT_OWL_JSON: &str = include_str!("../../assets/themes/night-owl.json");
+/// The embedded Rip and Tear theme (purple Shades of Purple palette).
+pub const RIP_AND_TEAR_JSON: &str = include_str!("../../assets/themes/rip-and-tear.json");
+
+/// Every shipped theme as `(file stem, JSON)`, in settings-UI display order.
+/// The stems are the stable identifiers persisted in `appearance.theme`;
+/// display names live in each JSON file.
+pub const EMBEDDED_THEMES: &[(&str, &str)] = &[
+    ("tokyo-night", TOKYO_NIGHT_JSON),
+    ("tokyo-night-storm", TOKYO_NIGHT_STORM_JSON),
+    ("tokyo-night-moon", TOKYO_NIGHT_MOON_JSON),
+    ("tokyo-night-day", TOKYO_NIGHT_DAY_JSON),
+    ("catppuccin-mocha", CATPPUCCIN_MOCHA_JSON),
+    ("catppuccin-frappe", CATPPUCCIN_FRAPPE_JSON),
+    ("catppuccin-macchiato", CATPPUCCIN_MACCHIATO_JSON),
+    ("catppuccin-latte", CATPPUCCIN_LATTE_JSON),
+    ("dracula", DRACULA_JSON),
+    ("one-dark", ONE_DARK_JSON),
+    ("gruvbox-dark", GRUVBOX_DARK_JSON),
+    ("nord", NORD_JSON),
+    ("solarized-dark", SOLARIZED_DARK_JSON),
+    ("solarized-light", SOLARIZED_LIGHT_JSON),
+    ("rose-pine", ROSE_PINE_JSON),
+    ("rose-pine-moon", ROSE_PINE_MOON_JSON),
+    ("rose-pine-dawn", ROSE_PINE_DAWN_JSON),
+    ("night-owl", NIGHT_OWL_JSON),
+    ("rip-and-tear", RIP_AND_TEAR_JSON),
+];
 
 /// One palette token: packed RGBA (`0xRRGGBBAA`).
 pub type ThemeColor = u32;
@@ -109,35 +173,143 @@ impl ThemePalette {
         Self::from_json_str(CATPPUCCIN_LATTE_JSON).unwrap_or_else(|_| Self::fallback())
     }
 
+    /// Every embedded theme as `(stem, palette)`, in display order. The
+    /// shipped set is immutable, so it is parsed once and cloned per call
+    /// (settings UIs ask on every render).
+    pub fn embedded_themes() -> Vec<(String, Self)> {
+        static CACHE: std::sync::OnceLock<Vec<(String, ThemePalette)>> = std::sync::OnceLock::new();
+        CACHE
+            .get_or_init(|| {
+                EMBEDDED_THEMES
+                    .iter()
+                    .map(|(stem, json)| {
+                        (
+                            (*stem).to_owned(),
+                            Self::from_json_str(json).unwrap_or_else(|_| Self::fallback()),
+                        )
+                    })
+                    .collect()
+            })
+            .clone()
+    }
+
+    /// The embedded palette named by a theme stem or display name
+    /// (case-insensitive), if one ships under that name. Two common aliases
+    /// resolve too: `tokyo-night-light` (the VS Code name for Tokyo Night
+    /// Day) and `shades-of-purple`/`ripntear` (Rip and Tear's upstream).
+    pub fn embedded_for_name(requested: &str) -> Option<Self> {
+        let alias = match requested.to_ascii_lowercase().as_str() {
+            "tokyo-night-light" => Some("tokyo-night-day"),
+            "shades-of-purple" | "ripntear" => Some("rip-and-tear"),
+            _ => None,
+        };
+        Self::embedded_themes()
+            .into_iter()
+            .find(|(stem, theme)| {
+                stem.eq_ignore_ascii_case(requested)
+                    || theme.name.eq_ignore_ascii_case(requested)
+                    || alias == Some(stem.as_str())
+            })
+            .map(|(_, theme)| theme)
+    }
+
     /// The embedded palette for an appearance when no theme directory
     /// yielded one: an explicitly named embedded theme wins, otherwise the
     /// requested mode (Auto falls back to Dark, matching [`Self::from_dir`]
     /// — frontends following this helper do no OS-appearance detection).
     pub fn embedded_for_appearance(appearance: &AppearanceSettings) -> Self {
-        if let Some(requested) = &appearance.theme {
-            let tokyo = Self::tokyo_night();
-            if requested.eq_ignore_ascii_case("tokyo-night")
-                || requested.eq_ignore_ascii_case(&tokyo.name)
-            {
-                return tokyo;
-            }
-            let mocha = Self::catppuccin_mocha();
-            if requested.eq_ignore_ascii_case("catppuccin-mocha")
-                || requested.eq_ignore_ascii_case(&mocha.name)
-            {
-                return mocha;
-            }
-            let latte = Self::catppuccin_latte();
-            if requested.eq_ignore_ascii_case("catppuccin-latte")
-                || requested.eq_ignore_ascii_case(&latte.name)
-            {
-                return latte;
-            }
+        if let Some(requested) = &appearance.theme
+            && let Some(theme) = Self::embedded_for_name(requested)
+        {
+            return theme;
         }
         match appearance.color_mode {
             ColorMode::Light => Self::catppuccin_latte(),
             ColorMode::Auto | ColorMode::Dark => Self::tokyo_night(),
         }
+    }
+
+    /// Every theme a settings UI should offer: the embedded themes in
+    /// display order, with any parseable `*.json` file in `dir` replacing
+    /// the embedded theme of the same stem in place, and directory-only
+    /// themes appended in filename order. A missing/unreadable directory
+    /// yields just the embedded set, so packaged shells still list — and
+    /// load — every shipped theme.
+    pub fn available_themes(dir: &Path) -> Vec<(String, Self)> {
+        let mut themes = Self::embedded_themes();
+        for (stem, theme) in Self::dir_themes(dir) {
+            if let Some(existing) = themes
+                .iter_mut()
+                .find(|(known, _)| known.eq_ignore_ascii_case(&stem))
+            {
+                *existing = (stem, theme);
+            } else {
+                themes.push((stem, theme));
+            }
+        }
+        themes
+    }
+
+    /// The palette for `appearance` across the directory and embedded
+    /// sets: an explicitly requested theme (stem or display name) wins,
+    /// then the preferred default for the mode (`tokyo-night` for Dark,
+    /// `catppuccin-latte` for Light), then the first theme matching the
+    /// mode, then the first theme at all. Auto resolves to Dark (no
+    /// OS-appearance detection through this path).
+    pub fn from_appearance(dir: &Path, appearance: &AppearanceSettings) -> Self {
+        Self::select_theme(&Self::available_themes(dir), appearance).unwrap_or_else(Self::fallback)
+    }
+
+    /// The shared selection rule behind [`Self::from_dir`] and
+    /// [`Self::from_appearance`].
+    fn select_theme(themes: &[(String, Self)], appearance: &AppearanceSettings) -> Option<Self> {
+        if let Some(requested) = &appearance.theme
+            && let Some((_, theme)) = themes.iter().find(|(stem, theme)| {
+                stem.eq_ignore_ascii_case(requested) || theme.name.eq_ignore_ascii_case(requested)
+            })
+        {
+            return Some(theme.clone());
+        }
+        let wanted = match appearance.color_mode {
+            ColorMode::Auto => ColorMode::Dark,
+            mode => mode,
+        };
+        let preferred_stem = match wanted {
+            ColorMode::Light => "catppuccin-latte",
+            _ => "tokyo-night",
+        };
+        if let Some((_, theme)) = themes
+            .iter()
+            .find(|(stem, _)| stem.eq_ignore_ascii_case(preferred_stem))
+        {
+            return Some(theme.clone());
+        }
+        if let Some((_, theme)) = themes.iter().find(|(_, theme)| theme.mode == wanted) {
+            return Some(theme.clone());
+        }
+        themes.first().map(|(_, theme)| theme.clone())
+    }
+
+    /// Every parseable `*.json` theme in `dir`, sorted by path.
+    fn dir_themes(dir: &Path) -> Vec<(String, Self)> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .map(|read| {
+                read.filter_map(|entry| entry.ok())
+                    .map(|entry| entry.path())
+                    .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        entries.sort();
+        entries
+            .into_iter()
+            .filter_map(|path| {
+                let stem = path.file_stem()?.to_str()?.to_owned();
+                let source = std::fs::read_to_string(&path).ok()?;
+                let theme = Self::from_json_str(&source).ok()?;
+                Some((stem, theme))
+            })
+            .collect()
     }
 
     /// Parse a theme file. Unrecognized or malformed tokens are skipped, so
@@ -181,48 +353,7 @@ impl ThemePalette {
     /// otherwise the first parseable theme at all. Auto resolves to Dark
     /// (no OS-appearance detection is available through this path).
     pub fn from_dir(dir: &Path, appearance: &AppearanceSettings) -> Option<Self> {
-        let mut entries: Vec<_> = std::fs::read_dir(dir)
-            .ok()?
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-            .collect();
-        entries.sort();
-        let themes: Vec<(String, Self)> = entries
-            .into_iter()
-            .filter_map(|path| {
-                let stem = path.file_stem()?.to_str()?.to_owned();
-                let source = std::fs::read_to_string(&path).ok()?;
-                let theme = Self::from_json_str(&source).ok()?;
-                Some((stem, theme))
-            })
-            .collect();
-
-        if let Some(requested) = &appearance.theme
-            && let Some((_, theme)) = themes.iter().find(|(stem, theme)| {
-                stem.eq_ignore_ascii_case(requested) || theme.name.eq_ignore_ascii_case(requested)
-            })
-        {
-            return Some(theme.clone());
-        }
-        let wanted = match appearance.color_mode {
-            ColorMode::Auto => ColorMode::Dark,
-            mode => mode,
-        };
-        let preferred_stem = match wanted {
-            ColorMode::Light => "catppuccin-latte",
-            _ => "tokyo-night",
-        };
-        if let Some((_, theme)) = themes
-            .iter()
-            .find(|(stem, _)| stem.eq_ignore_ascii_case(preferred_stem))
-        {
-            return Some(theme.clone());
-        }
-        if let Some((_, theme)) = themes.iter().find(|(_, theme)| theme.mode == wanted) {
-            return Some(theme.clone());
-        }
-        themes.into_iter().next().map(|(_, theme)| theme)
+        Self::select_theme(&Self::dir_themes(dir), appearance)
     }
 }
 

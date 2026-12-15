@@ -40,14 +40,13 @@ impl Default for Palette {
 }
 
 impl Palette {
-    /// Load the palette for `appearance`: any theme in the workspace
-    /// `assets/themes/` directory (the directory GPUI prefers), else the
-    /// embedded Catppuccin theme for the requested mode.
+    /// Load the palette for `appearance`: the workspace `assets/themes/`
+    /// directory merged over the embedded theme set (the same selection
+    /// GPUI uses), so every shipped theme resolves even when the
+    /// compile-time directory does not exist in a packaged install.
     pub fn load(appearance: &AppearanceSettings) -> Self {
         let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/themes"));
-        let palette = ThemePalette::from_dir(dir, appearance)
-            .unwrap_or_else(|| ThemePalette::embedded_for_appearance(appearance));
-        Self::from_theme(&palette)
+        Self::from_theme(&ThemePalette::from_appearance(dir, appearance))
     }
 
     /// Convert a shared model palette, blending translucent tokens over
@@ -118,6 +117,22 @@ mod tests {
     fn translucent_code_background_blends_over_the_background() {
         // #ffffff14 (alpha 20) over Tokyo Night base #1a1b26.
         assert_eq!(Palette::default().code_background, Color::Rgb(43, 44, 55));
+    }
+
+    #[test]
+    fn load_resolves_named_shipped_themes() {
+        let rip = Palette::load(&AppearanceSettings {
+            theme: Some("rip-and-tear".to_owned()),
+            color_mode: ColorMode::Dark,
+        });
+        assert_eq!(rip.background, Color::Rgb(0x2d, 0x2b, 0x55));
+        assert_eq!(rip.accent, Color::Rgb(0xfa, 0xd0, 0x00));
+
+        let storm = Palette::load(&AppearanceSettings {
+            theme: Some("Tokyo Night Storm".to_owned()),
+            color_mode: ColorMode::Dark,
+        });
+        assert_eq!(storm.background, Color::Rgb(0x24, 0x28, 0x3b));
     }
 
     #[test]

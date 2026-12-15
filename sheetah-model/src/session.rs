@@ -82,6 +82,11 @@ pub struct SpreadsheetState {
     /// Open multi-step command flow, if any: Enter answers the current step,
     /// Escape abandons the flow.
     pub command_step: Option<crate::command::CommandStep>,
+    /// Theme stem chosen through the `appearance.theme` flow, awaiting
+    /// pickup by the frontend (see `SpreadsheetSession::take_theme_request`):
+    /// the palette is shell-global rendering state, so the session records
+    /// the choice and the shell applies + persists it after dispatch.
+    pub theme_request: Option<String>,
     /// User-visible command result: `loading`, `ready`, `saved`, or `error: ...`. Frontends render
     /// this instead of interpreting command `Result`s.
     pub status: String,
@@ -711,6 +716,7 @@ impl SpreadsheetSession {
                 renaming_view: false,
                 command_palette: None,
                 command_step: None,
+                theme_request: None,
                 status: "loading".to_string(),
                 available_tags: Vec::new(),
                 selected_table_tags: Vec::new(),
@@ -3324,6 +3330,24 @@ impl SpreadsheetSession {
                 Ok(())
             }
             "backend.switch" => self.switch_backend(&answers[0]).await,
+            "appearance.theme" => {
+                // The palette is shell-global rendering state, not session
+                // state: record the chosen stem for the frontend to pick up
+                // with `take_theme_request` (apply + persist there).
+                match crate::theme::ThemePalette::embedded_for_name(&answers[0]) {
+                    Some(theme) => {
+                        let mut state = self.state.lock().expect("session state lock");
+                        state.theme_request = Some(answers[0].clone());
+                        state.status = format!("theme: {}", theme.name);
+                        Ok(())
+                    }
+                    None => {
+                        self.state.lock().expect("session state lock").status =
+                            format!("error: unknown theme '{}'", answers[0]);
+                        Ok(())
+                    }
+                }
+            }
             "workspace.switch" => {
                 let dir = if answers.len() > 1 {
                     answers[1].clone()
@@ -3967,6 +3991,17 @@ impl SpreadsheetSession {
             });
         }
         Ok(follow_up)
+    }
+
+    /// Take a theme stem recorded by the `appearance.theme` flow, if the
+    /// frontend has not applied it yet. Frontends call this after dispatch
+    /// completes a flow, then swap their palette and persist the choice.
+    pub fn take_theme_request(&self) -> Option<String> {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .theme_request
+            .take()
     }
 
     /// Close the palette and return the highlighted command, if any.

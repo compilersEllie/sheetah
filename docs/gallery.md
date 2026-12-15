@@ -14,8 +14,8 @@ Prefer browsing? The same manifest renders a standalone
 [HTML gallery](gallery.html) — open it directly (relative image
 paths, no build step) and filter by surface.
 
-**33 views** · 34 committed PNGs (one golden is
-committed under two filenames) · 14 CI-golden renders · 14 desktop (golden) · 8 terminal · 10 android · 1 legacy
+**34 views** · 35 committed PNGs (one golden is
+committed under two filenames) · 15 CI-golden renders · 15 desktop (golden) · 8 terminal · 10 android · 1 legacy
 
 ## At a glance
 
@@ -31,11 +31,11 @@ Capability rows link to the shot that shows it on each surface.
 | Validation & editing safety |  | [Invalid drafts stay editable](#invalid-drafts-stay-editable) |  |
 | Notes & PKM | [Notes: rendered Markdown and PKM links](#notes-rendered-markdown-and-pkm-links)<br>[Notes editor: live preview with cursor](#notes-editor-live-preview-with-cursor) |  | [Note editor on Android](#note-editor-on-android)<br>[Rendered guide note on Android](#rendered-guide-note-on-android)<br>[Tappable links and backlinks on Android](#tappable-links-and-backlinks-on-android) |
 | Note search & switching | [Notes quick switcher](#notes-quick-switcher)<br>[Full-text note search](#full-text-note-search) |  |  |
-| Settings, storage & backends | [Settings tab](#settings-tab) | [Backend tree in the terminal](#backend-tree-in-the-terminal) | [Settings on Android](#settings-on-android) |
+| Settings, storage & backends | [Settings tab](#settings-tab)<br>[Rip and Tear theme](#rip-and-tear-theme) | [Backend tree in the terminal](#backend-tree-in-the-terminal) | [Settings on Android](#settings-on-android) |
 
 ## Contents
 
-- [Desktop — GPUI golden tour](#desktop--gpui-golden-tour) (14 views)
+- [Desktop — GPUI golden tour](#desktop--gpui-golden-tour) (15 views)
 - [Terminal — ratatui TUI](#terminal--ratatui-tui) (8 views)
 - [Android — Parallax shell](#android--parallax-shell) (10 views)
 - [Where it started](#where-it-started) (1 view)
@@ -182,9 +182,19 @@ Ctrl+F (or the Find button) searches note bodies through the same overlay: tent 
 
 **Desktop (golden)** · CI golden · `SettingsPage (--state settings)` · capability: Settings, storage & backends
 
-The gear in the Files drawer (or the Settings tab) opens Appearance (Auto/Light/Dark; palettes come from assets/themes/, Tokyo Night active here), the shared files.file_picker System/In-app choice, and the Storage paths for the database, notes vault, and backends. Segmented changes apply immediately and persist globally; a workspace overlay still wins on the next load.
+The gear in the Files drawer (or the Settings tab) opens Appearance (Auto/Light/Dark, plus a scrollable Theme picker with an Aa swatch per palette — Tokyo Night active here; the page scrolls), the shared files.file_picker System/In-app choice, and the Storage paths for the database, notes vault, and backends. Changes apply immediately and persist globally; a workspace overlay still wins on the next load.
 
 *Get there:* Click the gear in the Files drawer footer, or the Settings tab. [Full caption and regeneration](screenshots.md#gpui-settings-tab)
+
+### Rip and Tear theme
+
+![Rip and Tear theme](screenshots/gpui-theme-rip-and-tear.png)
+
+**Desktop (golden)** · CI golden · `RipAndTearTheme (--state theme-rip-and-tear)` · capability: Settings, storage & backends
+
+The seeded grid rendered in Rip and Tear, the purple Shades of Purple palette (deep violet surfaces, lavender text, yellow accent on the selected cell). One of nineteen shipped themes — every Tokyo Night style, all Catppuccin flavors, Dracula, One Dark, Gruvbox, Nord, Solarized, Rosé Pine, and Night Owl — picked from Settings → Theme or the Switch theme… command.
+
+*Get there:* Settings → Theme → Rip and Tear, or : → Switch theme…. [Full caption and regeneration](screenshots.md#gpui-themes)
 
 
 ## Terminal — ratatui TUI

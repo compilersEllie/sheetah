@@ -955,6 +955,11 @@ impl SheetahApp {
         cx.spawn(async move |this, cx| {
             let _ = session.dispatch(command).await;
             this.update(cx, |this, cx| {
+                // The `appearance.theme` flow records its choice on the
+                // session; pick it up here like the workspace switch.
+                if let Some(stem) = this.session.take_theme_request() {
+                    this.set_theme(stem, cx);
+                }
                 this.sync_notes_workspace(cx);
                 this.sync_table_tab();
                 this.open_path_prompt_dialog(prompt_before, cx);
@@ -2152,6 +2157,78 @@ impl SheetahApp {
             picker_row = picker_row.child(segment);
         }
 
+        // Theme picker: every shipped palette (plus any dropped into
+        // `assets/themes/`) with a preview chip in the candidate's own
+        // colors. The list scrolls inside a capped height so the rest of
+        // the Settings page stays reachable in short windows.
+        let mut theme_list = div()
+            .id("theme-picker")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_none()
+            .h(px(172.))
+            .overflow_y_scroll();
+        for (ix, (stem, candidate)) in crate::theme::available_themes().into_iter().enumerate() {
+            let selected = theme.name == candidate.name;
+            let mode_label = candidate.mode.label();
+            let swatch = div()
+                .flex_none()
+                .w(px(30.))
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .border_1()
+                .border_color(candidate.border)
+                .bg(candidate.background)
+                .text_color(candidate.foreground)
+                .text_xs()
+                .child("Aa");
+            let mut row = div()
+                .id(format!("theme-option-{ix}"))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_theme(stem.clone(), cx);
+                }))
+                .child(swatch)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .child(candidate.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(mode_label),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(14.))
+                        .text_center()
+                        .text_color(theme.accent)
+                        .child(if selected { "✓" } else { "" }),
+                );
+            row = if selected {
+                row.bg(theme.selected)
+            } else {
+                row.hover(|style| style.bg(theme.surface_hover))
+            };
+            theme_list = theme_list.child(row);
+        }
+
         let database_path = self
             .settings
             .resolve_in_workspace(&self.settings.database.path);
@@ -2180,6 +2257,8 @@ impl SheetahApp {
         div()
             .id("settings-main")
             .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_3()
@@ -2210,10 +2289,12 @@ impl SheetahApp {
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child(format!(
-                    "Palettes come from assets/themes (active: {}); Auto uses the dark palette.",
-                    theme.name
-                )),
+                        "Active: {}; a named theme wins over the mode.",
+                        theme.name
+                    )),
             )
+            .child(div().text_sm().child("Theme"))
+            .child(theme_list)
             .child(div().text_sm().child("File picker"))
             .child(picker_row)
             .child(
@@ -2234,10 +2315,39 @@ impl SheetahApp {
 
     /// Apply an appearance mode: swap the active palette now and persist the choice to the
     /// global settings file (a workspace overlay still wins on the next load).
+    /// A mode pick clears any named theme, so the segmented control chooses
+    /// the default palette for the mode instead of fighting the theme name.
     fn set_appearance_mode(&mut self, mode: ColorMode, cx: &mut Context<Self>) {
         self.settings.appearance.color_mode = mode;
+        self.settings.appearance.theme = None;
         crate::theme::init(cx, &self.settings.appearance);
-        Settings::update_global(|settings| settings.appearance.color_mode = mode);
+        Settings::update_global(|settings| {
+            settings.appearance.color_mode = mode;
+            settings.appearance.theme = None;
+        });
+        cx.notify();
+    }
+
+    /// Apply a named theme by stem: swap the active palette now, sync the
+    /// color mode to the theme's own mode (so the segmented control agrees),
+    /// and persist both to the global settings file. Also the landing spot
+    /// for the command palette's `appearance.theme` flow, whose recorded
+    /// request the shell picks up after dispatch.
+    fn set_theme(&mut self, stem: String, cx: &mut Context<Self>) {
+        let Some((_, candidate)) = crate::theme::available_themes()
+            .into_iter()
+            .find(|(known, _)| known.eq_ignore_ascii_case(&stem))
+        else {
+            return;
+        };
+        let mode = candidate.mode;
+        self.settings.appearance.theme = Some(stem.clone());
+        self.settings.appearance.color_mode = mode;
+        crate::theme::init(cx, &self.settings.appearance);
+        Settings::update_global(|settings| {
+            settings.appearance.theme = Some(stem.clone());
+            settings.appearance.color_mode = mode;
+        });
         cx.notify();
     }
 
@@ -3810,6 +3920,7 @@ enum ScreenshotState {
     CsvPathPrompt,
     CommandPalette,
     SettingsPage,
+    RipAndTearTheme,
 }
 
 #[cfg(test)]
@@ -3827,6 +3938,7 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "csv-path-prompt" => ScreenshotState::CsvPathPrompt,
         "command-palette" => ScreenshotState::CommandPalette,
         "settings" => ScreenshotState::SettingsPage,
+        "theme-rip-and-tear" => ScreenshotState::RipAndTearTheme,
         _ => ScreenshotState::Default,
     }
 }
@@ -4840,6 +4952,10 @@ mod tests {
     fn screenshot_state_selects_each_prepared_view() {
         assert_eq!(screenshot_state("editor"), ScreenshotState::Editor);
         assert_eq!(screenshot_state("settings"), ScreenshotState::SettingsPage);
+        assert_eq!(
+            screenshot_state("theme-rip-and-tear"),
+            ScreenshotState::RipAndTearTheme
+        );
         assert_eq!(screenshot_state("notes"), ScreenshotState::Notes);
         assert_eq!(
             screenshot_state("notes-editing"),
@@ -5228,8 +5344,19 @@ mod tests {
             Arc::new(Assets),
             gpui_platform::current_headless_renderer,
         );
+        // The Rip and Tear state renders the whole shell in that palette:
+        // install it as the active theme before the window opens (the
+        // settings snapshot below keeps the app's own appearance in sync).
+        let capture_appearance = if prepared == ScreenshotState::RipAndTearTheme {
+            sheetah_model::frontend::AppearanceSettings {
+                theme: Some("rip-and-tear".to_owned()),
+                color_mode: ColorMode::Dark,
+            }
+        } else {
+            sheetah_model::frontend::AppearanceSettings::default()
+        };
         assert!(cx.update(|app| {
-            theme::init(app, &sheetah_model::frontend::AppearanceSettings::default());
+            theme::init(app, &capture_appearance);
             fonts::load_fonts(app)
         }));
 
@@ -5590,6 +5717,20 @@ mod tests {
                 });
                 cx.run_until_parked();
             }
+            ScreenshotState::RipAndTearTheme => {
+                // The palette was installed before the window opened; mirror
+                // it into the app's snapshot (without persisting, unlike a
+                // real pick) so any settings surface agrees.
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.settings.appearance = sheetah_model::frontend::AppearanceSettings {
+                        theme: Some("rip-and-tear".to_owned()),
+                        color_mode: ColorMode::Dark,
+                    };
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
             ScreenshotState::Default => {}
         }
         cx.update(|app| app.refresh_windows());
@@ -5798,6 +5939,10 @@ mod tests {
                 &["gpui-command-palette.png"],
             ),
             (ScreenshotState::SettingsPage, &["gpui-settings.png"]),
+            (
+                ScreenshotState::RipAndTearTheme,
+                &["gpui-theme-rip-and-tear.png"],
+            ),
         ];
         for (state, files) in cases {
             reset_screenshot_db();

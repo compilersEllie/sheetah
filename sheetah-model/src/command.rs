@@ -402,6 +402,12 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             context: Always,
         },
         PaletteEntry {
+            id: "theme.switch",
+            label: "Switch theme…",
+            command: Command::BeginMultiStep("appearance.theme"),
+            context: Always,
+        },
+        PaletteEntry {
             id: "tag.filter",
             label: "Filter by tag",
             command: Command::BeginTagFilter,
@@ -736,6 +742,28 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
                 options,
                 false,
             ))
+        }
+        "appearance.theme" => {
+            // The shipped (embedded) themes, in settings display order.
+            // Directory-only custom themes are a frontend concern (the
+            // session does not know the shell's theme directory), so they
+            // are offered by the GPUI/Parallax settings pickers, not here.
+            let options: Vec<StepOption> = crate::theme::ThemePalette::embedded_themes()
+                .into_iter()
+                .map(|(stem, theme)| StepOption {
+                    label: format!("{} ({})", theme.name, theme.mode.label()),
+                    value: stem,
+                })
+                .collect();
+            (!options.is_empty()).then(|| {
+                step(
+                    "appearance.theme",
+                    "Switch theme",
+                    "Choose a theme",
+                    options,
+                    false,
+                )
+            })
         }
         "workspace.create" => Some(CommandStep {
             flow_id: "workspace.create",

@@ -1,0 +1,21 @@
+{
+  "name": "Night Owl",
+  "mode": "dark",
+  "colors": {
+    "background": "#011627",
+    "foreground": "#d6deeb",
+    "panel.background": "#010b14",
+    "editor.background": "#021320",
+    "surface.background": "#0b253a",
+    "surface.hover": "#1d3b53",
+    "border": "#274b63",
+    "selected.background": "#234d70",
+    "accent": "#82aaff",
+    "accent.foreground": "#011627",
+    "muted.foreground": "#7f96b3",
+    "danger.background": "#442732",
+    "base.red": "#ef5350",
+    "link": "#7fdbca",
+    "code.background": "#ffffff14"
+  }
+}
