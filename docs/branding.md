@@ -73,12 +73,14 @@ regenerated screenshots.
   `sheetah-gpui/assets/icons/rising-bars.svg`, mirrored at `assets/icons/rising-bars.svg`) beside the
   "Sheetah" title. gpui-fast 0.1.19 has no window-icon API, so the OS window icon comes from packaging.
 - README header carries the icon.
-- Pages site (`mimir.systems`) wears the **Warm-Pelt-family** paper/terracotta chrome as a
-  deliberate site-only skin (`scripts/build-site.py`: `--mk-bg:#f7f1e7`, `--mk-accent:#b0491f`,
-  dark-mode equivalents) — the app's default theme is still Catppuccin Mocha and the committed
-  goldens are unchanged. The site header carries the lowercase `sheetah` wordmark (the app
-  titlebar still says "Sheetah" pending the wider wordmark decision), and the settled tagline
-  appears in the home `<title>`/og:title and the site footer.
+- Pages site (`mimir.systems`) wears **one palette**: the standard site theme shared with
+  the docs and gallery (`scripts/build-site.py` `THEME_CSS`; enforced by the builder's
+  theme audit, which fails on any palette variable defined outside the theme). The
+  Warm-Pelt-family skin the marketing pages briefly wore was removed for exactly that
+  reason; the prototype palettes remain unpromoted experiments. The site header carries
+  the lowercase `sheetah` wordmark (the app titlebar still says "Sheetah" pending the
+  wider wordmark decision), and the settled tagline appears in the home
+  `<title>`/og:title and the site footer.
 
 ## Remaining
 

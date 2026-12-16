@@ -930,6 +930,22 @@ class SiteBuilder:
             css = "".join(
                 re.findall(r"<style>(.*?)</style>", html_file.read_text(encoding="utf-8"), re.S)
             )
+            # One palette: variables may only be *defined* in the shared
+            # theme blocks. A skin redefining tokens after them is how the
+            # site once grew a second colour scheme; definitions earlier
+            # than the theme are dead by source order (the gallery's own
+            # stylesheet, overridden by the injected theme) and allowed.
+            theme_end = max(
+                (m.end() for m in re.finditer(
+                    re.escape(expected_light) + "|" + re.escape(expected_dark), css)),
+                default=0,
+            )
+            for m in re.finditer(r"--[a-zA-Z][\w-]*\s*:", css):
+                if m.start() >= theme_end:
+                    problems.append(
+                        f"{html_file.relative_to(self.out)}: palette variable "
+                        f"{m.group(0)[:-1]} defined outside the shared theme"
+                    )
             roots = [m.group(0) for m in re.finditer(r":root\{[^}]*\}", css)]
             if not (
                 len(roots) >= 2
@@ -1061,109 +1077,82 @@ main .site-search{margin:1rem 0}
 .showcase{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:1rem;margin:1rem 0}
 .showcase figure{margin:0}.showcase img{border-radius:.6rem;width:100%}
 .showcase figcaption{color:var(--muted);font-size:.9rem;margin-top:.35rem}
-/* Marketing pages: a warm editorial layer over the shared docs chrome. */
-body.marketing{
-  --mk-bg:#f7f1e7;
-  --mk-panel:#fffaf2;
-  --mk-ink:#241d17;
-  --mk-muted:#6f6257;
-  --mk-accent:#b0491f;
-  --mk-line:#e3d6c4;
-  --mk-soft:#efe5d7;
-  background:var(--mk-bg);
-  color:var(--mk-ink);
-}
-@media (prefers-color-scheme:dark){
-  body.marketing{
-    --mk-bg:#191512;
-    --mk-panel:#221c17;
-    --mk-ink:#f1e8dc;
-    --mk-muted:#b9aa9a;
-    --mk-accent:#e8905c;
-    --mk-line:#3a3028;
-    --mk-soft:#2b231d;
-    background:var(--mk-bg);
-  }
-}
+/* Marketing pages: the same palette and type as the rest of the site;
+   only the layout components (hero pair, story cards, lanes) are specific. */
 body.marketing main{max-width:74rem;padding:0 1.25rem 3.5rem}
-body.marketing h1,body.marketing h2,body.marketing h3,body.marketing .pull,body.marketing .story-card h3{
-  font-family:"Iowan Old Style","Palatino Linotype","Book Antiqua",Palatino,Georgia,serif;
-  font-weight:650;
-  letter-spacing:-.015em;
-}
 body.marketing h2{font-size:clamp(1.75rem,3.2vw,2.5rem);line-height:1.12;margin:3.2rem 0 1rem}
 body.marketing h3{font-size:1.28rem;line-height:1.25}
 body.marketing p{font-size:1rem}
-body.marketing .site-header{background:var(--mk-bg);border-bottom-color:var(--mk-line)}
-body.marketing .site-header nav a:hover{background:var(--mk-soft)}
-body.marketing .site-search input{background:var(--mk-panel);border-color:var(--mk-line);color:var(--mk-ink)}
-body.marketing main a{color:var(--mk-accent)}
-body.marketing .site-footer{border-top-color:var(--mk-line);color:var(--mk-muted)}
-body.marketing footer.site-footer .tagline{color:var(--mk-ink)}
-body.marketing .eyebrow{color:var(--mk-accent);font-weight:750;letter-spacing:.12em;text-transform:uppercase;font-size:.74rem;margin:0 0 .5rem}
+body.marketing .site-header{background:var(--bg);border-bottom-color:var(--line)}
+body.marketing .site-header nav a:hover{background:var(--code)}
+body.marketing .site-search input{background:var(--panel);border-color:var(--line);color:var(--ink)}
+body.marketing main a{color:var(--accent)}
+body.marketing .site-footer{border-top-color:var(--line);color:var(--muted)}
+body.marketing footer.site-footer .tagline{color:var(--ink)}
+body.marketing .eyebrow{color:var(--accent);font-weight:750;letter-spacing:.12em;text-transform:uppercase;font-size:.74rem;margin:0 0 .5rem}
 body.marketing .hero{display:grid;grid-template-columns:minmax(0,1.02fr) minmax(0,.98fr);gap:clamp(1.5rem,4vw,3.4rem);align-items:center;text-align:left;max-width:none;margin:2.4rem auto 3.6rem}
 body.marketing .hero h1{font-size:clamp(2.65rem,5.6vw,4.5rem);line-height:1.02;margin:.35rem 0 1.1rem;letter-spacing:-.035em;max-width:13ch}
-body.marketing .hero p{font-size:1.1rem;line-height:1.6;color:var(--mk-muted);max-width:35rem}
+body.marketing .hero p{font-size:1.1rem;line-height:1.6;color:var(--muted);max-width:35rem}
 body.marketing .hero .hero-cta{justify-content:flex-start;margin:1.3rem 0 1rem}
-body.marketing .hero-note{font-size:.86rem!important;color:var(--mk-muted)!important;margin-top:.2rem}
+body.marketing .hero-note{font-size:.86rem!important;color:var(--muted)!important;margin-top:.2rem}
 body.marketing .hero-pair{display:grid;grid-template-columns:1fr 1fr;gap:.9rem;align-items:start}
-body.marketing .hero-pair figure{margin:0;padding:.4rem;background:var(--mk-panel);border:1px solid var(--mk-line);border-radius:.6rem;box-shadow:0 10px 24px -18px rgba(40,25,10,.5)}
+body.marketing .hero-pair figure{margin:0;padding:.4rem;background:var(--panel);border:1px solid var(--line);border-radius:.6rem;box-shadow:0 10px 24px -18px rgba(30,30,46,.45)}
 body.marketing .hero-pair img{display:block;border-radius:.35rem}
-body.marketing .hero-pair figcaption{padding:.45rem .2rem .15rem;font-size:.77rem;line-height:1.4;color:var(--mk-muted)}
-body.marketing .hero-pair figcaption span{display:block;font-family:system-ui,sans-serif;font-size:.64rem;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:var(--mk-ink)}
-body.marketing .btn{border-color:var(--mk-line);background:var(--mk-panel);color:var(--mk-ink);box-shadow:0 2px 0 rgba(70,45,20,.06)}
-body.marketing .btn:hover{background:var(--mk-soft)}
-body.marketing .btn-primary{background:var(--mk-accent);border-color:var(--mk-accent);color:#fff}
+body.marketing .hero-pair figcaption{padding:.45rem .2rem .15rem;font-size:.77rem;line-height:1.4;color:var(--muted)}
+body.marketing .hero-pair figcaption span{display:block;font-family:system-ui,sans-serif;font-size:.64rem;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:var(--ink)}
+body.marketing .btn{border-color:var(--line);background:var(--panel);color:var(--ink);box-shadow:0 2px 0 rgba(30,30,46,.06)}
+body.marketing .btn:hover{background:var(--code)}
+body.marketing .btn-primary{background:var(--accent);border-color:var(--accent);color:#fff}
 @media (prefers-color-scheme:dark){body.marketing .btn-primary{color:#1b1612}}
 body.marketing .prose-pair{max-width:52rem;margin:0 auto}
 body.marketing .prose-pair h2{margin-top:2.4rem}
-body.marketing .pull{font-size:clamp(1.35rem,2.6vw,1.8rem);line-height:1.3;margin:1.6rem 0 0;padding-left:1.1rem;border-left:3px solid var(--mk-accent);color:var(--mk-ink)}
+body.marketing .pull{font-size:clamp(1.35rem,2.6vw,1.8rem);line-height:1.3;margin:1.6rem 0 0;padding-left:1.1rem;border-left:3px solid var(--accent);color:var(--ink)}
 body.marketing .story-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:1.15rem;margin:1.4rem 0 2rem}
-body.marketing .story-card{display:block;padding:.6rem .6rem 1rem;background:var(--mk-panel);border:1px solid var(--mk-line);border-radius:.75rem;text-decoration:none;color:var(--mk-ink);box-shadow:0 6px 18px -14px rgba(50,30,10,.5);transition:transform .16s ease,box-shadow .16s ease}
-body.marketing .story-card:hover{transform:translateY(-3px);box-shadow:0 12px 26px -18px rgba(50,30,10,.55)}
-body.marketing .story-card img{display:block;width:100%;aspect-ratio:17/10;object-fit:cover;object-position:top left;border:1px solid var(--mk-line);border-radius:.45rem;background:#1e1e2e}
-body.marketing .story-card .kicker{margin:.75rem .45rem .05rem;color:var(--mk-accent);font-size:.68rem;font-weight:750;letter-spacing:.11em;text-transform:uppercase}
+body.marketing .story-card{display:block;padding:.6rem .6rem 1rem;background:var(--panel);border:1px solid var(--line);border-radius:.75rem;text-decoration:none;color:var(--ink);box-shadow:0 6px 18px -14px rgba(30,30,46,.4);transition:transform .16s ease,box-shadow .16s ease}
+body.marketing .story-card:hover{transform:translateY(-3px);box-shadow:0 12px 26px -18px rgba(30,30,46,.45)}
+body.marketing .story-card img{display:block;width:100%;aspect-ratio:17/10;object-fit:cover;object-position:top left;border:1px solid var(--line);border-radius:.45rem;background:#1e1e2e}
+body.marketing .story-card .kicker{margin:.75rem .45rem .05rem;color:var(--accent);font-size:.68rem;font-weight:750;letter-spacing:.11em;text-transform:uppercase}
 body.marketing .story-card h3{margin:.1rem .45rem .45rem;font-size:1.32rem}
-body.marketing .story-card p{margin:.25rem .45rem;color:var(--mk-muted);font-size:.93rem;line-height:1.55}
-body.marketing .story-card .case-split{margin-top:.7rem;padding-top:.55rem;border-top:1px solid var(--mk-line);font-size:.78rem}
-body.marketing .story-card .case-split strong{color:var(--mk-ink)}
+body.marketing .story-card p{margin:.25rem .45rem;color:var(--muted);font-size:.93rem;line-height:1.55}
+body.marketing .story-card .case-split{margin-top:.7rem;padding-top:.55rem;border-top:1px solid var(--line);font-size:.78rem}
+body.marketing .story-card .case-split strong{color:var(--ink)}
 body.marketing .story-card .card-more{margin:.7rem .45rem 0}
 body.marketing .story-card > p:first-child{margin:0}
 body.marketing .story-card h3 a{color:inherit;text-decoration:none}
 body.marketing .story-card .card-more a{font-weight:650;text-decoration:none}
 body.marketing .halves,body.marketing .today-next{display:grid;grid-template-columns:1fr 1fr;gap:1.1rem;margin:1.3rem 0 2rem}
-body.marketing .half,body.marketing .today,body.marketing .next{background:var(--mk-panel);border:1px solid var(--mk-line);border-radius:.75rem;padding:1.1rem 1.25rem}
+body.marketing .half,body.marketing .today,body.marketing .next{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1.1rem 1.25rem}
 body.marketing .next{background:transparent;border-style:dashed}
 body.marketing .half h3,body.marketing .today h3,body.marketing .next h3{margin:.15rem 0 .55rem}
 body.marketing .half ul,body.marketing .today ul,body.marketing .next ul{padding-left:1.1rem;margin:.4rem 0 0}
-body.marketing .half li,body.marketing .today li,body.marketing .next li{margin:.3rem 0;color:var(--mk-muted)}
-body.marketing .label{margin:0;color:var(--mk-accent);font-size:.68rem;font-weight:750;letter-spacing:.12em;text-transform:uppercase}
+body.marketing .half li,body.marketing .today li,body.marketing .next li{margin:.3rem 0;color:var(--muted)}
+body.marketing .label{margin:0;color:var(--accent);font-size:.68rem;font-weight:750;letter-spacing:.12em;text-transform:uppercase}
 body.marketing .lanes{display:grid;grid-template-columns:1fr 1fr;gap:1.3rem 1.6rem;margin:1.2rem 0 2rem}
-body.marketing .lane{border-top:2px solid var(--mk-accent);padding:.75rem .1rem 0}
+body.marketing .lane{border-top:2px solid var(--accent);padding:.75rem .1rem 0}
 body.marketing .lane h3{margin:.2rem 0 .45rem}
-body.marketing .lane p{margin:0;color:var(--mk-muted);font-size:.95rem}
-body.marketing .status-band{display:grid;grid-template-columns:1fr 1fr;gap:1.2rem;margin:1.2rem 0 1rem;padding:1.2rem 1.4rem;background:var(--mk-soft);border:1px solid var(--mk-line);border-radius:.8rem}
-body.marketing .status-band p{margin:.35rem 0 0;color:var(--mk-muted);font-size:.95rem}
+body.marketing .lane p{margin:0;color:var(--muted);font-size:.95rem}
+body.marketing .status-band{display:grid;grid-template-columns:1fr 1fr;gap:1.2rem;margin:1.2rem 0 1rem;padding:1.2rem 1.4rem;background:var(--code);border:1px solid var(--line);border-radius:.8rem}
+body.marketing .status-band p{margin:.35rem 0 0;color:var(--muted);font-size:.95rem}
 body.marketing .center{text-align:center;margin:1.5rem 0}
 body.marketing .story-hero{max-width:54rem;margin:2.2rem auto 2.2rem}
 body.marketing .story-hero h1{font-size:clamp(2.5rem,5vw,3.7rem);line-height:1.03;margin:.35rem 0 1rem;letter-spacing:-.03em}
-body.marketing .story-hero p{color:var(--mk-muted);font-size:1.08rem;max-width:44rem}
+body.marketing .story-hero p{color:var(--muted);font-size:1.08rem;max-width:44rem}
 body.marketing .story-hero .hero-cta{justify-content:flex-start;margin:1.3rem 0 1rem}
 body.marketing .story-media{display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin:1rem auto 2.6rem;max-width:66rem}
-body.marketing .story-media figure{margin:0;padding:.4rem;background:var(--mk-panel);border:1px solid var(--mk-line);border-radius:.6rem;box-shadow:0 10px 24px -20px rgba(40,25,10,.5)}
+body.marketing .story-media figure{margin:0;padding:.4rem;background:var(--panel);border:1px solid var(--line);border-radius:.6rem;box-shadow:0 10px 24px -20px rgba(30,30,46,.45)}
 body.marketing .story-media img{display:block;border-radius:.35rem}
-body.marketing .story-media figcaption{padding:.5rem .25rem .15rem;color:var(--mk-muted);font-size:.82rem;line-height:1.45}
-body.marketing .story-media figcaption span{display:block;font-family:system-ui,sans-serif;font-size:.64rem;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:var(--mk-ink)}
-body.marketing .persona{max-width:54rem;margin:2.2rem auto;padding:1.2rem 1.5rem 1.4rem;background:var(--mk-soft);border:1px solid var(--mk-line);border-radius:.8rem}
+body.marketing .story-media figcaption{padding:.5rem .25rem .15rem;color:var(--muted);font-size:.82rem;line-height:1.45}
+body.marketing .story-media figcaption span{display:block;font-family:system-ui,sans-serif;font-size:.64rem;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:var(--ink)}
+body.marketing .persona{max-width:54rem;margin:2.2rem auto;padding:1.2rem 1.5rem 1.4rem;background:var(--code);border:1px solid var(--line);border-radius:.8rem}
 body.marketing .persona h2{margin:.2rem 0 .8rem}
 body.marketing .stories{padding-left:1.35rem;margin:.4rem 0 0}
-body.marketing .stories li{margin:.65rem 0;color:var(--mk-ink)}
+body.marketing .stories li{margin:.65rem 0;color:var(--ink)}
 body.marketing .closing{max-width:54rem;margin:2.5rem auto 0}
-body.marketing .story-nav{display:flex;justify-content:space-between;gap:1rem;margin-top:2.2rem;padding-top:1rem;border-top:1px solid var(--mk-line);font-size:.92rem}
-body.marketing .muted{color:var(--mk-muted)}
+body.marketing .story-nav{display:flex;justify-content:space-between;gap:1rem;margin-top:2.2rem;padding-top:1rem;border-top:1px solid var(--line);font-size:.92rem}
+body.marketing .muted{color:var(--muted)}
 body.marketing .marketing-prose{max-width:52rem;margin:0 auto}
 body.marketing main > .page-title{font-size:clamp(2.4rem,5vw,3.6rem);line-height:1.04;margin:2.2rem auto 1rem;max-width:52rem;letter-spacing:-.03em}
-body.marketing .marketing-prose > p:first-child{font-size:1.1rem;color:var(--mk-muted)}
+body.marketing .marketing-prose > p:first-child{font-size:1.1rem;color:var(--muted)}
 @media (max-width:900px){
   body.marketing .hero{grid-template-columns:1fr;gap:1.6rem}
   body.marketing .hero h1{max-width:16ch}
