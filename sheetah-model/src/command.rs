@@ -23,6 +23,8 @@ pub enum Key {
     Enter,
     Escape,
     Backspace,
+    /// Forward delete (the "Delete" key), distinct from [`Backspace`].
+    Delete,
     Up,
     Down,
     Left,
@@ -58,6 +60,9 @@ pub enum Command {
     InsertText(String),
     /// Delete the last character of the active draft.
     Backspace,
+    /// Delete the character ahead of the cursor in the active draft. In end-only spreadsheet
+    /// drafts this is a no-op; in cursor-based editors (notes) it removes the next character.
+    DeleteForward,
     /// Apply the active draft: save an editor, run a path prompt, or run the palette selection.
     Commit,
     /// Discard the active draft or open editor.
@@ -929,6 +934,7 @@ pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
             Key::Enter => Some(Command::Commit),
             Key::Escape => Some(Command::Cancel),
             Key::Backspace => Some(Command::Backspace),
+            Key::Delete => Some(Command::DeleteForward),
             Key::Up => Some(Command::MovePaletteSelection(-1)),
             Key::Down => Some(Command::MovePaletteSelection(1)),
             Key::Text(text) => Some(Command::InsertText(text.clone())),
@@ -938,6 +944,7 @@ pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
             Key::Enter => Some(Command::Commit),
             Key::Escape => Some(Command::Cancel),
             Key::Backspace => Some(Command::Backspace),
+            Key::Delete => Some(Command::DeleteForward),
             Key::Up => Some(Command::MoveCommandStepSelection(-1)),
             Key::Down => Some(Command::MoveCommandStepSelection(1)),
             Key::Text(text) => Some(Command::InsertText(text.clone())),
@@ -947,6 +954,7 @@ pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
             Key::Enter => Some(Command::Commit),
             Key::Escape => Some(Command::Cancel),
             Key::Backspace => Some(Command::Backspace),
+            Key::Delete => Some(Command::DeleteForward),
             Key::Up => Some(Command::CycleColumnKind(-1)),
             Key::Down => Some(Command::CycleColumnKind(1)),
             Key::Text(text) => Some(Command::InsertText(text.clone())),
@@ -959,6 +967,7 @@ pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
             Key::Enter => Some(Command::Commit),
             Key::Escape => Some(Command::Cancel),
             Key::Backspace => Some(Command::Backspace),
+            Key::Delete => Some(Command::DeleteForward),
             Key::Text(text) => Some(Command::InsertText(text.clone())),
             _ => None,
         },
@@ -966,6 +975,7 @@ pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
             Key::Enter => Some(Command::Commit),
             Key::Escape => Some(Command::Cancel),
             Key::Backspace => Some(Command::Backspace),
+            Key::Delete => Some(Command::DeleteForward),
             Key::Text(text) => Some(Command::InsertText(text.clone())),
             _ => None,
         },
