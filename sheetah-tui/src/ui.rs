@@ -36,6 +36,7 @@ pub fn draw(
     tree: &WorkspaceTree,
     tree_view: &TreeView,
     tree_focused: bool,
+    tree_prompt: Option<&str>,
     palette: Palette,
 ) {
     let vertical = Layout::default()
@@ -47,8 +48,12 @@ pub fn draw(
         ])
         .split(frame.area());
 
+    let status = match tree_prompt {
+        Some(prompt) => prompt.to_string(),
+        None => status_line(state),
+    };
     frame.render_widget(
-        Paragraph::new(status_line(state)).style(Style::default().fg(palette.muted_foreground)),
+        Paragraph::new(status).style(Style::default().fg(palette.muted_foreground)),
         vertical[0],
     );
 
@@ -1251,7 +1256,7 @@ mod tests {
         }
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
         terminal
-            .draw(|frame| draw(frame, state, &tree, &view, false, Palette::default()))
+            .draw(|frame| draw(frame, state, &tree, &view, false, None, Palette::default()))
             .expect("draw");
         terminal
             .backend()

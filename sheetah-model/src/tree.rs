@@ -117,7 +117,7 @@ impl FileKind {
 }
 
 impl NodeKind {
-    fn is_container(self) -> bool {
+    pub fn is_container(self) -> bool {
         matches!(self, Self::Backend | Self::Vault | Self::Directory)
     }
 }
