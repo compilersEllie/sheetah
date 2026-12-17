@@ -144,6 +144,10 @@ fn draft_modes_route_text_backspace_and_commit() {
         command_for_key(&state, &Key::Backspace),
         Some(Command::Backspace)
     );
+    assert_eq!(
+        command_for_key(&state, &Key::Delete),
+        Some(Command::DeleteForward)
+    );
     assert_eq!(command_for_key(&state, &Key::Enter), Some(Command::Commit));
     assert_eq!(command_for_key(&state, &Key::Escape), Some(Command::Cancel));
     // Arrows do nothing while a cell draft is open.
@@ -154,6 +158,10 @@ fn draft_modes_route_text_backspace_and_commit() {
     assert_eq!(
         command_for_key(&state, &Key::text("x")),
         Some(Command::InsertText("x".to_string()))
+    );
+    assert_eq!(
+        command_for_key(&state, &Key::Delete),
+        Some(Command::DeleteForward)
     );
     assert_eq!(command_for_key(&state, &Key::Enter), Some(Command::Commit));
 
@@ -178,6 +186,10 @@ fn draft_modes_route_text_backspace_and_commit() {
         Some(Command::Backspace)
     );
     assert_eq!(
+        command_for_key(&state, &Key::Delete),
+        Some(Command::DeleteForward)
+    );
+    assert_eq!(
         command_for_key(&state, &Key::text("z")),
         Some(Command::InsertText("z".to_string()))
     );
@@ -188,6 +200,10 @@ fn draft_modes_route_text_backspace_and_commit() {
     assert_eq!(
         command_for_key(&state, &Key::text("/tmp/a.csv")),
         Some(Command::InsertText("/tmp/a.csv".to_string()))
+    );
+    assert_eq!(
+        command_for_key(&state, &Key::Delete),
+        Some(Command::DeleteForward)
     );
     assert_eq!(command_for_key(&state, &Key::Escape), Some(Command::Cancel));
 }
@@ -205,6 +221,10 @@ fn grid_drafts_own_text_keys_until_committed() {
         command_for_key(&state, &Key::text("9")),
         Some(Command::InsertText("9".to_string()))
     );
+    assert_eq!(
+        command_for_key(&state, &Key::Delete),
+        Some(Command::DeleteForward)
+    );
     assert_eq!(command_for_key(&state, &Key::Enter), Some(Command::Commit));
     assert_eq!(command_for_key(&state, &Key::Left), None);
 
@@ -217,6 +237,10 @@ fn grid_drafts_own_text_keys_until_committed() {
     assert_eq!(
         command_for_key(&state, &Key::Backspace),
         Some(Command::Backspace)
+    );
+    assert_eq!(
+        command_for_key(&state, &Key::Delete),
+        Some(Command::DeleteForward)
     );
     assert_eq!(command_for_key(&state, &Key::Escape), Some(Command::Cancel));
 }
@@ -942,6 +966,10 @@ fn palette_mode_maps_navigation_text_and_commit() {
         command_for_key(&state, &Key::Backspace),
         Some(Command::Backspace)
     );
+    assert_eq!(
+        command_for_key(&state, &Key::Delete),
+        Some(Command::DeleteForward)
+    );
     assert_eq!(command_for_key(&state, &Key::Enter), Some(Command::Commit));
     assert_eq!(command_for_key(&state, &Key::Escape), Some(Command::Cancel));
     // Navigation keys that are not palette bindings stay inert.
@@ -1230,6 +1258,10 @@ fn command_step_keys_route_text_navigation_commit_and_cancel() {
     assert_eq!(
         command_for_key(&state, &Key::Backspace),
         Some(Command::Backspace)
+    );
+    assert_eq!(
+        command_for_key(&state, &Key::Delete),
+        Some(Command::DeleteForward)
     );
     assert_eq!(command_for_key(&state, &Key::Enter), Some(Command::Commit));
     assert_eq!(command_for_key(&state, &Key::Escape), Some(Command::Cancel));
@@ -1944,4 +1976,39 @@ async fn select_palette_entry_ignores_out_of_range_indices() -> Result<()> {
         1
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn delete_forward_is_noop_in_end_only_drafts() -> Result<()> {
+    let session = opened_session().await?;
+
+    session.dispatch(Command::StartEdit).await?;
+    // The draft is seeded with the displayed cell value ("0"); replace it with a known value.
+    session.dispatch(Command::Backspace).await?;
+    session
+        .dispatch(Command::InsertText("ab".to_string()))
+        .await?;
+    session.dispatch(Command::DeleteForward).await?;
+    assert_eq!(session.state().draft, "ab");
+    session.dispatch(Command::Backspace).await?;
+    assert_eq!(session.state().draft, "a");
+    session.dispatch(Command::Cancel).await?;
+
+    session.dispatch(Command::BeginRename).await?;
+    let before = session.state().rename_draft.clone();
+    session
+        .dispatch(Command::InsertText("T".to_string()))
+        .await?;
+    let expected = format!("{before}T");
+    session.dispatch(Command::DeleteForward).await?;
+    assert_eq!(session.state().rename_draft, expected);
+    session.dispatch(Command::Cancel).await?;
+    Ok(())
+}
+
+#[test]
+fn grid_mode_does_not_map_delete_or_backspace_key() {
+    let state = crate::session::SpreadsheetState::default();
+    assert_eq!(command_for_key(&state, &Key::Delete), None);
+    assert_eq!(command_for_key(&state, &Key::Backspace), None);
 }

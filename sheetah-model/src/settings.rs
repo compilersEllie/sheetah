@@ -751,6 +751,7 @@ fn key_name(key: &Key) -> Option<String> {
         Key::Enter => Some("enter".to_owned()),
         Key::Escape => Some("escape".to_owned()),
         Key::Backspace => Some("backspace".to_owned()),
+        Key::Delete => Some("delete".to_owned()),
         Key::Up => Some("up".to_owned()),
         Key::Down => Some("down".to_owned()),
         Key::Left => Some("left".to_owned()),

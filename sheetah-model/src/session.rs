@@ -4108,6 +4108,9 @@ impl SpreadsheetSession {
                 InputMode::Grid if tag_filter_open => self.pop_tag_filter_char(),
                 _ => {}
             },
+            // Spreadsheet drafts are end-only today (no cursor), so forward delete is a no-op.
+            // The command still exists so the Delete key is handled consistently across shells.
+            Command::DeleteForward => {}
             Command::Commit => match mode {
                 InputMode::CommandPalette => return Ok(self.take_palette_command()),
                 InputMode::CommandStep => self.commit_command_step().await?,
