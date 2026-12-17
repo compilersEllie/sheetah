@@ -2012,3 +2012,71 @@ fn grid_mode_does_not_map_delete_or_backspace_key() {
     assert_eq!(command_for_key(&state, &Key::Delete), None);
     assert_eq!(command_for_key(&state, &Key::Backspace), None);
 }
+
+#[test]
+fn critical_keys_route_through_model_resolution() {
+    use crate::settings::{KeyModifiers, Keybindings};
+
+    let settings = Keybindings::default();
+    let no_mods = KeyModifiers::default();
+    let ctrl = KeyModifiers {
+        ctrl: true,
+        ..no_mods
+    };
+    let shift = KeyModifiers {
+        shift: true,
+        ..no_mods
+    };
+    let alt = KeyModifiers {
+        alt: true,
+        ..no_mods
+    };
+
+    let grid = crate::session::SpreadsheetState::default();
+    // Plain keys route through command_for_key.
+    assert_eq!(
+        command_for_key(&grid, &Key::Enter),
+        Some(Command::StartEdit)
+    );
+    assert_eq!(command_for_key(&grid, &Key::Tab), None);
+    assert_eq!(command_for_key(&grid, &Key::Delete), None);
+    assert_eq!(command_for_key(&grid, &Key::Backspace), None);
+
+    // Modified Enter: resolved by the model keybinding layer (no default binding = None),
+    // not handled ad hoc in frontends.
+    assert_eq!(
+        settings.command_for(&grid, &Key::Enter, no_mods),
+        Some(Command::StartEdit)
+    );
+    assert_eq!(settings.command_for(&grid, &Key::Enter, ctrl), None);
+    assert_eq!(settings.command_for(&grid, &Key::Enter, shift), None);
+    assert_eq!(settings.command_for(&grid, &Key::Enter, alt), None);
+
+    // Draft/text-input modes.
+    let editing = crate::session::SpreadsheetState {
+        editing: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        command_for_key(&editing, &Key::Enter),
+        Some(Command::Commit)
+    );
+    assert_eq!(
+        command_for_key(&editing, &Key::Backspace),
+        Some(Command::Backspace)
+    );
+    assert_eq!(
+        command_for_key(&editing, &Key::Delete),
+        Some(Command::DeleteForward)
+    );
+    assert_eq!(command_for_key(&editing, &Key::Tab), None);
+
+    // Shift+Enter falls through to normal key resolution in draft modes.
+    assert_eq!(
+        settings.command_for(&editing, &Key::Enter, shift),
+        Some(Command::Commit)
+    );
+    // Ctrl/Alt+Enter are explicit model decisions in draft modes (currently no command).
+    assert_eq!(settings.command_for(&editing, &Key::Enter, ctrl), None);
+    assert_eq!(settings.command_for(&editing, &Key::Enter, alt), None);
+}
