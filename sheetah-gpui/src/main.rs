@@ -38,7 +38,7 @@ use sheetah_model::frontend::{Command, CommandPalette, CommandStep, Key};
 use sheetah_model::frontend::{FrontmatterKey, LinkKind, NoteId, NoteSummary};
 use sheetah_model::frontend::{InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState};
 use sheetah_model::frontend::{NodeId, NodeKind, TreeView, WorkspaceTree};
-use sheetah_model::frontend::{NoteTransclusion, NotesInputMode, NotesSession, NotesState};
+use sheetah_model::frontend::{NoteTransclusion, NotesInputMode, NotesState};
 use sheetah_model::frontend::{ViewDefinition, ViewId};
 use std::future::Future;
 use std::path::PathBuf;
@@ -5400,7 +5400,8 @@ mod tests {
             let mut settled = false;
             app.update(cx, |this, cx| {
                 let wanted_note = this
-                    .notes
+                    .workspace
+                    .notes()
                     .state()
                     .notes
                     .iter()
