@@ -82,10 +82,7 @@ fn tab_title(
 }
 
 struct SheetahApp {
-    session: SpreadsheetSession,
-    notes: NotesSession<FileNoteStore>,
-    /// Unified workspace tree mirrored from the spreadsheet state.
-    tree: WorkspaceTree,
+    workspace: sheetah_model::frontend::WorkspaceSession<FileNoteStore>,
     /// Flattened visible rows and expansion state for the sidebar.
     tree_view: TreeView,
     settings: Settings,
@@ -342,10 +339,12 @@ impl SheetahApp {
         let workspace_dir = settings.workspace_dir();
         let vault_root = notes_root.clone();
         let last_recorded_note = settings.notes.last_opened.clone();
+        let spreadsheet = sheetah_model::frontend::local_at(database_path.clone());
+        let notes = sheetah_model::frontend::local_notes(notes_root);
+        let session = spreadsheet.clone();
+        let notes_handle = notes.clone();
         let mut this = Self {
-            session: sheetah_model::frontend::local_at(database_path.clone()),
-            notes: sheetah_model::frontend::local_notes(notes_root),
-            tree: WorkspaceTree::new(),
+            workspace: sheetah_model::frontend::WorkspaceSession::new(spreadsheet, notes),
             tree_view: TreeView::new(&WorkspaceTree::new()),
             settings,
             view: AppView::Tables,
@@ -364,7 +363,6 @@ impl SheetahApp {
             grid_scroll_handle: UniformListScrollHandle::default(),
             focus_handle: cx.focus_handle(),
         };
-        let session = this.session.clone();
         let first_backend = sheetah_model::frontend::BackendConfig {
             name: "local".to_string(),
             kind: "sqlite".to_string(),
@@ -382,12 +380,11 @@ impl SheetahApp {
             this.update(cx, |_, cx| cx.notify()).ok();
         })
         .detach();
-        let notes = this.notes.clone();
         let last_opened = this.settings.notes.last_opened.clone();
         this.spawn_notes_work(cx, async move {
-            let _ = notes.open().await;
+            let _ = notes_handle.open().await;
             if let Some(uid) = last_opened {
-                let _ = notes.restore_by_uid(&uid).await;
+                let _ = notes_handle.restore_by_uid(&uid).await;
             }
         });
         this.watch_vault(vault_root, cx);
@@ -513,7 +510,7 @@ impl SheetahApp {
     /// so background completions never yank the user off a note or Settings.
     fn sync_table_tab(&mut self) {
         if self.view == AppView::Tables {
-            if let Some(id) = self.session.table_id() {
+            if let Some(id) = self.workspace.spreadsheet().table_id() {
                 open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Table(id));
             }
         }
@@ -562,7 +559,7 @@ impl SheetahApp {
             return;
         }
         self.vault_watcher = Some(watcher);
-        let notes = self.notes.clone();
+        let notes = self.workspace.notes().clone();
         self.spawn_notes_work(cx, async move {
             while rx.recv().await.is_some() {
                 // Coalesce a burst (editor rename-over, multi-file saves)
@@ -586,7 +583,7 @@ impl SheetahApp {
             &mut self.active_tab,
             OpenTab::Note(id.clone()),
         );
-        let notes = self.notes.clone();
+        let notes = self.workspace.notes().clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes.select_note(id).await;
             if entering {
@@ -596,13 +593,13 @@ impl SheetahApp {
     }
 
     fn move_note_selection(&mut self, direction: i32, cx: &mut Context<Self>) {
-        let notes = self.notes.clone();
+        let notes = self.workspace.notes().clone();
         cx.spawn(async move |this, cx| {
             let _ = notes.select_adjacent_note(direction).await;
             this.update(cx, |this, cx| {
                 // Keyboard navigation moves the selected note; follow it with a tab.
                 if this.view == AppView::Notes {
-                    if let Some(id) = this.notes.selected_note() {
+                    if let Some(id) = this.workspace.notes().selected_note() {
                         open_or_activate_tab(
                             &mut this.tabs,
                             &mut this.active_tab,
@@ -618,22 +615,22 @@ impl SheetahApp {
     }
 
     fn follow_note_link(&mut self, target: String, cx: &mut Context<Self>) {
-        let notes = self.notes.clone();
+        let notes = self.workspace.notes().clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes.follow_link(&target).await;
         });
     }
 
     fn create_note(&mut self, cx: &mut Context<Self>) {
-        let name = self.notes.next_note_name();
+        let name = self.workspace.notes().next_note_name();
         let source = format!("---\ntitle: {name}\n---\n\n");
-        let notes = self.notes.clone();
+        let notes = self.workspace.notes().clone();
         cx.spawn(async move |this, cx| {
             let _ = notes.create_note(&name, source).await;
             this.update(cx, |this, cx| {
                 // The created note becomes the selected one; show it in its own tab.
                 this.view = AppView::Notes;
-                if let Some(id) = this.notes.selected_note() {
+                if let Some(id) = this.workspace.notes().selected_note() {
                     open_or_activate_tab(&mut this.tabs, &mut this.active_tab, OpenTab::Note(id));
                 }
                 cx.notify();
@@ -644,7 +641,7 @@ impl SheetahApp {
     }
 
     fn save_note(&mut self, cx: &mut Context<Self>) {
-        let notes = self.notes.clone();
+        let notes = self.workspace.notes().clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes.commit_edit().await;
         });
@@ -653,31 +650,31 @@ impl SheetahApp {
     /// Delete the selected note immediately (undo restores it). Closes the
     /// doomed note's tab first so a neighbour activates immediately.
     fn delete_selected_note(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.notes.selected_note() {
+        if let Some(id) = self.workspace.notes().selected_note() {
             self.close_tab_for(&OpenTab::Note(id), cx);
         }
-        let notes = self.notes.clone();
+        let notes = self.workspace.notes().clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes.delete_note().await;
         });
     }
 
     fn apply_note_tag_filter(&mut self, cx: &mut Context<Self>) {
-        let notes = self.notes.clone();
+        let notes = self.workspace.notes().clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes.apply_tag_filter().await;
         });
     }
 
     fn clear_note_tag_filter(&mut self, cx: &mut Context<Self>) {
-        let notes = self.notes.clone();
+        let notes = self.workspace.notes().clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes.clear_tag_filter().await;
         });
     }
 
     fn clear_table_tag_filter(&mut self, cx: &mut Context<Self>) {
-        let session = self.session.clone();
+        let session = self.workspace.spreadsheet().clone();
         cx.spawn(async move |this, cx| {
             let _ = session.clear_tag_filter().await;
             this.update(cx, |_, cx| cx.notify()).ok();
@@ -687,19 +684,19 @@ impl SheetahApp {
 
     /// Open the one unified search (Ctrl+P and Ctrl+F land here).
     fn begin_search(&mut self, cx: &mut Context<Self>) {
-        self.notes.begin_search();
+        self.workspace.notes().begin_search();
         self.run_note_search(cx);
     }
 
     fn run_note_search(&mut self, cx: &mut Context<Self>) {
-        let notes = self.notes.clone();
+        let notes = self.workspace.notes().clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes.run_search().await;
         });
     }
 
     fn open_note_search_result(&mut self, cx: &mut Context<Self>) {
-        let notes = self.notes.clone();
+        let notes = self.workspace.notes().clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes.open_selected_search_result().await;
         });
@@ -712,7 +709,7 @@ impl SheetahApp {
     }
 
     fn create_table(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.session.table_id().is_none() {
+        if self.workspace.spreadsheet().table_id().is_none() {
             return;
         }
         self.run_command(Command::CreateTable, cx);
@@ -720,10 +717,10 @@ impl SheetahApp {
 
     /// Create the next free `ViewN` on the active table and switch to it.
     fn create_view(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.session.table_id().is_none() {
+        if self.workspace.spreadsheet().table_id().is_none() {
             return;
         }
-        let name = self.session.next_view_name();
+        let name = self.workspace.spreadsheet().next_view_name();
         self.run_command(Command::CreateView(name), cx);
     }
 
@@ -738,7 +735,8 @@ impl SheetahApp {
     /// Delete the active view; the session refuses to delete a table's last remaining view.
     fn delete_view(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self
-            .session
+            .workspace
+            .spreadsheet()
             .with_state(|state| state.table_id.map(|_| state.active_view))
         else {
             return;
@@ -762,7 +760,11 @@ impl SheetahApp {
     /// doomed table's tab first; the replacement table the session seeds gets
     /// its own tab when the command completes (`sync_table_tab`).
     fn delete_active_table(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.session.with_state(|state| state.table_id) {
+        if let Some(id) = self
+            .workspace
+            .spreadsheet()
+            .with_state(|state| state.table_id)
+        {
             self.close_tab_for(&OpenTab::Table(id), cx);
         }
         self.run_command(Command::DeleteTable, cx);
@@ -779,7 +781,7 @@ impl SheetahApp {
         // bottom-bar Rising Bars button opens it from notes and Settings too), so while one
         // is open keys go to the tables keymap regardless of the active tab. The Settings
         // page itself takes no keys.
-        let palette_open = self.session.palette_or_step_open();
+        let palette_open = self.workspace.spreadsheet().palette_or_step_open();
         let view = if palette_open {
             AppView::Tables
         } else {
@@ -793,7 +795,7 @@ impl SheetahApp {
                 let notes_blocked = modifiers.alt || modifiers.platform || modifiers.function;
                 // Resolve the action under one brief borrow of the notes
                 // state instead of cloning it for every keydown.
-                let action = self.notes.with_state(|state| {
+                let action = self.workspace.notes().with_state(|state| {
                     notes_key_action(
                         state,
                         notes_blocked,
@@ -811,17 +813,17 @@ impl SheetahApp {
                         self.save_note(cx);
                         return;
                     }
-                    NotesKeyAction::CancelEdit => self.notes.cancel_edit(),
-                    NotesKeyAction::Backspace => self.notes.backspace(),
-                    NotesKeyAction::DeleteForward => self.notes.delete_forward(),
-                    NotesKeyAction::InsertEdit(text) => self.notes.insert_text(&text),
+                    NotesKeyAction::CancelEdit => self.workspace.notes().cancel_edit(),
+                    NotesKeyAction::Backspace => self.workspace.notes().backspace(),
+                    NotesKeyAction::DeleteForward => self.workspace.notes().delete_forward(),
+                    NotesKeyAction::InsertEdit(text) => self.workspace.notes().insert_text(&text),
                     NotesKeyAction::StartEdit => {
                         // Live preview: entering the document keeps the
                         // cursor where it is (first body line after load)
                         // instead of resetting to the top of the draft.
-                        self.notes.ensure_editing();
-                        let line = self.notes.body_line_offset();
-                        self.notes.cursor_to_line(line);
+                        self.workspace.notes().ensure_editing();
+                        let line = self.workspace.notes().body_line_offset();
+                        self.workspace.notes().cursor_to_line(line);
                     }
                     NotesKeyAction::NewNote => {
                         self.create_note(cx);
@@ -831,11 +833,13 @@ impl SheetahApp {
                         self.apply_note_tag_filter(cx);
                         return;
                     }
-                    NotesKeyAction::CancelTagFilter => self.notes.cancel_tag_filter(),
-                    NotesKeyAction::PopTagFilterChar => self.notes.pop_tag_filter_char(),
+                    NotesKeyAction::CancelTagFilter => self.workspace.notes().cancel_tag_filter(),
+                    NotesKeyAction::PopTagFilterChar => {
+                        self.workspace.notes().pop_tag_filter_char()
+                    }
                     NotesKeyAction::InsertTagFilter(text) => {
                         for character in text.chars() {
-                            self.notes.push_tag_filter_char(character);
+                            self.workspace.notes().push_tag_filter_char(character);
                         }
                     }
                     NotesKeyAction::BeginQuickSwitch | NotesKeyAction::BeginFullTextSearch => {
@@ -846,35 +850,35 @@ impl SheetahApp {
                         self.open_note_search_result(cx);
                         return;
                     }
-                    NotesKeyAction::CancelSearch => self.notes.cancel_search(),
+                    NotesKeyAction::CancelSearch => self.workspace.notes().cancel_search(),
                     NotesKeyAction::MoveSearchSelection(direction) => {
-                        self.notes.move_search_selection(direction)
+                        self.workspace.notes().move_search_selection(direction)
                     }
                     NotesKeyAction::PopSearchChar => {
-                        self.notes.pop_search_char();
+                        self.workspace.notes().pop_search_char();
                         self.run_note_search(cx);
                         return;
                     }
                     NotesKeyAction::InsertSearchChar(text) => {
                         for character in text.chars() {
-                            self.notes.push_search_char(character);
+                            self.workspace.notes().push_search_char(character);
                         }
                         self.run_note_search(cx);
                         return;
                     }
                     NotesKeyAction::MoveCursor(movement, extend) => {
-                        self.notes.move_cursor(movement, extend)
+                        self.workspace.notes().move_cursor(movement, extend)
                     }
-                    NotesKeyAction::SelectAll => self.notes.select_all(),
+                    NotesKeyAction::SelectAll => self.workspace.notes().select_all(),
                     NotesKeyAction::Undo => {
-                        let notes = self.notes.clone();
+                        let notes = self.workspace.notes().clone();
                         self.spawn_notes_work(cx, async move {
                             notes.undo().await;
                         });
                         return;
                     }
                     NotesKeyAction::Redo => {
-                        let notes = self.notes.clone();
+                        let notes = self.workspace.notes().clone();
                         self.spawn_notes_work(cx, async move {
                             notes.redo().await;
                         });
@@ -883,7 +887,7 @@ impl SheetahApp {
                     NotesKeyAction::Paste => {
                         if let Some(item) = cx.read_from_clipboard() {
                             if let Some(text) = item.text() {
-                                self.notes.insert_text(&text);
+                                self.workspace.notes().insert_text(&text);
                             }
                         }
                     }
@@ -894,10 +898,10 @@ impl SheetahApp {
                         self.commit_property(cx);
                         return;
                     }
-                    NotesKeyAction::CancelProperty => self.notes.cancel_property_edit(),
-                    NotesKeyAction::PopPropertyChar => self.notes.pop_property_char(),
+                    NotesKeyAction::CancelProperty => self.workspace.notes().cancel_property_edit(),
+                    NotesKeyAction::PopPropertyChar => self.workspace.notes().pop_property_char(),
                     NotesKeyAction::InsertPropertyChar(text) => {
-                        self.notes.push_property_text(&text)
+                        self.workspace.notes().push_property_text(&text)
                     }
                 }
             }
@@ -911,7 +915,7 @@ impl SheetahApp {
                     alt: modifiers.alt,
                 };
                 // Resolve under one brief borrow; dispatch happens after.
-                let Some(command) = self.session.with_state(|state| {
+                let Some(command) = self.workspace.spreadsheet().with_state(|state| {
                     self.settings
                         .keybindings
                         .command_for(state, &key, key_modifiers)
@@ -936,7 +940,7 @@ impl SheetahApp {
     fn run_command(&mut self, command: Command, cx: &mut Context<Self>) {
         // The type dropdown is window chrome, not session state: close it whenever a key begins,
         // commits, or cancels the column editor, and leave it open while its name is typed.
-        if closes_column_dropdown(&command, self.session.input_mode()) {
+        if closes_column_dropdown(&command, self.workspace.spreadsheet().input_mode()) {
             self.column_dropdown_open = false;
         }
         self.dialog_notice = None;
@@ -944,32 +948,33 @@ impl SheetahApp {
         // borrow (previously a full state clone per command). Running the
         // highlighted palette entry records it as most-recently used
         // (shared ordering semantics with Parallax).
-        let (recent_entry, step_before, prompt_before) = self.session.with_state(|state| {
-            let recent_entry = if matches!(command, Command::Commit) {
-                state
-                    .command_palette
-                    .as_ref()
-                    .and_then(|palette| palette.entries.get(palette.selected))
-                    .map(|entry| entry.id)
-            } else {
-                None
-            };
-            (
-                recent_entry,
-                command_step_signature(state),
-                state.path_prompt,
-            )
-        });
+        let (recent_entry, step_before, prompt_before) =
+            self.workspace.spreadsheet().with_state(|state| {
+                let recent_entry = if matches!(command, Command::Commit) {
+                    state
+                        .command_palette
+                        .as_ref()
+                        .and_then(|palette| palette.entries.get(palette.selected))
+                        .map(|entry| entry.id)
+                } else {
+                    None
+                };
+                (
+                    recent_entry,
+                    command_step_signature(state),
+                    state.path_prompt,
+                )
+            });
         if let Some(entry_id) = recent_entry {
             record_recent(&mut self.recent_commands, entry_id);
         }
-        let session = self.session.clone();
+        let session = self.workspace.spreadsheet().clone();
         cx.spawn(async move |this, cx| {
             let _ = session.dispatch(command).await;
             this.update(cx, |this, cx| {
                 // The `appearance.theme` flow records its choice on the
                 // session; pick it up here like the workspace switch.
-                if let Some(stem) = this.session.take_theme_request() {
+                if let Some(stem) = this.workspace.spreadsheet().take_theme_request() {
                     this.set_theme(stem, cx);
                 }
                 this.sync_notes_workspace(cx);
@@ -995,7 +1000,7 @@ impl SheetahApp {
         prompt_before: Option<PathPrompt>,
         cx: &mut Context<Self>,
     ) {
-        let Some(kind) = self.session.path_prompt() else {
+        let Some(kind) = self.workspace.spreadsheet().path_prompt() else {
             return;
         };
         if prompt_before == Some(kind) {
@@ -1005,7 +1010,7 @@ impl SheetahApp {
             // The in-app choice: leave the typed prompt as the surface.
             return;
         }
-        let session = self.session.clone();
+        let session = self.workspace.spreadsheet().clone();
         match kind {
             PathPrompt::ImportCsv => {
                 cx.spawn(async move |this, cx| {
@@ -1034,10 +1039,12 @@ impl SheetahApp {
             }
             PathPrompt::ExportCsv => {
                 let directory = self
-                    .session
+                    .workspace
+                    .spreadsheet()
                     .workspace_dir()
                     .unwrap_or_else(|| PathBuf::from("."));
-                let suggested = csv_file_name_for_table(&self.session.active_table_name());
+                let suggested =
+                    csv_file_name_for_table(&self.workspace.spreadsheet().active_table_name());
                 cx.spawn(async move |this, cx| {
                     let picked = rfd::AsyncFileDialog::new()
                         .set_title("Export CSV")
@@ -1078,7 +1085,8 @@ impl SheetahApp {
         cx: &mut Context<Self>,
     ) {
         let (step, signature) = self
-            .session
+            .workspace
+            .spreadsheet()
             .with_state(|state| (state.command_step.clone(), command_step_signature(state)));
         let Some(step) = step else {
             return;
@@ -1102,10 +1110,11 @@ impl SheetahApp {
             _ => return,
         };
         let directory = self
-            .session
+            .workspace
+            .spreadsheet()
             .workspace_dir()
             .unwrap_or_else(|| PathBuf::from("."));
-        let session = self.session.clone();
+        let session = self.workspace.spreadsheet().clone();
         match (step.flow_id, step.answers.len()) {
             ("workspace.switch", 1) | ("workspace.create", 0) => {
                 let title = if step.flow_id == "workspace.create" {
@@ -1193,7 +1202,8 @@ impl SheetahApp {
     /// the notes session at the new workspace's vault and record the switch.
     fn sync_notes_workspace(&mut self, cx: &mut Context<Self>) {
         let (workspace_dir, notes_vault_path) = self
-            .session
+            .workspace
+            .spreadsheet()
             .with_state(|state| (state.workspace_dir.clone(), state.notes_vault_path.clone()));
         if workspace_dir == self.workspace_dir {
             return;
@@ -1203,17 +1213,20 @@ impl SheetahApp {
             let _ = Settings::record_workspace_in_global(dir);
         }
         if let Some(vault) = notes_vault_path.clone() {
-            self.notes = sheetah_model::frontend::local_notes(vault.clone());
-            let notes = self.notes.clone();
+            let notes = sheetah_model::frontend::local_notes(vault.clone());
+            let notes_handle = notes.clone();
+            self.workspace.replace_notes(notes);
             let last_opened = self.settings.notes.last_opened.clone();
             self.spawn_notes_work(cx, async move {
-                let _ = notes.open().await;
+                let _ = notes_handle.open().await;
                 if let Some(uid) = last_opened {
-                    let _ = notes.restore_by_uid(&uid).await;
+                    let _ = notes_handle.restore_by_uid(&uid).await;
                 }
             });
             self.watch_vault(vault, cx);
         }
+        self.workspace.reset_tree();
+        self.tree_view = TreeView::new(self.workspace.tree());
     }
 
     /// Persist selection changes as the last-opened note (restored on the
@@ -1252,7 +1265,7 @@ impl SheetahApp {
     #[cfg(test)]
     fn begin_column_editor(&mut self, column: u32, cx: &mut Context<Self>) {
         self.column_dropdown_open = false;
-        self.session.begin_column_editor(column);
+        self.workspace.spreadsheet().begin_column_editor(column);
         cx.notify();
     }
 
@@ -1300,8 +1313,8 @@ impl Focusable for SheetahApp {
 
 impl Render for SheetahApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let spreadsheet = self.session.state();
-        let notes = self.notes.state();
+        let spreadsheet = self.workspace.spreadsheet().state();
+        let notes = self.workspace.notes().state();
         let theme = cx.theme().clone();
 
         let backend_name = spreadsheet
@@ -1309,8 +1322,14 @@ impl Render for SheetahApp {
             .first()
             .map_or("local", |backend| backend.name.as_str())
             .to_string();
-        if let Ok(delta) = self.tree.sync_tables(&backend_name, &spreadsheet.tables) {
-            self.tree_view.apply(&self.tree, &delta);
+        if self
+            .workspace
+            .sync_tables(&backend_name, &spreadsheet.tables)
+            .is_ok()
+        {
+            for delta in self.workspace.take_tree_deltas() {
+                self.tree_view.apply(self.workspace.tree(), &delta);
+            }
         }
         if self.tree_view.selected().is_none() {
             if let Some(id) = spreadsheet.table_id {
@@ -1351,7 +1370,7 @@ impl Render for SheetahApp {
             content_row = content_row.child(self.sidebar(
                 &spreadsheet,
                 &notes,
-                &self.tree,
+                self.workspace.tree(),
                 &self.tree_view,
                 cx,
             ));
@@ -1734,7 +1753,7 @@ impl SheetahApp {
                     .hover(|style| style.bg(theme.surface_hover))
                     .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                         if matches!(this.tabs.get(this.active_tab), Some(OpenTab::Note(_))) {
-                            this.notes.begin_tag_filter();
+                            this.workspace.notes().begin_tag_filter();
                             cx.notify();
                         } else {
                             this.run_command(Command::BeginTagFilter, cx);
@@ -1775,7 +1794,7 @@ impl SheetahApp {
                         cx.listener(move |this: &mut Self, _, _, cx| match node_id.clone() {
                             NodeId::Table(id) => this.select_table(id, cx),
                             other => {
-                                this.tree_view.toggle(&this.tree, other);
+                                this.tree_view.toggle(&this.workspace.tree(), other);
                                 cx.notify();
                             }
                         }),
@@ -2387,15 +2406,18 @@ impl SheetahApp {
     fn apply_vault(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         self.settings.notes.vault_path = dir.clone();
         Settings::update_global(|settings| settings.notes.vault_path = dir.clone());
-        self.notes = sheetah_model::frontend::local_notes(dir.clone());
-        let notes = self.notes.clone();
+        let notes = sheetah_model::frontend::local_notes(dir.clone());
+        let notes_handle = notes.clone();
+        self.workspace.replace_notes(notes);
         let last_opened = self.settings.notes.last_opened.clone();
         self.spawn_notes_work(cx, async move {
-            let _ = notes.open().await;
+            let _ = notes_handle.open().await;
             if let Some(uid) = last_opened {
-                let _ = notes.restore_by_uid(&uid).await;
+                let _ = notes_handle.restore_by_uid(&uid).await;
             }
         });
+        self.workspace.reset_tree();
+        self.tree_view = TreeView::new(self.workspace.tree());
         self.watch_vault(dir, cx);
     }
 
@@ -2519,8 +2541,11 @@ impl SheetahApp {
                             // Keep the preselect synchronous: dispatching
                             // SelectCell then BeginColumnEditor separately could
                             // let the editor open on the previous column.
-                            let row = this.session.with_state(|state| state.selected_row());
-                            this.session.select_cell(column_u32, row);
+                            let row = this
+                                .workspace
+                                .spreadsheet()
+                                .with_state(|state| state.selected_row());
+                            this.workspace.spreadsheet().select_cell(column_u32, row);
                             this.run_command(Command::BeginColumnEditor, cx);
                         }))
                         .child(icon(
@@ -3333,7 +3358,7 @@ impl SheetahApp {
                     .rounded_sm()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                        this.notes.cancel_search();
+                        this.workspace.notes().cancel_search();
                         this.select_note(id.clone(), cx);
                     }))
                     .child(div().child(hit.title.clone()));
@@ -3483,8 +3508,8 @@ impl SheetahApp {
         let mut element = div()
             .id(format!("editor-line-{line_index}"))
             .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                this.notes.ensure_editing();
-                this.notes.cursor_to_line(line_index);
+                this.workspace.notes().ensure_editing();
+                this.workspace.notes().cursor_to_line(line_index);
                 cx.notify();
             }))
             .child(
@@ -3512,8 +3537,8 @@ impl SheetahApp {
         div()
             .id(format!("note-live-line-{draft_line}"))
             .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                this.notes.ensure_editing();
-                this.notes.cursor_to_line(draft_line);
+                this.workspace.notes().ensure_editing();
+                this.workspace.notes().cursor_to_line(draft_line);
                 cx.notify();
             }))
             .child(element)
@@ -4255,12 +4280,12 @@ impl SheetahApp {
     }
 
     fn begin_property_edit(&mut self, key: FrontmatterKey, cx: &mut Context<Self>) {
-        self.notes.begin_property_edit(key);
+        self.workspace.notes().begin_property_edit(key);
         cx.notify();
     }
 
     fn commit_property(&mut self, cx: &mut Context<Self>) {
-        let notes = self.notes.clone();
+        let notes = self.workspace.notes().clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes.commit_property_edit().await;
         });
@@ -4310,7 +4335,7 @@ impl SheetahApp {
     }
 
     fn toggle_task(&mut self, index: usize, cx: &mut Context<Self>) {
-        let notes = self.notes.clone();
+        let notes = self.workspace.notes().clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes.toggle_task(index).await;
         });
@@ -5280,7 +5305,7 @@ mod tests {
         loop {
             cx.run_until_parked();
             let open = app.update(cx, |this, _| {
-                let state = this.session.state();
+                let state = this.workspace.spreadsheet().state();
                 state.table_id.is_some()
                     && !state.backends.is_empty()
                     && state.workspace_dir.is_some()
@@ -5359,7 +5384,7 @@ mod tests {
         let app = window.entity(cx).expect("screenshot entity");
         app.update(cx, |this, cx| {
             this.view = AppView::Notes;
-            let notes = this.notes.clone();
+            let notes = this.workspace.notes().clone();
             let wanted = note_name.to_string();
             this.spawn_notes_work(cx, async move {
                 let _ = notes.select_note_by_name(&wanted).await;
@@ -5383,7 +5408,7 @@ mod tests {
                     .map(|note| note.id.clone());
                 settled = wanted_note
                     .as_ref()
-                    .map(|id| this.notes.state().selected.as_ref() == Some(id))
+                    .map(|id| this.workspace.notes().state().selected.as_ref() == Some(id))
                     .unwrap_or(false);
                 if !settled {
                     if let Some(id) = wanted_note {
@@ -5484,7 +5509,9 @@ mod tests {
         let app = window.entity(&cx).expect("screenshot entity");
         loop {
             cx.run_until_parked();
-            let settled = app.update(&mut cx, |this, _| this.session.state().table_id.is_some());
+            let settled = app.update(&mut cx, |this, _| {
+                this.workspace.spreadsheet().state().table_id.is_some()
+            });
             if settled {
                 break;
             }
@@ -5504,11 +5531,15 @@ mod tests {
                 // shows the block cursor, the selection background, and the "edited" status.
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
-                    this.notes.start_edit();
-                    this.notes.cursor_to_line(6); // the blank line under the heading
-                    this.notes.insert_text("double-check the tent seams ");
+                    this.workspace.notes().start_edit();
+                    this.workspace.notes().cursor_to_line(6); // the blank line under the heading
+                    this.workspace
+                        .notes()
+                        .insert_text("double-check the tent seams ");
                     for _ in 0..5 {
-                        this.notes.move_cursor(CursorMovement::Left, true);
+                        this.workspace
+                            .notes()
+                            .move_cursor(CursorMovement::Left, true);
                     }
                     cx.notify();
                 });
@@ -5518,9 +5549,9 @@ mod tests {
                 select_note_for_capture(&mut cx, &window, &note_name);
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
-                    this.notes.begin_quick_switch();
-                    this.notes.set_search_query("falls");
-                    let notes = this.notes.clone();
+                    this.workspace.notes().begin_quick_switch();
+                    this.workspace.notes().set_search_query("falls");
+                    let notes = this.workspace.notes().clone();
                     this.spawn_notes_work(cx, async move {
                         let _ = notes.run_search().await;
                     });
@@ -5531,7 +5562,7 @@ mod tests {
                 let mut done = false;
                 for _attempt in 0..600 {
                     done = app.update(&mut cx, |this, _| {
-                        !this.notes.state().search_results.is_empty()
+                        !this.workspace.notes().state().search_results.is_empty()
                     });
                     if done {
                         break;
@@ -5549,9 +5580,9 @@ mod tests {
                 select_note_for_capture(&mut cx, &window, &note_name);
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
-                    this.notes.begin_full_text_search();
-                    this.notes.set_search_query("tent");
-                    let notes = this.notes.clone();
+                    this.workspace.notes().begin_full_text_search();
+                    this.workspace.notes().set_search_query("tent");
+                    let notes = this.workspace.notes().clone();
                     this.spawn_notes_work(cx, async move {
                         let _ = notes.run_search().await;
                     });
@@ -5562,7 +5593,7 @@ mod tests {
                 let mut done = false;
                 for _attempt in 0..600 {
                     done = app.update(&mut cx, |this, _| {
-                        !this.notes.state().search_results.is_empty()
+                        !this.workspace.notes().state().search_results.is_empty()
                     });
                     if done {
                         break;
@@ -5580,8 +5611,10 @@ mod tests {
                 let spreadsheet = window.entity(&cx).expect("screenshot entity");
                 spreadsheet.update(&mut cx, |this, cx| {
                     this.begin_column_editor(0, cx);
-                    this.session.set_column_editor_name("Amount");
-                    this.session.select_column_editor_kind(0);
+                    this.workspace
+                        .spreadsheet()
+                        .set_column_editor_name("Amount");
+                    this.workspace.spreadsheet().select_column_editor_kind(0);
                     this.column_dropdown_open = true;
                     cx.notify();
                 });
@@ -5593,7 +5626,8 @@ mod tests {
                     _ => 1,
                 };
                 let spreadsheet = window.entity(&cx).expect("screenshot entity");
-                let session = spreadsheet.update(&mut cx, |this, _| this.session.clone());
+                let session =
+                    spreadsheet.update(&mut cx, |this, _| this.workspace.spreadsheet().clone());
                 let weak = spreadsheet.downgrade();
                 // Wait for the startup attach/open to settle first: demo commits made
                 // against the pre-attach in-memory backend would be lost when `open()`
@@ -5652,7 +5686,7 @@ mod tests {
                 loop {
                     cx.run_until_parked();
                     done = spreadsheet.update(&mut cx, |this, _| {
-                        let state = this.session.state();
+                        let state = this.workspace.spreadsheet().state();
                         state.displayed_cell(0, 0) == first_row_value
                             && state.column_heading(0).contains(sort_marker)
                     });
@@ -5676,15 +5710,15 @@ mod tests {
                 for _attempt in 0..600 {
                     settled = false;
                     app.update(&mut cx, |this, cx| {
-                        let draft = this.session.state().filter_draft.clone();
+                        let draft = this.workspace.spreadsheet().state().filter_draft.clone();
                         settled = draft
                             .as_ref()
                             .map(|draft| draft.text == "=0")
                             .unwrap_or(false);
                         if !settled && draft.is_none() {
-                            this.session.begin_filter(0);
+                            this.workspace.spreadsheet().begin_filter(0);
                             for character in "=0".chars() {
-                                this.session.push_filter_char(character);
+                                this.workspace.spreadsheet().push_filter_char(character);
                             }
                             cx.notify();
                         }
@@ -5699,7 +5733,8 @@ mod tests {
             }
             ScreenshotState::Formula => {
                 let spreadsheet = window.entity(&cx).expect("screenshot entity");
-                let session = spreadsheet.update(&mut cx, |this, _| this.session.clone());
+                let session =
+                    spreadsheet.update(&mut cx, |this, _| this.workspace.spreadsheet().clone());
                 let weak = spreadsheet.downgrade();
                 // Wait for startup attach/open to settle (see the sort arm).
                 wait_for_settled_open(&mut cx, &spreadsheet);
@@ -5740,7 +5775,7 @@ mod tests {
                 loop {
                     cx.run_until_parked();
                     done = spreadsheet.update(&mut cx, |this, _| {
-                        let state = this.session.state();
+                        let state = this.workspace.spreadsheet().state();
                         state.displayed_cell(1, 0) == "100" && state.displayed_cell(1, 1) == "25"
                     });
                     if done || std::time::Instant::now() >= deadline {
@@ -5764,12 +5799,12 @@ mod tests {
                 for _attempt in 0..600 {
                     settled = false;
                     app.update(&mut cx, |this, cx| {
-                        let state = this.session.state();
+                        let state = this.workspace.spreadsheet().state();
                         settled = state.path_prompt.is_some() && state.path_draft == "leads.csv";
                         if !settled && state.path_prompt.is_none() {
-                            this.session.begin_import_csv();
+                            this.workspace.spreadsheet().begin_import_csv();
                             for character in "leads.csv".chars() {
-                                this.session.push_path_char(character);
+                                this.workspace.spreadsheet().push_path_char(character);
                             }
                             cx.notify();
                         }
@@ -5785,9 +5820,9 @@ mod tests {
             ScreenshotState::CommandPalette => {
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
-                    this.session.begin_command_palette();
+                    this.workspace.spreadsheet().begin_command_palette();
                     for character in "csv".chars() {
-                        this.session.push_palette_char(character);
+                        this.workspace.spreadsheet().push_palette_char(character);
                     }
                     cx.notify();
                 });
@@ -5796,10 +5831,16 @@ mod tests {
                 // it the just-opened palette) during the park above; reopen if so.
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
-                    if this.session.state().command_palette.is_none() {
-                        this.session.begin_command_palette();
+                    if this
+                        .workspace
+                        .spreadsheet()
+                        .state()
+                        .command_palette
+                        .is_none()
+                    {
+                        this.workspace.spreadsheet().begin_command_palette();
                         for character in "csv".chars() {
-                            this.session.push_palette_char(character);
+                            this.workspace.spreadsheet().push_palette_char(character);
                         }
                         cx.notify();
                     }
@@ -5835,7 +5876,9 @@ mod tests {
             ScreenshotState::ThemePicker => {
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
-                    this.session.begin_multi_step("appearance.theme");
+                    this.workspace
+                        .spreadsheet()
+                        .begin_multi_step("appearance.theme");
                     cx.notify();
                 });
                 cx.run_until_parked();
@@ -5844,8 +5887,10 @@ mod tests {
                 // command-palette arm).
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
-                    if this.session.state().command_step.is_none() {
-                        this.session.begin_multi_step("appearance.theme");
+                    if this.workspace.spreadsheet().state().command_step.is_none() {
+                        this.workspace
+                            .spreadsheet()
+                            .begin_multi_step("appearance.theme");
                         cx.notify();
                     }
                 });
