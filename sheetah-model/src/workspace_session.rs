@@ -46,10 +46,18 @@ impl<N: NoteStore> WorkspaceSession<N> {
         notes: NotesSession<N>,
         backend: Arc<RwLock<dyn Backend>>,
     ) -> Self {
-        Self {
-            tree_store: Some(TreePersistence::new(backend)),
-            ..Self::new(spreadsheet, notes)
-        }
+        Self::new(spreadsheet, notes).with_persistence(backend)
+    }
+
+    /// Attach reserved-table persistence for the tree structure.
+    pub fn with_persistence(mut self, backend: Arc<RwLock<dyn Backend>>) -> Self {
+        self.tree_store = Some(TreePersistence::new(backend));
+        self
+    }
+
+    /// Attach or replace reserved-table persistence for the tree structure.
+    pub fn set_persistence(&mut self, backend: Arc<RwLock<dyn Backend>>) {
+        self.tree_store = Some(TreePersistence::new(backend));
     }
 
     /// Load the persisted tree structure and resume id allocation above

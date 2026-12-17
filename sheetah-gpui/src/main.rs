@@ -377,7 +377,30 @@ impl SheetahApp {
                 .await;
             let _ = Settings::record_workspace_in_global(&dir);
             let _ = session.open().await;
-            this.update(cx, |_, cx| cx.notify()).ok();
+            let backend = session.backend_handle().await;
+            let mut loaded = sheetah_model::frontend::WorkspaceTree::new();
+            let store = sheetah_model::frontend::TreePersistence::new(backend.clone());
+            let _ = store.load(&mut loaded).await;
+            this.update(cx, |this, cx| {
+                this.workspace.set_persistence(backend);
+                *this.workspace.tree_mut() = loaded;
+                let spreadsheet = this.workspace.spreadsheet().state();
+                let backend_name = spreadsheet
+                    .backends
+                    .first()
+                    .map_or("local", |b| b.name.as_str())
+                    .to_string();
+                let _ = this
+                    .workspace
+                    .sync_tables(&backend_name, &spreadsheet.tables);
+                this.tree_view = TreeView::new(this.workspace.tree());
+                if let Some(id) = spreadsheet.table_id {
+                    this.tree_view
+                        .select(&sheetah_model::frontend::NodeId::Table(id));
+                }
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
         let last_opened = this.settings.notes.last_opened.clone();
@@ -1227,6 +1250,34 @@ impl SheetahApp {
         }
         self.workspace.reset_tree();
         self.tree_view = TreeView::new(self.workspace.tree());
+        let session = self.workspace.spreadsheet().clone();
+        cx.spawn(async move |this, cx| {
+            let backend = session.backend_handle().await;
+            let mut loaded = sheetah_model::frontend::WorkspaceTree::new();
+            let store = sheetah_model::frontend::TreePersistence::new(backend.clone());
+            let _ = store.load(&mut loaded).await;
+            this.update(cx, |this, cx| {
+                this.workspace.set_persistence(backend);
+                *this.workspace.tree_mut() = loaded;
+                let spreadsheet = this.workspace.spreadsheet().state();
+                let backend_name = spreadsheet
+                    .backends
+                    .first()
+                    .map_or("local", |b| b.name.as_str())
+                    .to_string();
+                let _ = this
+                    .workspace
+                    .sync_tables(&backend_name, &spreadsheet.tables);
+                this.tree_view = TreeView::new(this.workspace.tree());
+                if let Some(id) = spreadsheet.table_id {
+                    this.tree_view
+                        .select(&sheetah_model::frontend::NodeId::Table(id));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Persist selection changes as the last-opened note (restored on the

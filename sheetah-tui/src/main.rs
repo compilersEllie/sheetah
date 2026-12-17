@@ -168,6 +168,11 @@ async fn run_tui(
         let _ = notes.restore_by_uid(uid).await;
     }
     let mut workspace = sheetah_model::frontend::WorkspaceSession::new(spreadsheet, notes);
+    let backend = workspace.spreadsheet().backend_handle().await;
+    workspace = workspace.with_persistence(backend);
+    if let Err(error) = workspace.open_tree().await {
+        eprintln!("sheetah: workspace tree load failed: {error}");
+    }
     workspace.sync_tables("local", &workspace.spreadsheet().state().tables)?;
     let mut tree_view = TreeView::new(workspace.tree());
     if let Some(id) = workspace.spreadsheet().table_id() {
@@ -456,6 +461,11 @@ async fn sync_workspace_notes(app: &mut App) {
         }
     }
     app.workspace.reset_tree();
+    let backend_handle = app.workspace.spreadsheet().backend_handle().await;
+    app.workspace.set_persistence(backend_handle);
+    if let Err(error) = app.workspace.open_tree().await {
+        eprintln!("sheetah: workspace tree load failed: {error}");
+    }
     let backend = selected_backend.unwrap_or_else(|| "local".to_string());
     if let Err(error) = app.workspace.sync_tables(&backend, &tables) {
         eprintln!("sheetah: workspace tree resync failed: {error}");
