@@ -5651,25 +5651,30 @@ impl Demo {
         for (ix, (stem, palette)) in ThemePalette::embedded_themes().into_iter().enumerate() {
             let active = self.theme_stem.as_deref() == Some(stem.as_str());
             let row_stem = stem.clone();
-            let mut row = div()
-                .id(ElementId::named_usize("theme-option", ix))
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_theme(row_stem.clone(), cx);
-                }))
-                .child(div().flex_1().text_sm().child(palette.name.clone()))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().colors.muted_foreground)
-                        .child(palette.mode.label()),
-                )
-                .child(div().text_sm().child(if active { "✓" } else { "" }));
+            let mut row =
+                div()
+                    .id(ElementId::named_usize("theme-option", ix))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_theme(row_stem.clone(), cx);
+                    }))
+                    .child(div().flex_1().text_sm().child(palette.name.clone()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().colors.muted_foreground)
+                            .child(palette.mode.label()),
+                    )
+                    .child(div().text_sm().w_full().min_w_0().child(if active {
+                        "✓"
+                    } else {
+                        ""
+                    }));
             if active {
                 row = row
                     .bg(cx.theme().colors.primary)
@@ -5681,8 +5686,9 @@ impl Demo {
             .max_h(px(220.))
             .child(div().flex().flex_col().gap_1().children(theme_rows));
 
-        div()
-            .size_full()
+        let column = div()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .gap_3()
@@ -5706,9 +5712,9 @@ impl Demo {
                     ),
             )
             .child(div().text_xl().child("Settings"))
-            .child(div().text_sm().child("Appearance"))
+            .child(div().text_sm().w_full().min_w_0().child("Appearance"))
             .child(
-                SegmentedControl::new("appearance-mode")
+                SegmentedControl::new("appearance-mode").w_full().min_w_0()
                     .segments(ColorMode::ALL.map(|mode| SegmentItem::new(mode.label())))
                     .selected(
                         ColorMode::ALL
@@ -5728,22 +5734,22 @@ impl Demo {
             )
             .child(
                 div()
-                    .text_sm()
+                    .text_sm().w_full().min_w_0()
                     .child("Auto follows the OS light/dark setting."),
             )
-            .child(div().text_sm().child("Theme"))
-            .child(theme_picker)
+            .child(div().text_sm().w_full().min_w_0().child("Theme"))
+            .child(div().w_full().min_w_0().child(theme_picker))
             .child(
                 div()
-                    .text_sm()
+                    .text_sm().w_full().min_w_0()
                     .text_color(cx.theme().colors.muted_foreground)
                     .child(
                         "A named theme wins over Auto/Light/Dark; picking a mode above clears it.",
                     ),
             )
-            .child(div().text_sm().child("File picker"))
+            .child(div().text_sm().w_full().min_w_0().child("File picker"))
             .child(
-                SegmentedControl::new("file-picker-mode")
+                SegmentedControl::new("file-picker-mode").w_full().min_w_0()
                     .segments(FilePickerMode::ALL.map(|mode| SegmentItem::new(mode.label())))
                     .selected(match self.file_picker_mode {
                         FilePickerMode::System => 0,
@@ -5760,20 +5766,22 @@ impl Demo {
                     }),
             )
             .child(
-                div().text_sm().child(
+                div().text_sm().w_full().min_w_0().child(
                     "System uses the OS document picker; In-app browses folders in Sheetah.",
                 ),
             )
             .child(div().h(px(1.)).bg(cx.theme().colors.border))
-            .child(div().text_sm().child("Storage"))
+            .child(div().text_sm().w_full().min_w_0().child("Storage"))
             .child(
-                div().text_sm().child(
+                div().text_sm().w_full().min_w_0().child(
                     "Persistent builds store the workspace on disk; others keep it in memory.",
                 ),
             )
-            .child(div().text_sm().child("Notes storage"))
+            .child(div().text_sm().w_full().min_w_0().child("Notes storage"))
             .child(
                 SegmentedControl::new("note-store-kind")
+                    .w_full()
+                    .min_w_0()
                     .segments(
                         [
                             frontend::NoteStoreKind::File,
@@ -5798,10 +5806,22 @@ impl Demo {
                     }),
             )
             .child(
-                div().text_sm().child(
-                    "File vault keeps notes as Markdown files; Database stores notes in the workspace backend (cross-surface).",
-                ),
+                div()
+                    .text_sm()
+                    .w_full()
+                    .min_w_0()
+                    .text_color(cx.theme().colors.muted_foreground)
+                    .child(
+                        "File vault keeps notes as Markdown files; Database stores notes in the workspace backend (cross-surface).",
+                    ),
             )
+            ;
+        // The whole page scrolls: with the theme picker at its capped
+        // height, the lower sections (Notes storage, Storage) can fall
+        // below the fold on shorter screens.
+        ScrollView::new("settings-scroll")
+            .size_full()
+            .child(column)
             .into_any_element()
     }
 
@@ -6503,7 +6523,7 @@ impl Render for Demo {
                     .min_h_0()
                     .flex()
                     .children(drawer)
-                    .child(div().flex_1().min_h_0().child(content)),
+                    .child(div().flex_1().min_w_0().min_h_0().child(content)),
             )
             .child(
                 div()
