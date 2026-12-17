@@ -406,7 +406,35 @@ async fn handle_app_key(
     };
     sync_workspace_notes(app).await;
     sync_theme_request(app);
+    sync_notes_migrate_request(app).await;
     result
+}
+
+async fn sync_notes_migrate_request(app: &mut App) {
+    let Some((mode, target_kind)) = app.spreadsheet.take_notes_migrate_request() else {
+        return;
+    };
+    let vault = app
+        .spreadsheet
+        .with_state(|s| s.notes_vault_path.clone())
+        .unwrap_or_else(|| PathBuf::from("notes"));
+    let mut target: sheetah_model::frontend::AnyNoteStore = match target_kind {
+        sheetah_model::frontend::NoteStoreKind::Backend => {
+            sheetah_model::frontend::AnyNoteStore::Backend(
+                sheetah_model::frontend::BackendNoteStore::new(app.spreadsheet.active_backend_sync()),
+            )
+        }
+        sheetah_model::frontend::NoteStoreKind::File => sheetah_model::frontend::AnyNoteStore::File(
+            sheetah_model::frontend::FileNoteStore::new(vault),
+        ),
+    };
+    match app.notes.migrate_to(&mut target, mode).await {
+        Ok(report) => app.spreadsheet.set_status(format!(
+            "notes migrated: {} (skipped {}, removed {})",
+            report.migrated, report.skipped, report.removed
+        )),
+        Err(error) => app.spreadsheet.set_status(format!("error: {error}")),
+    }
 }
 
 /// When the command palette's `appearance.theme` flow recorded a choice,

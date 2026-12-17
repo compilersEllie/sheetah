@@ -413,6 +413,12 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             context: Always,
         },
         PaletteEntry {
+            id: "notes.migrate",
+            label: "Migrate notes…",
+            command: Command::BeginMultiStep("notes.migrate"),
+            context: Always,
+        },
+        PaletteEntry {
             id: "tag.filter",
             label: "Filter by tag",
             command: Command::BeginTagFilter,
@@ -748,6 +754,22 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
                 false,
             ))
         }
+        "notes.migrate" => Some(step(
+            "notes.migrate",
+            "Migrate notes",
+            "Copy or move notes?",
+            vec![
+                StepOption {
+                    label: "Copy (keep source)".to_string(),
+                    value: "copy".to_string(),
+                },
+                StepOption {
+                    label: "Move (remove source)".to_string(),
+                    value: "move".to_string(),
+                },
+            ],
+            false,
+        )),
         "appearance.theme" => {
             // The shipped (embedded) themes, in settings display order.
             // Directory-only custom themes are a frontend concern (the
@@ -901,6 +923,24 @@ pub fn next_command_step(
             answers,
             Vec::new(),
             true,
+            false,
+        )),
+        "notes.migrate" if answers.len() == 1 => Some(follow(
+            "notes.migrate",
+            "Migrate notes",
+            "Target store",
+            answers,
+            vec![
+                StepOption {
+                    label: "File vault".to_string(),
+                    value: "file".to_string(),
+                },
+                StepOption {
+                    label: "Database (backend)".to_string(),
+                    value: "backend".to_string(),
+                },
+            ],
+            false,
             false,
         )),
         "backend.remove" if answers.len() == 1 => Some(follow(
