@@ -695,6 +695,11 @@ impl Clone for SpreadsheetSession {
 }
 
 impl SpreadsheetSession {
+    /// The active backend handle (follows workspace backend switches).
+    pub async fn backend_handle(&self) -> Arc<RwLock<dyn Backend>> {
+        self.backend_handle.read().await.clone()
+    }
+
     /// Construct a session before the backend is opened. Frontends can render the loading state
     /// immediately and call [`SpreadsheetSession::open`] from an async task.
     pub fn new(backend: Arc<RwLock<dyn Backend>>) -> Self {
