@@ -913,7 +913,7 @@ header{padding:2.5rem 1rem 1rem;text-align:center}header img{width:72px;height:7
 h1{margin:.5rem 0 .25rem;font-size:2.2rem}header p{color:var(--muted);max-width:44rem;margin:.25rem auto}
 .controls{position:sticky;top:0;z-index:5;background:var(--bg);border-block:1px solid var(--line);padding:.6rem 1rem;display:flex;gap:.5rem;flex-wrap:wrap;justify-content:center}
 .controls button,.controls input{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:.4rem .9rem;font:inherit;cursor:pointer}
-.controls button[aria-pressed="true"]{background:var(--accent);color:#1a1b26;border-color:var(--accent);font-weight:700}
+.controls button[aria-pressed="true"]{background:var(--accent);color:var(--panel);border-color:var(--accent);font-weight:700}
 .controls input{cursor:text;min-width:14rem}
 main{max-width:75rem;margin:0 auto;padding:1rem}
 section{margin:2rem 0}section h2{border-bottom:1px solid var(--line);padding-bottom:.4rem}
@@ -921,14 +921,14 @@ section>p{color:var(--muted);max-width:48rem}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(21rem,1fr));gap:1.25rem}
 body[data-surface="terminal"] .grid,body[data-surface="legacy"] .grid{grid-template-columns:1fr}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;overflow:hidden}
-.card figure{margin:0}.card img{width:100%;height:13rem;object-fit:cover;object-position:top;display:block;background:#11111b}
+.card figure{margin:0}.card img{width:100%;height:13rem;object-fit:cover;object-position:top;display:block;background:var(--panel)}
 .card[data-surface="terminal"] img,.card[data-surface="legacy"] img{height:auto;object-fit:contain}
-.card[data-surface="android"] img{height:24rem;object-fit:contain;background:#000}
+.card[data-surface="android"] img{height:24rem;object-fit:contain;background:var(--panel)}
 .card img:hover{opacity:.92}
 .card .body{padding:.9rem 1rem 1.1rem}.card h3{margin:.1rem 0 .4rem;font-size:1.05rem}
 .badges{display:flex;gap:.4rem;flex-wrap:wrap;margin-bottom:.5rem}
 .badge{font-size:.72rem;font-weight:700;letter-spacing:.02em;border:1px solid var(--line);border-radius:999px;padding:.12rem .55rem;color:var(--muted)}
-.badge.golden{color:#1a1b26;background:var(--accent);border-color:var(--accent)}
+.badge.golden{color:var(--panel);background:var(--accent);border-color:var(--accent)}
 .card p{margin:.4rem 0}.card .trigger{color:var(--muted);font-size:.9rem}
 .card a{color:var(--accent)}
 dialog{border:1px solid var(--line);background:var(--panel);color:var(--ink);max-width:95vw;padding:1rem;border-radius:.75rem}
