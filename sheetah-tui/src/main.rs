@@ -580,6 +580,7 @@ async fn handle_notes_key(
             KeyCode::Enter => app.notes.insert_text("\n"),
             KeyCode::Esc => app.notes.cancel_edit(),
             KeyCode::Backspace => app.notes.backspace(),
+            KeyCode::Delete => app.notes.delete_forward(),
             KeyCode::Left => app.notes.move_cursor(CursorMovement::Left, shift),
             KeyCode::Right => app.notes.move_cursor(CursorMovement::Right, shift),
             KeyCode::Up => app.notes.move_cursor(CursorMovement::Up, shift),
@@ -667,6 +668,7 @@ fn translate_key(key: KeyEvent) -> Option<Key> {
         KeyCode::Enter => Some(Key::Enter),
         KeyCode::Esc => Some(Key::Escape),
         KeyCode::Backspace => Some(Key::Backspace),
+        KeyCode::Delete => Some(Key::Delete),
         KeyCode::Up => Some(Key::Up),
         KeyCode::Down => Some(Key::Down),
         KeyCode::Left => Some(Key::Left),
@@ -758,6 +760,15 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn translate_key_maps_delete_and_backspace() {
+        assert_eq!(translate_key(key(KeyCode::Delete)), Some(Key::Delete));
+        assert_eq!(
+            translate_key(key(KeyCode::Backspace)),
+            Some(Key::Backspace)
+        );
     }
 
     #[tokio::test]
