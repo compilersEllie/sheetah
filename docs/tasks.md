@@ -181,6 +181,10 @@ landed; the rest has not.
       only with the owner.
 - [ ] AppStream metainfo for the GPUI package (needed for Flatpak/Snap
       and app stores; metainfo validation already runs when present).
+- [ ] Parallax release signing + arm64 release APKs for phone installs
+      (cargo-parallax release needs a `[android.release]` keystore; the
+      universal debug APK is 203MB — sideloaded builds are stripped,
+      arm64-only debug repacks at ~65MB until a keystore exists).
 - [ ] Parallax desktop entry / app-icon parity (the Android launcher
       icon ships via cargo-parallax; desktop entry and `.ico`/`.icns`
       are desktop-only — matrix 🚧 until that difference is confirmed
