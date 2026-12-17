@@ -197,6 +197,22 @@ pub enum TreeEvent {
 9. ✅ `TreeCommand` folded into `Command::Tree` and dispatched by `WorkspaceSession`; remaining
    sync/controller wiring follows from slices 4–8.
 
+## Migration seam (current)
+
+The shells should migrate to the **existing** `WorkspaceSession` as the single owner of
+`SpreadsheetSession + NotesSession + WorkspaceTree` state, draining `TreeDelta`s into a
+`TreeView`. This is the "tree coordinator" migration: it removes per-shell tree sync code and
+makes persistence/write-through automatic.
+
+This is intentionally separate from the *future* `WorkspaceSession` shape proposed in
+[`cross_surface_notes_tables.md`](cross_surface_notes_tables.md) (surface stack / nested
+note↔table navigation). Do not conflate the two: land the coordinator migration first, then
+evolve it toward the cross-surface surface stack once that model seam settles.
+
+Notes remain a known exception: note key dispatch is still shell-side (`docs/commands.md`), so
+shells may keep calling `NotesSession` directly while routing tree/spreadsheet commands through
+`WorkspaceSession`.
+
 ## 10. Acceptance criteria for slice 1
 
 - `NodeId`, `NodeKind`, `WorkspaceTree`, `TreeCommand`, `TreeDelta` and `TreeView` are public
