@@ -763,9 +763,27 @@ mod tests {
     }
 
     #[test]
-    fn translate_key_maps_delete_and_backspace() {
+    fn translate_key_maps_critical_keys() {
         assert_eq!(translate_key(key(KeyCode::Delete)), Some(Key::Delete));
         assert_eq!(translate_key(key(KeyCode::Backspace)), Some(Key::Backspace));
+        assert_eq!(translate_key(key(KeyCode::Enter)), Some(Key::Enter));
+        assert_eq!(translate_key(key(KeyCode::Tab)), Some(Key::Tab));
+    }
+
+    #[tokio::test]
+    async fn modified_enter_is_routed_through_model() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let before = session.state().selected;
+        for mods in [
+            KeyModifiers::CONTROL,
+            KeyModifiers::SHIFT,
+            KeyModifiers::ALT,
+        ] {
+            assert!(!handle_key(&session, KeyEvent::new(KeyCode::Enter, mods)).await?);
+        }
+        // No default binding for modified Enter in grid mode; model decides (no command).
+        assert_eq!(session.state().selected, before);
+        Ok(())
     }
 
     #[tokio::test]

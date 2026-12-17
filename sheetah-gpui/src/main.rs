@@ -259,6 +259,7 @@ fn notes_key_action(
             "backspace" => NotesKeyAction::PopTagFilterChar,
             // Tag filter is end-only; forward delete is a no-op.
             "delete" => NotesKeyAction::Ignore,
+            "tab" => NotesKeyAction::Ignore,
             _ => NotesKeyAction::InsertTagFilter(typed),
         },
         NotesInputMode::Property => match key {
@@ -283,6 +284,7 @@ fn notes_key_action(
             "right" => NotesKeyAction::MoveCursor(CursorMovement::Right, shift),
             "home" => NotesKeyAction::MoveCursor(CursorMovement::LineStart, shift),
             "end" => NotesKeyAction::MoveCursor(CursorMovement::LineEnd, shift),
+            "tab" => NotesKeyAction::Ignore,
             _ => NotesKeyAction::InsertEdit(typed),
         },
         NotesInputMode::List => {
@@ -6169,6 +6171,10 @@ mod tests {
             notes_key_action(&state, false, false, false, "7", None),
             NotesKeyAction::InsertEdit("7".to_string())
         );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "tab", None),
+            NotesKeyAction::Ignore
+        );
 
         let mut state = notes_state();
         state.tag_filter_editing = true;
@@ -6186,6 +6192,10 @@ mod tests {
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "delete", None),
+            NotesKeyAction::Ignore
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "tab", None),
             NotesKeyAction::Ignore
         );
         assert_eq!(
