@@ -388,6 +388,7 @@ async fn run_palette_entry(session: &SpreadsheetSession, ix: usize) {
 /// a forced mode in settings. (Persisting the choice in the global/workspace
 /// config file arrives with the workspace-config phases; see
 /// `docs/workspace_backends_plan.md`.)
+#[cfg(not(feature = "backend-sqlite"))]
 const DEFAULT_APPEARANCE_MODE: ColorMode = ColorMode::Auto;
 
 fn set_caret(
@@ -1273,24 +1274,10 @@ struct Demo {
     _subs: Vec<Subscription>,
 }
 
-/// Appearance mode to start with: the workspace settings' choice on
-/// persistent desktop builds, the Auto default everywhere else.
-#[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
-fn initial_appearance_mode() -> ColorMode {
-    Settings::load()
-        .map(|settings| settings.appearance.color_mode)
-        .unwrap_or(DEFAULT_APPEARANCE_MODE)
-}
-
-#[cfg(not(all(feature = "backend-sqlite", not(target_os = "android"))))]
-fn initial_appearance_mode() -> ColorMode {
-    DEFAULT_APPEARANCE_MODE
-}
-
 /// Persist an appearance choice (mode plus optional named theme) into the
-/// attached workspace's config file (desktop persistent builds only; a
-/// best-effort write).
-#[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
+/// attached workspace's config file (best-effort write; works on Android
+/// too, where the workspace dir is the app-private files dir).
+#[cfg(feature = "backend-sqlite")]
 fn persist_appearance_mode(dir: &std::path::Path, mode: ColorMode, theme: Option<String>) {
     if let Err(error) = sheetah_model::frontend::WorkspaceConfig::update_at(dir, |settings| {
         settings.appearance.color_mode = mode;
@@ -1404,6 +1391,19 @@ impl PersistentRoot {
         #[cfg(not(feature = "backend-sqlite"))]
         {
             FilePickerMode::System
+        }
+    }
+
+    /// The appearance mode from the overlaid settings (the Auto default
+    /// on builds without persistent settings).
+    fn appearance_mode(&self) -> ColorMode {
+        #[cfg(feature = "backend-sqlite")]
+        {
+            self.settings.appearance.color_mode
+        }
+        #[cfg(not(feature = "backend-sqlite"))]
+        {
+            DEFAULT_APPEARANCE_MODE
         }
     }
 
@@ -2198,6 +2198,7 @@ impl Demo {
         let file_picker_mode = root.file_picker();
         let note_store_kind = root.note_store_kind();
         let theme_stem = root.theme();
+        let appearance_mode = root.appearance_mode();
         let mut demo = Self {
             tabs: Vec::new(),
             active_tab: 0,
@@ -2256,7 +2257,7 @@ impl Demo {
             tree_view: TreeView::new(&WorkspaceTree::new()),
             session,
             behaviour: None,
-            appearance_mode: initial_appearance_mode(),
+            appearance_mode,
             theme_stem,
             _appearance: None,
             _subs: Vec::new(),
@@ -2877,7 +2878,7 @@ impl Demo {
         self.appearance_mode = mode;
         // A mode pick clears any named theme (same rule as the GPUI shell).
         self.theme_stem = None;
-        #[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
+        #[cfg(feature = "backend-sqlite")]
         if let Some(dir) = self.session.workspace_dir() {
             persist_appearance_mode(&dir, mode, None);
         }
@@ -2888,7 +2889,7 @@ impl Demo {
     /// Apply a named shipped theme by stem (Settings picker, or the
     /// command palette's `appearance.theme` flow picked up in
     /// `run_on_worker`): swap the palette now, sync the mode to the
-    /// theme's own, and persist both on desktop persistent builds.
+    /// theme's own, and persist both on persistent builds.
     fn set_theme(&mut self, stem: String, cx: &mut Context<Self>) {
         let Some(palette) = ThemePalette::embedded_for_name(&stem) else {
             return;
@@ -2896,7 +2897,7 @@ impl Demo {
         self.theme_stem = Some(stem.clone());
         self.appearance_mode = palette.mode;
         self._appearance = None;
-        #[cfg(all(feature = "backend-sqlite", not(target_os = "android")))]
+        #[cfg(feature = "backend-sqlite")]
         if let Some(dir) = self.session.workspace_dir() {
             persist_appearance_mode(&dir, palette.mode, Some(stem.clone()));
         }
@@ -7758,6 +7759,7 @@ mod tests {
         });
     }
 
+    #[cfg(not(feature = "backend-sqlite"))]
     #[test]
     fn appearance_defaults_to_auto_and_follows_the_os() {
         assert_eq!(DEFAULT_APPEARANCE_MODE, ColorMode::Auto);
