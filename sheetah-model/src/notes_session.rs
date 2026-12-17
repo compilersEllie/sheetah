@@ -942,6 +942,33 @@ impl<S: NoteStore> NotesSession<S> {
         push_undo(&self.undo_stack, &self.redo_stack, snapshot);
     }
 
+    /// Delete the selection, or the character after the cursor when nothing is selected. At the
+    /// end of a line this joins the next line.
+    pub fn delete_forward(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        if !state.editing {
+            return;
+        }
+        let snapshot = EditorSnapshot::of(&state);
+        let range = state.selected_range();
+        let range = if range.is_empty() {
+            let offset = char_offset(&state.draft, state.cursor);
+            let total = state.draft.chars().count();
+            if offset >= total {
+                return;
+            }
+            offset..offset + 1
+        } else {
+            range
+        };
+        let start = byte_offset(&state.draft, range.start);
+        let end = byte_offset(&state.draft, range.end);
+        state.draft.replace_range(start..end, "");
+        state.cursor = cursor_for_char_offset(&state.draft, range.start);
+        state.selection_anchor = None;
+        push_undo(&self.undo_stack, &self.redo_stack, snapshot);
+    }
+
     /// Move the cursor; `extend` turns the movement into a selection edit, anchored where it
     /// started.
     pub fn move_cursor(&self, movement: CursorMovement, extend: bool) {
