@@ -1112,6 +1112,61 @@ async fn backspace_joins_lines_at_column_zero() {
 }
 
 #[tokio::test]
+async fn delete_forward_removes_char_and_joins_lines() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.start_edit();
+    session.set_draft("ab\ncd");
+    // set_draft leaves the cursor at the end of the buffer; move to (0, 0).
+    session.move_cursor(CursorMovement::Up, false);
+    session.move_cursor(CursorMovement::LineStart, false);
+    session.delete_forward();
+    let state = session.state();
+    assert_eq!(state.draft, "b\ncd");
+    assert_eq!(state.cursor, Cursor { line: 0, column: 0 });
+
+    // At end of line, forward delete joins the next line.
+    session.move_cursor(CursorMovement::LineEnd, false);
+    session.delete_forward();
+    let state = session.state();
+    assert_eq!(state.draft, "bcd");
+    assert_eq!(state.cursor, Cursor { line: 0, column: 1 });
+
+    // At end of buffer, forward delete is a no-op.
+    session.move_cursor(CursorMovement::LineEnd, false);
+    session.delete_forward();
+    session.delete_forward();
+    assert_eq!(session.state().draft, "bcd");
+}
+
+#[tokio::test]
+async fn selection_extends_with_movement_and_delete_forward_removes_it() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.start_edit();
+    session.set_draft("hello world");
+    session.move_cursor(CursorMovement::LineEnd, false);
+    for _ in 0..5 {
+        session.move_cursor(CursorMovement::Left, true);
+    }
+
+    session.delete_forward();
+    let state = session.state();
+    assert_eq!(state.draft, "hello ");
+    assert_eq!(state.cursor, Cursor { line: 0, column: 6 });
+    assert_eq!(state.selection_anchor, None);
+
+    session.undo().await;
+    assert_eq!(session.state().draft, "hello world");
+}
+
+#[tokio::test]
 async fn selection_extends_with_movement_and_backspace_deletes_it() {
     let store = store_with_trip_and_packing().await;
     let session = NotesSession::opened(Arc::clone(&store))
