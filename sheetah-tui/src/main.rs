@@ -36,6 +36,25 @@ enum Pane {
     Grid,
 }
 
+#[derive(Clone, Debug)]
+struct TreePrompt {
+    kind: TreePromptKind,
+    draft: String,
+}
+
+#[derive(Clone, Debug)]
+enum TreePromptKind {
+    CreateDir {
+        parent: sheetah_model::frontend::NodeId,
+    },
+    Rename {
+        node: sheetah_model::frontend::NodeId,
+    },
+    Link {
+        from: sheetah_model::frontend::NodeId,
+    },
+}
+
 struct App {
     view: View,
     pane: Pane,
@@ -48,6 +67,8 @@ struct App {
     /// Vim-mode `g` prefix pending in the notes list (`gg`/`gf` sequences).
     notes_pending_g: bool,
     tree_view: TreeView,
+    /// Inline tree CRUD/link prompt (workspace pane).
+    tree_prompt: Option<TreePrompt>,
     /// Truecolor palette from the shared theme, loaded from settings.
     palette: theme::Palette,
     /// Uid of the selected note as last recorded in the global settings
@@ -166,6 +187,7 @@ async fn run_tui(
         workspace_dir: Some(workspace_dir.clone()),
         vault_watch: None,
         tree_view,
+        tree_prompt: None,
         palette: theme::Palette::load(&settings.appearance),
         last_recorded_note,
     };
@@ -292,6 +314,14 @@ async fn run_loop(
             }
             app.last_recorded_note = selected_uid;
         }
+        let tree_prompt = app.tree_prompt.as_ref().map(|p| match &p.kind {
+            TreePromptKind::CreateDir { .. } => format!("New folder name: {}_", p.draft),
+            TreePromptKind::Rename { .. } => format!("Rename to: {}_", p.draft),
+            TreePromptKind::Link { .. } => format!(
+                "Link target: select node then Enter (Esc cancel): {}_",
+                p.draft
+            ),
+        });
         terminal.draw(|frame| match app.view {
             View::Tables => ui::draw(
                 frame,
@@ -299,6 +329,7 @@ async fn run_loop(
                 app.workspace.tree(),
                 &app.tree_view,
                 app.pane == Pane::Tree,
+                tree_prompt.as_deref(),
                 app.palette,
             ),
             View::Notes => ui::draw_notes(
@@ -436,8 +467,68 @@ async fn sync_workspace_notes(app: &mut App) {
     app.notes_scroll = 0;
 }
 
-/// Navigate the workspace tree: move, expand/collapse, and open tables.
+/// Navigate the workspace tree: move, expand/collapse, open, and mutate nodes.
 async fn handle_tree_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn Error>> {
+    if let Some(prompt) = app.tree_prompt.clone() {
+        match key.code {
+            KeyCode::Esc => app.tree_prompt = None,
+            KeyCode::Backspace => {
+                if let Some(p) = app.tree_prompt.as_mut() {
+                    p.draft.pop();
+                }
+            }
+            KeyCode::Enter => {
+                app.tree_prompt = None;
+                let name = prompt.draft.trim().to_string();
+                if !name.is_empty() {
+                    let command = match &prompt.kind {
+                        TreePromptKind::CreateDir { parent } => {
+                            Some(sheetah_model::frontend::Command::Tree(
+                                sheetah_model::frontend::TreeCommand::CreateDirectory {
+                                    parent: parent.clone(),
+                                    name,
+                                },
+                            ))
+                        }
+                        TreePromptKind::Rename { node } => {
+                            Some(sheetah_model::frontend::Command::Tree(
+                                sheetah_model::frontend::TreeCommand::Rename {
+                                    node: node.clone(),
+                                    name,
+                                },
+                            ))
+                        }
+                        TreePromptKind::Link { from } => {
+                            // Link the source to the currently selected node.
+                            app.tree_view.selected().cloned().map(|to| {
+                                sheetah_model::frontend::Command::Tree(
+                                    sheetah_model::frontend::TreeCommand::Link {
+                                        from: from.clone(),
+                                        to,
+                                        kind: sheetah_model::frontend::NodeLinkKind::Link,
+                                    },
+                                )
+                            })
+                        }
+                    };
+                    if let Some(command) = command {
+                        let _ = app.workspace.dispatch(command).await;
+                        for delta in app.workspace.take_tree_deltas() {
+                            app.tree_view.apply(app.workspace.tree(), &delta);
+                        }
+                    }
+                }
+            }
+            KeyCode::Char(ch) => {
+                if let Some(p) = app.tree_prompt.as_mut() {
+                    p.draft.push(ch);
+                }
+            }
+            _ => {}
+        }
+        return Ok(false);
+    }
+
     match key.code {
         KeyCode::Up => app.tree_view.move_selection(-1),
         KeyCode::Down => app.tree_view.move_selection(1),
@@ -474,6 +565,54 @@ async fn handle_tree_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn E
                     }
                     _ => app.tree_view.toggle(app.workspace.tree(), node),
                 }
+            }
+        }
+        KeyCode::Char('n') => {
+            if let Some(node) = app.tree_view.selected().cloned() {
+                let parent = match app.workspace.tree().node(&node) {
+                    Some(n) if n.kind.is_container() => node,
+                    Some(n) => n.parent.clone().unwrap_or(node),
+                    None => node,
+                };
+                app.tree_prompt = Some(TreePrompt {
+                    kind: TreePromptKind::CreateDir { parent },
+                    draft: String::new(),
+                });
+            }
+        }
+        KeyCode::Char('r') => {
+            if let Some(node) = app.tree_view.selected().cloned() {
+                let name = app
+                    .workspace
+                    .tree()
+                    .node(&node)
+                    .map(|n| n.name.clone())
+                    .unwrap_or_default();
+                app.tree_prompt = Some(TreePrompt {
+                    kind: TreePromptKind::Rename { node },
+                    draft: name,
+                });
+            }
+        }
+        KeyCode::Char('d') => {
+            if let Some(node) = app.tree_view.selected().cloned() {
+                let _ = app
+                    .workspace
+                    .dispatch(sheetah_model::frontend::Command::Tree(
+                        sheetah_model::frontend::TreeCommand::Remove { node },
+                    ))
+                    .await;
+                for delta in app.workspace.take_tree_deltas() {
+                    app.tree_view.apply(app.workspace.tree(), &delta);
+                }
+            }
+        }
+        KeyCode::Char('l') => {
+            if let Some(node) = app.tree_view.selected().cloned() {
+                app.tree_prompt = Some(TreePrompt {
+                    kind: TreePromptKind::Link { from: node },
+                    draft: String::new(),
+                });
             }
         }
         KeyCode::Char('q') => return Ok(true),
@@ -1312,6 +1451,7 @@ mod tests {
                 workspace_dir: None,
                 vault_watch: None,
                 tree_view,
+                tree_prompt: None,
                 palette: crate::theme::Palette::default(),
                 last_recorded_note: None,
             },
@@ -1413,6 +1553,7 @@ mod tests {
             workspace_dir: None,
             vault_watch: None,
             tree_view: TreeView::new(&WorkspaceTree::new()),
+            tree_prompt: None,
             palette: crate::theme::Palette::default(),
             last_recorded_note: None,
         };
