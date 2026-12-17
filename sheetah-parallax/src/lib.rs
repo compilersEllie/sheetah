@@ -5700,10 +5700,34 @@ impl Demo {
                     .justify_center()
                     .gap_1()
                     .child(state.column_heading(c as u32))
-                    // The edit pencil shows only on the selected column; the
+                    // Sort/filter/edit chrome shows on the selected column; the
                     // header itself stays tappable for every column.
                     .when(c as u32 == selected_col, |cell| {
                         cell.child(
+                            div()
+                                .text_sm()
+                                .px_1()
+                                .py_1()
+                                .child(glyph("⇅"))
+                                .id(ElementId::named_usize("column-sort", c))
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    cx.stop_propagation();
+                                    this.cycle_sort_at(c as u32, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .px_1()
+                                .py_1()
+                                .child(glyph("⚲"))
+                                .id(ElementId::named_usize("column-filter", c))
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    cx.stop_propagation();
+                                    this.begin_filter_at(c as u32, cx);
+                                })),
+                        )
+                        .child(
                             div()
                                 .text_sm()
                                 .px_1()
