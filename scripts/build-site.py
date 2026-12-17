@@ -660,6 +660,12 @@ class SiteBuilder:
         prefixes shift by exactly one level.
         """
         page = gallery.render_html()
+        # The gallery generator ships its own (standalone) palette; the
+        # published page must carry exactly one, so drop its :root block
+        # here — the shared THEME_CSS injected below replaces it.
+        page, count = re.subn(r":root\{[^}]*\}", "", page, count=1)
+        if not count:
+            self.broken.append("gallery: own :root palette not found for removal")
         header = self.site_header("gallery")
         page, count = re.subn(r"<header>.*?</header>", header, page, count=1, flags=re.S)
         if not count:
@@ -930,18 +936,30 @@ class SiteBuilder:
             css = "".join(
                 re.findall(r"<style>(.*?)</style>", html_file.read_text(encoding="utf-8"), re.S)
             )
-            # One palette: variables may only be *defined* in the shared
-            # theme blocks. A skin redefining tokens after them is how the
-            # site once grew a second colour scheme; definitions earlier
-            # than the theme are dead by source order (the gallery's own
-            # stylesheet, overridden by the injected theme) and allowed.
-            theme_end = max(
-                (m.end() for m in re.finditer(
-                    re.escape(expected_light) + "|" + re.escape(expected_dark), css)),
-                default=0,
-            )
+            # One palette, strictly: every hex literal and every variable
+            # definition must live inside the shared theme blocks. A page
+            # shipping its own tokens (the gallery once carried a whole
+            # dark-only palette, merely overridden) or a stray literal
+            # colour (a warm-era button ink) is a second scheme by source,
+            # whatever the cascade does with it.
+            theme_spans = [
+                (m.start(), m.end())
+                for m in re.finditer(
+                    re.escape(expected_light) + "|" + re.escape(expected_dark), css
+                )
+            ]
+
+            def in_theme(pos):
+                return any(start <= pos < end for start, end in theme_spans)
+
+            for m in re.finditer(r"#[0-9a-fA-F]{3,8}\b", css):
+                if not in_theme(m.start()):
+                    problems.append(
+                        f"{html_file.relative_to(self.out)}: colour {m.group(0)} "
+                        "outside the shared theme"
+                    )
             for m in re.finditer(r"--[a-zA-Z][\w-]*\s*:", css):
-                if m.start() >= theme_end:
+                if not in_theme(m.start()):
                     problems.append(
                         f"{html_file.relative_to(self.out)}: palette variable "
                         f"{m.group(0)[:-1]} defined outside the shared theme"
@@ -1069,8 +1087,7 @@ main .site-search{margin:1rem 0}
 .hero img{max-width:100%;border-radius:.6rem}
 .hero-cta{display:flex;gap:.6rem;justify-content:center;flex-wrap:wrap;margin:1.2rem 0 1.6rem}
 .btn{display:inline-block;padding:.6rem 1.2rem;border:1px solid var(--line);border-radius:999px;text-decoration:none;color:var(--ink);background:var(--panel);font-weight:600}
-.btn-primary{background:var(--accent);border-color:var(--accent);color:#fff}
-@media (prefers-color-scheme:dark){.btn-primary{color:#1e1e2e}}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:var(--panel)}
 .feature-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:1rem;margin:1rem 0 2rem}
 .feature-card{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1rem 1.1rem}
 .feature-card h3{margin:.2rem 0 .5rem}.feature-card p{color:var(--muted);margin:.3rem 0 .7rem}
@@ -1083,11 +1100,7 @@ body.marketing main{max-width:74rem;padding:0 1.25rem 3.5rem}
 body.marketing h2{font-size:clamp(1.75rem,3.2vw,2.5rem);line-height:1.12;margin:3.2rem 0 1rem}
 body.marketing h3{font-size:1.28rem;line-height:1.25}
 body.marketing p{font-size:1rem}
-body.marketing .site-header{background:var(--bg);border-bottom-color:var(--line)}
-body.marketing .site-header nav a:hover{background:var(--code)}
-body.marketing .site-search input{background:var(--panel);border-color:var(--line);color:var(--ink)}
 body.marketing main a{color:var(--accent)}
-body.marketing .site-footer{border-top-color:var(--line);color:var(--muted)}
 body.marketing footer.site-footer .tagline{color:var(--ink)}
 body.marketing .eyebrow{color:var(--accent);font-weight:750;letter-spacing:.12em;text-transform:uppercase;font-size:.74rem;margin:0 0 .5rem}
 body.marketing .hero{display:grid;grid-template-columns:minmax(0,1.02fr) minmax(0,.98fr);gap:clamp(1.5rem,4vw,3.4rem);align-items:center;text-align:left;max-width:none;margin:2.4rem auto 3.6rem}
@@ -1102,15 +1115,14 @@ body.marketing .hero-pair figcaption{padding:.45rem .2rem .15rem;font-size:.77re
 body.marketing .hero-pair figcaption span{display:block;font-family:system-ui,sans-serif;font-size:.64rem;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:var(--ink)}
 body.marketing .btn{border-color:var(--line);background:var(--panel);color:var(--ink);box-shadow:0 2px 0 rgba(30,30,46,.06)}
 body.marketing .btn:hover{background:var(--code)}
-body.marketing .btn-primary{background:var(--accent);border-color:var(--accent);color:#fff}
-@media (prefers-color-scheme:dark){body.marketing .btn-primary{color:#1b1612}}
+body.marketing .btn-primary{background:var(--accent);border-color:var(--accent);color:var(--panel)}
 body.marketing .prose-pair{max-width:52rem;margin:0 auto}
 body.marketing .prose-pair h2{margin-top:2.4rem}
 body.marketing .pull{font-size:clamp(1.35rem,2.6vw,1.8rem);line-height:1.3;margin:1.6rem 0 0;padding-left:1.1rem;border-left:3px solid var(--accent);color:var(--ink)}
 body.marketing .story-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:1.15rem;margin:1.4rem 0 2rem}
 body.marketing .story-card{display:block;padding:.6rem .6rem 1rem;background:var(--panel);border:1px solid var(--line);border-radius:.75rem;text-decoration:none;color:var(--ink);box-shadow:0 6px 18px -14px rgba(30,30,46,.4);transition:transform .16s ease,box-shadow .16s ease}
 body.marketing .story-card:hover{transform:translateY(-3px);box-shadow:0 12px 26px -18px rgba(30,30,46,.45)}
-body.marketing .story-card img{display:block;width:100%;aspect-ratio:17/10;object-fit:cover;object-position:top left;border:1px solid var(--line);border-radius:.45rem;background:#1e1e2e}
+body.marketing .story-card img{display:block;width:100%;aspect-ratio:17/10;object-fit:cover;object-position:top left;border:1px solid var(--line);border-radius:.45rem;background:var(--panel)}
 body.marketing .story-card .kicker{margin:.75rem .45rem .05rem;color:var(--accent);font-size:.68rem;font-weight:750;letter-spacing:.11em;text-transform:uppercase}
 body.marketing .story-card h3{margin:.1rem .45rem .45rem;font-size:1.32rem}
 body.marketing .story-card p{margin:.25rem .45rem;color:var(--muted);font-size:.93rem;line-height:1.55}
