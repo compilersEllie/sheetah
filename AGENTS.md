@@ -128,12 +128,18 @@ backends land (see `sheetah-parallax/README.md` Status). From another machine ov
 
 ## Agent Guidelines
 
+- **Never merge without human approval**: MUST NEVER merge a pull request, enable
+  auto-merge, or push directly to `main` without explicit human approval in the
+  current conversation for that specific change. Opening a PR, running CI, rebasing,
+  and leaving the PR ready for review are allowed; merging is not. "Upload the PR"
+  means open it and stop. If approval is ambiguous, ask — CI passing is never
+  approval. This rule overrides any earlier general instruction to ship.
 - **Research First**: Before proposing architectural changes, consult `docs/implementation_plan_v1.0.md` and `docs/ui_plan_v1.0.md`.
 - **Command-Driven Features**: A user-facing feature is not complete until its commands exist. Add or reuse a `Command` in `sheetah-model/src/command.rs`, map its default keys in `command_for_key`, handle it in `SpreadsheetSession::dispatch`, add a `PaletteEntry` when it takes no arguments, and make every frontend (TUI, GPUI, CLI) dispatch it instead of calling session mutators. If something genuinely cannot be a command yet, state the gap in the change description. The long-term goal is that everything is driven over commands; notes commands are the known remaining exception.
 - **Test-Driven Implementation**: When adding features or increasing coverage, prioritize writing tests that reflect the intended behavior and use `proptest` where appropriate.
 - **Build Integrity**: Always ensure `cargo test` passes before concluding a task.
 - **Consistency**: Adhere to existing patterns (errors, optics, persistence) to maintain codebase harmony.
-- **Always target `main`**: Open every pull request against `main`; never stack a PR on another feature branch. Rebase onto `main`, resolve conflicts, and keep the branch mergeable before merging.
+- **Always target `main`**: Open every pull request against `main`; never stack a PR on another feature branch. Rebase onto `main`, resolve conflicts, and keep the branch mergeable before asking for approval to merge.
 
 ## Commit conventions
 
