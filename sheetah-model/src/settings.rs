@@ -380,10 +380,33 @@ impl Default for DatabaseSettings {
     }
 }
 
+/// Where notes are stored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteStoreKind {
+    /// Plain Markdown files in a vault directory (default).
+    #[default]
+    File,
+    /// Notes in the active backend's reserved table, sharing the database.
+    Backend,
+}
+
+impl NoteStoreKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::File => "File vault",
+            Self::Backend => "Database",
+        }
+    }
+}
+
 /// Notes vault location and the last-opened note within it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotesSettings {
+    /// Where notes are stored.
+    #[serde(default)]
+    pub store: NoteStoreKind,
     /// Markdown vault directory, relative to the working directory unless absolute.
     pub vault_path: PathBuf,
     /// Uid (hyphenated UUID string) of the last selected note, restored on
@@ -394,6 +417,7 @@ pub struct NotesSettings {
 impl Default for NotesSettings {
     fn default() -> Self {
         Self {
+            store: NoteStoreKind::default(),
             vault_path: PathBuf::from(DEFAULT_NOTES_ROOT),
             last_opened: None,
         }

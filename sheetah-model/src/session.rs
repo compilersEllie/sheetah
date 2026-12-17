@@ -87,6 +87,12 @@ pub struct SpreadsheetState {
     /// the palette is shell-global rendering state, so the session records
     /// the choice and the shell applies + persists it after dispatch.
     pub theme_request: Option<String>,
+    /// Notes migration requested by the `notes.migrate` command flow.
+    /// Frontend takes it and runs the migration on the notes session.
+    pub notes_migrate_request: Option<(
+        crate::note_store::MigrationMode,
+        crate::settings::NoteStoreKind,
+    )>,
     /// User-visible command result: `loading`, `ready`, `saved`, or `error: ...`. Frontends render
     /// this instead of interpreting command `Result`s.
     pub status: String,
@@ -722,6 +728,7 @@ impl SpreadsheetSession {
                 command_palette: None,
                 command_step: None,
                 theme_request: None,
+                notes_migrate_request: None,
                 status: "loading".to_string(),
                 available_tags: Vec::new(),
                 selected_table_tags: Vec::new(),
@@ -776,6 +783,22 @@ impl SpreadsheetSession {
     /// The currently active backend handle.
     async fn backend(&self) -> Arc<RwLock<dyn Backend>> {
         self.backend_handle.read().await.clone()
+    }
+
+    /// The currently active backend handle, for shells that need another view
+    /// over the same backend (for example a `BackendNoteStore` sharing the
+    /// spreadsheet database).
+    pub async fn active_backend(&self) -> Arc<RwLock<dyn Backend>> {
+        self.backend().await
+    }
+
+    /// Synchronous active backend handle (safe when no other task holds the
+    /// session lock, e.g. right after construction).
+    pub fn active_backend_sync(&self) -> Arc<RwLock<dyn Backend>> {
+        self.backend_handle
+            .try_read()
+            .expect("backend handle lock")
+            .clone()
     }
 
     /// Attach the multi-backend workspace this session switches between.
@@ -1238,7 +1261,7 @@ impl SpreadsheetSession {
 
     /// Set a status message directly. Only session commands call this; async completions use the
     /// epoch-guarded paths below.
-    fn set_status(&self, status: impl Into<String>) {
+    pub fn set_status(&self, status: impl Into<String>) {
         self.state.lock().expect("session state lock").status = status.into();
     }
 
@@ -3403,6 +3426,20 @@ impl SpreadsheetSession {
                     Err(error) => Err(error),
                 }
             }
+            "notes.migrate" => {
+                let mode = match answers.first().map(String::as_str) {
+                    Some("move") => crate::note_store::MigrationMode::Move,
+                    _ => crate::note_store::MigrationMode::Copy,
+                };
+                let target = match answers.get(1).map(String::as_str) {
+                    Some("backend") => crate::settings::NoteStoreKind::Backend,
+                    _ => crate::settings::NoteStoreKind::File,
+                };
+                let mut state = self.state.lock().expect("session state lock");
+                state.notes_migrate_request = Some((mode, target));
+                state.status = "notes migration requested".to_string();
+                Ok(())
+            }
             _ => Ok(()),
         };
         if let Err(error) = result {
@@ -4018,6 +4055,20 @@ impl SpreadsheetSession {
             .lock()
             .expect("session state lock")
             .theme_request
+            .take()
+    }
+
+    /// Take a pending notes migration requested by the `notes.migrate` flow.
+    pub fn take_notes_migrate_request(
+        &self,
+    ) -> Option<(
+        crate::note_store::MigrationMode,
+        crate::settings::NoteStoreKind,
+    )> {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .notes_migrate_request
             .take()
     }
 

@@ -73,7 +73,7 @@ pub use crate::workspace_session::WorkspaceSession;
 
 pub use crate::settings::{
     AppearanceSettings, BackendConfig, ColorMode, FilePickerMode, FilesSettings, KeyModifiers,
-    Keybindings, Settings, WORKSPACE_CONFIG_FILE, WorkspaceConfig,
+    Keybindings, NoteStoreKind, NotesSettings, Settings, WORKSPACE_CONFIG_FILE, WorkspaceConfig,
 };
 
 // Theme -----------------------------------------------------------------------------------
@@ -94,8 +94,8 @@ pub use crate::note::{
 };
 pub use crate::note_search::SearchHit;
 pub use crate::note_store::{
-    BackendNoteStore, FileNoteStore, InMemoryNoteStore, NoteStore, RESERVED_NOTES_TABLE,
-    is_markdown_path,
+    AnyNoteStore, BackendNoteStore, FileNoteStore, InMemoryNoteStore, MigrationMode,
+    MigrationReport, NoteStore, RESERVED_NOTES_TABLE, is_markdown_path, migrate_notes,
 };
 pub use crate::notes_session::{
     NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState, PropertyEdit,
@@ -116,6 +116,9 @@ pub type LocalNotesSession = NotesSession<FileNoteStore>;
 /// A notes session backed by memory instead of disk. The Parallax Android shell uses it
 /// until Sheetah's storage runs on Android; every other frontend uses [`LocalNotesSession`].
 pub type MemoryNotesSession = NotesSession<crate::note_store::InMemoryNoteStore>;
+
+/// A notes session whose store is selected at runtime (file vault or backend).
+pub type SharedNotesSession = NotesSession<crate::note_store::AnyNoteStore>;
 
 /// Build the local spreadsheet session before its backend is opened, so a frontend can render the
 /// loading state immediately and call [`LocalSession::open`] from an async task.
@@ -320,6 +323,36 @@ pub fn local_notes(root: impl Into<PathBuf>) -> LocalNotesSession {
     use tokio::sync::RwLock;
 
     LocalNotesSession::new(Arc::new(RwLock::new(FileNoteStore::new(root))))
+}
+
+/// Build a backend-backed notes session that stores notes in the active
+/// backend's reserved table (shared with the spreadsheet database).
+pub fn backend_notes(
+    backend: std::sync::Arc<tokio::sync::RwLock<dyn crate::backend::Backend>>,
+) -> SharedNotesSession {
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+    SharedNotesSession::new(Arc::new(RwLock::new(
+        crate::note_store::AnyNoteStore::Backend(crate::note_store::BackendNoteStore::new(backend)),
+    )))
+}
+
+/// Build a file-backed notes session as a runtime-selected store.
+pub fn shared_local_notes(root: impl Into<PathBuf>) -> SharedNotesSession {
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+    SharedNotesSession::new(Arc::new(RwLock::new(
+        crate::note_store::AnyNoteStore::File(FileNoteStore::new(root)),
+    )))
+}
+
+/// Build an in-memory notes session as a runtime-selected store.
+pub fn shared_memory_notes() -> SharedNotesSession {
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+    SharedNotesSession::new(Arc::new(RwLock::new(
+        crate::note_store::AnyNoteStore::Memory(crate::note_store::InMemoryNoteStore::new()),
+    )))
 }
 
 // Capability groups --------------------------------------------------------------------------

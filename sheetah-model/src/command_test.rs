@@ -260,7 +260,8 @@ fn palette_entries_follow_the_active_table() {
             "table.new-named",
             "workspace.switch",
             "workspace.create",
-            "theme.switch"
+            "theme.switch",
+            "notes.migrate"
         ]
     );
 

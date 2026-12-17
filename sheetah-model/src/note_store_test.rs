@@ -567,6 +567,61 @@ mod backend_note_store {
     }
 
     #[tokio::test]
+    async fn migrate_copy_keeps_source_and_preserves_uids() {
+        use crate::note_store::{AnyNoteStore, InMemoryNoteStore, MigrationMode, migrate_notes};
+        let backend = memory_backend().await;
+        let mut source = AnyNoteStore::Memory(InMemoryNoteStore::new());
+        source
+            .create_note("Inbox", "---\ntitle: Inbox\n---\n\nHello.\n".to_owned())
+            .await
+            .expect("create");
+        let source_id = source.list_notes().await.expect("list")[0].id.clone();
+        let mut target = AnyNoteStore::Backend(BackendNoteStore::new(Arc::clone(&backend)));
+        let report = migrate_notes(&mut source, &mut target, MigrationMode::Copy)
+            .await
+            .expect("migrate");
+        assert_eq!(report.migrated, 1);
+        assert_eq!(report.removed, 0);
+        assert_eq!(source.list_notes().await.expect("src").len(), 1);
+        let tgt = target.list_notes().await.expect("tgt");
+        assert_eq!(tgt.len(), 1);
+        assert_eq!(tgt[0].id.uid, source_id.uid);
+    }
+
+    #[tokio::test]
+    async fn migrate_move_removes_source() {
+        use crate::note_store::{AnyNoteStore, InMemoryNoteStore, MigrationMode, migrate_notes};
+        let backend = memory_backend().await;
+        let mut source = AnyNoteStore::Memory(InMemoryNoteStore::new());
+        source
+            .create_note("Inbox", "---\ntitle: Inbox\n---\n\nHello.\n".to_owned())
+            .await
+            .expect("create");
+        let mut target = AnyNoteStore::Backend(BackendNoteStore::new(Arc::clone(&backend)));
+        let report = migrate_notes(&mut source, &mut target, MigrationMode::Move)
+            .await
+            .expect("migrate");
+        assert_eq!(report.migrated, 1);
+        assert_eq!(report.removed, 1);
+        assert!(source.list_notes().await.expect("src").is_empty());
+        assert_eq!(target.list_notes().await.expect("tgt").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn any_note_store_backend_round_trips() {
+        use crate::note_store::AnyNoteStore;
+        let backend = memory_backend().await;
+        let mut store = AnyNoteStore::Backend(BackendNoteStore::new(Arc::clone(&backend)));
+        let created = store
+            .create_note("Inbox", "---\ntitle: Inbox\n---\n\nHello.\n".to_owned())
+            .await
+            .expect("create");
+        let loaded = store.get_note(&created.id.uid).await.expect("get");
+        assert_eq!(loaded.body, "Hello.\n");
+        assert_eq!(store.list_notes().await.expect("list").len(), 1);
+    }
+
+    #[tokio::test]
     async fn round_trips_notes_through_the_reserved_table() {
         let backend = memory_backend().await;
         let mut store = BackendNoteStore::new(Arc::clone(&backend));

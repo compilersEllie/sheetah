@@ -1549,6 +1549,39 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Create a note under `name` and select it. The store assigns a fresh uid unless a note
     /// already answering to that name is replaced through a save.
+    /// Copy or move all notes from this session's store into `target`.
+    /// The session is refreshed after a successful migration.
+    pub async fn migrate_to(
+        &self,
+        target: &mut (dyn crate::note_store::NoteStore + '_),
+        mode: crate::note_store::MigrationMode,
+    ) -> Result<crate::note_store::MigrationReport> {
+        let report = {
+            let mut store = self.store.write().await;
+            crate::note_store::migrate_notes(&mut *store, target, mode).await?
+        };
+        self.refresh().await?;
+        Ok(report)
+    }
+
+    /// Migrate notes into `target`, then switch this session to `target`.
+    pub async fn migrate_into(
+        &self,
+        mut target: S,
+        mode: crate::note_store::MigrationMode,
+    ) -> Result<crate::note_store::MigrationReport> {
+        let report = {
+            let mut store = self.store.write().await;
+            crate::note_store::migrate_notes(&mut *store, &mut target, mode).await?
+        };
+        {
+            let mut store = self.store.write().await;
+            *store = target;
+        }
+        self.refresh().await?;
+        Ok(report)
+    }
+
     pub async fn create_note(&self, name: &str, source: impl Into<String>) -> Result<()> {
         self.invalidate_search_cache();
         NoteId::new(NoteUid::new(), name)?;

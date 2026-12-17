@@ -127,6 +127,7 @@ fn workspace_config_settings_overlay_wins_when_present() {
             path: PathBuf::from("/tmp/loaded-db.sqlite"),
         },
         notes: crate::settings::NotesSettings {
+            store: crate::settings::NoteStoreKind::default(),
             vault_path: PathBuf::from("/tmp/loaded-vault"),
             last_opened: None,
         },
