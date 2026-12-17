@@ -765,10 +765,7 @@ mod tests {
     #[test]
     fn translate_key_maps_delete_and_backspace() {
         assert_eq!(translate_key(key(KeyCode::Delete)), Some(Key::Delete));
-        assert_eq!(
-            translate_key(key(KeyCode::Backspace)),
-            Some(Key::Backspace)
-        );
+        assert_eq!(translate_key(key(KeyCode::Backspace)), Some(Key::Backspace));
     }
 
     #[tokio::test]
