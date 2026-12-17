@@ -17,8 +17,9 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 - [x] Structural edits: delete/insert/move rows and columns via toolbar
       buttons dispatched through the command layer (deletions immediate
       and undoable, matching the shared model).
-- [ ] Sort/filter chrome: header sort affordance, filter draft UI
-      (palette entries exist; drafts have nowhere to be typed).
+- [~] Sort/filter chrome: header sort/filter controls in the selected
+      column and a filter draft row with text field (apply/cancel); more
+      polish pending.
 - [ ] Tag filter UI: chips/draft (palette entry exists, no draft surface).
 - [ ] Notes: quick switcher, full-text search in Parallax (backlinks
       panel and link following shipped, captured in

@@ -1406,6 +1406,18 @@ impl SpreadsheetSession {
         }
     }
 
+    pub fn set_filter_draft(&self, text: impl Into<String>) {
+        if let Some(draft) = self
+            .state
+            .lock()
+            .expect("session state lock")
+            .filter_draft
+            .as_mut()
+        {
+            draft.text = text.into();
+        }
+    }
+
     pub fn pop_filter_char(&self) {
         if let Some(draft) = self
             .state
@@ -4255,7 +4267,7 @@ fn refresh_command_palette(state: &mut SpreadsheetState) {
 /// bypass input-mode handling.
 #[cfg(test)]
 impl SpreadsheetSession {
-    fn set_filter_draft(&self, column: u32, text: impl Into<String>) {
+    fn set_filter_draft_for_column(&self, column: u32, text: impl Into<String>) {
         let mut state = self.state.lock().expect("session state lock");
         state.filter_draft = Some(ColumnFilterDraft {
             column,
@@ -8021,7 +8033,7 @@ mod tests {
         set_test_cells(&session, vec![vec!["10"], vec!["2"]]);
         let id = session.state().table_id.expect("opened table");
 
-        session.set_filter_draft(0, "=10");
+        session.set_filter_draft_for_column(0, "=10");
         session.apply_filter().await?;
         let state = session.state();
         assert_eq!(state.row_order, vec![0]);
@@ -8038,7 +8050,7 @@ mod tests {
         );
 
         // An empty draft clears the stored filter instead of resurrecting it on the next load.
-        session.set_filter_draft(0, "");
+        session.set_filter_draft_for_column(0, "");
         session.apply_filter().await?;
         let stored = store.read().await.list_views(id).await?;
         assert!(stored[0].spec.filters.is_empty());
@@ -8071,7 +8083,7 @@ mod tests {
         assert!(session.state().filter_draft.is_none());
 
         // Re-opening seeds the draft with the column's current filter text.
-        session.set_filter_draft(0, "*");
+        session.set_filter_draft_for_column(0, "*");
         session.apply_filter().await?;
         session.begin_filter(0);
         assert_eq!(
