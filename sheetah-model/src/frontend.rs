@@ -67,6 +67,7 @@ pub use crate::tree::{
 };
 pub use crate::view::{Predicate, ViewDefinition, ViewId, ViewSpec};
 pub use crate::workspace::Workspace;
+pub use crate::workspace_session::WorkspaceSession;
 
 // Settings ----------------------------------------------------------------------------------
 

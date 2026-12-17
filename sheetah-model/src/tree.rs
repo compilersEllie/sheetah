@@ -220,6 +220,15 @@ impl WorkspaceTree {
     /// child keyed by its stable uid; stale note children are removed.
     pub async fn sync_notes<S: NoteStore>(&mut self, vault: &str, store: &S) -> Result<TreeDelta> {
         let notes = store.list_notes().await?;
+        self.sync_note_summaries(vault, &notes)
+    }
+
+    /// Reconcile one note vault from already-loaded note summaries.
+    pub fn sync_note_summaries(
+        &mut self,
+        vault: &str,
+        notes: &[crate::note::NoteSummary],
+    ) -> Result<TreeDelta> {
         let mut commands = Vec::new();
         let root = NodeId::Vault(vault.to_string());
         if self.node(&root).is_none() {

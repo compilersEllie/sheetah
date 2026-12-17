@@ -135,3 +135,35 @@ async fn tree_structure_persists_across_a_relaunch() {
         Some("2026")
     );
 }
+
+#[tokio::test]
+async fn sync_tables_and_notes_queue_deltas() {
+    let mut session = workspace().await;
+    session
+        .notes()
+        .create_note("Inbox", "# Inbox\n")
+        .await
+        .expect("create note");
+    session.sync_notes("vault").expect("sync notes");
+    let deltas = session.take_tree_deltas();
+    assert_eq!(deltas.len(), 1);
+    assert!(
+        session
+            .tree()
+            .roots()
+            .iter()
+            .any(|n| matches!(n, NodeId::Vault(v) if v == "vault"))
+    );
+
+    let tables = session.spreadsheet().state().tables.clone();
+    session.sync_tables("local", &tables).expect("sync tables");
+    let deltas = session.take_tree_deltas();
+    assert_eq!(deltas.len(), 1);
+    assert!(
+        session
+            .tree()
+            .roots()
+            .iter()
+            .any(|n| matches!(n, NodeId::Backend(v) if v == "local"))
+    );
+}
