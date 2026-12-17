@@ -18,28 +18,18 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
       buttons dispatched through the command layer (deletions immediate
       and undoable, matching the shared model).
 - [~] Sort/filter chrome: header sort/filter controls in the selected
-      column and a filter draft row with text field (apply/cancel)
-      shipped; remaining polish parity with GPUI/TUI pending.
-- [ ] Dedicated table-switching chrome (today: tree sheets entries and
-      tabs; no switcher row like the workspace switcher).
-- [ ] Explicit save/flush affordance (mutations already flush via
-      SQLite; no `s`-equivalent save action on the touch shell).
-- [ ] File-manager palette flows through the shared model (today
-      shell-local; model flows render in the palette panel).
-- [ ] Workspace-directory browsing without a platform folder picker
-      (in-app over readable roots today; the platform layer has none,
-      and SAF tree URIs cannot back the path-based stores).
-- [ ] Vault picker (config file / workspace attach only today; see the
-      Parallax vault choice in §9 slice 1).
-- [ ] Screenshot harness parity (capture script + emulator captures
-      exist; GPUI/TUI harnesses are the covered baseline).
+      column and a filter draft row with text field (apply/cancel); more
+      polish pending.
+- [ ] Tag filter UI: chips/draft (palette entry exists, no draft surface).
+- [ ] Notes: quick switcher, full-text search in Parallax (backlinks
+      panel and link following shipped, captured in
+      `notes-links-dark.png`).
 - [ ] File launching via Android intents/share sheet (document-picker
       CSV import/export shipped; the `open_external_*` scaffolds in
       `sheetah-parallax/src/lib.rs` are dead code pending intent
       routing/write-back).
 - [ ] Workspace switching: dedicated switcher UI (model multi-step flows
-      already render in the palette panel); likewise a dedicated backend
-      switcher UI (backend manager flows render in the palette today).
+      already render in the palette panel).
 
 ### 1.2 GPUI
 
@@ -48,10 +38,6 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
       Also retires the second async pattern across shells.
 - [~] Column-editor pencil preselect stays synchronous by design
       (see PR #166); fold into `BeginColumnEditor` if it ever takes a column.
-- [ ] Follow the OS light/dark appearance (settings-driven today;
-      Parallax is the only shell that follows the OS).
-- [ ] Frontend capabilities: clipboard, async task spawning, quit
-      (capability matrix ⏳; trait migration in §2).
 
 ### 1.3 Glyph/icon unification (all shells)
 
@@ -61,15 +47,6 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
       search/index rebuilds still run inline: adopt it there or remove
       the remaining benches-only surface from the facade.
 
-### 1.4 TUI and CLI gaps
-
-- [ ] TUI: follow the OS light/dark appearance (settings-driven today,
-      resolving `auto` to dark).
-- [ ] CLI: run command-palette entries interactively (today `commands`
-      lists the registry; the palette flows are not runnable headlessly,
-      and there is no headless quick switcher).
-- [ ] CLI: node CRUD over the workspace tree (no tree subcommands yet).
-
 ## 2. Contract migration (`Frontend` trait, conformance)
 
 Detail: [`contract_plan.md`](contract_plan.md),
@@ -77,12 +54,7 @@ Detail: [`contract_plan.md`](contract_plan.md),
 
 - [ ] Phase 3: shared key-script conformance (same `Key` scripts drive
       GPUI/TUI/CLI; Parallax adapter when wired).
-- [ ] Phase 4: golden output snapshots (TUI `TestBackend` goldens first,
-      then CLI).
-- [ ] Parallax `Frontend`-trait migration for the remaining capability
-      groups (matrix ⏳): table management, column schema, views, CSV,
-      command palette, native file dialog, clipboard, async task
-      spawning, quit.
+- [ ] Phase 4: golden output snapshots (TUI `TestBackend` goldens first).
 - [ ] Notes keymap into the model (`notes_key_action` / `NotesKeyAction`
       still shell-side; GPUI/TUI/Parallax each map notes keys).
 
@@ -90,24 +62,9 @@ Detail: [`contract_plan.md`](contract_plan.md),
 
 Detail: [`notes_pkm_roadmap.md`](notes_pkm_roadmap.md) slice E remainder.
 
-- [~] Rich rendering parity (slice D remainder; GPUI is the baseline):
-      task checkboxes are marker-only in the TUI (colored by state, no
-      toggle key) and plain text on Parallax; media embeds and
-      transclusion render inline only in GPUI (TUI/Parallax show an
-      embed marker); the frontmatter properties panel is GPUI-only.
-- [ ] Frontmatter title/tags/aliases display and editing parity in the
-      TUI and Parallax shells (GPUI ✅).
-- [ ] Notes tag filtering UI in the TUI and Parallax shells (drawer
-      filter field / chips + draft, like table tags; GPUI ✅).
-- [ ] TUI notes link following: per-link cursor and backlink actions
-      (today: follows the first link with `f`; the Backlinks pane is
-      display-only).
-- [ ] Notes editor parity: shared cursor/selection/paste/undo slice in
-      the TUI (shell-side editor today, ⏳) and full parity on Parallax
-      (widget text fields today, 🚧); keymap unification in §2.
-- [ ] Shell selection of `BackendNoteStore`: GPUI (alongside the file
-      vault) and Parallax (the vault choice in §9 slice 1); the model
-      adapter has landed (§5).
+- [~] Rich rendering (slice D): media embeds, transclusion and task
+      checkboxes render in GPUI/TUI/Parallax to different degrees;
+      properties panel is GPUI-only today.
 - [ ] Graph view (post-MVP, all shells).
 
 ## 4. Workspace tree
@@ -120,14 +77,6 @@ Detail: [`workspace_tree.md`](workspace_tree.md) §9.
 - [ ] Slice 6 remainder: GPUI tree entity-subscription polish.
 - [ ] Slice 7: shared-model tree renderer for Parallax (today's tree is a
       shell-local synthetic model over session snapshots).
-- [ ] Node CRUD surfaces beyond the TUI keys (slice 5): GPUI, CLI, and
-      Parallax node create/rename/delete/move (`node-crud` matrix cells
-      ⏳/🚧).
-- [ ] Node links/backlinks UI in GPUI and Parallax (Link/Unlink commands
-      exist in the model; the `node-links` capability is unclaimed).
-- [ ] Wire `TreePersistence` + `WorkspaceSession` in the GPUI and
-      Parallax shells (model shipped; GPUI ⏳, Parallax ⏳ — Parallax via
-      the slice 7 renderer).
 
 ## 5. Cross-surface notes ↔ tables
 
@@ -143,7 +92,7 @@ landed; the rest has not.
 ## 6. Storage & backup
 
 - [ ] Registered CSV backend (`backends/csv.rs` stub; codec + session
-      import/export already ship; Parallax adapter ⏳).
+      import/export already ship).
 - [ ] Postgres / `sqlx` backend.
 - [ ] Borg backup/restore.
 - [ ] Encryption at rest.
@@ -179,12 +128,6 @@ landed; the rest has not.
       active worktrees (`feat/grid-first-layout`, `feat/github-pages`,
       `perf/arc-snapshots`, `fix/site-title` at time of writing) — delete
       only with the owner.
-- [ ] AppStream metainfo for the GPUI package (needed for Flatpak/Snap
-      and app stores; metainfo validation already runs when present).
-- [ ] Parallax desktop entry / app-icon parity (the Android launcher
-      icon ships via cargo-parallax; desktop entry and `.ico`/`.icns`
-      are desktop-only — matrix 🚧 until that difference is confirmed
-      acceptable).
 - [ ] Warm Pelt palette promotion decision (experiment in
       `assets/branding/prototype/themes/`; see [`branding.md`](branding.md)).
 - [ ] Loro adoption decision (ADR + spike present; see
@@ -228,13 +171,12 @@ slices close what still blocks primary, multi-device, attachment-rich use.
        move (`node-crud` mostly ⏳/🚧), TUI tree CRUD keys, and GPUI
        tree entity-subscription polish (§4 slices 5/6 remainders; slice 8
        persistence itself is slice 1 above).
-6. [ ] **Parallax as a primary device (§1.1).** File launching via
-       Android intents/share sheet (the `open_external_*` scaffolds are
-       dead code pending intent routing). Quick switcher and full-text
-       search shipped in the drawer search panel. Depends on slices 1
-       and 5: the shared-model tree renderer (§4 slice 7) replaces
-       today's shell-local synthetic tree, and the file-picker
-       capability already ships on desktop shells.
+6. [ ] **Parallax as a primary device (§1.1).** Quick switcher and
+       full-text search, and file launching via Android intents/share
+       sheet (the `open_external_*` scaffolds are dead code pending intent
+       routing). Depends on slices 1 and 5: the shared-model tree renderer
+       (§4 slice 7) replaces today's shell-local synthetic tree, and the
+       file-picker capability already ships on desktop shells.
 7. [ ] **Templates and daily notes.** Independent small slice — note
        creation and the shared next-name helper already ship; needs a
        templates setting plus a "today" note command/palette entry.
@@ -280,10 +222,6 @@ slices close what still blocks primary, multi-device, attachment-rich use.
       command layer (all shells), TUI notes `j`/`k`/`gg`/`G`/`gf` sequences,
       and `f` follow-first-link in the TUI notes list for non-vim mode.
 - [x] Parallax async startup; zero production `block_on` (#161).
-- [x] Parallax sort/filter chrome: header sort/filter actions wired
-      through dispatch (selected-column controls + filter draft row).
-- [x] Parallax notes search panel: unified quick switch + full-text
-      search over the shared model from the drawer.
 - [x] Parallax command-layer cleanup: navigation/cancel/kind cycling (#158).
 - [x] `Command::SelectCell` (model + Parallax + GPUI clicks) (#166).
 - [x] Android persistence via app files dir (#163).
