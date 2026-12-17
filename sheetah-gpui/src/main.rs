@@ -246,6 +246,8 @@ fn notes_key_action(
             "up" => NotesKeyAction::MoveSearchSelection(-1),
             "down" => NotesKeyAction::MoveSearchSelection(1),
             "backspace" => NotesKeyAction::PopSearchChar,
+            // Search is end-only; forward delete is a no-op.
+            "delete" => NotesKeyAction::Ignore,
             _ => match key_char {
                 Some(text) => NotesKeyAction::InsertSearchChar(text.to_owned()),
                 None => NotesKeyAction::Ignore,
@@ -255,12 +257,16 @@ fn notes_key_action(
             "enter" => NotesKeyAction::ApplyTagFilter,
             "escape" => NotesKeyAction::CancelTagFilter,
             "backspace" => NotesKeyAction::PopTagFilterChar,
+            // Tag filter is end-only; forward delete is a no-op.
+            "delete" => NotesKeyAction::Ignore,
             _ => NotesKeyAction::InsertTagFilter(typed),
         },
         NotesInputMode::Property => match key {
             "enter" => NotesKeyAction::CommitProperty,
             "escape" => NotesKeyAction::CancelProperty,
             "backspace" => NotesKeyAction::PopPropertyChar,
+            // Property draft is end-only; forward delete is a no-op.
+            "delete" => NotesKeyAction::Ignore,
             _ => match key_char {
                 Some(text) => NotesKeyAction::InsertPropertyChar(text.to_owned()),
                 None => NotesKeyAction::Ignore,
@@ -6179,6 +6185,10 @@ mod tests {
             NotesKeyAction::PopTagFilterChar
         );
         assert_eq!(
+            notes_key_action(&state, false, false, false, "delete", None),
+            NotesKeyAction::Ignore
+        );
+        assert_eq!(
             notes_key_action(&state, false, false, false, "t", Some("t")),
             NotesKeyAction::InsertTagFilter("t".to_string())
         );
@@ -6198,6 +6208,7 @@ mod tests {
         assert_eq!(action("enter", None), NotesKeyAction::CommitProperty);
         assert_eq!(action("escape", None), NotesKeyAction::CancelProperty);
         assert_eq!(action("backspace", None), NotesKeyAction::PopPropertyChar);
+        assert_eq!(action("delete", None), NotesKeyAction::Ignore);
         assert_eq!(
             action("a", Some("a")),
             NotesKeyAction::InsertPropertyChar("a".to_string())
@@ -6241,6 +6252,10 @@ mod tests {
         assert_eq!(
             notes_key_action(&state, false, false, false, "backspace", None),
             NotesKeyAction::PopSearchChar
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "delete", None),
+            NotesKeyAction::Ignore
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "a", Some("a")),
