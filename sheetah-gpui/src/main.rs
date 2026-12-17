@@ -137,6 +137,7 @@ fn translate_key(blocked: bool, key: &str, key_char: Option<&str>) -> Option<Key
         "enter" => Some(Key::Enter),
         "escape" => Some(Key::Escape),
         "backspace" => Some(Key::Backspace),
+        "delete" => Some(Key::Delete),
         "up" => Some(Key::Up),
         "down" => Some(Key::Down),
         "left" => Some(Key::Left),
@@ -173,6 +174,7 @@ enum NotesKeyAction {
     CommitEdit,
     CancelEdit,
     Backspace,
+    DeleteForward,
     InsertEdit(String),
     StartEdit,
     NewNote,
@@ -268,6 +270,7 @@ fn notes_key_action(
             "enter" => NotesKeyAction::InsertEdit("\n".to_owned()),
             "escape" => NotesKeyAction::CancelEdit,
             "backspace" => NotesKeyAction::Backspace,
+            "delete" => NotesKeyAction::DeleteForward,
             "up" => NotesKeyAction::MoveCursor(CursorMovement::Up, shift),
             "down" => NotesKeyAction::MoveCursor(CursorMovement::Down, shift),
             "left" => NotesKeyAction::MoveCursor(CursorMovement::Left, shift),
@@ -802,6 +805,7 @@ impl SheetahApp {
                     }
                     NotesKeyAction::CancelEdit => self.notes.cancel_edit(),
                     NotesKeyAction::Backspace => self.notes.backspace(),
+                    NotesKeyAction::DeleteForward => self.notes.delete_forward(),
                     NotesKeyAction::InsertEdit(text) => self.notes.insert_text(&text),
                     NotesKeyAction::StartEdit => {
                         // Live preview: entering the document keeps the
@@ -4871,6 +4875,7 @@ mod tests {
             ("home", Key::Home),
             ("end", Key::End),
             ("tab", Key::Tab),
+            ("delete", Key::Delete),
         ] {
             assert_eq!(translate_key(false, name, None), Some(key));
         }
@@ -6133,6 +6138,10 @@ mod tests {
         assert_eq!(
             notes_key_action(&state, false, false, false, "backspace", None),
             NotesKeyAction::Backspace
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "delete", None),
+            NotesKeyAction::DeleteForward
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "left", None),
