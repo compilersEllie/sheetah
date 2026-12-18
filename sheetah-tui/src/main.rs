@@ -554,42 +554,95 @@ async fn handle_notes_key(
     }
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     match mode {
-        NotesInputMode::TagFilter => match key.code {
-            KeyCode::Enter => app.notes.apply_tag_filter().await?,
-            KeyCode::Esc => app.notes.cancel_tag_filter(),
-            KeyCode::Backspace => app.notes.pop_tag_filter_char(),
-            KeyCode::Char(character) => app.notes.push_tag_filter_char(character),
-            _ => {}
-        },
-        NotesInputMode::Search => match key.code {
-            KeyCode::Enter => app.notes.open_selected_search_result().await?,
-            KeyCode::Esc => app.notes.cancel_search(),
-            KeyCode::Up => app.notes.move_search_selection(-1),
-            KeyCode::Down => app.notes.move_search_selection(1),
-            KeyCode::Backspace => {
-                app.notes.pop_search_char();
-                app.notes.run_search().await?;
+        NotesInputMode::TagFilter => {
+            use sheetah_model::notes_command::NotesCommand as NC;
+            match key.code {
+                KeyCode::Enter => app.notes.dispatch(NC::ApplyTagFilter).await?,
+                KeyCode::Esc => app.notes.dispatch(NC::CancelTagFilter).await?,
+                KeyCode::Backspace => app.notes.dispatch(NC::PopTagFilterChar).await?,
+                KeyCode::Char(character) => {
+                    app.notes.dispatch(NC::PushTagFilterChar(character)).await?
+                }
+                _ => {}
             }
-            KeyCode::Char(character) => {
-                app.notes.push_search_char(character);
-                app.notes.run_search().await?;
+        }
+        NotesInputMode::Search => {
+            use sheetah_model::notes_command::NotesCommand as NC;
+            match key.code {
+                KeyCode::Enter => app.notes.dispatch(NC::OpenSearchResult).await?,
+                KeyCode::Esc => app.notes.dispatch(NC::CancelSearch).await?,
+                KeyCode::Up => app.notes.dispatch(NC::MoveSearchSelection(-1)).await?,
+                KeyCode::Down => app.notes.dispatch(NC::MoveSearchSelection(1)).await?,
+                KeyCode::Backspace => app.notes.dispatch(NC::PopSearchChar).await?,
+                KeyCode::Char(character) => {
+                    app.notes.dispatch(NC::PushSearchChar(character)).await?
+                }
+                _ => {}
             }
-            _ => {}
-        },
-        NotesInputMode::Editing => match key.code {
-            KeyCode::Enter => app.notes.insert_text("\n"),
-            KeyCode::Esc => app.notes.cancel_edit(),
-            KeyCode::Backspace => app.notes.backspace(),
-            KeyCode::Delete => app.notes.delete_forward(),
-            KeyCode::Left => app.notes.move_cursor(CursorMovement::Left, shift),
-            KeyCode::Right => app.notes.move_cursor(CursorMovement::Right, shift),
-            KeyCode::Up => app.notes.move_cursor(CursorMovement::Up, shift),
-            KeyCode::Down => app.notes.move_cursor(CursorMovement::Down, shift),
-            KeyCode::Home => app.notes.move_cursor(CursorMovement::LineStart, shift),
-            KeyCode::End => app.notes.move_cursor(CursorMovement::LineEnd, shift),
-            KeyCode::Char(character) => app.notes.insert_text(&character.to_string()),
-            _ => {}
-        },
+        }
+        NotesInputMode::Editing => {
+            use sheetah_model::notes_command::NotesCommand as NC;
+            match key.code {
+                KeyCode::Enter => app.notes.dispatch(NC::InsertText("\n".to_owned())).await?,
+                KeyCode::Esc => app.notes.dispatch(NC::CancelEdit).await?,
+                KeyCode::Backspace => app.notes.dispatch(NC::Backspace).await?,
+                KeyCode::Delete => app.notes.dispatch(NC::DeleteForward).await?,
+                KeyCode::Left => {
+                    app.notes
+                        .dispatch(NC::MoveCursor {
+                            movement: CursorMovement::Left,
+                            extend: shift,
+                        })
+                        .await?
+                }
+                KeyCode::Right => {
+                    app.notes
+                        .dispatch(NC::MoveCursor {
+                            movement: CursorMovement::Right,
+                            extend: shift,
+                        })
+                        .await?
+                }
+                KeyCode::Up => {
+                    app.notes
+                        .dispatch(NC::MoveCursor {
+                            movement: CursorMovement::Up,
+                            extend: shift,
+                        })
+                        .await?
+                }
+                KeyCode::Down => {
+                    app.notes
+                        .dispatch(NC::MoveCursor {
+                            movement: CursorMovement::Down,
+                            extend: shift,
+                        })
+                        .await?
+                }
+                KeyCode::Home => {
+                    app.notes
+                        .dispatch(NC::MoveCursor {
+                            movement: CursorMovement::LineStart,
+                            extend: shift,
+                        })
+                        .await?
+                }
+                KeyCode::End => {
+                    app.notes
+                        .dispatch(NC::MoveCursor {
+                            movement: CursorMovement::LineEnd,
+                            extend: shift,
+                        })
+                        .await?
+                }
+                KeyCode::Char(character) => {
+                    app.notes
+                        .dispatch(NC::InsertText(character.to_string()))
+                        .await?
+                }
+                _ => {}
+            }
+        }
         NotesInputMode::List => match key.code {
             KeyCode::Enter => {
                 // Live preview: enter the document at its first body line
@@ -598,8 +651,16 @@ async fn handle_notes_key(
                 let line = app.notes.body_line_offset();
                 app.notes.cursor_to_line(line);
             }
-            KeyCode::Up => app.notes.select_adjacent_note(-1).await?,
-            KeyCode::Down => app.notes.select_adjacent_note(1).await?,
+            KeyCode::Up => {
+                app.notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::MoveNoteSelection(-1))
+                    .await?
+            }
+            KeyCode::Down => {
+                app.notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::MoveNoteSelection(1))
+                    .await?
+            }
             KeyCode::PageUp => app.notes_scroll = app.notes_scroll.saturating_sub(5),
             KeyCode::PageDown => app.notes_scroll = app.notes_scroll.saturating_add(5),
             KeyCode::Char('t') => app.notes.begin_tag_filter(),
@@ -615,11 +676,15 @@ async fn handle_notes_key(
                 select_visible_note_at(app, last).await?;
             }
             KeyCode::Char('n') => {
-                let name = app.notes.next_note_name();
-                let source = format!("---\ntitle: {name}\n---\n\n");
-                app.notes.create_note(&name, source).await?;
+                app.notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::NewNote)
+                    .await?
             }
-            KeyCode::Char('d') => app.notes.delete_note().await?,
+            KeyCode::Char('d') => {
+                app.notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::DeleteNote)
+                    .await?
+            }
             KeyCode::Char('q') => return Ok(true),
             _ => {}
         },
