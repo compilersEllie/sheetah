@@ -581,14 +581,9 @@ impl Values2D {
             )));
         }
 
-        let mut new_values = Vec::with_capacity(cols * (old_rows - 1));
-        let old_values = std::mem::take(&mut self.values);
-        for (row, value) in old_values.into_iter().enumerate() {
-            if row / cols != target_row {
-                new_values.push(value);
-            }
-        }
-        self.values = new_values;
+        let start = target_row * cols;
+        let end = start + cols;
+        self.values.drain(start..end);
         Ok(())
     }
 
@@ -604,10 +599,14 @@ impl Values2D {
             )));
         }
 
+        let mut it = std::mem::take(&mut self.values).into_iter();
         let mut new_values = Vec::with_capacity(rows * (cols - 1));
-        let old_values = std::mem::take(&mut self.values);
-        for (column, value) in old_values.into_iter().enumerate() {
-            if column % cols != target_col {
+        for _ in 0..rows {
+            for value in it.by_ref().take(target_col) {
+                new_values.push(value);
+            }
+            let _ = it.next(); // removed column
+            for value in it.by_ref().take(cols - 1 - target_col) {
                 new_values.push(value);
             }
         }

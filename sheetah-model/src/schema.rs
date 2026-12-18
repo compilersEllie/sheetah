@@ -425,6 +425,49 @@ pub fn infer_column(values: &[&dyn Value]) -> ColumnKind {
     ColumnKind::Number(NumberKind::I128)
 }
 
+/// Widening merge of two column kinds: the smallest kind that can represent
+/// values of both `a` and `b`. Conservative (may widen to Text on mixed families).
+pub fn merge_kind(a: ColumnKind, b: ColumnKind) -> ColumnKind {
+    if a == b {
+        return a;
+    }
+    match (a, b) {
+        (ColumnKind::Text, _) | (_, ColumnKind::Text) => ColumnKind::Text,
+        (ColumnKind::Number(x), ColumnKind::Number(y)) => {
+            ColumnKind::Number(merge_number_kind(x, y))
+        }
+        _ => ColumnKind::Text,
+    }
+}
+
+fn merge_number_kind(a: NumberKind, b: NumberKind) -> NumberKind {
+    use NumberKind::*;
+    let a_float = matches!(a, F32 | F64);
+    let b_float = matches!(b, F32 | F64);
+    if a_float || b_float {
+        // Any mix of float and integer, or F64 present, requires F64 (matches infer_column).
+        if matches!(a, F64) || matches!(b, F64) {
+            return F64;
+        }
+        if a_float && b_float {
+            return F32;
+        }
+        return F64;
+    }
+    fn rank(k: NumberKind) -> u8 {
+        match k {
+            I8 => 0,
+            I16 => 1,
+            I32 => 2,
+            I64 => 3,
+            I128 => 4,
+            F32 => 5,
+            F64 => 6,
+        }
+    }
+    if rank(a) >= rank(b) { a } else { b }
+}
+
 /// Parse text under an explicit kind. Blank text becomes a blank cell for every kind.
 pub fn parse_for(kind: ColumnKind, text: &str) -> Result<Box<dyn Value>> {
     kind.parse(text)

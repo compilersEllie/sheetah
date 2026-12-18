@@ -7,19 +7,20 @@
 //! so the shipped frontend contract stays unchanged.
 
 use criterion::async_executor::FuturesExecutor;
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use sheetah_model::frontend::{
     Command, FileNoteStore, NoteId, NoteStore, NoteUid, SpreadsheetState, TextSearchIndex, memory,
     parse_search_query, render_markdown_cached,
 };
 use sheetah_model::test_support::backend::{Backend as _, BackendOptions};
+use sheetah_model::test_support::backends::in_memory::InMemoryBackend;
 use sheetah_model::test_support::backends::sqlite::SqliteBackend;
 use sheetah_model::test_support::editor::{Index, Pos};
 use sheetah_model::test_support::formula::{FormulaCell, dependency_order, parse_formula};
 use sheetah_model::test_support::note_search::fuzzy_score;
 use sheetah_model::test_support::shape::FieldInfo;
 use sheetah_model::test_support::table::{Table, TableId, TableName};
-use sheetah_model::test_support::value::{ValueInfo, Values2D};
+use sheetah_model::test_support::value::{Value, ValueInfo, Values2D};
 use std::hint::black_box;
 
 const FORMULAS: u32 = 1_000;
@@ -232,6 +233,164 @@ fn hot_paths(c: &mut Criterion) {
     c.bench_function("fuzzy_score (title match)", |b| {
         b.iter(|| fuzzy_score(black_box("quickbrown"), black_box("The Quick Brown Fox")));
     });
+
+    // --- perf review candidates (baseline) ---
+
+    // F: Values2D structural ops
+    {
+        let make = |rows: u32, cols: u32| {
+            let values: Vec<Box<dyn Value>> = (0..rows * cols)
+                .map(|i| Box::new(i as i32) as Box<dyn Value>)
+                .collect();
+            Values2D::new(Index::new(cols), Index::new(rows), values).expect("grid")
+        };
+        c.bench_function("Values2D remove_row (1k x 20)", |b| {
+            b.iter_batched(
+                || make(1000, 20),
+                |mut grid| {
+                    grid.remove_row(Index::new(500)).expect("remove");
+                    black_box(grid)
+                },
+                BatchSize::SmallInput,
+            );
+        });
+        c.bench_function("Values2D remove_column (1k x 20)", |b| {
+            b.iter_batched(
+                || make(1000, 20),
+                |mut grid| {
+                    grid.remove_column(Index::new(10)).expect("remove");
+                    black_box(grid)
+                },
+                BatchSize::SmallInput,
+            );
+        });
+        c.bench_function("Values2D move_column (1k x 20)", |b| {
+            b.iter_batched(
+                || make(1000, 20),
+                |mut grid| {
+                    grid.move_column(Index::new(2), Index::new(18))
+                        .expect("move");
+                    black_box(grid)
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    // B: per-cell set triggers full-column schema refresh
+    {
+        let mut backend = InMemoryBackend::new(BackendOptions {
+            name: "bench".to_string(),
+            version: "0".to_string(),
+            relative_path: std::path::PathBuf::from(":memory:"),
+        });
+        let table = bench_table("Bench", 4, ROWS);
+        let id = table.id();
+        futures::executor::block_on(async {
+            backend.setup().await.expect("setup");
+            backend.insert(id, table).await.expect("insert");
+            let values: Vec<Box<dyn Value>> = (0..4 * ROWS)
+                .map(|i| Box::new(i as i32) as Box<dyn Value>)
+                .collect();
+            backend
+                .set_data(
+                    id,
+                    &Pos {
+                        column: Index::new(0),
+                        row: Index::new(0),
+                    },
+                    Values2D::new(Index::new(4), Index::new(ROWS), values).expect("grid"),
+                )
+                .await
+                .expect("seed");
+        });
+        let mut n: i32 = 0;
+        c.bench_function(
+            "InMemoryBackend set_data 1 cell (1k rows, schema refresh)",
+            |b| {
+                b.iter(|| {
+                    n = n.wrapping_add(1);
+                    futures::executor::block_on(async {
+                        backend
+                            .set_data(
+                                id,
+                                &Pos {
+                                    column: Index::new(0),
+                                    row: Index::new(500),
+                                },
+                                Values2D::new(Index::new(1), Index::new(1), vec![Box::new(n)])
+                                    .expect("cell"),
+                            )
+                            .await
+                            .expect("set");
+                    });
+                });
+            },
+        );
+    }
+
+    // A/D: state snapshot/cell clone cost
+    {
+        let session = futures::executor::block_on(async {
+            let session = memory();
+            session.open().await.expect("memory session opens");
+            for _ in 0..ROWS {
+                session.dispatch(Command::AddRow).await.expect("add row");
+            }
+            session
+        });
+        c.bench_function("session.cells() clone (1k rows)", |b| {
+            b.iter(|| black_box(session.cells()));
+        });
+        c.bench_function("session.with_state read selected (1k rows)", |b| {
+            b.iter(|| session.with_state(|s| black_box(s.selected)));
+        });
+    }
+
+    // C: recalc on formula-heavy table (independent formulas)
+    {
+        let session = futures::executor::block_on(async {
+            let session = memory();
+            session.open().await.expect("memory session opens");
+            session.dispatch(Command::AddColumn).await.expect("add col");
+            for row in 0..200u32 {
+                session.dispatch(Command::AddRow).await.expect("add row");
+                session.select_cell(0, row);
+                session.start_edit();
+                session.set_edit_draft((row as i64).to_string());
+                session.dispatch(Command::Commit).await.expect("commit A");
+                session.select_cell(1, row);
+                session.start_edit();
+                session.set_edit_draft(format!("=A{}*2", row + 1));
+                session.dispatch(Command::Commit).await.expect("commit B");
+            }
+            session
+        });
+        c.bench_function("formula recalc edit (200 rows, 200 formulas)", |b| {
+            b.to_async(FuturesExecutor).iter(|| {
+                let session = &session;
+                async move {
+                    session.select_cell(0, 0);
+                    session.start_edit();
+                    session.set_edit_draft("99");
+                    session.dispatch(Command::Commit).await.expect("commit");
+                }
+            });
+        });
+    }
+
+    // E: value overhead microbenches
+    {
+        let v: Box<dyn Value> = Box::new(12345i32);
+        c.bench_function("Value name() i32", |b| b.iter(|| black_box(v.name())));
+        c.bench_function("Value bytes() i32", |b| b.iter(|| black_box(v.bytes())));
+        c.bench_function("Value cloned() i32", |b| b.iter(|| black_box(v.cloned())));
+        let s: Box<dyn Value> = Box::new(String::from("hello world this is a cell"));
+        c.bench_function("Value bytes() String", |b| b.iter(|| black_box(s.bytes())));
+        c.bench_function("Value to_text() String", |b| {
+            b.iter(|| black_box(s.to_text()))
+        });
+    }
 
     // Slice 3c measure: a cell commit on a 1k-row memory-backed table.
     // Undo recording used to capture the whole grid twice per commit.
