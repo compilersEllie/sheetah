@@ -40,30 +40,39 @@ impl<T> Default for Tabs<T> {
     }
 }
 
+/// Command for tab-list state updates.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TabCommand<T> {
+    Activate(usize),
+    OpenOrActivate(T),
+    Close(usize),
+}
+
 impl<T: PartialEq> Tabs<T> {
     pub fn active(&self) -> Option<&T> {
         self.items.get(self.active)
     }
 
-    pub fn activate(&mut self, ix: usize) {
-        if ix < self.items.len() {
-            self.active = ix;
-        }
-    }
-
-    /// Open `tab`, or activate its existing tab if it is already open.
-    pub fn open_or_activate(&mut self, tab: T) -> usize {
-        if let Some(ix) = self.items.iter().position(|p| p == &tab) {
-            self.active = ix;
-        } else {
-            self.items.push(tab);
-            self.active = self.items.len() - 1;
+    pub fn dispatch(&mut self, command: TabCommand<T>) -> usize {
+        match command {
+            TabCommand::Activate(ix) => {
+                if ix < self.items.len() {
+                    self.active = ix;
+                }
+            }
+            TabCommand::OpenOrActivate(tab) => {
+                if let Some(ix) = self.items.iter().position(|p| p == &tab) {
+                    self.active = ix;
+                } else {
+                    self.items.push(tab);
+                    self.active = self.items.len() - 1;
+                }
+            }
+            TabCommand::Close(ix) => {
+                close_tab(&mut self.items, &mut self.active, ix);
+            }
         }
         self.active
-    }
-
-    pub fn close(&mut self, ix: usize) {
-        close_tab(&mut self.items, &mut self.active, ix);
     }
 }
 

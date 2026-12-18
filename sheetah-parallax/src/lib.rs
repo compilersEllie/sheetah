@@ -2534,7 +2534,8 @@ impl Demo {
                 if let Some(sheet) = startup.first_sheet {
                     this.tabs.items.push(Pane::Sheet(sheet));
                 }
-                this.tabs.active = 0;
+                this.tabs
+                    .dispatch(sheetah_model::frontend::TabCommand::Activate(0));
                 this.starting = false;
                 this.pending_cell_sync = true;
                 if let Some(state) = screenshot_state {
@@ -2631,7 +2632,10 @@ impl Demo {
                                 items: vec![Pane::Note("guide".to_owned()), Pane::Sheet(sheet)],
                                 active: 1,
                             };
-                            this.tabs.active = usize::from(renamed_active);
+                            this.tabs
+                                .dispatch(sheetah_model::frontend::TabCommand::Activate(
+                                    usize::from(renamed_active),
+                                ));
                         }
                         cx.notify();
                     },
@@ -2661,7 +2665,8 @@ impl Demo {
                                 items: vec![Pane::Note("guide".to_owned()), Pane::Sheet(sheet)],
                                 active: 1,
                             };
-                            this.tabs.active = 1;
+                            this.tabs
+                                .dispatch(sheetah_model::frontend::TabCommand::Activate(1));
                         }
                         let _ = pollster::block_on(
                             session.dispatch(sheetah_model::frontend::Command::BeginRename),
@@ -2818,7 +2823,8 @@ impl Demo {
     /// Activate the tab at `ix`, applying its document's selection side
     /// effects (note refresh + select, or table select) and field syncs.
     fn activate_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
-        self.tabs.active = ix;
+        self.tabs
+            .dispatch(sheetah_model::frontend::TabCommand::Activate(ix));
         match self.tabs.items.get(ix).cloned() {
             Some(Pane::Note(name)) => {
                 self.editing_line = None;
@@ -2932,12 +2938,15 @@ impl Demo {
     }
 
     fn open_tab(&mut self, pane: Pane, cx: &mut Context<Self>) {
-        let ix = self.tabs.open_or_activate(pane);
+        let ix = self
+            .tabs
+            .dispatch(sheetah_model::frontend::TabCommand::OpenOrActivate(pane));
         self.activate_tab(ix, cx);
     }
 
     fn close_tab_at(&mut self, ix: usize, cx: &mut Context<Self>) {
-        self.tabs.close(ix);
+        self.tabs
+            .dispatch(sheetah_model::frontend::TabCommand::Close(ix));
         if self.tabs.items.is_empty() {
             // Keep one pane on screen: reopen the first note.
             let first = self
@@ -2950,7 +2959,8 @@ impl Demo {
                 })
                 .unwrap_or_else(|| "inbox".to_string());
             self.tabs.items.push(Pane::Note(first));
-            self.tabs.active = 0;
+            self.tabs
+                .dispatch(sheetah_model::frontend::TabCommand::Activate(0));
         }
         let active = self.tabs.active;
         self.activate_tab(active, cx);
@@ -3198,7 +3208,8 @@ impl Demo {
                 .iter()
                 .position(|p| matches!(p, Pane::Sheet(t) if *t == id))
         {
-            self.tabs.active = ix;
+            self.tabs
+                .dispatch(sheetah_model::frontend::TabCommand::Activate(ix));
         }
         cx.notify();
     }

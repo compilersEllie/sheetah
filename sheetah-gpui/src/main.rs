@@ -262,7 +262,8 @@ impl SheetahApp {
         let Some(tab) = self.tabs.items.get(ix).cloned() else {
             return;
         };
-        self.tabs.active = ix;
+        self.tabs
+            .dispatch(sheetah_model::frontend::TabCommand::Activate(ix));
         match tab {
             OpenTab::Table(id) => self.select_table(id, cx),
             OpenTab::Note(id) => self.select_note(id, cx),
@@ -280,7 +281,8 @@ impl SheetahApp {
             return;
         }
         let was_active = ix == self.tabs.active;
-        self.tabs.close(ix);
+        self.tabs
+            .dispatch(sheetah_model::frontend::TabCommand::Close(ix));
         if self.tabs.items.is_empty() {
             // `sync_tabs` seeds a table tab again on the next render when one exists.
             self.view = AppView::Tables;
@@ -302,7 +304,10 @@ impl SheetahApp {
     /// Open the Settings page as a tab.
     fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.view = AppView::Settings;
-        self.tabs.open_or_activate(OpenTab::Settings);
+        self.tabs
+            .dispatch(sheetah_model::frontend::TabCommand::OpenOrActivate(
+                OpenTab::Settings,
+            ));
         cx.notify();
     }
 
@@ -324,15 +329,21 @@ impl SheetahApp {
         match &active_before {
             Some(tab) => {
                 if let Some(ix) = self.tabs.items.iter().position(|t| t == tab) {
-                    self.tabs.active = ix;
+                    self.tabs
+                        .dispatch(sheetah_model::frontend::TabCommand::Activate(ix));
                 } else {
-                    self.tabs.active = self
+                    let ix = self
                         .tabs
                         .active
                         .min(self.tabs.items.len().saturating_sub(1));
+                    self.tabs
+                        .dispatch(sheetah_model::frontend::TabCommand::Activate(ix));
                 }
             }
-            None => self.tabs.active = 0,
+            None => {
+                self.tabs
+                    .dispatch(sheetah_model::frontend::TabCommand::Activate(0));
+            }
         }
         // Ensure the active table has a tab: opened silently when the app starts on a note,
         // activated by the kind-match below when the tables view is showing. The seeded
@@ -350,7 +361,10 @@ impl SheetahApp {
                     Some(OpenTab::Table(_))
                 ) {
                     if let Some(id) = spreadsheet.table_id {
-                        self.tabs.open_or_activate(OpenTab::Table(id));
+                        self.tabs
+                            .dispatch(sheetah_model::frontend::TabCommand::OpenOrActivate(
+                                OpenTab::Table(id),
+                            ));
                     }
                 }
             }
@@ -360,7 +374,10 @@ impl SheetahApp {
                     Some(OpenTab::Note(_))
                 ) {
                     if let Some(id) = &notes.selected {
-                        self.tabs.open_or_activate(OpenTab::Note(id.clone()));
+                        self.tabs
+                            .dispatch(sheetah_model::frontend::TabCommand::OpenOrActivate(
+                                OpenTab::Note(id.clone()),
+                            ));
                     }
                 }
             }
@@ -369,7 +386,10 @@ impl SheetahApp {
                     self.tabs.items.get(self.tabs.active),
                     Some(OpenTab::Settings)
                 ) {
-                    self.tabs.open_or_activate(OpenTab::Settings);
+                    self.tabs
+                        .dispatch(sheetah_model::frontend::TabCommand::OpenOrActivate(
+                            OpenTab::Settings,
+                        ));
                 }
             }
         }
@@ -381,7 +401,10 @@ impl SheetahApp {
     fn sync_table_tab(&mut self) {
         if self.view == AppView::Tables {
             if let Some(id) = self.session.table_id() {
-                self.tabs.open_or_activate(OpenTab::Table(id));
+                self.tabs
+                    .dispatch(sheetah_model::frontend::TabCommand::OpenOrActivate(
+                        OpenTab::Table(id),
+                    ));
             }
         }
     }
@@ -450,7 +473,10 @@ impl SheetahApp {
         // after the selection so the refresh preserves the just-selected note by uid.
         let entering = self.view != AppView::Notes;
         self.view = AppView::Notes;
-        self.tabs.open_or_activate(OpenTab::Note(id.clone()));
+        self.tabs
+            .dispatch(sheetah_model::frontend::TabCommand::OpenOrActivate(
+                OpenTab::Note(id.clone()),
+            ));
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes
@@ -474,7 +500,10 @@ impl SheetahApp {
                 // Keyboard navigation moves the selected note; follow it with a tab.
                 if this.view == AppView::Notes {
                     if let Some(id) = this.notes.selected_note() {
-                        this.tabs.open_or_activate(OpenTab::Note(id));
+                        this.tabs
+                            .dispatch(sheetah_model::frontend::TabCommand::OpenOrActivate(
+                                OpenTab::Note(id),
+                            ));
                     }
                 }
                 cx.notify();
@@ -510,7 +539,10 @@ impl SheetahApp {
                 // The created note becomes the selected one; show it in its own tab.
                 this.view = AppView::Notes;
                 if let Some(id) = this.notes.selected_note() {
-                    this.tabs.open_or_activate(OpenTab::Note(id));
+                    this.tabs
+                        .dispatch(sheetah_model::frontend::TabCommand::OpenOrActivate(
+                            OpenTab::Note(id),
+                        ));
                 }
                 cx.notify();
             })
@@ -602,7 +634,10 @@ impl SheetahApp {
 
     fn select_table(&mut self, id: TableId, cx: &mut Context<Self>) {
         self.view = AppView::Tables;
-        self.tabs.open_or_activate(OpenTab::Table(id));
+        self.tabs
+            .dispatch(sheetah_model::frontend::TabCommand::OpenOrActivate(
+                OpenTab::Table(id),
+            ));
         self.run_command(Command::SelectTable(id), cx);
     }
 
