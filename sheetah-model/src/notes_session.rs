@@ -1475,6 +1475,9 @@ impl<S: NoteStore> NotesSession<S> {
             NotesCommand::CommitProperty => self.commit_property_edit().await?,
             NotesCommand::CancelProperty => self.cancel_property_edit(),
             NotesCommand::Save => self.commit_edit().await?,
+            NotesCommand::FollowLink(target) => self.follow_link(&target).await?,
+            NotesCommand::SelectNoteByName(name) => self.select_note_by_name(&name).await?,
+            NotesCommand::Refresh => self.refresh().await?,
         }
         Ok(())
     }

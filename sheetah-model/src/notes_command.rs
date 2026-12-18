@@ -45,6 +45,9 @@ pub enum NotesCommand {
     CommitProperty,
     CancelProperty,
     Save,
+    FollowLink(String),
+    SelectNoteByName(String),
+    Refresh,
 }
 
 /// What a frontend should do after resolving a notes key.
