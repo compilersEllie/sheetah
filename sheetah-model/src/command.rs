@@ -58,6 +58,8 @@ impl Key {
 pub enum Command {
     /// Insert typed text into the active draft.
     InsertText(String),
+    /// Replace the active draft wholesale (file pickers / programmatic draft sync).
+    SetDraftText(String),
     /// Delete the last character of the active draft.
     Backspace,
     /// Delete the character ahead of the cursor in the active draft. In end-only spreadsheet
@@ -110,6 +112,8 @@ pub enum Command {
     MoveColumn(i32),
     StartEdit,
     BeginColumnEditor,
+    /// Open the column editor for an absolute column.
+    BeginColumnEditorAt(u32),
     CycleSort,
     /// Cycle this view's sort for an absolute column (a clicked column
     /// heading), leaving the selection where it is. The keyboard `CycleSort`
