@@ -953,4 +953,87 @@ mod tests {
         let error = workspace.get_backend_for_table_name(&name).unwrap_err();
         assert!(matches!(error, SheetahError::InternalError(_)));
     }
+
+    #[tokio::test]
+    async fn table_count_returns_zero_for_unknown_backend_and_counts_known() -> Result<()> {
+        let mut workspace = Workspace::new();
+        assert_eq!(workspace.table_count("missing").await?, 0);
+
+        workspace
+            .add_backend("memory", "primary", PathBuf::from("."))
+            .await?;
+        assert_eq!(workspace.table_count("primary").await?, 0);
+
+        let table = Table::named(TableName {
+            name: Some("budget".to_string()),
+            clash: 0,
+        });
+        workspace.create_table("primary", table).await?;
+        assert_eq!(workspace.table_count("primary").await?, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn add_backend_rejects_duplicate_and_get_backend_reports_missing() -> Result<()> {
+        let mut workspace = Workspace::new();
+        workspace
+            .add_backend("memory", "primary", PathBuf::from("."))
+            .await?;
+        let err = workspace
+            .add_backend("memory", "primary", PathBuf::from("."))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SheetahError::InternalError(_)));
+
+        let err = workspace.get_backend("missing").unwrap_err();
+        assert!(matches!(err, SheetahError::NoBackendError(_)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remove_backend_removes_config_and_is_ok_when_missing() -> Result<()> {
+        let mut workspace = Workspace::new();
+        workspace
+            .add_backend("memory", "primary", PathBuf::from("."))
+            .await?;
+        assert!(workspace.get_backend("primary").is_ok());
+
+        workspace
+            .remove_backend("primary".to_string(), false)
+            .await?;
+        assert!(matches!(
+            workspace.get_backend("primary").unwrap_err(),
+            SheetahError::NoBackendError(_)
+        ));
+        assert!(workspace.backend_configs().is_empty());
+
+        // Missing backend is not an error (idempotent removal).
+        workspace
+            .remove_backend("missing".to_string(), false)
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn config_round_trips_live_backends() -> Result<()> {
+        let mut workspace = Workspace::new();
+        workspace
+            .add_backend("memory", "alpha", PathBuf::from("alpha"))
+            .await?;
+        workspace
+            .add_backend("memory", "beta", PathBuf::from("beta"))
+            .await?;
+
+        let config = workspace.config();
+        assert_eq!(config.backends.len(), 2);
+        assert_eq!(config.backends[0].name, "alpha");
+        assert_eq!(config.backends[1].name, "beta");
+
+        let reopened = Workspace::open_config(&config).await?;
+        let backends = reopened.list_backends().await;
+        assert_eq!(backends.len(), 2);
+        assert!(backends.contains_key("alpha"));
+        assert!(backends.contains_key("beta"));
+        Ok(())
+    }
 }
