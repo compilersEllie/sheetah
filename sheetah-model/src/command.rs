@@ -58,6 +58,8 @@ impl Key {
 pub enum Command {
     /// Insert typed text into the active draft.
     InsertText(String),
+    /// Replace the active draft wholesale (file pickers / programmatic draft sync).
+    SetDraftText(String),
     /// Delete the last character of the active draft.
     Backspace,
     /// Delete the character ahead of the cursor in the active draft. In end-only spreadsheet

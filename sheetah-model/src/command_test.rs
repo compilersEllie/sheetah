@@ -2080,3 +2080,16 @@ fn critical_keys_route_through_model_resolution() {
     assert_eq!(settings.command_for(&editing, &Key::Enter, ctrl), None);
     assert_eq!(settings.command_for(&editing, &Key::Enter, alt), None);
 }
+
+#[tokio::test]
+async fn set_draft_text_replaces_active_draft() -> Result<()> {
+    let session = opened_session().await?;
+    session.dispatch(Command::BeginRename).await?;
+    session
+        .dispatch(Command::SetDraftText("Budget".to_string()))
+        .await?;
+    assert_eq!(session.state().rename_draft, "Budget");
+    session.dispatch(Command::Commit).await?;
+    assert_eq!(session.state().active_table_name(), "Budget");
+    Ok(())
+}
