@@ -1480,6 +1480,9 @@ impl<S: NoteStore> NotesSession<S> {
             NotesCommand::Refresh => self.refresh().await?,
             NotesCommand::BeginSearch => self.begin_search(),
             NotesCommand::SelectNote(id) => self.select_note(id).await?,
+            NotesCommand::RestoreByUid(uid) => {
+                self.restore_by_uid(&uid).await?;
+            }
         }
         Ok(())
     }

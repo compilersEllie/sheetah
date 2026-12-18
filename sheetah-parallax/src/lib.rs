@@ -1574,12 +1574,21 @@ async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
                 log::error!("seed note {id} failed: {error}");
             }
         }
-        if let Err(error) = notes.select_note_by_name("inbox").await {
+        if let Err(error) = notes
+            .dispatch(
+                sheetah_model::notes_command::NotesCommand::SelectNoteByName("inbox".to_owned()),
+            )
+            .await
+        {
             log::error!("select the first note failed: {error}");
         }
     }
     if let Some(uid) = &last_opened
-        && let Err(error) = notes.restore_by_uid(uid).await
+        && let Err(error) = notes
+            .dispatch(sheetah_model::notes_command::NotesCommand::RestoreByUid(
+                uid.to_string(),
+            ))
+            .await
     {
         log::error!("restore the last-opened note failed: {error}");
     }
@@ -2291,11 +2300,11 @@ impl Demo {
                         cx.notify();
                     } else if this.notes.with_state(|state| state.search_mode.is_some()) {
                         let notes = this.notes.clone();
-                        this.notes.set_search_query(text);
+                        let _ = pollster::block_on(this.notes.dispatch(sheetah_model::notes_command::NotesCommand::SetSearchQuery(text)));
                         this.run_on_worker(
                             cx,
                             async move {
-                                if let Err(error) = notes.run_search().await {
+                                if let Err(error) = notes.dispatch(sheetah_model::notes_command::NotesCommand::RunSearch).await {
                                     log::error!("note search failed: {error}");
                                 }
                             },
@@ -2475,7 +2484,13 @@ impl Demo {
                     async move {
                         session.set_rename_draft("Budget");
                         let _ = session.commit_rename().await;
-                        let _ = notes.select_note_by_name("guide").await;
+                        let _ = notes
+                            .dispatch(
+                                sheetah_model::notes_command::NotesCommand::SelectNoteByName(
+                                    "guide".to_owned(),
+                                ),
+                            )
+                            .await;
                     },
                     move |this, cx, ()| {
                         let sheet = this.tabs.iter().find_map(|tab| match tab {
@@ -2496,7 +2511,13 @@ impl Demo {
                 self.run_on_worker(
                     cx,
                     async move {
-                        let _ = notes.select_note_by_name("guide").await;
+                        let _ = notes
+                            .dispatch(
+                                sheetah_model::notes_command::NotesCommand::SelectNoteByName(
+                                    "guide".to_owned(),
+                                ),
+                            )
+                            .await;
                     },
                     move |this, cx, ()| {
                         let sheet = this.tabs.iter().find_map(|tab| match tab {
@@ -2671,7 +2692,14 @@ impl Demo {
                         if let Err(error) = notes.refresh().await {
                             log::warn!("refresh notes failed: {error}");
                         }
-                        if let Err(error) = notes.select_note_by_name(&name).await {
+                        if let Err(error) = notes
+                            .dispatch(
+                                sheetah_model::notes_command::NotesCommand::SelectNoteByName(
+                                    name.clone(),
+                                ),
+                            )
+                            .await
+                        {
                             log::error!("select note {name} failed: {error}");
                         }
                     },
@@ -2740,7 +2768,10 @@ impl Demo {
         self.run_on_worker(
             cx,
             async move {
-                if let Err(error) = notes.run_search().await {
+                if let Err(error) = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::RunSearch)
+                    .await
+                {
                     log::error!("note search failed: {error}");
                 }
             },
@@ -2905,7 +2936,14 @@ impl Demo {
                 self.run_on_worker(
                     cx,
                     async move {
-                        if let Err(error) = notes.select_note_by_name(&work_old).await {
+                        if let Err(error) = notes
+                            .dispatch(
+                                sheetah_model::notes_command::NotesCommand::SelectNoteByName(
+                                    work_old.clone(),
+                                ),
+                            )
+                            .await
+                        {
                             log::error!("rename note: select {work_old} failed: {error}");
                         }
                         match new_slug.as_deref() {
@@ -3605,7 +3643,14 @@ impl Demo {
                 self.run_on_worker(
                     cx,
                     async move {
-                        if let Err(error) = notes.select_note_by_name(&work_name).await {
+                        if let Err(error) = notes
+                            .dispatch(
+                                sheetah_model::notes_command::NotesCommand::SelectNoteByName(
+                                    work_name.clone(),
+                                ),
+                            )
+                            .await
+                        {
                             log::error!("delete note: select {work_name} failed: {error}");
                         }
                         if let Err(error) = notes
@@ -6560,7 +6605,10 @@ mod tests {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("n1", "hello")).expect("create");
-        pollster::block_on(notes.select_note_by_name("n1")).expect("select");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::SelectNoteByName("n1".to_owned()),
+        ))
+        .expect("select");
         notes.start_edit();
         notes.set_draft("hello world");
         pollster::block_on(notes.commit_edit()).expect("commit");
@@ -6952,7 +7000,10 @@ mod tests {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("n1", "hello")).expect("create");
-        pollster::block_on(notes.select_note_by_name("n1")).expect("select");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::SelectNoteByName("n1".to_owned()),
+        ))
+        .expect("select");
         pollster::block_on(autosave_note(&notes, "hello world"));
         assert_eq!(notes.state().source, "hello world");
     }
@@ -6962,7 +7013,10 @@ mod tests {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("n1", "one\ntwo\nthree")).expect("create");
-        pollster::block_on(notes.select_note_by_name("n1")).expect("select");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::SelectNoteByName("n1".to_owned()),
+        ))
+        .expect("select");
 
         let reseed = pollster::block_on(autosave_note_line(&notes, 1, "TWO", 3));
         assert_eq!(reseed, None);
@@ -6980,7 +7034,10 @@ mod tests {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("n1", "alpha\nbeta")).expect("create");
-        pollster::block_on(notes.select_note_by_name("n1")).expect("select");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::SelectNoteByName("n1".to_owned()),
+        ))
+        .expect("select");
 
         // Enter after "alpha": field text gains a break, caret past it.
         let reseed =
@@ -6994,7 +7051,10 @@ mod tests {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("n1", "one\ntwo")).expect("create");
-        pollster::block_on(notes.select_note_by_name("n1")).expect("select");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::SelectNoteByName("n1".to_owned()),
+        ))
+        .expect("select");
 
         let reseed = pollster::block_on(join_note_line(&notes, 1)).expect("join reseeds");
         assert_eq!(notes.state().source, "onetwo");
@@ -7278,7 +7338,10 @@ mod tests {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("inbox", "# Inbox")).expect("create");
-        pollster::block_on(notes.select_note_by_name("inbox")).expect("select");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::SelectNoteByName("inbox".to_owned()),
+        ))
+        .expect("select");
         let uid_before = notes.state().selected.expect("selected").uid;
         let new_slug = pollster::block_on(rename_note_to(&notes, "groceries")).expect("rename");
         assert_eq!(new_slug, "groceries");
@@ -7294,7 +7357,10 @@ mod tests {
         pollster::block_on(notes.create_note("n1", "# One")).expect("create n1");
         pollster::block_on(notes.create_note("inbox", "# Inbox\n\nSee [[n1]]."))
             .expect("create inbox");
-        pollster::block_on(notes.select_note_by_name("inbox")).expect("select inbox");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::SelectNoteByName("inbox".to_owned()),
+        ))
+        .expect("select inbox");
 
         pollster::block_on(follow_link_to(&notes, "n1"));
         let state = notes.state();
@@ -7470,8 +7536,16 @@ mod tests {
             notes.create_note("Alpha", "first").await.unwrap();
             notes.create_note("Beta", "second").await.unwrap();
             notes.begin_search();
-            notes.set_search_query("Beta");
-            notes.run_search().await.unwrap();
+            notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::SetSearchQuery(
+                    "Beta".to_owned(),
+                ))
+                .await
+                .unwrap();
+            notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::RunSearch)
+                .await
+                .unwrap();
             notes.open_selected_search_result().await.unwrap();
             let state = notes.state();
             assert_eq!(state.selected.as_ref().map(|id| id.as_str()), Some("beta"));

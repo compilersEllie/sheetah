@@ -50,6 +50,7 @@ pub enum NotesCommand {
     Refresh,
     BeginSearch,
     SelectNote(NoteId),
+    RestoreByUid(String),
 }
 
 /// What a frontend should do after resolving a notes key.

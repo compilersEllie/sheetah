@@ -481,15 +481,27 @@ async fn run_notes_in(
             }
         }
         CliCommand::NotesShow { name } => {
-            session.select_note_by_name(&name).await?;
+            session
+                .dispatch(
+                    sheetah_model::notes_command::NotesCommand::SelectNoteByName(name.clone()),
+                )
+                .await?;
             let state = session.state();
             let id = state.selected.expect("show selected a note");
             print!("{}", session.note_source(&id).await?);
         }
         CliCommand::NotesSearch { query } => {
-            session.begin_full_text_search();
-            session.set_search_query(&query);
-            session.run_search().await?;
+            session
+                .dispatch(sheetah_model::notes_command::NotesCommand::BeginFullTextSearch)
+                .await?;
+            session
+                .dispatch(sheetah_model::notes_command::NotesCommand::SetSearchQuery(
+                    query.clone(),
+                ))
+                .await?;
+            session
+                .dispatch(sheetah_model::notes_command::NotesCommand::RunSearch)
+                .await?;
             for hit in &session.state().search_results {
                 println!(
                     "{}\t{}\t{}",
@@ -500,7 +512,11 @@ async fn run_notes_in(
             }
         }
         CliCommand::NotesLinks { name } => {
-            session.select_note_by_name(&name).await?;
+            session
+                .dispatch(
+                    sheetah_model::notes_command::NotesCommand::SelectNoteByName(name.clone()),
+                )
+                .await?;
             for link in &session.state().links {
                 let kind = match link.kind {
                     LinkKind::Note => "note",
@@ -520,7 +536,11 @@ async fn run_notes_in(
             }
         }
         CliCommand::NotesBacklinks { name } => {
-            session.select_note_by_name(&name).await?;
+            session
+                .dispatch(
+                    sheetah_model::notes_command::NotesCommand::SelectNoteByName(name.clone()),
+                )
+                .await?;
             for backlink in &session.state().backlinks {
                 println!(
                     "{}\t{}\t{}",
@@ -697,7 +717,7 @@ async fn select(
             format!("no table named or numbered '{needle}'"),
         )
     })?;
-    session.select_table(id).await?;
+    session.dispatch(Command::SelectTable(id)).await?;
     Ok(())
 }
 

@@ -248,7 +248,11 @@ impl SheetahApp {
         this.spawn_notes_work(cx, async move {
             let _ = notes.open().await;
             if let Some(uid) = last_opened {
-                let _ = notes.restore_by_uid(&uid).await;
+                let _ = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::RestoreByUid(
+                        uid.clone(),
+                    ))
+                    .await;
             }
         });
         this.watch_vault(vault_root, cx);
@@ -1017,7 +1021,11 @@ impl SheetahApp {
             self.spawn_notes_work(cx, async move {
                 let _ = notes.open().await;
                 if let Some(uid) = last_opened {
-                    let _ = notes.restore_by_uid(&uid).await;
+                    let _ = notes
+                        .dispatch(sheetah_model::notes_command::NotesCommand::RestoreByUid(
+                            uid.clone(),
+                        ))
+                        .await;
                 }
             });
             self.watch_vault(vault, cx);
@@ -2201,7 +2209,11 @@ impl SheetahApp {
         self.spawn_notes_work(cx, async move {
             let _ = notes.open().await;
             if let Some(uid) = last_opened {
-                let _ = notes.restore_by_uid(&uid).await;
+                let _ = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::RestoreByUid(
+                        uid.clone(),
+                    ))
+                    .await;
             }
         });
         self.watch_vault(dir, cx);
@@ -5174,7 +5186,13 @@ mod tests {
             let notes = this.notes.clone();
             let wanted = note_name.to_string();
             this.spawn_notes_work(cx, async move {
-                let _ = notes.select_note_by_name(&wanted).await;
+                let _ = notes
+                    .dispatch(
+                        sheetah_model::notes_command::NotesCommand::SelectNoteByName(
+                            wanted.clone(),
+                        ),
+                    )
+                    .await;
             });
             cx.notify();
         });
@@ -5331,10 +5349,16 @@ mod tests {
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
                     this.notes.begin_quick_switch();
-                    this.notes.set_search_query("falls");
+                    let _ = pollster::block_on(this.notes.dispatch(
+                        sheetah_model::notes_command::NotesCommand::SetSearchQuery(
+                            "falls".to_owned(),
+                        ),
+                    ));
                     let notes = this.notes.clone();
                     this.spawn_notes_work(cx, async move {
-                        let _ = notes.run_search().await;
+                        let _ = notes
+                            .dispatch(sheetah_model::notes_command::NotesCommand::RunSearch)
+                            .await;
                     });
                     cx.notify();
                 });
@@ -5361,11 +5385,20 @@ mod tests {
                 select_note_for_capture(&mut cx, &window, &note_name);
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
-                    this.notes.begin_full_text_search();
-                    this.notes.set_search_query("tent");
+                    let _ =
+                        pollster::block_on(this.notes.dispatch(
+                            sheetah_model::notes_command::NotesCommand::BeginFullTextSearch,
+                        ));
+                    let _ = pollster::block_on(this.notes.dispatch(
+                        sheetah_model::notes_command::NotesCommand::SetSearchQuery(
+                            "tent".to_owned(),
+                        ),
+                    ));
                     let notes = this.notes.clone();
                     this.spawn_notes_work(cx, async move {
-                        let _ = notes.run_search().await;
+                        let _ = notes
+                            .dispatch(sheetah_model::notes_command::NotesCommand::RunSearch)
+                            .await;
                     });
                     cx.notify();
                 });

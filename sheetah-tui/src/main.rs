@@ -144,7 +144,11 @@ async fn run_tui(
     let notes = sheetah_model::frontend::local_notes(vault_path.clone());
     notes.open().await?;
     if let Some(uid) = &settings.notes.last_opened {
-        let _ = notes.restore_by_uid(uid).await;
+        let _ = notes
+            .dispatch(sheetah_model::notes_command::NotesCommand::RestoreByUid(
+                uid.clone(),
+            ))
+            .await;
     }
     let mut tree = WorkspaceTree::new();
     tree.sync_tables("local", &spreadsheet.tables())?;
@@ -458,7 +462,9 @@ async fn handle_tree_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn E
             if let Some(node) = app.tree_view.selected().cloned() {
                 match node {
                     NodeId::Table(id) => {
-                        app.spreadsheet.select_table(id).await?;
+                        app.spreadsheet
+                            .dispatch(sheetah_model::frontend::Command::SelectTable(id))
+                            .await?;
                         app.pane = Pane::Grid;
                     }
                     _ => app.tree_view.toggle(&app.tree, node),
@@ -556,10 +562,14 @@ async fn handle_notes_key(
                 // Undo/redo in list mode too, so a just-deleted note can be
                 // restored without re-entering the editor.
                 KeyCode::Char('z') => {
-                    app.notes.undo().await;
+                    app.notes
+                        .dispatch(sheetah_model::notes_command::NotesCommand::Undo)
+                        .await?;
                 }
                 KeyCode::Char('y') => {
-                    app.notes.redo().await;
+                    app.notes
+                        .dispatch(sheetah_model::notes_command::NotesCommand::Redo)
+                        .await?;
                 }
                 _ => {}
             }
@@ -1569,7 +1579,9 @@ mod tests {
         // d deletes immediately; undo restores the note.
         handle_app_key(&mut app, key(KeyCode::Char('d'))).await?;
         assert_eq!(app.notes.state().notes.len(), 1);
-        assert!(app.notes.undo().await);
+        app.notes
+            .dispatch(sheetah_model::notes_command::NotesCommand::Undo)
+            .await?;
         assert_eq!(app.notes.state().notes.len(), 2);
         Ok(())
     }
