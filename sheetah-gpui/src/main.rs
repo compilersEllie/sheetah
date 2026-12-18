@@ -5500,8 +5500,12 @@ mod tests {
                 let spreadsheet = window.entity(&cx).expect("screenshot entity");
                 spreadsheet.update(&mut cx, |this, cx| {
                     this.begin_column_editor(0, cx);
-                    this.session.set_column_editor_name("Amount");
-                    this.session.select_column_editor_kind(0);
+                    let _ = pollster::block_on(this.session.dispatch(
+                        sheetah_model::frontend::Command::SetDraftText("Amount".to_owned()),
+                    ));
+                    let _ = pollster::block_on(this.session.dispatch(
+                        sheetah_model::frontend::Command::SelectColumnEditorKindAt(0),
+                    ));
                     this.column_dropdown_open = true;
                     cx.notify();
                 });
@@ -5528,31 +5532,55 @@ mod tests {
                     app.spawn(async move |cx| {
                         let _ = tokio_handle
                             .spawn(async move {
-                                session.begin_column_editor(0);
-                                session.set_column_editor_name("Item");
-                                session.select_column_editor_kind(0);
                                 session
-                                    .commit_column_editor()
+                                    .dispatch(sheetah_model::frontend::Command::BeginColumnEditorAt(0))
+                                    .await
+                                    .expect("open column editor");
+                                session
+                                    .dispatch(sheetah_model::frontend::Command::SetDraftText("Item".to_owned()))
+                                    .await
+                                    .expect("set name");
+                                session
+                                    .dispatch(sheetah_model::frontend::Command::SelectColumnEditorKindAt(0))
+                                    .await
+                                    .expect("set kind");
+                                session
+                                    .dispatch(sheetah_model::frontend::Command::Commit)
                                     .await
                                     .expect("set demo column schema");
                                 for (row, text) in
                                     ["item10", "item2", "10", "2"].into_iter().enumerate()
                                 {
-                                    session.select_cell(0, row as u32);
-                                    session.start_edit();
-                                    session.pop_edit_char();
-                                    for character in text.chars() {
-                                        session.push_edit_char(character);
-                                    }
                                     session
-                                        .commit_edit()
+                                        .dispatch(sheetah_model::frontend::Command::SelectCell {
+                                            column: 0,
+                                            row: row as u32,
+                                        })
+                                        .await
+                                        .expect("select cell");
+                                    session
+                                        .dispatch(sheetah_model::frontend::Command::StartEdit)
+                                        .await
+                                        .expect("start edit");
+                                    session
+                                        .dispatch(sheetah_model::frontend::Command::SetDraftText(text.to_owned()))
+                                        .await
+                                        .expect("set draft");
+                                    session
+                                        .dispatch(sheetah_model::frontend::Command::Commit)
                                         .await
                                         .expect("commit demo cell for screenshot");
                                 }
                                 for _ in 0..cycles {
-                                    session.cycle_sort(0).await;
+                                    session
+                                        .dispatch(sheetah_model::frontend::Command::CycleSortAt(0))
+                                        .await
+                                        .expect("cycle sort");
                                 }
-                                session.select_cell(0, 0);
+                                session
+                                    .dispatch(sheetah_model::frontend::Command::SelectCell { column: 0, row: 0 })
+                                    .await
+                                    .expect("select origin");
                             })
                             .await;
                         weak.update(cx, |_, cx| cx.notify()).ok();
@@ -5626,30 +5654,48 @@ mod tests {
                 cx.update(|app| {
                     app.spawn(async move |cx| {
                         for (row, text) in ["10", "20", "30", "40"].into_iter().enumerate() {
-                            session.select_cell(0, row as u32);
-                            session.start_edit();
-                            session.pop_edit_char();
-                            for character in text.chars() {
-                                session.push_edit_char(character);
-                            }
                             session
-                                .commit_edit()
+                                .dispatch(sheetah_model::frontend::Command::SelectCell {
+                                    column: 0,
+                                    row: row as u32,
+                                })
+                                .await
+                                .expect("select cell");
+                            session
+                                .dispatch(sheetah_model::frontend::Command::StartEdit)
+                                .await
+                                .expect("start edit");
+                            session
+                                .dispatch(sheetah_model::frontend::Command::SetDraftText(text.to_owned()))
+                                .await
+                                .expect("set draft");
+                            session
+                                .dispatch(sheetah_model::frontend::Command::Commit)
                                 .await
                                 .expect("commit demo input for screenshot");
                         }
                         for (column, row, text) in [(1, 0, "=SUM(A1:A4)"), (1, 1, "=A1*2+5")] {
-                            session.select_cell(column, row);
-                            session.start_edit();
-                            session.pop_edit_char();
-                            for character in text.chars() {
-                                session.push_edit_char(character);
-                            }
                             session
-                                .commit_edit()
+                                .dispatch(sheetah_model::frontend::Command::SelectCell { column, row })
+                                .await
+                                .expect("select cell");
+                            session
+                                .dispatch(sheetah_model::frontend::Command::StartEdit)
+                                .await
+                                .expect("start edit");
+                            session
+                                .dispatch(sheetah_model::frontend::Command::SetDraftText(text.to_owned()))
+                                .await
+                                .expect("set draft");
+                            session
+                                .dispatch(sheetah_model::frontend::Command::Commit)
                                 .await
                                 .expect("commit demo formula for screenshot");
                         }
-                        session.select_cell(1, 0);
+                        session
+                            .dispatch(sheetah_model::frontend::Command::SelectCell { column: 1, row: 0 })
+                            .await
+                            .expect("select result");
                         weak.update(cx, |_, cx| cx.notify()).ok();
                     })
                     .detach();
