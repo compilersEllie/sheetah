@@ -48,6 +48,10 @@ jobs:
     - name: Check Markdown links
       run: python3 scripts/check_links.py
 
+    # Frontend domain mutations must go through session command dispatch.
+    - name: Check command dispatch
+      run: python3 scripts/check_command_dispatch.py
+
 
     # Docs-only changes still run this job, so the required "rust CI" check is
     # reported, but they stop here with success instead of installing packages
