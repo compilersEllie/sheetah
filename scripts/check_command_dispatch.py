@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Fail if frontends call SpreadsheetSession/NotesSession mutators directly.
+"""Fail if frontends call non-allowed SpreadsheetSession/NotesSession methods directly.
 
 Domain mutations must go through SpreadsheetSession::dispatch(Command::...)
 or NotesSession::dispatch(NotesCommand::...) so undo/redo and P2P sync can
-hook into command handling. Read/query methods and constructors are fine.
+hook into command handling. Read/query/construct/dispatch APIs are allowlisted.
 """
 from __future__ import annotations
 
@@ -18,100 +18,102 @@ FRONTENDS = [
     ROOT / "sheetah-parallax/src",
 ]
 
-# Direct mutator calls that must not appear outside sheetah-model.
-# Keep this list tight and intentional; add names when a new mutating session
-# method is introduced.
-FORBIDDEN = [
-    # spreadsheet mutators
-    "set_edit_draft",
-    "set_rename_draft",
-    "set_view_rename_draft",
-    "set_column_editor_name",
-    "set_path_draft",
-    "set_palette_query",
-    "set_tag_filter_draft",
-    "set_command_step_draft",
-    "begin_column_editor",
-    "begin_rename",
-    "begin_view_rename",
-    "begin_import_csv",
-    "begin_export_csv",
-    "begin_filter",
-    "begin_tag_filter",
-    "begin_command_palette",
-    "begin_multi_step",
-    "commit_column_editor",
-    "commit_view_rename",
-    "commit_rename",
-    "commit_edit",
-    "create_table",
-    "create_view",
-    "delete_view",
-    "select_view",
-    "delete_table",
-    "delete_row",
-    "delete_column",
-    "insert_row_at",
-    "insert_column_at",
-    "move_column",
-    "add_row",
-    "add_column",
-    "select_cell",
-    "start_edit",
-    "push_edit_char",
-    "pop_edit_char",
-    "push_path_char",
-    "push_filter_char",
-    "push_palette_char",
-    "cycle_column_editor_kind",
-    "select_column_editor_kind",
-    "take_theme_request",
-    # notes mutators
-    "set_draft",
-    "insert_text",
-    "backspace",
-    "move_cursor",
-    "cursor_to_line",
-    "ensure_editing",
-    "begin_search",
-    "rename_note",
-    "create_note",
-    "delete_note",
-    "restore_note",
-    "run_search",
-]
+# Allowed direct calls on session/notes receivers from frontends.
+# Keep this as an allowlist: new session methods must be intentionally classified.
+ALLOWED = {
+    # construction / lifecycle / command boundary
+    "new",
+    "open",
+    "dispatch",
+    # spreadsheet read/query APIs
+    "state",
+    "with_state",
+    "table_id",
+    "active_view_id",
+    "selected_column",
+    "selected_row",
+    "column_heading",
+    "column_schema",
+    "desired_column_widths",
+    "displayed_cell",
+    "is_selected",
+    "path_prompt_label",
+    "active_view_name",
+    "tables",
+    "cells",
+    "column_editor",
+    "active_table_name",
+    "has_command_step",
+    "palette_or_step_open",
+    "input_mode",
+    "workspace_dir",
+    "next_view_name",
+    "theme_request",
+    "snapshot_table",
+    "path_prompt",
+    # notes read/query APIs
+    "notes",
+    "selected_note",
+    "selected_uid",
+    "note_count",
+    "visible_notes",
+    "visible_note_id_at",
+    "visible_note_count",
+    "note_summaries",
+    "next_note_name",
+    "transclusion_for_name",
+    "active_line_range",
+    "displayed_source",
+    "draft_body",
+    "media_path",
+    "first_note_link_target",
+    "note_source",
+    "draft_line",
+    "last_opened_note",
+    "body_line_offset",
+    "workspace_root",
+    "is_dirty",
+    # common Rust/utility methods (not session mutators)
+    "clone",
+    "as_ref",
+    "to_string",
+    "into",
+}
 
-# Matches session/notes receiver followed by a forbidden method call.
-# Intentionally narrow to avoid false positives on UI helper methods.
+# Match direct session/notes receiver (not `app.notes...` / `foo.session...` chains).
 CALL_RE = re.compile(
-    r"\b(?:session|notes|spreadsheet|sheet)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*\("
+    r"(?<![.\w])(?:self\.session|this\.session|self\.notes|this\.notes|session|notes)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*\("
 )
 
 
 def main() -> int:
     bad: list[str] = []
-    forbidden = set(FORBIDDEN)
     for base in FRONTENDS:
         if not base.exists():
             continue
         for path in sorted(base.rglob("*.rs")):
+            in_tests = False
             for lineno, line in enumerate(path.read_text().splitlines(), 1):
                 stripped = line.strip()
+                if stripped.startswith("#[cfg(test)]"):
+                    in_tests = True
+                if in_tests:
+                    continue
                 if stripped.startswith("//"):
                     continue
                 for m in CALL_RE.finditer(line):
                     name = m.group(1)
-                    if name in forbidden:
+                    if name not in ALLOWED:
                         rel = path.relative_to(ROOT)
                         bad.append(
-                            f"{rel}:{lineno}: direct mutator call `{name}()`; dispatch a command instead"
+                            f"{rel}:{lineno}: non-allowlisted session call `{name}()`; use dispatch() for mutations or add a read API to the allowlist"
                         )
     if bad:
         print("command-dispatch check failed:\n", file=sys.stderr)
         for item in bad:
             print(item, file=sys.stderr)
         print(
-            "\nUse SpreadsheetSession::dispatch(Command::...) / NotesSession::dispatch(NotesCommand::...).",
+            "\nUse SpreadsheetSession::dispatch(Command::...) / NotesSession::dispatch(NotesCommand::...) for mutations.",
             file=sys.stderr,
         )
         return 1
