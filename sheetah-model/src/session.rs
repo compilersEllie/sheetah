@@ -234,7 +234,7 @@ impl SpreadsheetState {
 
     /// The active view's definition: the view whose stored id is `active_view`, falling back to
     /// the first listed view for states assembled before a load.
-    pub fn active_view_definition(&self) -> Option<&crate::view::ViewDefinition> {
+    pub(crate) fn active_view_definition(&self) -> Option<&crate::view::ViewDefinition> {
         self.views
             .iter()
             .find(|view| view.id == self.active_view)
@@ -247,7 +247,7 @@ impl SpreadsheetState {
             .map_or("default", |view| view.name.as_str())
     }
 
-    pub fn current_cell(&self) -> &str {
+    pub(crate) fn current_cell(&self) -> &str {
         self.cells
             .get(self.stored_row(self.selected.row.raw()) as usize)
             .and_then(|row| row.get(self.selected.column.raw() as usize))
@@ -255,7 +255,7 @@ impl SpreadsheetState {
     }
 
     /// Map a display row index to the index of the row in `cells`.
-    pub fn stored_row(&self, display_row: u32) -> u32 {
+    pub(crate) fn stored_row(&self, display_row: u32) -> u32 {
         self.row_order
             .get(display_row as usize)
             .copied()
@@ -336,7 +336,7 @@ impl SpreadsheetState {
 
     /// Desired width in characters for a column: wide enough for its heading or any displayed
     /// value, capped so one long cell cannot hide the rest of the grid.
-    pub fn desired_column_width(&self, column: u32) -> usize {
+    pub(crate) fn desired_column_width(&self, column: u32) -> usize {
         let heading = capped_char_count(&self.column_heading(column));
         let value = self
             .cells
@@ -776,7 +776,7 @@ impl SpreadsheetSession {
     /// Attach the multi-backend workspace this session switches between.
     /// `dir` is where the workspace config persists (backend add/remove
     /// rewrites it); `None` keeps the workspace in memory only.
-    pub fn attach_workspace(
+    pub(crate) fn attach_workspace(
         &self,
         workspace: Arc<RwLock<Workspace>>,
         dir: Option<PathBuf>,
@@ -824,7 +824,7 @@ impl SpreadsheetSession {
     }
 
     /// Name of the backend the session is currently running on, if opened.
-    pub fn active_backend_name(&self) -> Option<String> {
+    pub(crate) fn active_backend_name(&self) -> Option<String> {
         self.state
             .lock()
             .expect("session state lock")
@@ -1191,7 +1191,7 @@ impl SpreadsheetSession {
     }
 
     /// Whether the command palette is open.
-    pub fn has_command_palette(&self) -> bool {
+    pub(crate) fn has_command_palette(&self) -> bool {
         self.with_state(|state| state.command_palette.is_some())
     }
 
@@ -1221,7 +1221,7 @@ impl SpreadsheetSession {
     }
 
     /// `(columns, rows)` of the display grid.
-    pub fn dimensions(&self) -> (usize, usize) {
+    pub(crate) fn dimensions(&self) -> (usize, usize) {
         self.with_state(|state| (state.cells.first().map_or(0, Vec::len), state.cells.len()))
     }
 
@@ -1282,7 +1282,7 @@ impl SpreadsheetSession {
         self.try_apply(guard, expected, |state| state.status = status);
     }
 
-    pub fn select_cell(&self, column: u32, row: u32) {
+    pub(crate) fn select_cell(&self, column: u32, row: u32) {
         let mut state = self.state.lock().expect("session state lock");
         state.selected = Pos {
             column: Index::new(column),
@@ -1376,7 +1376,7 @@ impl SpreadsheetSession {
 
     /// Open a filter draft for `column`, seeded with the column's current filter text. The draft
     /// is a Grid sub-mode, like the tag filter: Enter applies it, Escape cancels.
-    pub fn begin_filter(&self, column: u32) {
+    pub(crate) fn begin_filter(&self, column: u32) {
         let mut state = self.state.lock().expect("session state lock");
         if state.table_id.is_none() || state.column_field_ids.get(column as usize).is_none() {
             return;
@@ -1394,7 +1394,7 @@ impl SpreadsheetSession {
         }
     }
 
-    pub fn push_filter_char(&self, character: char) {
+    pub(crate) fn push_filter_char(&self, character: char) {
         if let Some(draft) = self
             .state
             .lock()
@@ -1406,7 +1406,7 @@ impl SpreadsheetSession {
         }
     }
 
-    pub fn set_filter_draft(&self, text: impl Into<String>) {
+    pub(crate) fn set_filter_draft(&self, text: impl Into<String>) {
         if let Some(draft) = self
             .state
             .lock()
@@ -1418,7 +1418,7 @@ impl SpreadsheetSession {
         }
     }
 
-    pub fn pop_filter_char(&self) {
+    pub(crate) fn pop_filter_char(&self) {
         if let Some(draft) = self
             .state
             .lock()
@@ -1430,7 +1430,7 @@ impl SpreadsheetSession {
         }
     }
 
-    pub fn cancel_filter(&self) {
+    pub(crate) fn cancel_filter(&self) {
         let mut state = self.state.lock().expect("session state lock");
         if state.filter_draft.take().is_none() {
             return;
@@ -1782,7 +1782,7 @@ impl SpreadsheetSession {
 
     /// Open a rename draft for the active view, seeded with its current name. A table rename
     /// draft is discarded so only one rename can be in progress at a time.
-    pub fn begin_view_rename(&self) {
+    pub(crate) fn begin_view_rename(&self) {
         self.bump(Guard::Rename);
         let mut state = self.state.lock().expect("session state lock");
         if state.table_id.is_none() {
@@ -1796,7 +1796,7 @@ impl SpreadsheetSession {
         state.draft.clear();
     }
 
-    pub fn push_view_rename_char(&self, character: char) {
+    pub(crate) fn push_view_rename_char(&self, character: char) {
         self.state
             .lock()
             .expect("session state lock")
@@ -1804,7 +1804,7 @@ impl SpreadsheetSession {
             .push(character);
     }
 
-    pub fn pop_view_rename_char(&self) {
+    pub(crate) fn pop_view_rename_char(&self) {
         self.state
             .lock()
             .expect("session state lock")
@@ -1812,7 +1812,7 @@ impl SpreadsheetSession {
             .pop();
     }
 
-    pub fn cancel_view_rename(&self) {
+    pub(crate) fn cancel_view_rename(&self) {
         self.bump(Guard::Rename);
         let mut state = self.state.lock().expect("session state lock");
         state.renaming_view = false;
@@ -1874,7 +1874,7 @@ impl SpreadsheetSession {
         Ok(())
     }
 
-    pub fn begin_rename(&self) {
+    pub(crate) fn begin_rename(&self) {
         self.bump(Guard::Rename);
         let mut state = self.state.lock().expect("session state lock");
         if state.table_id.is_none() {
@@ -1888,7 +1888,7 @@ impl SpreadsheetSession {
         state.draft.clear();
     }
 
-    pub fn push_rename_char(&self, character: char) {
+    pub(crate) fn push_rename_char(&self, character: char) {
         self.state
             .lock()
             .expect("session state lock")
@@ -1896,7 +1896,7 @@ impl SpreadsheetSession {
             .push(character);
     }
 
-    pub fn pop_rename_char(&self) {
+    pub(crate) fn pop_rename_char(&self) {
         self.state
             .lock()
             .expect("session state lock")
@@ -1904,7 +1904,7 @@ impl SpreadsheetSession {
             .pop();
     }
 
-    pub fn cancel_rename(&self) {
+    pub(crate) fn cancel_rename(&self) {
         self.bump(Guard::Rename);
         let mut state = self.state.lock().expect("session state lock");
         state.renaming = false;
@@ -1912,29 +1912,29 @@ impl SpreadsheetSession {
         state.status = "ready".to_string();
     }
 
-    pub fn begin_tag_filter(&self) {
+    pub(crate) fn begin_tag_filter(&self) {
         let mut state = self.state.lock().expect("session state lock");
         state.tag_filter_editing = true;
         state.status = "ready".to_string();
     }
 
-    pub fn push_tag_filter_char(&self, ch: char) {
+    pub(crate) fn push_tag_filter_char(&self, ch: char) {
         let mut state = self.state.lock().expect("session state lock");
         state.tag_filter_editing = true;
         state.tag_filter_draft.push(ch);
     }
 
-    pub fn set_tag_filter_draft(&self, text: impl Into<String>) {
+    pub(crate) fn set_tag_filter_draft(&self, text: impl Into<String>) {
         let mut state = self.state.lock().expect("session state lock");
         state.tag_filter_editing = true;
         state.tag_filter_draft = text.into();
     }
-    pub fn pop_tag_filter_char(&self) {
+    pub(crate) fn pop_tag_filter_char(&self) {
         let mut state = self.state.lock().expect("session state lock");
         state.tag_filter_draft.pop();
     }
 
-    pub fn cancel_tag_filter(&self) {
+    pub(crate) fn cancel_tag_filter(&self) {
         let mut state = self.state.lock().expect("session state lock");
         state.tag_filter_editing = false;
         state.tag_filter_draft.clear();
@@ -1986,7 +1986,7 @@ impl SpreadsheetSession {
     }
 
     /// Open the editor for a column heading. Existing cell/table-name drafts are discarded.
-    pub fn begin_column_editor(&self, column: u32) {
+    pub(crate) fn begin_column_editor(&self, column: u32) {
         {
             let mut state = self.state.lock().expect("session state lock");
             if state.table_id.is_none() || state.column_field_ids.get(column as usize).is_none() {
@@ -2018,7 +2018,7 @@ impl SpreadsheetSession {
         self.bump(Guard::Data);
     }
 
-    pub fn set_column_editor_name(&self, text: impl Into<String>) {
+    pub(crate) fn set_column_editor_name(&self, text: impl Into<String>) {
         if let Some(editor) = self
             .state
             .lock()
@@ -2034,26 +2034,26 @@ impl SpreadsheetSession {
     /// field syncs whole strings (IME-backed fields) instead of driving the
     /// char-level edit API keystroke by keystroke; call `start_edit` first
     /// when the editor should open on the selected cell.
-    pub fn set_edit_draft(&self, text: impl Into<String>) {
+    pub(crate) fn set_edit_draft(&self, text: impl Into<String>) {
         self.state.lock().expect("session state lock").draft = text.into();
     }
 
     /// Replace the table rename draft wholesale (whole-string field sync, as
     /// with `set_edit_draft`); call `begin_rename` first.
-    pub fn set_rename_draft(&self, text: impl Into<String>) {
+    pub(crate) fn set_rename_draft(&self, text: impl Into<String>) {
         self.state.lock().expect("session state lock").rename_draft = text.into();
     }
 
     /// Replace the view rename draft wholesale (whole-string field sync); call
     /// `begin_view_rename` first.
-    pub fn set_view_rename_draft(&self, text: impl Into<String>) {
+    pub(crate) fn set_view_rename_draft(&self, text: impl Into<String>) {
         self.state
             .lock()
             .expect("session state lock")
             .view_rename_draft = text.into();
     }
 
-    pub fn push_column_editor_char(&self, character: char) {
+    pub(crate) fn push_column_editor_char(&self, character: char) {
         if let Some(editor) = self
             .state
             .lock()
@@ -2065,7 +2065,7 @@ impl SpreadsheetSession {
         }
     }
 
-    pub fn pop_column_editor_char(&self) {
+    pub(crate) fn pop_column_editor_char(&self) {
         if let Some(editor) = self
             .state
             .lock()
@@ -2078,7 +2078,7 @@ impl SpreadsheetSession {
     }
 
     /// Move the type dropdown by `delta`, wrapping around the available kinds.
-    pub fn cycle_column_editor_kind(&self, delta: i32) {
+    pub(crate) fn cycle_column_editor_kind(&self, delta: i32) {
         if let Some(editor) = self
             .state
             .lock()
@@ -2092,7 +2092,7 @@ impl SpreadsheetSession {
     }
 
     /// Select a dropdown entry by index, ignoring out-of-range clicks.
-    pub fn select_column_editor_kind(&self, index: usize) {
+    pub(crate) fn select_column_editor_kind(&self, index: usize) {
         if index >= ColumnKind::OPTIONS.len() {
             return;
         }
@@ -2107,7 +2107,7 @@ impl SpreadsheetSession {
         }
     }
 
-    pub fn cancel_column_editor(&self) {
+    pub(crate) fn cancel_column_editor(&self) {
         let was_open = self
             .state
             .lock()
@@ -2269,7 +2269,7 @@ impl SpreadsheetSession {
         Ok(())
     }
 
-    pub fn start_edit(&self) {
+    pub(crate) fn start_edit(&self) {
         let mut state = self.state.lock().expect("session state lock");
         if state.table_id.is_none() {
             return;
@@ -2287,7 +2287,7 @@ impl SpreadsheetSession {
             .unwrap_or_else(|| state.current_cell().to_string());
     }
 
-    pub fn push_edit_char(&self, character: char) {
+    pub(crate) fn push_edit_char(&self, character: char) {
         self.state
             .lock()
             .expect("session state lock")
@@ -2295,11 +2295,11 @@ impl SpreadsheetSession {
             .push(character);
     }
 
-    pub fn pop_edit_char(&self) {
+    pub(crate) fn pop_edit_char(&self) {
         self.state.lock().expect("session state lock").draft.pop();
     }
 
-    pub fn cancel_edit(&self) {
+    pub(crate) fn cancel_edit(&self) {
         if !self.state.lock().expect("session state lock").editing {
             return;
         }
@@ -2313,7 +2313,7 @@ impl SpreadsheetSession {
         }
     }
 
-    pub fn move_selection(&self, column_delta: i32, row_delta: i32) {
+    pub(crate) fn move_selection(&self, column_delta: i32, row_delta: i32) {
         let mut state = self.state.lock().expect("session state lock");
         let columns = state.cells.first().map_or(0, Vec::len) as i32;
         // Rows clamp to the visible rows, not the stored ones: a filter can hide rows the
@@ -2966,13 +2966,13 @@ impl SpreadsheetSession {
     }
 
     /// Start typing a path to import a CSV file from. Any open editor or draft is discarded.
-    pub fn begin_import_csv(&self) {
+    pub(crate) fn begin_import_csv(&self) {
         self.begin_path_prompt(PathPrompt::ImportCsv);
     }
 
     /// Start typing a path to export the active table to as CSV. Any open editor or draft is
     /// discarded.
-    pub fn begin_export_csv(&self) {
+    pub(crate) fn begin_export_csv(&self) {
         self.begin_path_prompt(PathPrompt::ExportCsv);
     }
 
@@ -2993,7 +2993,7 @@ impl SpreadsheetSession {
         }
     }
 
-    pub fn push_path_char(&self, character: char) {
+    pub(crate) fn push_path_char(&self, character: char) {
         self.state
             .lock()
             .expect("session state lock")
@@ -3001,7 +3001,7 @@ impl SpreadsheetSession {
             .push(character);
     }
 
-    pub fn pop_path_char(&self) {
+    pub(crate) fn pop_path_char(&self) {
         self.state
             .lock()
             .expect("session state lock")
@@ -3011,11 +3011,11 @@ impl SpreadsheetSession {
 
     /// Replace the path draft wholesale (native file dialogs sync back this
     /// way, mirroring `set_command_step_draft`).
-    pub fn set_path_draft(&self, text: impl Into<String>) {
+    pub(crate) fn set_path_draft(&self, text: impl Into<String>) {
         self.state.lock().expect("session state lock").path_draft = text.into();
     }
 
-    pub fn cancel_path_prompt(&self) {
+    pub(crate) fn cancel_path_prompt(&self) {
         let mut state = self.state.lock().expect("session state lock");
         state.path_prompt = None;
         state.path_draft.clear();
@@ -3151,7 +3151,7 @@ impl SpreadsheetSession {
     }
 
     /// Open the command palette in Grid mode. Every other mode already owns input.
-    pub fn begin_command_palette(&self) {
+    pub(crate) fn begin_command_palette(&self) {
         let mut state = self.state.lock().expect("session state lock");
         if state.input_mode() != InputMode::Grid {
             return;
@@ -3159,7 +3159,7 @@ impl SpreadsheetSession {
         state.command_palette = Some(crate::command::CommandPalette::open(&state));
     }
 
-    pub fn push_palette_char(&self, character: char) {
+    pub(crate) fn push_palette_char(&self, character: char) {
         let mut state = self.state.lock().expect("session state lock");
         let Some(palette) = state.command_palette.as_mut() else {
             return;
@@ -3168,7 +3168,7 @@ impl SpreadsheetSession {
         refresh_command_palette(&mut state);
     }
 
-    pub fn pop_palette_char(&self) {
+    pub(crate) fn pop_palette_char(&self) {
         let mut state = self.state.lock().expect("session state lock");
         let Some(palette) = state.command_palette.as_mut() else {
             return;
@@ -3179,7 +3179,7 @@ impl SpreadsheetSession {
 
     /// Replace the palette query wholesale (whole-string field sync for
     /// IME-backed palette fields) and re-rank the entries.
-    pub fn set_palette_query(&self, text: impl Into<String>) {
+    pub(crate) fn set_palette_query(&self, text: impl Into<String>) {
         let text = text.into();
         let mut state = self.state.lock().expect("session state lock");
         if let Some(palette) = state.command_palette.as_mut() {
@@ -3188,7 +3188,7 @@ impl SpreadsheetSession {
         refresh_command_palette(&mut state);
     }
 
-    pub fn move_palette_selection(&self, delta: i32) {
+    pub(crate) fn move_palette_selection(&self, delta: i32) {
         if let Some(palette) = self
             .state
             .lock()
@@ -3201,7 +3201,7 @@ impl SpreadsheetSession {
     }
 
     /// Highlight one palette row, ignoring out-of-range clicks.
-    pub fn select_palette_entry(&self, index: usize) {
+    pub(crate) fn select_palette_entry(&self, index: usize) {
         let mut state = self.state.lock().expect("session state lock");
         if let Some(palette) = state.command_palette.as_mut()
             && index < palette.entries.len()
@@ -3210,7 +3210,7 @@ impl SpreadsheetSession {
         }
     }
 
-    pub fn cancel_command_palette(&self) {
+    pub(crate) fn cancel_command_palette(&self) {
         self.state
             .lock()
             .expect("session state lock")
@@ -3220,7 +3220,7 @@ impl SpreadsheetSession {
     /// Start the multi-step flow registered under `id` in Grid mode (the mode
     /// a palette selection runs in, and the only mode that owns no draft).
     /// Unknown ids and flows with nothing to choose are no-ops.
-    pub fn begin_multi_step(&self, id: &'static str) {
+    pub(crate) fn begin_multi_step(&self, id: &'static str) {
         let mut state = self.state.lock().expect("session state lock");
         if state.input_mode() != InputMode::Grid {
             return;
@@ -3232,7 +3232,7 @@ impl SpreadsheetSession {
         state.command_step = Some(step);
     }
 
-    pub fn push_command_step_char(&self, character: char) {
+    pub(crate) fn push_command_step_char(&self, character: char) {
         let mut state = self.state.lock().expect("session state lock");
         if let Some(step) = state.command_step.as_mut() {
             step.draft.push(character);
@@ -3240,7 +3240,7 @@ impl SpreadsheetSession {
         }
     }
 
-    pub fn pop_command_step_char(&self) {
+    pub(crate) fn pop_command_step_char(&self) {
         let mut state = self.state.lock().expect("session state lock");
         if let Some(step) = state.command_step.as_mut() {
             step.draft.pop();
@@ -3250,7 +3250,7 @@ impl SpreadsheetSession {
 
     /// Replace the step draft wholesale (touch frontends sync a text field
     /// this way, mirroring `push_palette_char` syncing).
-    pub fn set_command_step_draft(&self, text: impl Into<String>) {
+    pub(crate) fn set_command_step_draft(&self, text: impl Into<String>) {
         let mut state = self.state.lock().expect("session state lock");
         if let Some(step) = state.command_step.as_mut() {
             step.draft = text.into();
@@ -3258,7 +3258,7 @@ impl SpreadsheetSession {
         }
     }
 
-    pub fn move_command_step_selection(&self, delta: i32) {
+    pub(crate) fn move_command_step_selection(&self, delta: i32) {
         if let Some(step) = self
             .state
             .lock()
@@ -3272,7 +3272,7 @@ impl SpreadsheetSession {
 
     /// Highlight one filtered step option, ignoring out-of-range taps. Touch
     /// frontends pair this with a `Commit` dispatch to answer the step.
-    pub fn select_command_step_option(&self, index: usize) {
+    pub(crate) fn select_command_step_option(&self, index: usize) {
         let mut state = self.state.lock().expect("session state lock");
         if let Some(step) = state.command_step.as_mut()
             && index < step.filtered_options().len()
@@ -3281,7 +3281,7 @@ impl SpreadsheetSession {
         }
     }
 
-    pub fn cancel_command_step(&self) {
+    pub(crate) fn cancel_command_step(&self) {
         let mut state = self.state.lock().expect("session state lock");
         state.command_step = None;
         if state.status.starts_with("error:") {
@@ -3419,7 +3419,7 @@ impl SpreadsheetSession {
     /// `/regex/`), through the maintained trigram index. Stores the hits in
     /// state, selects the first visible one, and reports the count in the
     /// status. An invalid regex reports an error and matches nothing.
-    pub fn search_cells(&self, raw_query: &str) -> Vec<CellHit> {
+    pub(crate) fn search_cells(&self, raw_query: &str) -> Vec<CellHit> {
         use crate::search_index::{TextSearchIndex, parse_search_query};
         let query = parse_search_query(raw_query);
         let (version, table_id, cells) = {
@@ -4017,7 +4017,7 @@ impl SpreadsheetSession {
     /// Take a theme stem recorded by the `appearance.theme` flow, if the
     /// frontend has not applied it yet. Frontends call this after dispatch
     /// completes a flow, then swap their palette and persist the choice.
-    pub fn take_theme_request(&self) -> Option<String> {
+    pub(crate) fn take_theme_request(&self) -> Option<String> {
         self.state
             .lock()
             .expect("session state lock")
@@ -5301,7 +5301,10 @@ pub fn error_status(error: &SheetahError) -> String {
     }
 }
 
-pub fn tag_results_from_items(items: &[TaggedItem], tables: &[TableSummary]) -> Vec<TableSummary> {
+pub(crate) fn tag_results_from_items(
+    items: &[TaggedItem],
+    tables: &[TableSummary],
+) -> Vec<TableSummary> {
     let mut results = Vec::new();
     for item in items {
         match item {
@@ -5337,7 +5340,7 @@ fn startup_table_id(active: Option<TableId>, tables: &[TableSummary]) -> Option<
         .or_else(|| tables.first().map(|table| table.id))
 }
 
-pub fn next_table_name(tables: &[TableSummary]) -> String {
+pub(crate) fn next_table_name(tables: &[TableSummary]) -> String {
     (1..)
         .map(|index| format!("Sheet{index}"))
         .find(|name| tables.iter().all(|table| table.name != *name))
@@ -5443,7 +5446,7 @@ pub fn spreadsheet_column_name(index: usize) -> String {
 
 /// A named table with a `columns` x `rows` grid. Columns and rows draw field ids from one shared
 /// space, as the seeded 4x4 table does; ids beyond one axis's extent serve only the other axis.
-pub fn new_table(name: &str, columns: usize, rows: usize) -> Result<Table> {
+pub(crate) fn new_table(name: &str, columns: usize, rows: usize) -> Result<Table> {
     let mut table = Table::named(TableName {
         name: Some(name.to_string()),
         clash: 0,
@@ -5462,7 +5465,7 @@ pub fn new_table(name: &str, columns: usize, rows: usize) -> Result<Table> {
     Ok(table)
 }
 
-pub fn seed_table() -> Result<Table> {
+pub(crate) fn seed_table() -> Result<Table> {
     new_table("Sheet1", 4, 4)
 }
 

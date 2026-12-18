@@ -117,7 +117,7 @@ impl NotesState {
     }
 
     /// True while an edit session has changes the note does not yet have on disk.
-    pub fn is_dirty(&self) -> bool {
+    pub(crate) fn is_dirty(&self) -> bool {
         self.editing && self.draft != self.source
     }
 
@@ -177,7 +177,7 @@ impl NotesState {
 
     /// The note answering to a link target name or alias slug, if one is in the list. Frontends
     /// resolving Markdown targets use this instead of constructing identities from names.
-    pub fn note_id_for_name(&self, target: &str) -> Option<NoteId> {
+    pub(crate) fn note_id_for_name(&self, target: &str) -> Option<NoteId> {
         let slug = normalize_note_id(target)?;
         self.notes
             .iter()
@@ -860,7 +860,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// rendered surface). The draft already mirrors the saved source while
     /// not editing (load/commit/cancel invariants), so this only flips the
     /// flag and clamps the cursor into the draft.
-    pub fn ensure_editing(&self) {
+    pub(crate) fn ensure_editing(&self) {
         let mut state = self.state.lock().expect("notes state lock");
         if state.selected.is_none() || state.editing {
             return;
@@ -873,7 +873,7 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Begin editing the selected note with the saved source as the initial draft.
-    pub fn start_edit(&self) {
+    pub(crate) fn start_edit(&self) {
         let mut state = self.state.lock().expect("notes state lock");
         if state.selected.is_none() {
             return;
@@ -889,7 +889,7 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Replace the whole editor draft, used by single-line widgets. The cursor moves to the end.
-    pub fn set_draft(&self, text: impl Into<String>) {
+    pub(crate) fn set_draft(&self, text: impl Into<String>) {
         let mut state = self.state.lock().expect("notes state lock");
         let text = text.into();
         state.cursor = cursor_for_char_offset(&text, usize::MAX);
@@ -900,7 +900,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Insert text at the cursor, replacing any selection. The cursor lands after the insert, so
     /// pasting multi-line text works like every editor.
-    pub fn insert_text(&self, text: &str) {
+    pub(crate) fn insert_text(&self, text: &str) {
         let mut state = self.state.lock().expect("notes state lock");
         if !state.editing {
             return;
@@ -918,7 +918,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Delete the selection, or the character before the cursor when nothing is selected. At
     /// column zero this joins the previous line.
-    pub fn backspace(&self) {
+    pub(crate) fn backspace(&self) {
         let mut state = self.state.lock().expect("notes state lock");
         if !state.editing {
             return;
@@ -944,7 +944,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Delete the selection, or the character after the cursor when nothing is selected. At the
     /// end of a line this joins the next line.
-    pub fn delete_forward(&self) {
+    pub(crate) fn delete_forward(&self) {
         let mut state = self.state.lock().expect("notes state lock");
         if !state.editing {
             return;
@@ -971,7 +971,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Move the cursor; `extend` turns the movement into a selection edit, anchored where it
     /// started.
-    pub fn move_cursor(&self, movement: CursorMovement, extend: bool) {
+    pub(crate) fn move_cursor(&self, movement: CursorMovement, extend: bool) {
         let mut state = self.state.lock().expect("notes state lock");
         let origin = state.cursor;
         state.cursor = crate::cursor::move_cursor(&state.draft, state.cursor, movement);
@@ -983,7 +983,7 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Select the whole draft.
-    pub fn select_all(&self) {
+    pub(crate) fn select_all(&self) {
         let mut state = self.state.lock().expect("notes state lock");
         state.selection_anchor = Some(Cursor::default());
         state.cursor = cursor_for_char_offset(&state.draft, usize::MAX);
@@ -991,7 +991,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Place the cursor on a line, keeping the column where the line allows it. Line clicks use
     /// this; a plain click also clears the selection.
-    pub fn cursor_to_line(&self, line: usize) {
+    pub(crate) fn cursor_to_line(&self, line: usize) {
         let mut state = self.state.lock().expect("notes state lock");
         state.cursor = clamp_cursor(
             &state.draft,
@@ -1159,7 +1159,7 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Discard the draft and invalidate any in-flight save.
-    pub fn cancel_edit(&self) {
+    pub(crate) fn cancel_edit(&self) {
         if !self.state.lock().expect("notes state lock").editing {
             return;
         }
@@ -1181,7 +1181,7 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Open the tag search input, seeding it with the active filter.
-    pub fn begin_tag_filter(&self) {
+    pub(crate) fn begin_tag_filter(&self) {
         let mut state = self.state.lock().expect("notes state lock");
         state.tag_filter_editing = true;
         state.tag_filter_draft = draft_for(state.tag_filter.as_deref());
@@ -1190,20 +1190,20 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
-    pub fn push_tag_filter_char(&self, character: char) {
+    pub(crate) fn push_tag_filter_char(&self, character: char) {
         let mut state = self.state.lock().expect("notes state lock");
         state.tag_filter_editing = true;
         state.tag_filter_draft.push(character);
     }
 
     /// Replace the whole tag query, used by single-line widgets and paste handlers.
-    pub fn set_tag_filter_draft(&self, text: impl Into<String>) {
+    pub(crate) fn set_tag_filter_draft(&self, text: impl Into<String>) {
         let mut state = self.state.lock().expect("notes state lock");
         state.tag_filter_editing = true;
         state.tag_filter_draft = text.into();
     }
 
-    pub fn pop_tag_filter_char(&self) {
+    pub(crate) fn pop_tag_filter_char(&self) {
         self.state
             .lock()
             .expect("notes state lock")
@@ -1211,7 +1211,7 @@ impl<S: NoteStore> NotesSession<S> {
             .pop();
     }
 
-    pub fn cancel_tag_filter(&self) {
+    pub(crate) fn cancel_tag_filter(&self) {
         let mut state = self.state.lock().expect("notes state lock");
         state.tag_filter_editing = false;
         state.tag_filter_draft = draft_for(state.tag_filter.as_deref());
@@ -1252,7 +1252,7 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Open the unified search overlay with an empty query (every note
     /// listed; typing narrows by title/alias/tag and adds body matches).
-    pub fn begin_search(&self) {
+    pub(crate) fn begin_search(&self) {
         let mut state = self.state.lock().expect("notes state lock");
         state.search_mode = Some(NotesSearchMode::Search);
         state.search_query.clear();
@@ -1265,13 +1265,13 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Open the unified search (alias for the Ctrl+P chord and existing
     /// quick-switch call sites; there is one search UI now).
-    pub fn begin_quick_switch(&self) {
+    pub(crate) fn begin_quick_switch(&self) {
         self.begin_search();
     }
 
     /// Open the unified search (alias for the Ctrl+F chord and existing
     /// full-text call sites; there is one search UI now).
-    pub fn begin_full_text_search(&self) {
+    pub(crate) fn begin_full_text_search(&self) {
         self.begin_search();
     }
 
@@ -1322,7 +1322,7 @@ impl<S: NoteStore> NotesSession<S> {
         Ok(body_hits_from_index(query, &cache.summaries, &cache.index))
     }
 
-    pub fn push_search_char(&self, character: char) {
+    pub(crate) fn push_search_char(&self, character: char) {
         let mut state = self.state.lock().expect("notes state lock");
         if state.search_mode.is_none() {
             return;
@@ -1330,7 +1330,7 @@ impl<S: NoteStore> NotesSession<S> {
         state.search_query.push(character);
     }
 
-    pub fn pop_search_char(&self) {
+    pub(crate) fn pop_search_char(&self) {
         self.state
             .lock()
             .expect("notes state lock")
@@ -1339,7 +1339,7 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Replace the whole search query, used by single-line widgets and paste handlers.
-    pub fn set_search_query(&self, text: impl Into<String>) {
+    pub(crate) fn set_search_query(&self, text: impl Into<String>) {
         let mut state = self.state.lock().expect("notes state lock");
         if state.search_mode.is_none() {
             return;
@@ -1348,7 +1348,7 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Close the find overlay and discard its results.
-    pub fn cancel_search(&self) {
+    pub(crate) fn cancel_search(&self) {
         let mut state = self.state.lock().expect("notes state lock");
         state.search_mode = None;
         state.search_query.clear();
@@ -1357,7 +1357,7 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Move the highlighted search result, wrapping around the list.
-    pub fn move_search_selection(&self, direction: i32) {
+    pub(crate) fn move_search_selection(&self, direction: i32) {
         let mut state = self.state.lock().expect("notes state lock");
         let count = state.search_results.len();
         if count == 0 {
@@ -1521,13 +1521,13 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Start editing one frontmatter property inline, seeding the draft from its current value.
-    pub fn begin_property_edit(&self, key: FrontmatterKey) {
+    pub(crate) fn begin_property_edit(&self, key: FrontmatterKey) {
         let mut state = self.state.lock().expect("notes state lock");
         let draft = key.display_value(&state.frontmatter);
         state.property_edit = Some(PropertyEdit { key, draft });
     }
 
-    pub fn set_property_draft(&self, value: impl Into<String>) {
+    pub(crate) fn set_property_draft(&self, value: impl Into<String>) {
         if let Some(edit) = self
             .state
             .lock()
@@ -1539,7 +1539,7 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
-    pub fn push_property_text(&self, text: &str) {
+    pub(crate) fn push_property_text(&self, text: &str) {
         if let Some(edit) = self
             .state
             .lock()
@@ -1551,7 +1551,7 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
-    pub fn pop_property_char(&self) {
+    pub(crate) fn pop_property_char(&self) {
         if let Some(edit) = self
             .state
             .lock()
@@ -1563,7 +1563,7 @@ impl<S: NoteStore> NotesSession<S> {
         }
     }
 
-    pub fn cancel_property_edit(&self) {
+    pub(crate) fn cancel_property_edit(&self) {
         self.state.lock().expect("notes state lock").property_edit = None;
     }
 
