@@ -1016,12 +1016,12 @@ mod tests {
         assert!(!handle_key(&session, key(KeyCode::Char('v'))).await?);
         assert_eq!(session.state().active_view, single);
 
-        session.create_view("Q3").await?;
+        session.dispatch(sheetah_model::frontend::Command::CreateView("Q3".to_string())).await?;
         assert!(!handle_key(&session, key(KeyCode::Char('v'))).await?);
         assert_eq!(session.state().active_view_name(), "default");
 
         // The view rename draft is driven by the same keys as the table rename.
-        session.begin_view_rename();
+        session.dispatch(sheetah_model::frontend::Command::BeginViewRename).await?;
         assert_eq!(session.state().view_rename_draft, "default");
         assert!(!handle_key(&session, key(KeyCode::Char('!'))).await?);
         assert_eq!(session.state().view_rename_draft, "default!");
@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(session.state().status, "saved");
 
         // Escape cancels the rename draft without changing the view.
-        session.begin_view_rename();
+        session.dispatch(sheetah_model::frontend::Command::BeginViewRename).await?;
         assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
         assert!(!session.state().renaming_view);
         assert_eq!(session.state().active_view_name(), "default");
@@ -1043,7 +1043,7 @@ mod tests {
     async fn delete_key_deletes_immediately_and_undo_restores() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
 
-        session.create_table().await?;
+        session.dispatch(sheetah_model::frontend::Command::CreateTable).await?;
         assert_eq!(session.state().tables.len(), 2);
         let original = session.state().table_id.expect("original table");
 
@@ -1145,7 +1145,7 @@ mod tests {
     async fn column_editor_keys_edit_navigate_and_commit() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
 
-        session.begin_column_editor(0);
+        session.dispatch(sheetah_model::frontend::Command::BeginColumnEditorAt(0)).await?;
         let original = session.state().column_editor.expect("editor").name;
         assert!(!handle_key(&session, key(KeyCode::Char('!'))).await?);
         assert_eq!(
@@ -1174,7 +1174,7 @@ mod tests {
         assert!(session.state().column_editor.is_none());
         assert_eq!(session.state().status, "saved");
 
-        session.begin_column_editor(0);
+        session.dispatch(sheetah_model::frontend::Command::BeginColumnEditorAt(0)).await?;
         assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
         assert!(session.state().column_editor.is_none());
         Ok(())
@@ -1184,7 +1184,7 @@ mod tests {
     async fn rename_and_cell_edit_keys_commit_or_cancel() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
 
-        session.begin_rename();
+        session.dispatch(sheetah_model::frontend::Command::BeginRename).await?;
         assert!(!handle_key(&session, key(KeyCode::Char('!'))).await?);
         assert_eq!(session.state().rename_draft, "Sheet1!");
         assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
@@ -1193,11 +1193,11 @@ mod tests {
         assert!(!session.state().renaming);
         assert_eq!(session.state().status, "saved");
 
-        session.begin_rename();
+        session.dispatch(sheetah_model::frontend::Command::BeginRename).await?;
         assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
         assert!(!session.state().renaming);
 
-        session.start_edit();
+        session.dispatch(sheetah_model::frontend::Command::StartEdit).await?;
         assert!(!handle_key(&session, key(KeyCode::Char('7'))).await?);
         assert_eq!(session.state().draft, "07");
         assert!(!handle_key(&session, key(KeyCode::Backspace)).await?);
@@ -1206,7 +1206,7 @@ mod tests {
         assert!(!session.state().editing);
         assert_eq!(session.state().status, "saved");
 
-        session.start_edit();
+        session.dispatch(sheetah_model::frontend::Command::StartEdit).await?;
         assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
         assert!(!session.state().editing);
         Ok(())
@@ -1331,11 +1331,11 @@ mod tests {
     async fn colon_opens_the_palette_only_from_the_grid() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
 
-        session.start_edit();
+        session.dispatch(sheetah_model::frontend::Command::StartEdit).await?;
         assert!(!handle_key(&session, key(KeyCode::Char(':'))).await?);
         assert_eq!(session.state().draft, "0:");
         assert!(session.state().command_palette.is_none());
-        session.cancel_edit();
+        session.dispatch(sheetah_model::frontend::Command::Cancel).await?;
 
         assert!(!handle_key(&session, key(KeyCode::Char(':'))).await?);
         assert!(session.state().command_palette.is_some());
@@ -1349,25 +1349,25 @@ mod tests {
 
         assert!(!handle_key(&session, unsupported).await?);
 
-        session.begin_rename();
+        session.dispatch(sheetah_model::frontend::Command::BeginRename).await?;
         assert!(!handle_key(&session, unsupported).await?);
         assert!(session.state().renaming);
-        session.cancel_rename();
+        session.dispatch(sheetah_model::frontend::Command::Cancel).await?;
 
-        session.start_edit();
+        session.dispatch(sheetah_model::frontend::Command::StartEdit).await?;
         assert!(!handle_key(&session, unsupported).await?);
         assert!(session.state().editing);
-        session.cancel_edit();
+        session.dispatch(sheetah_model::frontend::Command::Cancel).await?;
 
-        session.begin_column_editor(0);
+        session.dispatch(sheetah_model::frontend::Command::BeginColumnEditorAt(0)).await?;
         assert!(!handle_key(&session, unsupported).await?);
         assert!(session.state().column_editor.is_some());
-        session.cancel_column_editor();
+        session.dispatch(sheetah_model::frontend::Command::Cancel).await?;
 
-        session.begin_import_csv();
+        session.dispatch(sheetah_model::frontend::Command::BeginImportCsv).await?;
         assert!(!handle_key(&session, unsupported).await?);
         assert!(session.state().path_prompt.is_some());
-        session.cancel_path_prompt();
+        session.dispatch(sheetah_model::frontend::Command::Cancel).await?;
         Ok(())
     }
 
