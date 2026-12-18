@@ -1472,7 +1472,7 @@ mod tests {
     fn draw_renders_the_command_palette() {
         let mut state = state();
         state.command_palette = Some(sheetah_model::frontend::CommandPalette::open(&state));
-        let screen = render_text(&state, 80, 32);
+        let screen = render_text(&state, 80, 50);
         assert!(screen.contains("Commands"));
         assert!(screen.contains("New table"));
         assert!(screen.contains("Type to filter"));
