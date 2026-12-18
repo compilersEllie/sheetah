@@ -679,7 +679,7 @@ impl SheetahApp {
     fn clear_table_tag_filter(&mut self, cx: &mut Context<Self>) {
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
-            let _ = session.clear_tag_filter().await;
+            let _ = session.dispatch(Command::ClearTagFilter).await;
             this.update(cx, |_, cx| cx.notify()).ok();
         })
         .detach();
@@ -1016,7 +1016,11 @@ impl SheetahApp {
                         .map(|file| file.path().to_path_buf());
                     let notice = match picked {
                         Some(path) => {
-                            session.set_path_draft(path.to_string_lossy().into_owned());
+                            let _ = session
+                                .dispatch(Command::SetDraftText(
+                                    path.to_string_lossy().into_owned(),
+                                ))
+                                .await;
                             match session.dispatch(Command::Commit).await {
                                 Ok(_) => Some(format!("Imported {}", path.display())),
                                 Err(error) => Some(format!("Import failed: {error}")),
@@ -1048,7 +1052,11 @@ impl SheetahApp {
                         .map(|file| file.path().to_path_buf());
                     let notice = match picked {
                         Some(path) => {
-                            session.set_path_draft(path.to_string_lossy().into_owned());
+                            let _ = session
+                                .dispatch(Command::SetDraftText(
+                                    path.to_string_lossy().into_owned(),
+                                ))
+                                .await;
                             match session.dispatch(Command::Commit).await {
                                 Ok(_) => Some(format!("Exported to {}", path.display())),
                                 Err(error) => Some(format!("Export failed: {error}")),
@@ -3890,7 +3898,9 @@ async fn apply_step_pick(
     failed_label: &str,
 ) -> Option<String> {
     let path = picked?;
-    session.set_command_step_draft(path.to_string_lossy().into_owned());
+    let _ = session
+        .dispatch(Command::SetDraftText(path.to_string_lossy().into_owned()))
+        .await;
     Some(match session.dispatch(Command::Commit).await {
         Ok(_) => format!("{picked_label} {}", path.display()),
         Err(error) => format!("{failed_label}: {error}"),
