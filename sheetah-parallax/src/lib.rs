@@ -1734,8 +1734,12 @@ impl Demo {
                     // The `appearance.theme` flow records its choice on the
                     // session; apply it here so every worker completion
                     // (palette runs included) lands it exactly once.
-                    if let Some(stem) = this.session.take_theme_request() {
+                    if let Some(stem) = this.session.theme_request() {
                         this.set_theme(stem, cx);
+                        let session = this.session.clone();
+                        this.run_on_worker(cx, async move {
+                            let _ = session.dispatch(Command::ClearThemeRequest).await;
+                        }, |_, _, ()| {});
                     }
                     // A dispatch may have opened a CSV path prompt or a
                     // workspace-directory step inside the session.
@@ -2560,8 +2564,9 @@ impl Demo {
                 self.run_on_worker(
                     cx,
                     async move {
-                        session.set_rename_draft("Budget");
-                        let _ = session.commit_rename().await;
+                        let _ = session.dispatch(sheetah_model::frontend::Command::BeginRename).await;
+                        let _ = session.dispatch(sheetah_model::frontend::Command::SetDraftText("Budget".to_owned())).await;
+                        let _ = session.dispatch(sheetah_model::frontend::Command::Commit).await;
                         let _ = notes
                             .dispatch(
                                 sheetah_model::notes_command::NotesCommand::SelectNoteByName(
@@ -2606,7 +2611,7 @@ impl Demo {
                             this.tabs = vec![Pane::Note("guide".to_owned()), Pane::Sheet(sheet)];
                             this.active_tab = 1;
                         }
-                        session.begin_rename();
+                        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::BeginRename));
                         this.seed_rename_field = true;
                         cx.notify();
                     },
@@ -3196,9 +3201,10 @@ impl Demo {
         self.run_on_worker(
             cx,
             async move {
-                session.set_rename_draft(text);
-                match session.commit_rename().await {
-                    Ok(()) => log::info!("table renamed"),
+                let _ = session.dispatch(sheetah_model::frontend::Command::BeginRename).await;
+                let _ = session.dispatch(sheetah_model::frontend::Command::SetDraftText(text)).await;
+                match session.dispatch(sheetah_model::frontend::Command::Commit).await {
+                    Ok(_) => log::info!("table renamed"),
                     Err(error) => log::error!("table rename failed: {error}"),
                 }
             },

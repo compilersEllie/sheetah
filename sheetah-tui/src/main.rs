@@ -368,17 +368,21 @@ async fn handle_app_key(
         View::Notes => handle_notes_key(app, key, settings.keybindings.vim_mode).await,
     };
     sync_workspace_notes(app).await;
-    sync_theme_request(app);
+    sync_theme_request(app).await;
     result
 }
 
 /// When the command palette's `appearance.theme` flow recorded a choice,
 /// swap the terminal palette now and persist it to the global settings
 /// file (the same landing spot as GPUI's Settings theme picker).
-fn sync_theme_request(app: &mut App) {
-    let Some(stem) = app.spreadsheet.take_theme_request() else {
+async fn sync_theme_request(app: &mut App) {
+    let Some(stem) = app.spreadsheet.theme_request() else {
         return;
     };
+    let _ = app
+        .spreadsheet
+        .dispatch(sheetah_model::frontend::Command::ClearThemeRequest)
+        .await;
     let mode = ThemePalette::embedded_for_name(&stem)
         .unwrap_or_else(ThemePalette::fallback)
         .mode;

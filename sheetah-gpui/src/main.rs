@@ -800,8 +800,15 @@ impl SheetahApp {
             this.update(cx, |this, cx| {
                 // The `appearance.theme` flow records its choice on the
                 // session; pick it up here like the workspace switch.
-                if let Some(stem) = this.session.take_theme_request() {
+                if let Some(stem) = this.session.theme_request() {
                     this.set_theme(stem, cx);
+                    let session = this.session.clone();
+                    cx.spawn(async move |_, _| {
+                        let _ = session
+                            .dispatch(sheetah_model::frontend::Command::ClearThemeRequest)
+                            .await;
+                    })
+                    .detach();
                 }
                 this.sync_notes_workspace(cx);
                 this.sync_table_tab();
