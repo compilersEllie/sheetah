@@ -37,7 +37,7 @@ Spots-as-cells/nodes remains a *logo-concept* idea only — it is not a UI redes
   final monochrome behaviour is a later decision.
 - **Tagline:** "A fast, local-first sheet for notes and data."
 - **Icons/fonts (existing):** Lucide-style 24px stroke icons tinted by theme (`sheetah-gpui/src/icons.rs`);
-  IBM Plex Sans + Lilex intended (`sheetah-gpui/src/fonts.rs`, currently wasm-embedded only).
+  IBM Plex Sans + Lilex intended (`sheetah-gpui/src/fonts.rs`, currently a no-op stub).
 - **Splash screen:** none by design — instant first paint on the theme background instead.
 
 ## Palette experiment — not promoted

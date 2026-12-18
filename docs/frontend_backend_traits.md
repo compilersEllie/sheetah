@@ -73,8 +73,8 @@ The work is expected to span many PRs. This document specifies the end state and
 | D15 | Fallible frontend methods reuse `sheetah_model::Result<T>` / `SheetahError`. Infallible intents return `()`, cancellable prompts return `Option<T>`. |
 | D16 | `docs/feature_status.md` is the source of truth for the feature roster; enum variants mirror its rows and a cross-check test keeps code and doc in sync. A backend matrix section mirrors `BackendFeature`. |
 | D17 | Cargo features are named `backend-sqlite`, `backend-memory`, `backend-csv` on `sheetah-model`, forwarded by frontend crates. Frontends choose their platform set; multiple backends in one binary are allowed. |
-| D18 | `sheetah-model` defaults to memory + SQLite so today's tests keep working. Android/wasm shells opt out and enable memory only. CI builds each package with its own feature set. |
-| D19 | First-class platforms: desktop (Linux/macOS/Windows) and Android. wasm builds but is not shipped. SQLite and memory are the live backends (CSV is a planned stub); Postgres/Borg come later. |
+| D18 | `sheetah-model` defaults to memory + SQLite so today's tests keep working. Android shells opt out and enable memory only. CI builds each package with its own feature set. |
+| D19 | First-class platforms: desktop (Linux/macOS/Windows) and Android. SQLite and memory are the live backends (CSV is a planned stub); Postgres/Borg come later. |
 | D20 | Parallax joins the contract design now; its CI matrix and migration land in its own slice. The crate is already in the workspace (see `docs/current_state.md`). |
 | D21 | Notes is part of the `Frontend` family. GPUI wraps its existing notes behaviour first; `notes_key_action` moves into `sheetah-model` in a later PR. |
 | D22 | Shell implementations live in an in-crate module (`src/frontend.rs`) per shell; the shared probe harness lives in the `sheetah-conformance` crate (§8.2). No other new library targets yet. |
@@ -434,7 +434,6 @@ codec module, not a live `Backend`, until a CSV backend exists.
 | CLI/TUI desktop | `cargo test -p sheetah-tui --locked` |
 | GPUI desktop | `cargo test -p sheetah-gpui --locked` |
 | Parallax | `cargo test -p sheetah-parallax --no-default-features --features backend-memory` |
-| wasm build-only | `cargo check -p sheetah-model --target wasm32-unknown-unknown --no-default-features --features backend-memory` (target support to be verified; target-specific dependency work may be needed) |
 
 Per-package jobs matter because cargo unifies features across a workspace build. `cargo test
 --workspace` must not be the only evidence that the Android feature set compiles.
@@ -511,5 +510,5 @@ before implementation:
 1. The exact `FrontendFeature` roster and method signatures in §7.3.
 2. The `BackendFeature` initial set (`Tags`, `Views`) in §6.3.
 3. The feature-id annotation format in `feature_status.md` (§8.5).
-4. The CI matrix jobs and the wasm target command (§9.2).
+4. The CI matrix jobs (§9.2).
 5. The PR 1 contents (§10).

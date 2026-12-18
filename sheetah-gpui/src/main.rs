@@ -1,5 +1,3 @@
-#![cfg_attr(target_family = "wasm", no_main)]
-
 mod fonts;
 mod icons;
 mod theme;
@@ -4745,15 +4743,7 @@ fn run_app() {
     });
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn main() {
-    run_app();
-}
-
-#[cfg(target_family = "wasm")]
-#[wasm_bindgen::prelude::wasm_bindgen(start)]
-pub fn start() {
-    gpui_platform::web_init();
     run_app();
 }
 
