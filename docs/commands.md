@@ -56,6 +56,18 @@ the same commands with the same semantics.
     persist it — the palette is shell-global rendering state, so, like the Settings
     pickers, the session only records the choice). `InputMode::CommandStep` outranks every editor but the palette.
 
+## Rules
+
+- Domain mutations are command-driven: frontends dispatch `Command` / `NotesCommand`
+  instead of calling session mutators directly. This keeps undo/redo and future P2P
+  sync on the command boundary.
+- Session mutators are `pub(crate)` in `sheetah-model`; read/query/construct/dispatch
+  APIs remain public for rendering.
+- `scripts/check_command_dispatch.py` (run by `rust.yml`) fails if frontend source
+  directly calls a known session mutator.
+- Shell/tab state uses the same pattern: `Tabs<T>` state is mutated via
+  `TabCommand` dispatch (`sheetah_model::frontend::{Tabs, TabCommand}`).
+
 ## Frontends
 
 - `sheetah-tui`: translates crossterm events with `translate_key`, then calls
@@ -86,39 +98,17 @@ the same commands with the same semantics.
 
 ## Migration status
 
-The whole grid keyboard path goes through commands. These paths still call the session directly
-and should be converted as their frontends grow:
+Spreadsheet and notes session domain mutations from frontends are command-driven
+(`SpreadsheetSession::dispatch` / `NotesSession::dispatch`). Session mutators are
+`pub(crate)` and `scripts/check_command_dispatch.py` guards the frontend boundary.
 
-- GPUI click handlers without a command equivalent: the
-  column-editor pencil's synchronous preselect (`select_cell`, kept sync so
-  `BeginColumnEditor` opens on that column). Grid cell clicks dispatch `SelectCell`, column-heading
-  clicks dispatch `CycleSortAt`/`BeginFilterAt` for the clicked column (the keyboard
-  `CycleSort`/`BeginFilter` act on the selected column), sidebar table clicks dispatch
-  `SelectTable`, and view-row/button clicks dispatch `SelectView`/`CreateView`/
-  `DeleteView`/`BeginViewRename`, so heading sorts and view create/delete are recorded in
-  the undo history below. Palette-row, command-step-option, and column-kind-dropdown
-  clicks dispatch `RunPaletteEntryAt`/`RunCommandStepOptionAt`/`SelectColumnEditorKindAt`
-  (selection and run/commit are atomic in one dispatch, so a queued `Commit` cannot race
-  a highlight). The remaining GPUI buttons
-  (create/delete table, add/insert/delete row, add/insert/delete/move column, save, rename and
-  CSV draft openers, column-editor commit/cancel, tag filter, palette button) dispatch shared
-  commands through `run_command`, so their mutations are recorded in the undo history below;
-  changes made through the direct paths above are not.
-- `sheetah-parallax`: navigation (`MoveSelection`), absolute selection from cell taps,
-  conversion jumps and CSV import (`SelectCell`), table selection (`SelectTable`),
-  column-type cycling (`CycleColumnKind`),
-  rename/column-editor cancel (`Cancel`) and the drawer's rename opener (`BeginRename`) dispatch
-  shared commands on the session worker. CSV import/export open the Android document picker
-  (SAF) when their path prompt appears; the workspace-directory step browses the readable
-  filesystem in-app instead of relying on a typed path. Palette/step taps dispatch
-  `RunPaletteEntryAt`/`RunCommandStepOptionAt`. Still direct:
-  per-keystroke palette/step draft sync and the char-level draft adapters (the session
-  has no set-draft command), opening the column editor on a tapped but unselected column, and
-  notes-session mutations (notes commands are not unified yet).
-- The notes view's `NotesKeyAction` map. Notes commands are not unified yet.
-- The TUI CLI reads (`tables`, `show`) and table selection by name/id call session methods
-  directly; `new`, `delete`, `import`, `export`, `undo`, and `redo` dispatch shared commands,
-  and `commands` comes from the shared registry.
+Remaining intentional direct/non-command paths:
+
+- Read/query/construct APIs (`state()`, `with_state()`, `tables()`, `note_source()`, etc.)
+  are used for rendering and data loading.
+- Frontend-local shell/UI state (scroll, focus, transient field seed/pending flags, notices,
+  menu/drawer visibility) remains local unless it represents shared app state.
+- Tab shell state is modeled as `Tabs<T>` and mutated via `TabCommand` dispatch.
 
 ## Adding a command
 
