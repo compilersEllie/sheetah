@@ -5396,16 +5396,24 @@ mod tests {
                 // shows the block cursor, the selection background, and the "edited" status.
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
-                    this.notes.start_edit();
-                    let notes = this.notes.clone();
-                    this.spawn_notes_work(cx, async move {
-                        let _ = notes
-                            .dispatch(sheetah_model::notes_command::NotesCommand::CursorToLine(6))
-                            .await;
-                    }); // the blank line under the heading
-                    this.notes.insert_text("double-check the tent seams ");
+                    let _ = pollster::block_on(this.notes.dispatch(
+                        sheetah_model::notes_command::NotesCommand::StartEdit,
+                    ));
+                    let _ = pollster::block_on(this.notes.dispatch(
+                        sheetah_model::notes_command::NotesCommand::CursorToLine(6),
+                    )); // the blank line under the heading
+                    let _ = pollster::block_on(this.notes.dispatch(
+                        sheetah_model::notes_command::NotesCommand::InsertText(
+                            "double-check the tent seams ".to_owned(),
+                        ),
+                    ));
                     for _ in 0..5 {
-                        this.notes.move_cursor(CursorMovement::Left, true);
+                        let _ = pollster::block_on(this.notes.dispatch(
+                            sheetah_model::notes_command::NotesCommand::MoveCursor {
+                                movement: CursorMovement::Left,
+                                extend: true,
+                            },
+                        ));
                     }
                     cx.notify();
                 });
