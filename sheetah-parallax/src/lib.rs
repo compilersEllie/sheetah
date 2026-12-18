@@ -206,7 +206,10 @@ async fn autosave_cell(session: &SpreadsheetSession, text: &str) {
     }
     session.start_edit();
     session.set_edit_draft(text);
-    if let Err(error) = session.commit_edit().await {
+    if let Err(error) = session
+        .dispatch(sheetah_model::frontend::Command::Commit)
+        .await
+    {
         log::error!("cell autosave failed: {error}");
     }
 }
@@ -751,7 +754,12 @@ async fn follow_link_to<S: sheetah_model::frontend::NoteStore>(
     notes: &NotesSession<S>,
     target: &str,
 ) {
-    if let Err(error) = notes.follow_link(target).await {
+    if let Err(error) = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::FollowLink(
+            target.to_string(),
+        ))
+        .await
+    {
         log::error!("follow note link {target} failed: {error}");
     }
 }
@@ -761,7 +769,12 @@ async fn open_note_by_id<S: sheetah_model::frontend::NoteStore>(
     notes: &NotesSession<S>,
     id: &NoteId,
 ) {
-    if let Err(error) = notes.select_note(id.clone()).await {
+    if let Err(error) = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::SelectNote(
+            id.clone(),
+        ))
+        .await
+    {
         log::error!("open note failed: {error}");
     }
 }
@@ -1570,7 +1583,13 @@ async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
 ) -> Startup {
     if notes.with_state(|state| state.notes.is_empty()) {
         for (id, source) in SAMPLE_NOTES {
-            if let Err(error) = notes.create_note(id, source).await {
+            if let Err(error) = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::CreateNote {
+                    name: id.clone(),
+                    source: source.clone(),
+                })
+                .await
+            {
                 log::error!("seed note {id} failed: {error}");
             }
         }
@@ -2689,7 +2708,10 @@ impl Demo {
                 self.run_on_worker(
                     cx,
                     async move {
-                        if let Err(error) = notes.refresh().await {
+                        if let Err(error) = notes
+                            .dispatch(sheetah_model::notes_command::NotesCommand::Refresh)
+                            .await
+                        {
                             log::warn!("refresh notes failed: {error}");
                         }
                         if let Err(error) = notes
@@ -4266,7 +4288,13 @@ impl Demo {
         self.run_on_worker(
             cx,
             async move {
-                if let Err(error) = notes.create_note(&work_slug, &content).await {
+                if let Err(error) = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::CreateNote {
+                        name: work_slug.clone(),
+                        source: content.clone(),
+                    })
+                    .await
+                {
                     log::error!("open external markdown: create note failed: {error}");
                 }
             },
@@ -4333,7 +4361,10 @@ impl Demo {
                         .await;
                         session.start_edit();
                         session.set_edit_draft(value);
-                        if let Err(error) = session.commit_edit().await {
+                        if let Err(error) = session
+                            .dispatch(sheetah_model::frontend::Command::Commit)
+                            .await
+                        {
                             log::error!("csv cell commit failed: {error}");
                         }
                     }
@@ -4360,7 +4391,13 @@ impl Demo {
         self.run_on_worker(
             cx,
             async move {
-                if let Err(error) = notes.create_note(&work_name, "# New note\n\n").await {
+                if let Err(error) = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::CreateNote {
+                        name: work_name.clone(),
+                        source: "# New note\n\n".to_owned(),
+                    })
+                    .await
+                {
                     log::error!("new note failed: {error}");
                 }
             },
@@ -4584,7 +4621,11 @@ impl Demo {
                         this.run_on_worker(
                             cx,
                             async move {
-                                let _ = notes.select_note(id).await;
+                                let _ = notes
+                                    .dispatch(
+                                        sheetah_model::notes_command::NotesCommand::SelectNote(id),
+                                    )
+                                    .await;
                             },
                             |this, cx, ()| {
                                 let _ = pollster::block_on(this.notes.dispatch(
@@ -6495,7 +6536,8 @@ mod tests {
         session.select_cell(0, 0);
         session.start_edit();
         session.set_edit_draft("42");
-        pollster::block_on(session.commit_edit()).expect("commit the edit");
+        pollster::block_on(session.dispatch(sheetah_model::frontend::Command::Commit))
+            .expect("commit the edit");
         assert_eq!(session.state().displayed_cell(0, 0), "42");
     }
 
@@ -6611,7 +6653,8 @@ mod tests {
         .expect("select");
         notes.start_edit();
         notes.set_draft("hello world");
-        pollster::block_on(notes.commit_edit()).expect("commit");
+        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::CommitEdit))
+            .expect("commit");
         assert_eq!(notes.state().source, "hello world");
     }
 
@@ -7532,7 +7575,10 @@ mod tests {
     fn note_search_opens_the_selected_result() {
         let notes = frontend::memory_notes();
         pollster::block_on(async {
-            notes.refresh().await.unwrap();
+            notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::Refresh)
+                .await
+                .unwrap();
             notes.create_note("Alpha", "first").await.unwrap();
             notes.create_note("Beta", "second").await.unwrap();
             notes.begin_search();

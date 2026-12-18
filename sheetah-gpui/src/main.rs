@@ -436,7 +436,9 @@ impl SheetahApp {
                     .await
                     .is_ok()
                 {}
-                let _ = notes.refresh().await;
+                let _ = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::Refresh)
+                    .await;
             }
         });
     }
@@ -453,9 +455,13 @@ impl SheetahApp {
         );
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
-            let _ = notes.select_note(id).await;
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::SelectNote(id))
+                .await;
             if entering {
-                let _ = notes.refresh().await;
+                let _ = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::Refresh)
+                    .await;
             }
         });
     }
@@ -463,7 +469,9 @@ impl SheetahApp {
     fn move_note_selection(&mut self, direction: i32, cx: &mut Context<Self>) {
         let notes = self.notes.clone();
         cx.spawn(async move |this, cx| {
-            let _ = notes.select_adjacent_note(direction).await;
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::MoveNoteSelection(direction))
+                .await;
             this.update(cx, |this, cx| {
                 // Keyboard navigation moves the selected note; follow it with a tab.
                 if this.view == AppView::Notes {
@@ -485,7 +493,11 @@ impl SheetahApp {
     fn follow_note_link(&mut self, target: String, cx: &mut Context<Self>) {
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
-            let _ = notes.follow_link(&target).await;
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::FollowLink(
+                    target,
+                ))
+                .await;
         });
     }
 
@@ -494,7 +506,12 @@ impl SheetahApp {
         let source = format!("---\ntitle: {name}\n---\n\n");
         let notes = self.notes.clone();
         cx.spawn(async move |this, cx| {
-            let _ = notes.create_note(&name, source).await;
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::CreateNote {
+                    name: name.clone(),
+                    source,
+                })
+                .await;
             this.update(cx, |this, cx| {
                 // The created note becomes the selected one; show it in its own tab.
                 this.view = AppView::Notes;
@@ -511,7 +528,9 @@ impl SheetahApp {
     fn save_note(&mut self, cx: &mut Context<Self>) {
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
-            let _ = notes.commit_edit().await;
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::CommitEdit)
+                .await;
         });
     }
 
@@ -523,21 +542,27 @@ impl SheetahApp {
         }
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
-            let _ = notes.delete_note().await;
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::DeleteNote)
+                .await;
         });
     }
 
     fn apply_note_tag_filter(&mut self, cx: &mut Context<Self>) {
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
-            let _ = notes.apply_tag_filter().await;
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::ApplyTagFilter)
+                .await;
         });
     }
 
     fn clear_note_tag_filter(&mut self, cx: &mut Context<Self>) {
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
-            let _ = notes.clear_tag_filter().await;
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::ClearTagFilter)
+                .await;
         });
     }
 
@@ -575,7 +600,9 @@ impl SheetahApp {
     fn open_note_search_result(&mut self, cx: &mut Context<Self>) {
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
-            let _ = notes.open_selected_search_result().await;
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::OpenSearchResult)
+                .await;
         });
     }
 
@@ -1550,7 +1577,12 @@ impl SheetahApp {
                     .hover(|style| style.bg(theme.surface_hover))
                     .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                         if matches!(this.tabs.get(this.active_tab), Some(OpenTab::Note(_))) {
-                            this.notes.begin_tag_filter();
+                            {
+                                let notes = this.notes.clone();
+                                this.spawn_notes_work(cx, async move {
+                                    let _ = notes.dispatch(sheetah_model::notes_command::NotesCommand::BeginTagFilter).await;
+                                });
+                            }
                             cx.notify();
                         } else {
                             this.run_command(Command::BeginTagFilter, cx);
@@ -3149,7 +3181,16 @@ impl SheetahApp {
                     .rounded_sm()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                        this.notes.cancel_search();
+                        {
+                            let notes = this.notes.clone();
+                            this.spawn_notes_work(cx, async move {
+                                let _ = notes
+                                    .dispatch(
+                                        sheetah_model::notes_command::NotesCommand::CancelSearch,
+                                    )
+                                    .await;
+                            });
+                        }
                         this.select_note(id.clone(), cx);
                     }))
                     .child(div().child(hit.title.clone()));
@@ -3299,8 +3340,17 @@ impl SheetahApp {
         let mut element = div()
             .id(format!("editor-line-{line_index}"))
             .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                this.notes.ensure_editing();
-                this.notes.cursor_to_line(line_index);
+                let notes = this.notes.clone();
+                this.spawn_notes_work(cx, async move {
+                    let _ = notes
+                        .dispatch(sheetah_model::notes_command::NotesCommand::EnsureEditing)
+                        .await;
+                    let _ = notes
+                        .dispatch(sheetah_model::notes_command::NotesCommand::CursorToLine(
+                            line_index,
+                        ))
+                        .await;
+                });
                 cx.notify();
             }))
             .child(
@@ -3328,8 +3378,17 @@ impl SheetahApp {
         div()
             .id(format!("note-live-line-{draft_line}"))
             .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                this.notes.ensure_editing();
-                this.notes.cursor_to_line(draft_line);
+                let notes = this.notes.clone();
+                this.spawn_notes_work(cx, async move {
+                    let _ = notes
+                        .dispatch(sheetah_model::notes_command::NotesCommand::EnsureEditing)
+                        .await;
+                    let _ = notes
+                        .dispatch(sheetah_model::notes_command::NotesCommand::CursorToLine(
+                            draft_line,
+                        ))
+                        .await;
+                });
                 cx.notify();
             }))
             .child(element)
@@ -4136,7 +4195,11 @@ impl SheetahApp {
     fn toggle_task(&mut self, index: usize, cx: &mut Context<Self>) {
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
-            let _ = notes.toggle_task(index).await;
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::ToggleTask(
+                    index,
+                ))
+                .await;
         });
     }
 }
@@ -5335,7 +5398,12 @@ mod tests {
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
                     this.notes.start_edit();
-                    this.notes.cursor_to_line(6); // the blank line under the heading
+                    let notes = this.notes.clone();
+                    this.spawn_notes_work(cx, async move {
+                        let _ = notes
+                            .dispatch(sheetah_model::notes_command::NotesCommand::CursorToLine(6))
+                            .await;
+                    }); // the blank line under the heading
                     this.notes.insert_text("double-check the tent seams ");
                     for _ in 0..5 {
                         this.notes.move_cursor(CursorMovement::Left, true);

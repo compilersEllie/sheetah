@@ -51,6 +51,13 @@ pub enum NotesCommand {
     BeginSearch,
     SelectNote(NoteId),
     RestoreByUid(String),
+    CreateNote {
+        name: String,
+        source: String,
+    },
+    CursorToLine(usize),
+    EnsureEditing,
+    ToggleTask(usize),
 }
 
 /// What a frontend should do after resolving a notes key.

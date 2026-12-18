@@ -1483,6 +1483,10 @@ impl<S: NoteStore> NotesSession<S> {
             NotesCommand::RestoreByUid(uid) => {
                 self.restore_by_uid(&uid).await?;
             }
+            NotesCommand::CreateNote { name, source } => self.create_note(&name, source).await?,
+            NotesCommand::CursorToLine(line) => self.cursor_to_line(line),
+            NotesCommand::EnsureEditing => self.ensure_editing(),
+            NotesCommand::ToggleTask(index) => self.toggle_task(index).await?,
         }
         Ok(())
     }
