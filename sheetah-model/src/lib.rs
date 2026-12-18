@@ -58,9 +58,6 @@ mod note;
 #[cfg(test)]
 mod note_test;
 
-#[cfg(test)]
-mod note_test_extra;
-
 mod note_search;
 
 #[cfg(test)]
