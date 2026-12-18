@@ -1488,6 +1488,7 @@ impl<S: NoteStore> NotesSession<S> {
             NotesCommand::EnsureEditing => self.ensure_editing(),
             NotesCommand::ToggleTask(index) => self.toggle_task(index).await?,
             NotesCommand::RenameNote(name) => self.rename_note(&name).await?,
+            NotesCommand::SetDraft(text) => self.set_draft(text),
         }
         Ok(())
     }

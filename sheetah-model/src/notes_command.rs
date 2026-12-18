@@ -59,6 +59,8 @@ pub enum NotesCommand {
     EnsureEditing,
     ToggleTask(usize),
     RenameNote(String),
+    /// Replace the whole draft body (used by note editors syncing text).
+    SetDraft(String),
 }
 
 /// What a frontend should do after resolving a notes key.
