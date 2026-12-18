@@ -1845,7 +1845,7 @@ impl SheetahApp {
                         cx.listener(move |this: &mut Self, _, _, cx| match node_id.clone() {
                             NodeId::Table(id) => this.select_table(id, cx),
                             other => {
-                                this.tree_view.toggle(&this.workspace.tree(), other);
+                                this.tree_view.toggle(this.workspace.tree(), other);
                                 cx.notify();
                             }
                         }),
