@@ -1339,6 +1339,7 @@ impl SheetahApp {
         };
         let palette_open =
             spreadsheet.command_palette.is_some() || spreadsheet.command_step.is_some();
+        let on_tables = matches!(self.view, AppView::Tables);
         let mut palette_button = div()
             .id("bottom-palette")
             .px_2()
@@ -1349,7 +1350,7 @@ impl SheetahApp {
             .on_click(cx.listener(move |this, _, _, cx| {
                 if palette_open {
                     this.run_command(Command::Cancel, cx);
-                } else {
+                } else if on_tables {
                     this.run_command(Command::BeginCommandPalette, cx);
                 }
             }));

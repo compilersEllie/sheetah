@@ -6566,7 +6566,10 @@ impl Render for Demo {
                                             this.dispatch_command(Command::Cancel, cx, |_, cx| {
                                                 cx.notify()
                                             });
-                                        } else {
+                                        } else if matches!(
+                                            this.tabs.get(this.active_tab),
+                                            Some(Pane::Sheet(_))
+                                        ) {
                                             let session = this.session.clone();
                                             this.run_on_worker(
                                                 cx,
