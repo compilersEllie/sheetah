@@ -304,7 +304,11 @@ async fn run_loop(
             }
             AppEvent::Term(_) => {}
             AppEvent::VaultChanged => {
-                if let Err(error) = app.notes.refresh().await {
+                if let Err(error) = app
+                    .notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::Refresh)
+                    .await
+                {
                     eprintln!("sheetah: notes refresh failed: {error}");
                 }
             }
@@ -334,7 +338,10 @@ async fn handle_app_key(
                         app.view = View::Notes;
                         app.notes_scroll = 0;
                         // Entering the notes surface resyncs from the store (edits/renames).
-                        let _ = app.notes.refresh().await;
+                        let _ = app
+                            .notes
+                            .dispatch(sheetah_model::notes_command::NotesCommand::Refresh)
+                            .await;
                     }
                 }
             }
@@ -469,7 +476,11 @@ async fn handle_tree_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn E
 /// link this is a no-op. Contextual: only called from list mode.
 async fn follow_first_link(app: &mut App) -> Result<(), Box<dyn Error>> {
     if let Some(target) = app.notes.first_note_link_target() {
-        app.notes.follow_link(&target).await?;
+        app.notes
+            .dispatch(sheetah_model::notes_command::NotesCommand::FollowLink(
+                target,
+            ))
+            .await?;
     }
     Ok(())
 }
@@ -477,7 +488,9 @@ async fn follow_first_link(app: &mut App) -> Result<(), Box<dyn Error>> {
 /// Select the `index`th visible note (vim-mode `gg`/`G` jumps).
 async fn select_visible_note_at(app: &mut App, index: usize) -> Result<(), Box<dyn Error>> {
     if let Some(id) = app.notes.visible_note_id_at(index) {
-        app.notes.select_note(id).await?;
+        app.notes
+            .dispatch(sheetah_model::notes_command::NotesCommand::SelectNote(id))
+            .await?;
     }
     Ok(())
 }
@@ -506,22 +519,40 @@ async fn handle_notes_key(
             );
         if plain_control && mode == NotesInputMode::Editing {
             match key.code {
-                KeyCode::Char('s') => app.notes.commit_edit().await?,
+                KeyCode::Char('s') => {
+                    app.notes
+                        .dispatch(sheetah_model::notes_command::NotesCommand::Save)
+                        .await?
+                }
                 KeyCode::Char('z') => {
-                    app.notes.undo().await;
+                    app.notes
+                        .dispatch(sheetah_model::notes_command::NotesCommand::Undo)
+                        .await?;
                 }
                 KeyCode::Char('y') => {
-                    app.notes.redo().await;
+                    app.notes
+                        .dispatch(sheetah_model::notes_command::NotesCommand::Redo)
+                        .await?;
                 }
                 KeyCode::Char('a') => {
-                    app.notes.select_all();
+                    app.notes
+                        .dispatch(sheetah_model::notes_command::NotesCommand::SelectAll)
+                        .await?;
                 }
                 _ => {}
             }
         } else if plain_control && mode == NotesInputMode::List {
             match key.code {
-                KeyCode::Char('p') => app.notes.begin_quick_switch(),
-                KeyCode::Char('f') => app.notes.begin_full_text_search(),
+                KeyCode::Char('p') => {
+                    app.notes
+                        .dispatch(sheetah_model::notes_command::NotesCommand::BeginQuickSwitch)
+                        .await?
+                }
+                KeyCode::Char('f') => {
+                    app.notes
+                        .dispatch(sheetah_model::notes_command::NotesCommand::BeginFullTextSearch)
+                        .await?
+                }
                 // Undo/redo in list mode too, so a just-deleted note can be
                 // restored without re-entering the editor.
                 KeyCode::Char('z') => {
@@ -645,11 +676,10 @@ async fn handle_notes_key(
         }
         NotesInputMode::List => match key.code {
             KeyCode::Enter => {
-                // Live preview: enter the document at its first body line
-                // instead of resetting to the top of the draft.
-                app.notes.ensure_editing();
-                let line = app.notes.body_line_offset();
-                app.notes.cursor_to_line(line);
+                // Live preview: enter the document at its first body line.
+                app.notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::StartEdit)
+                    .await?;
             }
             KeyCode::Up => {
                 app.notes
@@ -663,13 +693,25 @@ async fn handle_notes_key(
             }
             KeyCode::PageUp => app.notes_scroll = app.notes_scroll.saturating_sub(5),
             KeyCode::PageDown => app.notes_scroll = app.notes_scroll.saturating_add(5),
-            KeyCode::Char('t') => app.notes.begin_tag_filter(),
+            KeyCode::Char('t') => {
+                app.notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::BeginTagFilter)
+                    .await?
+            }
             // Follow the first link in both modes (`gf` is the vim spelling);
             // Enter still edits, and Ctrl+Enter is not reliably reported by
             // terminals, so plain `f` is the non-vim follow key.
             KeyCode::Char('f') => follow_first_link(app).await?,
-            KeyCode::Char('j') if vim_mode => app.notes.select_adjacent_note(1).await?,
-            KeyCode::Char('k') if vim_mode => app.notes.select_adjacent_note(-1).await?,
+            KeyCode::Char('j') if vim_mode => {
+                app.notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::MoveNoteSelection(1))
+                    .await?
+            }
+            KeyCode::Char('k') if vim_mode => {
+                app.notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::MoveNoteSelection(-1))
+                    .await?
+            }
             KeyCode::Char('g') if vim_mode => app.notes_pending_g = true,
             KeyCode::Char('G') if vim_mode => {
                 let last = app.notes.visible_note_count().saturating_sub(1);

@@ -1,5 +1,5 @@
 use crate::cursor::CursorMovement;
-use crate::frontend::{FrontmatterKey, NotesInputMode, NotesState};
+use crate::frontend::{FrontmatterKey, NoteId, NotesInputMode, NotesState};
 use crate::settings::Keybindings;
 
 /// A semantic command for the notes surface. Frontends translate input into these and the
@@ -49,6 +49,7 @@ pub enum NotesCommand {
     SelectNoteByName(String),
     Refresh,
     BeginSearch,
+    SelectNote(NoteId),
 }
 
 /// What a frontend should do after resolving a notes key.

@@ -1479,6 +1479,7 @@ impl<S: NoteStore> NotesSession<S> {
             NotesCommand::SelectNoteByName(name) => self.select_note_by_name(&name).await?,
             NotesCommand::Refresh => self.refresh().await?,
             NotesCommand::BeginSearch => self.begin_search(),
+            NotesCommand::SelectNote(id) => self.select_note(id).await?,
         }
         Ok(())
     }
