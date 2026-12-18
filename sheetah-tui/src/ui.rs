@@ -104,6 +104,25 @@ fn draw_tree(
     palette: Palette,
 ) {
     let mut items = Vec::new();
+    let workspace_label = state
+        .workspace_dir
+        .as_ref()
+        .and_then(|dir| dir.file_name().and_then(|name| name.to_str()))
+        .unwrap_or("workspace");
+    items.push(ListItem::new(Line::from(vec![
+        Span::styled("⌂ ", Style::default().fg(palette.accent)),
+        Span::styled(
+            workspace_label.to_string(),
+            Style::default()
+                .fg(palette.foreground)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" ⇄", Style::default().fg(palette.muted_foreground)),
+    ])));
+    items.push(ListItem::new(Line::from(vec![Span::styled(
+        "  [w] switch  [W] new",
+        Style::default().fg(palette.muted_foreground),
+    )])));
     for row in tree_view.rows() {
         let Some(node) = tree.node(&row.id) else {
             continue;

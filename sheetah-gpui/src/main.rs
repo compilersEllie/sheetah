@@ -1693,30 +1693,78 @@ impl SheetahApp {
                     .child(app_icon(28.0))
                     .child(div().flex_1().text_sm().child("Files")),
             );
-        if let Some(dir) = &state.workspace_dir {
+        {
             // Middle-elide long paths so both ends (volume and folder) stay visible.
-            let raw = dir.display().to_string();
-            let chars: Vec<char> = raw.chars().collect();
-            let shown = if chars.len() > 28 {
-                let head: String = chars[..10].iter().collect();
-                let tail: String = chars[chars.len() - 10..].iter().collect();
-                format!("{head}…{tail}")
-            } else {
-                raw
-            };
+            let shown = state.workspace_dir.as_ref().map_or_else(
+                || "No workspace".to_string(),
+                |dir| {
+                    let raw = dir.display().to_string();
+                    let chars: Vec<char> = raw.chars().collect();
+                    if chars.len() > 28 {
+                        let head: String = chars[..10].iter().collect();
+                        let tail: String = chars[chars.len() - 10..].iter().collect();
+                        format!("{head}…{tail}")
+                    } else {
+                        raw
+                    }
+                },
+            );
             drawer = drawer.child(
                 div()
-                    .id("workspace-switcher")
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.surface_hover))
-                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                        this.run_command(Command::BeginMultiStep("workspace.switch"), cx)
-                    }))
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .child(
                         div()
+                            .id("workspace-switch")
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.border)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.surface_hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.run_command(Command::BeginMultiStep("workspace.switch"), cx);
+                            }))
+                            .child(div().text_xs().child("⌂"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_xs()
+                                    .child(shown),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("⇄"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("workspace-create")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.border)
                             .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("Workspace: {shown}")),
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.surface_hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.run_command(Command::BeginMultiStep("workspace.create"), cx);
+                            }))
+                            .child("+"),
                     ),
             );
         }

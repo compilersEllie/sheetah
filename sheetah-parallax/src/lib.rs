@@ -5205,6 +5205,15 @@ impl Demo {
             Vec::new()
         };
 
+        let workspace_label = self.session.workspace_dir().map_or_else(
+            || "No workspace".to_string(),
+            |dir| {
+                dir.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| dir.display().to_string())
+            },
+        );
         div()
             .w(px(260.))
             .h_full()
@@ -5222,32 +5231,62 @@ impl Demo {
                     .child(rising_bars(28.))
                     .child(div().flex_1().text_sm().child("Files")),
             )
-            .child({
-                let ws_name = self
-                    .session
-                    .state()
-                    .workspace_dir
-                    .as_ref()
-                    .and_then(|dir| dir.file_name())
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Workspace".to_string());
+            .child(
                 div()
-                    .id("workspace-switcher")
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                        this.dispatch_command(
-                            Command::BeginMultiStep("workspace.switch"),
-                            cx,
-                            |this, cx| {
-                                this.finish_palette_run(cx);
-                            },
-                        );
-                    }))
-                    .child(div().text_xs().child(format!("Workspace: {ws_name}")))
-            })
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().colors.border)
+                    .bg(cx.theme().colors.surface)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .child("⌂")
+                            .child(div().flex_1().child(workspace_label)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("workspace-switch")
+                                    .size(ControlSize::Small)
+                                    .child("⇄ Switch")
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.dispatch_command(
+                                            Command::BeginMultiStep("workspace.switch"),
+                                            cx,
+                                            |this, cx| {
+                                                this.show_menu = false;
+                                                cx.notify();
+                                            },
+                                        );
+                                    })),
+                            )
+                            .child(
+                                Button::new("workspace-create")
+                                    .size(ControlSize::Small)
+                                    .child("+ New")
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.dispatch_command(
+                                            Command::BeginMultiStep("workspace.create"),
+                                            cx,
+                                            |this, cx| {
+                                                this.show_menu = false;
+                                                cx.notify();
+                                            },
+                                        );
+                                    })),
+                            ),
+                    ),
+            )
             .child(self.render_workspace_tree(cx))
             .child(
                 div()

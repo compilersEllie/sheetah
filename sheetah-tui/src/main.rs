@@ -16,7 +16,7 @@ use sheetah_model::{
     frontend::NotesInputMode,
     frontend::is_markdown_path,
     frontend::{AppearanceSettings, KeyModifiers as ChordModifiers, Settings, ThemePalette},
-    frontend::{CommandOutcome, Key},
+    frontend::{Command, CommandOutcome, Key},
     frontend::{InputMode, SpreadsheetSession},
     frontend::{NodeId, TreeView},
 };
@@ -398,10 +398,17 @@ async fn handle_app_key(
         return Ok(false);
     }
     let result = match app.view {
-        View::Tables => match app.pane {
-            Pane::Tree => handle_tree_key(app, key).await,
-            Pane::Grid => handle_key(app.workspace.spreadsheet(), key, settings).await,
-        },
+        View::Tables => {
+            let spreadsheet_modal = app.workspace.spreadsheet().input_mode() != InputMode::Grid;
+            match app.pane {
+                // Command steps/palette/path prompts opened from the tree pane
+                // (e.g. workspace switch/create) need the spreadsheet handler.
+                Pane::Tree if !spreadsheet_modal => handle_tree_key(app, key).await,
+                Pane::Tree | Pane::Grid => {
+                    handle_key(app.workspace.spreadsheet(), key, settings).await
+                }
+            }
+        }
         View::Notes => handle_notes_key(app, key, settings.keybindings.vim_mode).await,
     };
     sync_workspace_notes(app).await;
@@ -513,7 +520,8 @@ async fn sync_workspace_notes(app: &mut App) {
     app.notes_scroll = 0;
 }
 
-/// Navigate the workspace tree: move, expand/collapse, open, and mutate nodes.
+/// Navigate the workspace tree: move, expand/collapse, open, mutate nodes, or
+/// switch/create the workspace (command-driven).
 async fn handle_tree_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn Error>> {
     if let Some(prompt) = app.tree_prompt.clone() {
         match key.code {
@@ -660,6 +668,18 @@ async fn handle_tree_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn E
                     draft: String::new(),
                 });
             }
+        }
+        KeyCode::Char('w') => {
+            app.workspace
+                .spreadsheet()
+                .dispatch(Command::BeginMultiStep("workspace.switch"))
+                .await?;
+        }
+        KeyCode::Char('W') => {
+            app.workspace
+                .spreadsheet()
+                .dispatch(Command::BeginMultiStep("workspace.create"))
+                .await?;
         }
         KeyCode::Char('q') => return Ok(true),
         _ => {}
