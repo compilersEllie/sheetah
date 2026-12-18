@@ -4005,6 +4005,15 @@ impl SpreadsheetSession {
         Ok(follow_up)
     }
 
+    /// Pending theme stem recorded by the `appearance.theme` flow.
+    pub fn theme_request(&self) -> Option<String> {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .theme_request
+            .clone()
+    }
+
     /// Take a theme stem recorded by the `appearance.theme` flow, if the
     /// frontend has not applied it yet. Frontends call this after dispatch
     /// completes a flow, then swap their palette and persist the choice.
@@ -4262,6 +4271,9 @@ impl SpreadsheetSession {
             }
             // `dispatch` handles Quit before a command reaches this point.
             Command::Quit => {}
+            Command::ClearThemeRequest => {
+                self.state.lock().expect("session state lock").theme_request = None;
+            }
             Command::Tree(_) => {
                 return Err(SheetahError::InvalidTreeOperation(
                     "tree commands are dispatched by WorkspaceSession".to_string(),

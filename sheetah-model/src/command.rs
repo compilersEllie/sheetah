@@ -166,6 +166,8 @@ pub enum Command {
     Redo,
     /// Ask the frontend to exit. GUI frontends may ignore this.
     Quit,
+    /// Clear a pending theme-apply request after the frontend has consumed it.
+    ClearThemeRequest,
     /// Run a workspace-tree action. `WorkspaceSession` dispatches these; the spreadsheet
     /// session rejects them.
     Tree(TreeCommand),
