@@ -48,6 +48,7 @@ pub enum NotesCommand {
     FollowLink(String),
     SelectNoteByName(String),
     Refresh,
+    BeginSearch,
 }
 
 /// What a frontend should do after resolving a notes key.

@@ -548,14 +548,23 @@ impl SheetahApp {
 
     /// Open the one unified search (Ctrl+P and Ctrl+F land here).
     fn begin_search(&mut self, cx: &mut Context<Self>) {
-        self.notes.begin_search();
-        self.run_note_search(cx);
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::BeginSearch)
+                .await;
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::RunSearch)
+                .await;
+        });
     }
 
     fn run_note_search(&mut self, cx: &mut Context<Self>) {
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
-            let _ = notes.run_search().await;
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::RunSearch)
+                .await;
         });
     }
 
@@ -4056,14 +4065,20 @@ impl SheetahApp {
     }
 
     fn begin_property_edit(&mut self, key: FrontmatterKey, cx: &mut Context<Self>) {
-        self.notes.begin_property_edit(key);
-        cx.notify();
+        let notes = self.notes.clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::BeginPropertyEdit(key))
+                .await;
+        });
     }
 
     fn commit_property(&mut self, cx: &mut Context<Self>) {
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
-            let _ = notes.commit_property_edit().await;
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::CommitProperty)
+                .await;
         });
     }
 

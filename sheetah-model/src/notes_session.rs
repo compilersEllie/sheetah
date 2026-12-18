@@ -1478,6 +1478,7 @@ impl<S: NoteStore> NotesSession<S> {
             NotesCommand::FollowLink(target) => self.follow_link(&target).await?,
             NotesCommand::SelectNoteByName(name) => self.select_note_by_name(&name).await?,
             NotesCommand::Refresh => self.refresh().await?,
+            NotesCommand::BeginSearch => self.begin_search(),
         }
         Ok(())
     }
