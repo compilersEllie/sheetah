@@ -7873,7 +7873,7 @@ mod tests {
                 .dispatch(sheetah_model::notes_command::NotesCommand::RunSearch)
                 .await
                 .unwrap();
-            notes.open_selected_search_result().await.unwrap();
+            notes.dispatch(sheetah_model::notes_command::NotesCommand::OpenSearchResult).await.unwrap();
             let state = notes.state();
             assert_eq!(state.selected.as_ref().map(|id| id.as_str()), Some("beta"));
             assert!(state.search_mode.is_none());
