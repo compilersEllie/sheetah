@@ -21,12 +21,12 @@ use sheetah_model::frontend::FileNoteStore;
 use sheetah_model::frontend::TableId;
 use sheetah_model::frontend::{byte_offset, selection_range, CursorMovement};
 use sheetah_model::frontend::{
-    close_tab, column_editor_heading, column_type_dropdown_label, command_step_signature,
+    column_editor_heading, column_type_dropdown_label, command_step_signature,
     csv_file_name_for_table, filter_draft_line, frontmatter_panel_value, is_markdown_path,
     note_link_label, notes_status_line, open_or_activate_tab, ordered_entry_indexes, record_recent,
     search_empty_message, search_hit_detail, search_placeholder, selected_cell_address,
     spreadsheet_status_line, table_title, toggle_pin, ColorMode, FilePickerMode, KeyModifiers,
-    Keybindings, Settings,
+    Settings,
 };
 use sheetah_model::frontend::{
     render_markdown_cached, strip_task_marker, task_indent, ColumnAlignment, InlineStyle,
@@ -38,7 +38,7 @@ use sheetah_model::frontend::{Command, CommandPalette, CommandStep, Key};
 use sheetah_model::frontend::{FrontmatterKey, LinkKind, NoteId, NoteSummary};
 use sheetah_model::frontend::{InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState};
 use sheetah_model::frontend::{NodeId, NodeKind, TreeView, WorkspaceTree};
-use sheetah_model::frontend::{NoteTransclusion, NotesInputMode, NotesSession, NotesState};
+use sheetah_model::frontend::{NoteTransclusion, NotesSession, NotesState};
 use sheetah_model::frontend::{ViewDefinition, ViewId};
 use std::future::Future;
 use std::path::PathBuf;
@@ -92,8 +92,7 @@ struct SheetahApp {
     view: AppView,
     /// Open document tabs (tables, notes, Settings) and the active index, mirroring the
     /// Parallax shell. Seeded and pruned against the sessions in `sync_tabs`.
-    tabs: Vec<OpenTab>,
-    active_tab: usize,
+    tabs: sheetah_model::frontend::Tabs<OpenTab>,
     /// Whether the Files drawer is shown beside the content (the bottom-bar ☰ toggles it,
     /// as on Parallax).
     show_files: bool,
@@ -210,8 +209,7 @@ impl SheetahApp {
             tree_view: TreeView::new(&WorkspaceTree::new()),
             settings,
             view: AppView::Tables,
-            tabs: Vec::new(),
-            active_tab: 0,
+            tabs: sheetah_model::frontend::Tabs::default(),
             show_files: true,
             workspace_dir: None,
             vault_watcher: None,
@@ -261,10 +259,10 @@ impl SheetahApp {
 
     /// Activate the tab at `ix`, selecting its document in the matching session.
     fn activate_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(ix).cloned() else {
+        let Some(tab) = self.tabs.items.get(ix).cloned() else {
             return;
         };
-        self.active_tab = ix;
+        self.tabs.active = ix;
         match tab {
             OpenTab::Table(id) => self.select_table(id, cx),
             OpenTab::Note(id) => self.select_note(id, cx),
@@ -278,17 +276,17 @@ impl SheetahApp {
     /// Close the tab at `ix`; closing the active tab activates its neighbour (selecting that
     /// document), as on Parallax.
     fn close_tab_at(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if ix >= self.tabs.len() {
+        if ix >= self.tabs.items.len() {
             return;
         }
-        let was_active = ix == self.active_tab;
-        close_tab(&mut self.tabs, &mut self.active_tab, ix);
-        if self.tabs.is_empty() {
+        let was_active = ix == self.tabs.active;
+        self.tabs.close(ix);
+        if self.tabs.items.is_empty() {
             // `sync_tabs` seeds a table tab again on the next render when one exists.
             self.view = AppView::Tables;
             cx.notify();
         } else if was_active {
-            self.activate_tab(self.active_tab, cx);
+            self.activate_tab(self.tabs.active, cx);
         } else {
             cx.notify();
         }
@@ -296,7 +294,7 @@ impl SheetahApp {
 
     /// Close the tab for `tab` if it is open (used when its document is deleted).
     fn close_tab_for(&mut self, tab: &OpenTab, cx: &mut Context<Self>) {
-        if let Some(ix) = self.tabs.iter().position(|t| t == tab) {
+        if let Some(ix) = self.tabs.items.iter().position(|t| t == tab) {
             self.close_tab_at(ix, cx);
         }
     }
@@ -304,7 +302,7 @@ impl SheetahApp {
     /// Open the Settings page as a tab.
     fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.view = AppView::Settings;
-        open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Settings);
+        self.tabs.open_or_activate(OpenTab::Settings);
         cx.notify();
     }
 
@@ -313,8 +311,8 @@ impl SheetahApp {
     /// from a tab click (keyboard navigation, palette flows). Only the tab *kind* is forced
     /// to match the view, so an async selection started by a tab click is never fought.
     fn sync_tabs(&mut self, spreadsheet: &SpreadsheetState, notes: &NotesState) {
-        let active_before = self.tabs.get(self.active_tab).cloned();
-        self.tabs.retain(|tab| match tab {
+        let active_before = self.tabs.items.get(self.tabs.active).cloned();
+        self.tabs.items.retain(|tab| match tab {
             OpenTab::Table(id) => spreadsheet.tables.iter().any(|t| t.id == *id),
             OpenTab::Note(id) => {
                 notes.notes.is_empty()
@@ -325,49 +323,53 @@ impl SheetahApp {
         });
         match &active_before {
             Some(tab) => {
-                if let Some(ix) = self.tabs.iter().position(|t| t == tab) {
-                    self.active_tab = ix;
+                if let Some(ix) = self.tabs.items.iter().position(|t| t == tab) {
+                    self.tabs.active = ix;
                 } else {
-                    self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+                    self.tabs.active = self
+                        .tabs
+                        .active
+                        .min(self.tabs.items.len().saturating_sub(1));
                 }
             }
-            None => self.active_tab = 0,
+            None => self.tabs.active = 0,
         }
         // Ensure the active table has a tab: opened silently when the app starts on a note,
         // activated by the kind-match below when the tables view is showing. The seeded
         // table goes first so tab order does not depend on whether Settings/a note opened
         // before the session finished starting up.
         if let Some(id) = spreadsheet.table_id {
-            if !self.tabs.contains(&OpenTab::Table(id)) {
-                self.tabs.insert(0, OpenTab::Table(id));
+            if !self.tabs.items.contains(&OpenTab::Table(id)) {
+                self.tabs.items.insert(0, OpenTab::Table(id));
             }
         }
         match self.view {
             AppView::Tables => {
-                if !matches!(self.tabs.get(self.active_tab), Some(OpenTab::Table(_))) {
+                if !matches!(
+                    self.tabs.items.get(self.tabs.active),
+                    Some(OpenTab::Table(_))
+                ) {
                     if let Some(id) = spreadsheet.table_id {
-                        open_or_activate_tab(
-                            &mut self.tabs,
-                            &mut self.active_tab,
-                            OpenTab::Table(id),
-                        );
+                        self.tabs.open_or_activate(OpenTab::Table(id));
                     }
                 }
             }
             AppView::Notes => {
-                if !matches!(self.tabs.get(self.active_tab), Some(OpenTab::Note(_))) {
+                if !matches!(
+                    self.tabs.items.get(self.tabs.active),
+                    Some(OpenTab::Note(_))
+                ) {
                     if let Some(id) = &notes.selected {
-                        open_or_activate_tab(
-                            &mut self.tabs,
-                            &mut self.active_tab,
-                            OpenTab::Note(id.clone()),
-                        );
+                        self.tabs.open_or_activate(OpenTab::Note(id.clone()));
                     }
                 }
             }
             AppView::Settings => {
-                if !matches!(self.tabs.get(self.active_tab), Some(OpenTab::Settings)) {
-                    open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Settings);
+                if !matches!(
+                    self.tabs.items.get(self.tabs.active),
+                    Some(OpenTab::Settings)
+                ) {
+                    self.tabs.open_or_activate(OpenTab::Settings);
                 }
             }
         }
@@ -379,7 +381,7 @@ impl SheetahApp {
     fn sync_table_tab(&mut self) {
         if self.view == AppView::Tables {
             if let Some(id) = self.session.table_id() {
-                open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Table(id));
+                self.tabs.open_or_activate(OpenTab::Table(id));
             }
         }
     }
@@ -448,11 +450,7 @@ impl SheetahApp {
         // after the selection so the refresh preserves the just-selected note by uid.
         let entering = self.view != AppView::Notes;
         self.view = AppView::Notes;
-        open_or_activate_tab(
-            &mut self.tabs,
-            &mut self.active_tab,
-            OpenTab::Note(id.clone()),
-        );
+        self.tabs.open_or_activate(OpenTab::Note(id.clone()));
         let notes = self.notes.clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes
@@ -476,11 +474,7 @@ impl SheetahApp {
                 // Keyboard navigation moves the selected note; follow it with a tab.
                 if this.view == AppView::Notes {
                     if let Some(id) = this.notes.selected_note() {
-                        open_or_activate_tab(
-                            &mut this.tabs,
-                            &mut this.active_tab,
-                            OpenTab::Note(id),
-                        );
+                        this.tabs.open_or_activate(OpenTab::Note(id));
                     }
                 }
                 cx.notify();
@@ -516,7 +510,7 @@ impl SheetahApp {
                 // The created note becomes the selected one; show it in its own tab.
                 this.view = AppView::Notes;
                 if let Some(id) = this.notes.selected_note() {
-                    open_or_activate_tab(&mut this.tabs, &mut this.active_tab, OpenTab::Note(id));
+                    this.tabs.open_or_activate(OpenTab::Note(id));
                 }
                 cx.notify();
             })
@@ -608,7 +602,7 @@ impl SheetahApp {
 
     fn select_table(&mut self, id: TableId, cx: &mut Context<Self>) {
         self.view = AppView::Tables;
-        open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Table(id));
+        self.tabs.open_or_activate(OpenTab::Table(id));
         self.run_command(Command::SelectTable(id), cx);
     }
 
@@ -1265,8 +1259,8 @@ impl SheetahApp {
             .py_1()
             .border_b_1()
             .border_color(theme.border);
-        for (ix, tab) in self.tabs.iter().enumerate() {
-            let active = ix == self.active_tab;
+        for (ix, tab) in self.tabs.items.iter().enumerate() {
+            let active = ix == self.tabs.active;
             let icon_color = if active {
                 theme.background
             } else {
@@ -1498,7 +1492,10 @@ impl SheetahApp {
         // active surface (tables or notes, by tab), and the bar shows that
         // surface's draft (falling back to the other draft, then to an active
         // filter, then the placeholder). Applied filters get clearable chips.
-        let notes_active = matches!(self.tabs.get(self.active_tab), Some(OpenTab::Note(_)));
+        let notes_active = matches!(
+            self.tabs.items.get(self.tabs.active),
+            Some(OpenTab::Note(_))
+        );
         let tag_label = {
             let draft = if notes_active && !notes.tag_filter_draft.is_empty() {
                 notes.tag_filter_draft.clone()
@@ -1583,7 +1580,7 @@ impl SheetahApp {
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.surface_hover))
                     .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                        if matches!(this.tabs.get(this.active_tab), Some(OpenTab::Note(_))) {
+                        if matches!(this.tabs.items.get(this.tabs.active), Some(OpenTab::Note(_))) {
                             {
                                 let notes = this.notes.clone();
                                 this.spawn_notes_work(cx, async move {

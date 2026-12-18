@@ -24,6 +24,49 @@ pub fn note_counts(text: &str) -> (usize, usize) {
     (text.chars().count(), text.lines().count())
 }
 
+/// Open tab list state rendered by frontends.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Tabs<T> {
+    pub items: Vec<T>,
+    pub active: usize,
+}
+
+impl<T> Default for Tabs<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            active: 0,
+        }
+    }
+}
+
+impl<T: PartialEq> Tabs<T> {
+    pub fn active(&self) -> Option<&T> {
+        self.items.get(self.active)
+    }
+
+    pub fn activate(&mut self, ix: usize) {
+        if ix < self.items.len() {
+            self.active = ix;
+        }
+    }
+
+    /// Open `tab`, or activate its existing tab if it is already open.
+    pub fn open_or_activate(&mut self, tab: T) -> usize {
+        if let Some(ix) = self.items.iter().position(|p| p == &tab) {
+            self.active = ix;
+        } else {
+            self.items.push(tab);
+            self.active = self.items.len() - 1;
+        }
+        self.active
+    }
+
+    pub fn close(&mut self, ix: usize) {
+        close_tab(&mut self.items, &mut self.active, ix);
+    }
+}
+
 /// Open `tab` in the tab list, or activate its existing tab if it is already
 /// open. Returns the activated index.
 pub fn open_or_activate_tab<T: PartialEq>(tabs: &mut Vec<T>, active: &mut usize, tab: T) -> usize {

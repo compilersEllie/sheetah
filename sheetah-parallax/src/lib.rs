@@ -18,10 +18,10 @@ use parallax::widgets::{ControlSize, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
     self, ColorMode, Command, CursorMovement, FilePickerMode, InlineStyle, InputMode, LinkKind,
     MarkdownLineKind, NoteId, NotesSession, PathPrompt, SessionWorker, SpreadsheetSession, TableId,
-    TableSummary, ThemePalette, ViewId, close_tab, column_editor_heading, command_step_signature,
+    TableSummary, ThemePalette, ViewId, column_editor_heading, command_step_signature,
     csv_file_name_for_table, filtered_options, looks_like_markdown, note_counts,
-    open_or_activate_tab, ordered_entry_indexes, record_recent, render_markdown_cached,
-    selected_cell_address, spreadsheet_column_name, table_title, toggle_pin,
+    ordered_entry_indexes, record_recent, render_markdown_cached, selected_cell_address,
+    spreadsheet_column_name, table_title, toggle_pin,
 };
 #[cfg(feature = "backend-sqlite")]
 use sheetah_model::frontend::{BackendConfig, Settings};
@@ -1242,8 +1242,7 @@ fn tab_icon_color_hex_for(appearance: parallax::widgets::Appearance, active: boo
 struct Demo {
     /// Open documents (notes, tables, files) plus the Settings pane. Tabs
     /// are documents, not modes.
-    tabs: Vec<Pane>,
-    active_tab: usize,
+    tabs: sheetah_model::frontend::Tabs<Pane>,
     /// The autohide side menu (file/table switcher) is open.
     show_menu: bool,
     /// `Some(cursor line)`: that line renders as the inline field, every
@@ -2247,8 +2246,7 @@ impl Demo {
         let file_picker_mode = root.file_picker();
         let theme_stem = root.theme();
         let mut demo = Self {
-            tabs: Vec::new(),
-            active_tab: 0,
+            tabs: sheetah_model::frontend::Tabs::default(),
             show_menu: false,
             editing_line: None,
             line_field_sentinel: false,
@@ -2529,11 +2527,14 @@ impl Demo {
                 this.session = startup.session;
                 this.files = startup.files;
                 this.rebuild_tree();
-                this.tabs = vec![Pane::Note(startup.first_note)];
+                this.tabs = sheetah_model::frontend::Tabs {
+                    items: vec![Pane::Note(startup.first_note)],
+                    active: 0,
+                };
                 if let Some(sheet) = startup.first_sheet {
-                    this.tabs.push(Pane::Sheet(sheet));
+                    this.tabs.items.push(Pane::Sheet(sheet));
                 }
-                this.active_tab = 0;
+                this.tabs.active = 0;
                 this.starting = false;
                 this.pending_cell_sync = true;
                 if let Some(state) = screenshot_state {
@@ -2551,6 +2552,7 @@ impl Demo {
     fn apply_screenshot_state(&mut self, state: &str, cx: &mut Context<Self>) {
         let sheet_ix = self
             .tabs
+            .items
             .iter()
             .position(|tab| matches!(tab, Pane::Sheet(_)));
         match state {
@@ -2620,13 +2622,16 @@ impl Demo {
                             .await;
                     },
                     move |this, cx, ()| {
-                        let sheet = this.tabs.iter().find_map(|tab| match tab {
+                        let sheet = this.tabs.items.iter().find_map(|tab| match tab {
                             Pane::Sheet(id) => Some(*id),
                             _ => None,
                         });
                         if let Some(sheet) = sheet {
-                            this.tabs = vec![Pane::Note("guide".to_owned()), Pane::Sheet(sheet)];
-                            this.active_tab = usize::from(renamed_active);
+                            this.tabs = sheetah_model::frontend::Tabs {
+                                items: vec![Pane::Note("guide".to_owned()), Pane::Sheet(sheet)],
+                                active: 1,
+                            };
+                            this.tabs.active = usize::from(renamed_active);
                         }
                         cx.notify();
                     },
@@ -2647,13 +2652,16 @@ impl Demo {
                             .await;
                     },
                     move |this, cx, ()| {
-                        let sheet = this.tabs.iter().find_map(|tab| match tab {
+                        let sheet = this.tabs.items.iter().find_map(|tab| match tab {
                             Pane::Sheet(id) => Some(*id),
                             _ => None,
                         });
                         if let Some(sheet) = sheet {
-                            this.tabs = vec![Pane::Note("guide".to_owned()), Pane::Sheet(sheet)];
-                            this.active_tab = 1;
+                            this.tabs = sheetah_model::frontend::Tabs {
+                                items: vec![Pane::Note("guide".to_owned()), Pane::Sheet(sheet)],
+                                active: 1,
+                            };
+                            this.tabs.active = 1;
                         }
                         let _ = pollster::block_on(
                             session.dispatch(sheetah_model::frontend::Command::BeginRename),
@@ -2810,8 +2818,8 @@ impl Demo {
     /// Activate the tab at `ix`, applying its document's selection side
     /// effects (note refresh + select, or table select) and field syncs.
     fn activate_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
-        self.active_tab = ix;
-        match self.tabs.get(ix).cloned() {
+        self.tabs.active = ix;
+        match self.tabs.items.get(ix).cloned() {
             Some(Pane::Note(name)) => {
                 self.editing_line = None;
                 let notes = self.notes.clone();
@@ -2924,13 +2932,13 @@ impl Demo {
     }
 
     fn open_tab(&mut self, pane: Pane, cx: &mut Context<Self>) {
-        let ix = open_or_activate_tab(&mut self.tabs, &mut self.active_tab, pane);
+        let ix = self.tabs.open_or_activate(pane);
         self.activate_tab(ix, cx);
     }
 
     fn close_tab_at(&mut self, ix: usize, cx: &mut Context<Self>) {
-        close_tab(&mut self.tabs, &mut self.active_tab, ix);
-        if self.tabs.is_empty() {
+        self.tabs.close(ix);
+        if self.tabs.items.is_empty() {
             // Keep one pane on screen: reopen the first note.
             let first = self
                 .notes
@@ -2941,10 +2949,10 @@ impl Demo {
                         .map(|summary| summary.id.as_str().to_string())
                 })
                 .unwrap_or_else(|| "inbox".to_string());
-            self.tabs.push(Pane::Note(first));
-            self.active_tab = 0;
+            self.tabs.items.push(Pane::Note(first));
+            self.tabs.active = 0;
         }
-        let active = self.active_tab;
+        let active = self.tabs.active;
         self.activate_tab(active, cx);
     }
 
@@ -3088,7 +3096,7 @@ impl Demo {
                     },
                     move |this, cx, slug| {
                         if let Some(slug) = slug {
-                            for pane in this.tabs.iter_mut() {
+                            for pane in this.tabs.items.iter_mut() {
                                 if let Pane::Note(name) = pane
                                     && *name == old
                                 {
@@ -3186,10 +3194,11 @@ impl Demo {
             && let Some(id) = active_table
             && let Some(ix) = self
                 .tabs
+                .items
                 .iter()
                 .position(|p| matches!(p, Pane::Sheet(t) if *t == id))
         {
-            self.active_tab = ix;
+            self.tabs.active = ix;
         }
         cx.notify();
     }
@@ -3805,8 +3814,8 @@ impl Demo {
                     },
                     move |this, cx, ()| {
                         let mut ix = 0;
-                        while ix < this.tabs.len() {
-                            if matches!(&this.tabs[ix], Pane::Note(n) if *n == name) {
+                        while ix < this.tabs.items.len() {
+                            if matches!(&this.tabs.items[ix], Pane::Note(n) if *n == name) {
                                 this.close_tab_at(ix, cx);
                             } else {
                                 ix += 1;
@@ -3838,8 +3847,8 @@ impl Demo {
                         },
                         move |this, cx, ()| {
                             let mut ix = 0;
-                            while ix < this.tabs.len() {
-                                if matches!(&this.tabs[ix], Pane::Sheet(sheet_id) if *sheet_id == id)
+                            while ix < this.tabs.items.len() {
+                                if matches!(&this.tabs.items[ix], Pane::Sheet(sheet_id) if *sheet_id == id)
                                 {
                                     this.close_tab_at(ix, cx);
                                 } else {
@@ -4981,11 +4990,11 @@ impl Demo {
     /// current file only.
     fn tab_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let tables = self.session.tables();
-        let active = self.active_tab;
+        let active = self.tabs.active;
         let primary = cx.theme().colors.primary;
         let primary_foreground = cx.theme().colors.primary_foreground;
         let mut chips: Vec<AnyElement> = Vec::new();
-        for (ix, pane) in self.tabs.iter().enumerate() {
+        for (ix, pane) in self.tabs.items.iter().enumerate() {
             let title = div()
                 .flex()
                 .items_center()
@@ -6379,7 +6388,7 @@ impl Render for Demo {
         }
         let colors = cx.theme().colors;
         let insets = window.insets().effective();
-        let note_active = matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_)));
+        let note_active = matches!(self.tabs.items.get(self.tabs.active), Some(Pane::Note(_)));
         let note_search_active = self.notes.with_state(|state| state.search_mode.is_some());
         let tag_filter_editing = self.session.with_state(|s| s.tag_filter_editing);
         let palette_open = self.session.state().command_palette.is_some()
@@ -6394,7 +6403,7 @@ impl Render for Demo {
         } else {
             String::new()
         };
-        let content = match self.tabs.get(self.active_tab) {
+        let content = match self.tabs.items.get(self.tabs.active) {
             Some(Pane::Note(_)) => self.notes_tab(window, cx),
             Some(Pane::Sheet(_)) => self.sheet_tab(cx),
             Some(Pane::Settings) => self.settings_tab(cx),
@@ -6567,7 +6576,7 @@ impl Render for Demo {
                                                 cx.notify()
                                             });
                                         } else if matches!(
-                                            this.tabs.get(this.active_tab),
+                                            this.tabs.items.get(this.tabs.active),
                                             Some(Pane::Sheet(_))
                                         ) {
                                             let session = this.session.clone();

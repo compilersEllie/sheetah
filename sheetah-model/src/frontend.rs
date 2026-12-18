@@ -19,7 +19,7 @@ use std::path::PathBuf;
 
 pub use crate::backend::{TableSummary, backend_kind_by_id_or_name, default_backend_path};
 pub use crate::presentation::{
-    close_tab, column_editor_heading, column_type_dropdown_label, command_step_signature,
+    Tabs, close_tab, column_editor_heading, column_type_dropdown_label, command_step_signature,
     csv_file_name_for_table, filter_draft_line, filtered_options, frontmatter_panel_value,
     next_note_name, note_counts, note_link_label, note_title, notes_status_line,
     open_or_activate_tab, ordered_entry_indexes, record_recent, resolve_table_id,
