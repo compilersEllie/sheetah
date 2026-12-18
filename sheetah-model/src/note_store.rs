@@ -1010,11 +1010,28 @@ fn note_row_values(parsed: &ParsedNote, updated: &str) -> Result<Values> {
         .collect())
 }
 
+#[derive(Clone, Debug)]
+enum NoteBackend {
+    Direct(Arc<RwLock<dyn Backend>>),
+    /// Indirection shared with `SpreadsheetSession`, so a backend switch is
+    /// visible without rebuilding the store.
+    Shared(Arc<RwLock<Arc<RwLock<dyn Backend>>>>),
+}
+
+impl NoteBackend {
+    async fn active(&self) -> Arc<RwLock<dyn Backend>> {
+        match self {
+            Self::Direct(backend) => Arc::clone(backend),
+            Self::Shared(handle) => handle.read().await.clone(),
+        }
+    }
+}
+
 /// Notes in a backend's reserved table. Clones share the backend and the
 /// scan report, mirroring how sessions clone their store handle.
 #[derive(Clone, Debug)]
 pub struct BackendNoteStore {
-    backend: Arc<RwLock<dyn Backend>>,
+    backend: NoteBackend,
     /// Rows skipped by the most recent scan: uid cells that did not parse.
     report: Arc<Mutex<Vec<String>>>,
 }
@@ -1024,9 +1041,21 @@ impl BackendNoteStore {
     /// notes and tables then share one database and one flush lifecycle.
     pub fn new(backend: Arc<RwLock<dyn Backend>>) -> Self {
         Self {
-            backend,
+            backend: NoteBackend::Direct(backend),
             report: Arc::default(),
         }
+    }
+
+    /// A store that follows the session's active backend through switches.
+    pub fn new_shared(handle: Arc<RwLock<Arc<RwLock<dyn Backend>>>>) -> Self {
+        Self {
+            backend: NoteBackend::Shared(handle),
+            report: Arc::default(),
+        }
+    }
+
+    async fn active_backend(&self) -> Arc<RwLock<dyn Backend>> {
+        self.backend.active().await
     }
 
     fn report(&self) -> Vec<String> {
@@ -1037,7 +1066,8 @@ impl BackendNoteStore {
 #[async_trait]
 impl NoteStore for BackendNoteStore {
     async fn list_notes(&self) -> Result<Vec<NoteSummary>> {
-        let backend = self.backend.read().await;
+        let backend = self.active_backend().await;
+        let backend = backend.read().await;
         let Some(table) = find_reserved_table(&*backend, RESERVED_NOTES_TABLE).await? else {
             return Ok(Vec::new());
         };
@@ -1051,7 +1081,8 @@ impl NoteStore for BackendNoteStore {
     }
 
     async fn get_note(&self, uid: &NoteUid) -> Result<ParsedNote> {
-        let backend = self.backend.read().await;
+        let backend = self.active_backend().await;
+        let backend = backend.read().await;
         let Some(table) = find_reserved_table(&*backend, RESERVED_NOTES_TABLE).await? else {
             return Err(SheetahError::NoteNotFound(*uid));
         };
@@ -1075,7 +1106,8 @@ impl NoteStore for BackendNoteStore {
             .unwrap_or_default();
         let values = note_row_values(&parsed, &updated)?;
 
-        let mut backend = self.backend.write().await;
+        let backend = self.active_backend().await;
+        let mut backend = backend.write().await;
         let table =
             ensure_reserved_table(&mut *backend, RESERVED_NOTES_TABLE, NOTE_COLUMNS).await?;
         let rows = scan_rows(&*backend, &table, &self.report).await?;
@@ -1122,7 +1154,8 @@ impl NoteStore for BackendNoteStore {
     }
 
     async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
-        let mut backend = self.backend.write().await;
+        let backend = self.active_backend().await;
+        let mut backend = backend.write().await;
         let Some(table) = find_reserved_table(&*backend, RESERVED_NOTES_TABLE).await? else {
             return Err(SheetahError::NoteNotFound(*uid));
         };
@@ -1138,7 +1171,8 @@ impl NoteStore for BackendNoteStore {
     }
 
     async fn bodies_for(&self, uids: &[NoteUid]) -> Vec<(NoteUid, String)> {
-        let backend = self.backend.read().await;
+        let backend = self.active_backend().await;
+        let backend = backend.read().await;
         let Ok(Some(table)) = find_reserved_table(&*backend, RESERVED_NOTES_TABLE).await else {
             return Vec::new();
         };
@@ -1155,7 +1189,8 @@ impl NoteStore for BackendNoteStore {
     }
 
     async fn backlinks(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
-        let backend = self.backend.read().await;
+        let backend = self.active_backend().await;
+        let backend = backend.read().await;
         let Some(table) = find_reserved_table(&*backend, RESERVED_NOTES_TABLE).await? else {
             return Ok(Vec::new());
         };
@@ -1176,7 +1211,8 @@ impl NoteStore for BackendNoteStore {
     }
 
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
-        let backend = self.backend.read().await;
+        let backend = self.active_backend().await;
+        let backend = backend.read().await;
         let Some(table) = find_reserved_table(&*backend, RESERVED_NOTES_TABLE).await? else {
             return Ok(None);
         };
@@ -1188,5 +1224,161 @@ impl NoteStore for BackendNoteStore {
 
     fn identity_report(&self) -> Vec<String> {
         self.report()
+    }
+}
+
+/// Whether a migration keeps or removes the source notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MigrationMode {
+    /// Copy notes into the target store and keep the source unchanged.
+    Copy,
+    /// Copy notes into the target store, then remove them from the source.
+    Move,
+}
+
+/// Outcome of migrating notes between two stores.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MigrationReport {
+    pub migrated: usize,
+    pub skipped: usize,
+    pub removed: usize,
+    pub errors: Vec<String>,
+}
+
+/// Copy or move all notes from `from` into `to`, preserving note ids/uids.
+///
+/// Notes are written to the target before any source removal. A note that fails
+/// to copy is left in place and reported; move only removes notes that were
+/// successfully copied.
+pub async fn migrate_notes(
+    from: &mut (dyn NoteStore + '_),
+    to: &mut (dyn NoteStore + '_),
+    mode: MigrationMode,
+) -> Result<MigrationReport> {
+    let mut report = MigrationReport::default();
+    let summaries = from.list_notes().await?;
+    for summary in summaries {
+        let note = match from.get_note(&summary.id.uid).await {
+            Ok(note) => note,
+            Err(error) => {
+                report.skipped += 1;
+                report
+                    .errors
+                    .push(format!("{}: {error}", summary.id.as_str()));
+                continue;
+            }
+        };
+        if let Err(error) = to.put_note(&note.id, note.source.clone()).await {
+            report.skipped += 1;
+            report
+                .errors
+                .push(format!("{}: {error}", summary.id.as_str()));
+            continue;
+        }
+        report.migrated += 1;
+        if mode == MigrationMode::Move {
+            match from.remove_note(&note.id.uid).await {
+                Ok(()) => report.removed += 1,
+                Err(error) => report
+                    .errors
+                    .push(format!("{}: remove failed: {error}", summary.id.as_str())),
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// Runtime-selected note store, so shells can switch between a file vault and
+/// a backend-backed note store without changing the `NotesSession` type.
+#[derive(Debug)]
+pub enum AnyNoteStore {
+    /// Plain Markdown files in a vault directory.
+    File(FileNoteStore),
+    /// Volatile notes kept in memory.
+    Memory(InMemoryNoteStore),
+    /// Notes stored in the active backend's reserved table.
+    Backend(BackendNoteStore),
+}
+
+#[async_trait]
+impl NoteStore for AnyNoteStore {
+    async fn list_notes(&self) -> Result<Vec<NoteSummary>> {
+        match self {
+            Self::File(store) => store.list_notes().await,
+            Self::Memory(store) => store.list_notes().await,
+            Self::Backend(store) => store.list_notes().await,
+        }
+    }
+
+    async fn get_note(&self, uid: &NoteUid) -> Result<ParsedNote> {
+        match self {
+            Self::File(store) => store.get_note(uid).await,
+            Self::Memory(store) => store.get_note(uid).await,
+            Self::Backend(store) => store.get_note(uid).await,
+        }
+    }
+
+    async fn put_note(&mut self, id: &NoteId, source: String) -> Result<ParsedNote> {
+        match self {
+            Self::File(store) => store.put_note(id, source).await,
+            Self::Memory(store) => store.put_note(id, source).await,
+            Self::Backend(store) => store.put_note(id, source).await,
+        }
+    }
+
+    async fn create_note(&mut self, name: &str, source: String) -> Result<ParsedNote> {
+        match self {
+            Self::File(store) => store.create_note(name, source).await,
+            Self::Memory(store) => store.create_note(name, source).await,
+            Self::Backend(store) => store.create_note(name, source).await,
+        }
+    }
+
+    async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
+        match self {
+            Self::File(store) => store.remove_note(uid).await,
+            Self::Memory(store) => store.remove_note(uid).await,
+            Self::Backend(store) => store.remove_note(uid).await,
+        }
+    }
+
+    async fn bodies_for(&self, uids: &[NoteUid]) -> Vec<(NoteUid, String)> {
+        match self {
+            Self::File(store) => store.bodies_for(uids).await,
+            Self::Memory(store) => store.bodies_for(uids).await,
+            Self::Backend(store) => store.bodies_for(uids).await,
+        }
+    }
+
+    async fn backlinks(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
+        match self {
+            Self::File(store) => store.backlinks(uid).await,
+            Self::Memory(store) => store.backlinks(uid).await,
+            Self::Backend(store) => store.backlinks(uid).await,
+        }
+    }
+
+    async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
+        match self {
+            Self::File(store) => store.resolve_link(target).await,
+            Self::Memory(store) => store.resolve_link(target).await,
+            Self::Backend(store) => store.resolve_link(target).await,
+        }
+    }
+
+    fn identity_report(&self) -> Vec<String> {
+        match self {
+            Self::File(store) => store.identity_report(),
+            Self::Memory(store) => store.identity_report(),
+            Self::Backend(store) => store.identity_report(),
+        }
+    }
+
+    fn media_root(&self) -> Option<PathBuf> {
+        match self {
+            Self::File(store) => store.media_root(),
+            Self::Memory(store) => store.media_root(),
+            Self::Backend(store) => store.media_root(),
+        }
     }
 }

@@ -28,18 +28,28 @@ use sheetah_model::frontend::{
 use sheetah_model::frontend::{BackendConfig, Settings};
 use std::future::Future;
 
-/// Notes session backing the shell: file-backed whenever the SQLite feature
-/// is enabled (desktop workspace dir, or the Android app-private files dir
-/// when the platform resolves one), in-memory otherwise.
-#[cfg(feature = "backend-sqlite")]
-type NotesHandle = frontend::LocalNotesSession;
-#[cfg(not(feature = "backend-sqlite"))]
-type NotesHandle = frontend::MemoryNotesSession;
+/// Notes session backing the shell: runtime-selected (file vault or backend).
+type NotesHandle = frontend::SharedNotesSession;
 
 // Whole-string draft sync for IME-backed fields goes through the model's
 // whole-draft setters (`set_edit_draft`, `set_rename_draft`,
 // `set_column_editor_name`, `set_path_draft`, `set_palette_query`) instead of
 // replaying char-by-char edits.
+
+fn build_any_note_store(
+    kind: frontend::NoteStoreKind,
+    session: &SpreadsheetSession,
+    vault: std::path::PathBuf,
+) -> frontend::AnyNoteStore {
+    match kind {
+        frontend::NoteStoreKind::Backend => frontend::AnyNoteStore::Backend(
+            frontend::BackendNoteStore::new(session.active_backend_sync()),
+        ),
+        frontend::NoteStoreKind::File => {
+            frontend::AnyNoteStore::File(frontend::FileNoteStore::new(vault))
+        }
+    }
+}
 
 /// Open the column editor for `column` and return the name to seed the field
 /// with. The shared `Command::BeginColumnEditor` opens on the *selected*
@@ -1225,6 +1235,8 @@ struct Demo {
     /// the filesystem browser below instead (the workspace step always
     /// browses: the platform layer has no folder picker).
     file_picker_mode: FilePickerMode,
+    /// Where notes are stored (file vault or backend table).
+    note_store_kind: frontend::NoteStoreKind,
     /// Directory the working-area filesystem browser is showing, while a
     /// `workspace.switch` step is open (`None` until the step first appears).
     fs_browser_dir: Option<std::path::PathBuf>,
@@ -1298,6 +1310,15 @@ fn persist_file_picker_mode(dir: &std::path::Path, mode: FilePickerMode) {
     }
 }
 
+#[cfg(feature = "backend-sqlite")]
+fn persist_note_store_kind(dir: &std::path::Path, kind: frontend::NoteStoreKind) {
+    if let Err(error) = sheetah_model::frontend::WorkspaceConfig::update_at(dir, |settings| {
+        settings.notes.store = kind;
+    }) {
+        log::warn!("cannot persist note store choice: {error}");
+    }
+}
+
 /// Where the persistent sessions live on this platform. Builds without the
 /// SQLite feature have no persistent root; the fields are cfg-gated so the
 /// same type flows through startup on every target.
@@ -1338,6 +1359,18 @@ impl PersistentRoot {
         #[cfg(not(feature = "backend-sqlite"))]
         {
             None
+        }
+    }
+
+    /// The configured note store kind.
+    fn note_store_kind(&self) -> frontend::NoteStoreKind {
+        #[cfg(feature = "backend-sqlite")]
+        {
+            self.settings.notes.store
+        }
+        #[cfg(not(feature = "backend-sqlite"))]
+        {
+            frontend::NoteStoreKind::File
         }
     }
 
@@ -1434,7 +1467,7 @@ fn session_handles(
     _android_dir: Option<std::path::PathBuf>,
 ) -> (NotesHandle, SpreadsheetSession, PersistentRoot) {
     (
-        frontend::memory_notes(),
+        frontend::shared_memory_notes(),
         frontend::memory(),
         PersistentRoot {},
     )
@@ -1446,7 +1479,7 @@ fn session_handles(
 fn persistent_handles(
     dir: &std::path::Path,
     settings: &Settings,
-) -> (frontend::LocalNotesSession, SpreadsheetSession) {
+) -> (NotesHandle, SpreadsheetSession) {
     let resolve = |path: &std::path::PathBuf| {
         if path.is_absolute() {
             path.clone()
@@ -1455,7 +1488,12 @@ fn persistent_handles(
         }
     };
     let session = frontend::local_at(resolve(&settings.database.path));
-    let notes = frontend::local_notes(resolve(&settings.notes.vault_path));
+    let notes = match settings.notes.store {
+        frontend::NoteStoreKind::Backend => frontend::backend_notes(session.active_backend_sync()),
+        frontend::NoteStoreKind::File => {
+            frontend::shared_local_notes(resolve(&settings.notes.vault_path))
+        }
+    };
     (notes, session)
 }
 
@@ -1678,10 +1716,47 @@ impl Demo {
     {
         let opens_tag_filter = command == Command::BeginTagFilter;
         let session = self.session.clone();
+        let notes = self.notes.clone();
+        let vault = self
+            .session
+            .with_state(|s| s.notes_vault_path.clone())
+            .or_else(|| self.persistent_dir.clone().map(|d| d.join("notes")))
+            .unwrap_or_else(|| std::path::PathBuf::from("notes"));
         self.run_on_worker(
             cx,
-            async move { dispatch(&session, command).await },
-            move |this, cx, ()| {
+            async move {
+                dispatch(&session, command).await;
+                if let Some((mode, target_kind)) = session.take_notes_migrate_request() {
+                    let target = build_any_note_store(target_kind, &session, vault);
+                    let result = notes
+                        .migrate_into(target, mode)
+                        .await
+                        .map_err(|e| e.to_string());
+                    Some((target_kind, result))
+                } else {
+                    None
+                }
+            },
+            move |this, cx, migration_result| {
+                if let Some((target_kind, result)) = migration_result {
+                    this.note_store_kind = target_kind;
+                    #[cfg(feature = "backend-sqlite")]
+                    if let Some(dir) = this.session.workspace_dir() {
+                        persist_note_store_kind(&dir, target_kind);
+                    }
+                    match result {
+                        Ok(report) => {
+                            this.session.set_status(format!(
+                                "notes migrated: {} (skipped {}, removed {})",
+                                report.migrated, report.skipped, report.removed
+                            ));
+                            this.refresh_tree(cx);
+                        }
+                        Err(error) => {
+                            this.session.set_status(format!("error: {error}"));
+                        }
+                    }
+                }
                 if opens_tag_filter {
                     this.seed_palette_for_tag_filter = true;
                 }
@@ -2121,6 +2196,7 @@ impl Demo {
         // pane rather than blocking the UI thread).
         let (notes, session, root) = session_handles(android_dir);
         let file_picker_mode = root.file_picker();
+        let note_store_kind = root.note_store_kind();
         let theme_stem = root.theme();
         let mut demo = Self {
             tabs: Vec::new(),
@@ -2165,6 +2241,7 @@ impl Demo {
             last_recorded_note: None,
             persistent_dir: None,
             file_picker_mode,
+            note_store_kind,
             fs_browser_dir: None,
             fs_browser_entries: Vec::new(),
             fs_browser_error: None,
@@ -2838,6 +2915,54 @@ impl Demo {
         cx.notify();
     }
 
+    /// Choose where notes are stored (file vault or backend table).
+    fn set_note_store_kind(&mut self, kind: frontend::NoteStoreKind, cx: &mut Context<Self>) {
+        if self.note_store_kind == kind {
+            return;
+        }
+        self.note_store_kind = kind;
+        #[cfg(feature = "backend-sqlite")]
+        if let Some(dir) = self.session.workspace_dir() {
+            persist_note_store_kind(&dir, kind);
+        }
+        let notes = match kind {
+            frontend::NoteStoreKind::Backend => {
+                frontend::backend_notes(self.session.active_backend_sync())
+            }
+            frontend::NoteStoreKind::File => {
+                let vault = self
+                    .session
+                    .with_state(|state| state.notes_vault_path.clone())
+                    .or_else(|| self.persistent_dir.as_ref().map(|d| d.join("notes")))
+                    .unwrap_or_else(|| std::path::PathBuf::from("notes"));
+                frontend::shared_local_notes(vault)
+            }
+        };
+        self.notes = notes;
+        let notes = self.notes.clone();
+        let last_opened = self.last_recorded_note.clone();
+        self.run_on_worker(
+            cx,
+            async move {
+                let _ = notes.open().await;
+                if notes.with_state(|state| state.notes.is_empty()) {
+                    for (id, source) in SAMPLE_NOTES {
+                        let _ = notes.create_note(id, source).await;
+                    }
+                    let _ = notes.select_note_by_name("inbox").await;
+                }
+                if let Some(uid) = last_opened.as_deref() {
+                    let _ = notes.restore_by_uid(uid).await;
+                }
+            },
+            |this, cx, ()| {
+                this.refresh_tree(cx);
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
     /// Run palette entry `ix`, remembering it in the recent-commands LRU.
     fn run_palette_ix(&mut self, ix: usize, cx: &mut Context<Self>) {
         let id = self.session.with_state(|state| {
@@ -3126,10 +3251,17 @@ impl Demo {
         if let Some(dir) = &workspace_dir {
             let _ = Settings::record_workspace_in_global(dir);
         }
-        let Some(vault) = notes_vault_path else {
-            return;
+        self.notes = match self.note_store_kind {
+            frontend::NoteStoreKind::Backend => {
+                frontend::backend_notes(self.session.active_backend_sync())
+            }
+            frontend::NoteStoreKind::File => {
+                let Some(vault) = notes_vault_path else {
+                    return;
+                };
+                frontend::shared_local_notes(vault)
+            }
         };
-        self.notes = frontend::local_notes(vault);
         let notes = self.notes.clone();
         self.workspace_tree = WorkspaceTree::new();
         let st = self.session.state();
@@ -5639,6 +5771,37 @@ impl Demo {
                     "Persistent builds store the workspace on disk; others keep it in memory.",
                 ),
             )
+            .child(div().text_sm().child("Notes storage"))
+            .child(
+                SegmentedControl::new("note-store-kind")
+                    .segments(
+                        [
+                            frontend::NoteStoreKind::File,
+                            frontend::NoteStoreKind::Backend,
+                        ]
+                        .map(|kind| SegmentItem::new(kind.label())),
+                    )
+                    .selected(match self.note_store_kind {
+                        frontend::NoteStoreKind::File => 0,
+                        frontend::NoteStoreKind::Backend => 1,
+                    })
+                    .on_change({
+                        let demo = cx.entity().downgrade();
+                        move |ix, _window, cx| {
+                            let kind = [
+                                frontend::NoteStoreKind::File,
+                                frontend::NoteStoreKind::Backend,
+                            ][ix];
+                            demo.update(cx, |this, cx| this.set_note_store_kind(kind, cx))
+                                .ok();
+                        }
+                    }),
+            )
+            .child(
+                div().text_sm().child(
+                    "File vault keeps notes as Markdown files; Database stores notes in the workspace backend (cross-surface).",
+                ),
+            )
             .into_any_element()
     }
 
@@ -6652,7 +6815,7 @@ mod tests {
 
     #[test]
     fn editing_a_note_commits_through_the_session() {
-        let notes = frontend::memory_notes();
+        let notes = frontend::shared_memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("n1", "hello")).expect("create");
         pollster::block_on(notes.select_note_by_name("n1")).expect("select");
@@ -6685,7 +6848,7 @@ mod tests {
 
     #[test]
     fn the_file_tree_loads_note_sources_from_the_notes_session() {
-        let notes = frontend::memory_notes();
+        let notes = frontend::shared_memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("inbox", "# Real inbox\n\nLoaded.")).expect("create");
         let sheet = session();
@@ -6706,7 +6869,7 @@ mod tests {
 
     #[test]
     fn startup_restores_the_last_opened_note_by_uid() {
-        let notes = frontend::memory_notes();
+        let notes = frontend::shared_memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("inbox", "# Inbox\n")).expect("create inbox");
         pollster::block_on(notes.create_note("guide", "# Guide\n")).expect("create guide");
@@ -6727,7 +6890,7 @@ mod tests {
 
     #[test]
     fn startup_seeds_a_fresh_vault_and_lists_the_tree() {
-        let notes = frontend::memory_notes();
+        let notes = frontend::shared_memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         let sheet = frontend::memory();
         pollster::block_on(sheet.open()).expect("open the in-memory session");
@@ -6755,7 +6918,7 @@ mod tests {
 
     #[test]
     fn load_tree_files_lists_every_table_and_restores_the_active_one() {
-        let notes = frontend::memory_notes();
+        let notes = frontend::shared_memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         let sheet = session();
         pollster::block_on(sheet.create_table()).expect("create a second table");
@@ -7044,7 +7207,7 @@ mod tests {
 
     #[test]
     fn autosaving_a_note_commits_without_a_save_step() {
-        let notes = frontend::memory_notes();
+        let notes = frontend::shared_memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("n1", "hello")).expect("create");
         pollster::block_on(notes.select_note_by_name("n1")).expect("select");
@@ -7054,7 +7217,7 @@ mod tests {
 
     #[test]
     fn autosaving_a_note_line_replaces_only_that_line() {
-        let notes = frontend::memory_notes();
+        let notes = frontend::shared_memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("n1", "one\ntwo\nthree")).expect("create");
         pollster::block_on(notes.select_note_by_name("n1")).expect("select");
@@ -7072,7 +7235,7 @@ mod tests {
 
     #[test]
     fn autosaving_a_split_line_reseeds_the_new_line() {
-        let notes = frontend::memory_notes();
+        let notes = frontend::shared_memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("n1", "alpha\nbeta")).expect("create");
         pollster::block_on(notes.select_note_by_name("n1")).expect("select");
@@ -7086,7 +7249,7 @@ mod tests {
 
     #[test]
     fn joining_a_note_line_merges_it_upward() {
-        let notes = frontend::memory_notes();
+        let notes = frontend::shared_memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("n1", "one\ntwo")).expect("create");
         pollster::block_on(notes.select_note_by_name("n1")).expect("select");
@@ -7223,7 +7386,7 @@ mod tests {
 
     #[test]
     fn tree_reload_picks_up_notes_created_after_startup() {
-        let notes = frontend::memory_notes();
+        let notes = frontend::shared_memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         let sheet = session();
         assert!(
@@ -7370,7 +7533,7 @@ mod tests {
 
     #[test]
     fn renaming_a_note_through_the_shell_keeps_its_identity() {
-        let notes = frontend::memory_notes();
+        let notes = frontend::shared_memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("inbox", "# Inbox")).expect("create");
         pollster::block_on(notes.select_note_by_name("inbox")).expect("select");
@@ -7384,7 +7547,7 @@ mod tests {
 
     #[test]
     fn following_a_link_and_opening_a_backlink_moves_the_selection() {
-        let notes = frontend::memory_notes();
+        let notes = frontend::shared_memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         pollster::block_on(notes.create_note("n1", "# One")).expect("create n1");
         pollster::block_on(notes.create_note("inbox", "# Inbox\n\nSee [[n1]]."))
@@ -7559,7 +7722,7 @@ mod tests {
 
     #[test]
     fn note_search_opens_the_selected_result() {
-        let notes = frontend::memory_notes();
+        let notes = frontend::shared_memory_notes();
         pollster::block_on(async {
             notes.refresh().await.unwrap();
             notes.create_note("Alpha", "first").await.unwrap();

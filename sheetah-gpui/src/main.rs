@@ -998,6 +998,14 @@ impl SheetahApp {
                 if let Some(stem) = this.workspace.spreadsheet().take_theme_request() {
                     this.set_theme(stem, cx);
                 }
+                if let Some((mode, target_kind)) =
+                    this.workspace.spreadsheet().take_notes_migrate_request()
+                {
+                    let _ = (mode, target_kind);
+                    this.workspace.spreadsheet().set_status(
+                        "notes migration is wired in Parallax; GPUI store switch is a follow-up",
+                    );
+                }
                 this.sync_notes_workspace(cx);
                 this.sync_table_tab();
                 this.open_path_prompt_dialog(prompt_before, cx);
