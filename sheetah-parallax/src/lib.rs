@@ -6957,7 +6957,7 @@ mod tests {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
         let sheet = session();
-        pollster::block_on(sheet.create_table()).expect("create a second table");
+        pollster::block_on(sheet.dispatch(sheetah_model::frontend::Command::CreateTable)).expect("create a second table");
         let active_before = sheet.state().table_id;
         let names: Vec<String> = sheet
             .state()
