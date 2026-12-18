@@ -2045,3 +2045,34 @@ async fn duplicate_uid_report_surfaces_in_session_state() {
 
     let _ = tokio::fs::remove_dir_all(root).await;
 }
+
+#[tokio::test]
+async fn dispatch_routes_common_note_commands() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session
+        .dispatch(crate::notes_command::NotesCommand::BeginFullTextSearch)
+        .await
+        .expect("begin search");
+    session
+        .dispatch(crate::notes_command::NotesCommand::SetSearchQuery(
+            "trip".to_owned(),
+        ))
+        .await
+        .expect("set query");
+    session
+        .dispatch(crate::notes_command::NotesCommand::RunSearch)
+        .await
+        .expect("run search");
+    let state = session.state();
+    assert!(state.search_results.len() >= 1);
+
+    session
+        .dispatch(crate::notes_command::NotesCommand::CancelSearch)
+        .await
+        .expect("cancel search");
+    assert!(session.state().search_mode.is_none());
+}
