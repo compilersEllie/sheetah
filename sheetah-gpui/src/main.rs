@@ -1095,8 +1095,7 @@ impl SheetahApp {
     #[cfg(test)]
     fn begin_column_editor(&mut self, column: u32, cx: &mut Context<Self>) {
         self.column_dropdown_open = false;
-        self.session.begin_column_editor(column);
-        cx.notify();
+        self.run_command(Command::BeginColumnEditorAt(column), cx);
     }
 
     fn add_row(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
