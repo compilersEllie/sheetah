@@ -355,3 +355,28 @@ pub fn resolve_table_id(tables: &[TableSummary], needle: &str) -> Option<TableId
                 .map(|table| table.id)
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{TabCommand, Tabs};
+
+    #[test]
+    fn tab_dispatch_open_activate_and_close() {
+        let mut tabs: Tabs<&str> = Tabs::default();
+        tabs.dispatch(TabCommand::OpenOrActivate("a"));
+        tabs.dispatch(TabCommand::OpenOrActivate("b"));
+        assert_eq!(tabs.items, vec!["a", "b"]);
+        assert_eq!(tabs.active, 1);
+
+        tabs.dispatch(TabCommand::Activate(0));
+        assert_eq!(tabs.active, 0);
+
+        tabs.dispatch(TabCommand::OpenOrActivate("a"));
+        assert_eq!(tabs.items, vec!["a", "b"]);
+        assert_eq!(tabs.active, 0);
+
+        tabs.dispatch(TabCommand::Close(0));
+        assert_eq!(tabs.items, vec!["b"]);
+        assert_eq!(tabs.active, 0);
+    }
+}
