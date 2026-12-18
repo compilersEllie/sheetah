@@ -1,7 +1,7 @@
 use crate::backend::{Backend, BackendFeature, BackendKind, BackendOptions, TableSummary};
 use crate::editor::{Index, Pos, View};
 use crate::error::{Result, SheetahError};
-use crate::schema::{ColumnSchema, infer_column};
+use crate::schema::{ColumnKind, ColumnSchema, SchemaSource, infer_column, is_blank, is_formula};
 use crate::shape::{FieldId, FieldInfo};
 use crate::table::{Table, TableId, TableName};
 use crate::tags::{TagSummary, TaggedItem, normalize_tag};
@@ -115,17 +115,57 @@ impl InMemoryBackend {
         field_id: FieldId,
         column: u32,
     ) -> Result<()> {
-        let table_info = self
-            .tables
-            .get_mut(&table)
-            .ok_or(SheetahError::TableNotFound(table))?;
+        self.refresh_column_schema_maybe(table, field_id, column, None)
+    }
+
+    fn refresh_column_schema_maybe(
+        &mut self,
+        table: TableId,
+        field_id: FieldId,
+        column: u32,
+        new_kind_hint: Option<Option<ColumnKind>>,
+    ) -> Result<()> {
+        let (manual, current) = {
+            let table_info = self
+                .tables
+                .get(&table)
+                .ok_or(SheetahError::TableNotFound(table))?;
+            let Some(field) = table_info.shape.field(field_id) else {
+                return Ok(());
+            };
+            (
+                field.schema().source == SchemaSource::Manual,
+                field.schema().kind,
+            )
+        };
+        if manual {
+            return Ok(());
+        }
+        if let Some(Some(nk)) = new_kind_hint {
+            if nk == current {
+                // Same kind as the already-consistent schema: cannot widen or narrow.
+                return Ok(());
+            }
+            let merged = crate::schema::merge_kind(current, nk);
+            if merged != current {
+                let table_info = self
+                    .tables
+                    .get_mut(&table)
+                    .ok_or(SheetahError::TableNotFound(table))?;
+                if let Some(field) = table_info.shape.field_mut(field_id) {
+                    field.set_schema(field.schema().refined(merged));
+                }
+                return Ok(());
+            }
+            // merged == current but new kind differs (e.g. narrower): old value may have
+            // forced the current width; fall through to a full scan.
+        }
+        // No hint, or blank/formula hint: fall through to a full scan.
+
         let data = self
             .table_data
             .get(&table)
             .ok_or(SheetahError::TableNotFound(table))?;
-        let Some(field) = table_info.shape.field_mut(field_id) else {
-            return Ok(());
-        };
         let values: Vec<&dyn Value> = (0..data.rows().raw())
             .map(|row| {
                 data.get(Index::new(column), Index::new(row))
@@ -133,8 +173,14 @@ impl InMemoryBackend {
             })
             .collect();
         let inferred = infer_column(&values);
-        let refined = field.schema().refined(inferred);
-        field.set_schema(refined);
+        let table_info = self
+            .tables
+            .get_mut(&table)
+            .ok_or(SheetahError::TableNotFound(table))?;
+        let Some(field) = table_info.shape.field_mut(field_id) else {
+            return Ok(());
+        };
+        field.set_schema(field.schema().refined(inferred));
         Ok(())
     }
 }
@@ -457,20 +503,35 @@ impl Backend for InMemoryBackend {
             })
             .collect();
 
-        let table_data = self.table_data.get_mut(&table).ok_or_else(|| {
-            SheetahError::BackendError(format!("Could not get table data for table {:?}", table))
-        })?;
+        let single_new_kind: Option<Option<ColumnKind>> = {
+            let table_data = self.table_data.get_mut(&table).ok_or_else(|| {
+                SheetahError::BackendError(format!(
+                    "Could not get table data for table {:?}",
+                    table
+                ))
+            })?;
 
-        for index in 0..(data.len() as u32) {
-            let cursor = data.pos(index.into())?;
-            table_data.set(
-                pos.column + cursor.column,
-                pos.row + cursor.row,
-                data.get(cursor.column, cursor.row)?.cloned(),
-            )?;
-        }
+            for index in 0..(data.len() as u32) {
+                let cursor = data.pos(index.into())?;
+                table_data.set(
+                    pos.column + cursor.column,
+                    pos.row + cursor.row,
+                    data.get(cursor.column, cursor.row)?.cloned(),
+                )?;
+            }
+            if data.columns().raw() == 1 && data.rows().raw() == 1 {
+                let v = table_data.get(pos.column, pos.row)?;
+                Some(if is_blank(v) || is_formula(v) {
+                    None
+                } else {
+                    Some(infer_column(&[v]))
+                })
+            } else {
+                None
+            }
+        };
         for (column, field_id) in touched {
-            self.refresh_column_schema(table, field_id, column)?;
+            self.refresh_column_schema_maybe(table, field_id, column, single_new_kind)?;
         }
         Ok(())
     }
