@@ -411,18 +411,19 @@ async fn handle_app_key(
 }
 
 async fn sync_notes_migrate_request(app: &mut App) {
-    let Some((mode, target_kind)) = app.spreadsheet.take_notes_migrate_request() else {
+    let Some((mode, target_kind)) = app.workspace.spreadsheet().take_notes_migrate_request() else {
         return;
     };
     let vault = app
-        .spreadsheet
+        .workspace
+        .spreadsheet()
         .with_state(|s| s.notes_vault_path.clone())
         .unwrap_or_else(|| PathBuf::from("notes"));
     let mut target: sheetah_model::frontend::AnyNoteStore = match target_kind {
         sheetah_model::frontend::NoteStoreKind::Backend => {
             sheetah_model::frontend::AnyNoteStore::Backend(
                 sheetah_model::frontend::BackendNoteStore::new(
-                    app.spreadsheet.active_backend_sync(),
+                    app.workspace.spreadsheet().active_backend_sync(),
                 ),
             )
         }
@@ -432,12 +433,15 @@ async fn sync_notes_migrate_request(app: &mut App) {
             )
         }
     };
-    match app.notes.migrate_to(&mut target, mode).await {
-        Ok(report) => app.spreadsheet.set_status(format!(
+    match app.workspace.notes().migrate_to(&mut target, mode).await {
+        Ok(report) => app.workspace.spreadsheet().set_status(format!(
             "notes migrated: {} (skipped {}, removed {})",
             report.migrated, report.skipped, report.removed
         )),
-        Err(error) => app.spreadsheet.set_status(format!("error: {error}")),
+        Err(error) => app
+            .workspace
+            .spreadsheet()
+            .set_status(format!("error: {error}")),
     }
 }
 
