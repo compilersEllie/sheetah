@@ -30,5 +30,5 @@ sheetah-conformance = { path = "../sheetah-conformance", version = "0.1.1-pre-al
 # Host tests still drive async helpers synchronously.
 pollster = "0.4"
 
-[target.'cfg(not(any(target_os = "android", target_family = "wasm")))'.dependencies]
+[target.'cfg(not(target_os = "android"))'.dependencies]
 env_logger = "0.11"
