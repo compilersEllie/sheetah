@@ -421,12 +421,16 @@ async fn sync_notes_migrate_request(app: &mut App) {
     let mut target: sheetah_model::frontend::AnyNoteStore = match target_kind {
         sheetah_model::frontend::NoteStoreKind::Backend => {
             sheetah_model::frontend::AnyNoteStore::Backend(
-                sheetah_model::frontend::BackendNoteStore::new(app.spreadsheet.active_backend_sync()),
+                sheetah_model::frontend::BackendNoteStore::new(
+                    app.spreadsheet.active_backend_sync(),
+                ),
             )
         }
-        sheetah_model::frontend::NoteStoreKind::File => sheetah_model::frontend::AnyNoteStore::File(
-            sheetah_model::frontend::FileNoteStore::new(vault),
-        ),
+        sheetah_model::frontend::NoteStoreKind::File => {
+            sheetah_model::frontend::AnyNoteStore::File(
+                sheetah_model::frontend::FileNoteStore::new(vault),
+            )
+        }
     };
     match app.notes.migrate_to(&mut target, mode).await {
         Ok(report) => app.spreadsheet.set_status(format!(

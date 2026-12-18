@@ -1002,7 +1002,9 @@ impl SheetahApp {
                 }
                 if let Some((mode, target_kind)) = this.session.take_notes_migrate_request() {
                     let _ = (mode, target_kind);
-                    this.session.set_status("notes migration is wired in Parallax; GPUI store switch is a follow-up");
+                    this.session.set_status(
+                        "notes migration is wired in Parallax; GPUI store switch is a follow-up",
+                    );
                 }
                 this.sync_notes_workspace(cx);
                 this.sync_table_tab();
