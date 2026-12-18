@@ -6761,7 +6761,8 @@ mod tests {
     #[test]
     fn deleting_a_table_through_the_session_leaves_a_table() {
         let session = session();
-        pollster::block_on(session.delete_table()).expect("delete the table");
+        pollster::block_on(session.dispatch(sheetah_model::frontend::Command::DeleteTable))
+            .expect("delete the table");
         let state = session.state();
         assert!(
             state.table_id.is_some(),
