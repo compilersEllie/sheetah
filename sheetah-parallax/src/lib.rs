@@ -243,16 +243,39 @@ async fn autosave_note_line<S: sheetah_model::frontend::NoteStore>(
     text: &str,
     caret: usize,
 ) -> Option<(usize, String, usize)> {
-    notes.ensure_editing();
+    let _ = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::EnsureEditing)
+        .await;
     let current = notes.draft_line(line_index);
     if current == text {
         return None;
     }
-    notes.cursor_to_line(line_index);
-    notes.move_cursor(CursorMovement::LineStart, false);
-    notes.move_cursor(CursorMovement::LineEnd, true);
-    notes.insert_text(text);
-    if let Err(error) = notes.commit_edit().await {
+    let _ = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::CursorToLine(
+            line_index,
+        ))
+        .await;
+    let _ = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::MoveCursor {
+            movement: CursorMovement::LineStart,
+            extend: false,
+        })
+        .await;
+    let _ = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::MoveCursor {
+            movement: CursorMovement::LineEnd,
+            extend: true,
+        })
+        .await;
+    let _ = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::InsertText(
+            text.to_string(),
+        ))
+        .await;
+    if let Err(error) = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::CommitEdit)
+        .await
+    {
         log::error!("note line autosave failed: {error}");
         return None;
     }
@@ -742,7 +765,13 @@ async fn rename_note_to<S: sheetah_model::frontend::NoteStore>(
     notes: &NotesSession<S>,
     new_name: &str,
 ) -> Option<String> {
-    if notes.rename_note(new_name).await.is_err() {
+    if notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::RenameNote(
+            new_name.to_string(),
+        ))
+        .await
+        .is_err()
+    {
         return None;
     }
     notes.selected_note().map(|id| id.as_str().to_string())
@@ -2784,7 +2813,10 @@ impl Demo {
     }
 
     fn open_note_search(&mut self, cx: &mut Context<Self>) {
-        self.notes.begin_search();
+        let _ = pollster::block_on(
+            self.notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::BeginSearch),
+        );
         self.seed_palette_for_note_search = true;
         let notes = self.notes.clone();
         self.run_on_worker(
@@ -4097,8 +4129,14 @@ impl Demo {
     /// Place the cursor on source line `ix` (tap a rendered line): the line
     /// becomes the inline field. Changes splice back via `autosave_note_line`.
     fn place_note_cursor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.notes.ensure_editing();
-        self.notes.cursor_to_line(ix);
+        let _ = pollster::block_on(
+            self.notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::EnsureEditing),
+        );
+        let _ = pollster::block_on(
+            self.notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::CursorToLine(ix)),
+        );
         let text = self.notes.draft_line(ix);
         let caret = text.len();
         self.seed_line_field(ix, &text, caret, window, cx);

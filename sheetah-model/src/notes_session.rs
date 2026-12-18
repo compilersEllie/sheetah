@@ -1487,6 +1487,7 @@ impl<S: NoteStore> NotesSession<S> {
             NotesCommand::CursorToLine(line) => self.cursor_to_line(line),
             NotesCommand::EnsureEditing => self.ensure_editing(),
             NotesCommand::ToggleTask(index) => self.toggle_task(index).await?,
+            NotesCommand::RenameNote(name) => self.rename_note(&name).await?,
         }
         Ok(())
     }

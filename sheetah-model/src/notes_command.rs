@@ -58,6 +58,7 @@ pub enum NotesCommand {
     CursorToLine(usize),
     EnsureEditing,
     ToggleTask(usize),
+    RenameNote(String),
 }
 
 /// What a frontend should do after resolving a notes key.
