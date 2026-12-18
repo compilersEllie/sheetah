@@ -55,15 +55,17 @@ fn build_any_note_store(
 /// with. The shared `Command::BeginColumnEditor` opens on the *selected*
 /// column, so a tapped column that is not selected still opens directly.
 fn open_column_editor(session: &SpreadsheetSession, column: u32) -> Option<String> {
-    session.begin_column_editor(column);
+    let _ = pollster::block_on(session.dispatch(Command::BeginColumnEditorAt(column)));
     session.column_editor().map(|editor| editor.name)
 }
 
 /// Write `text` into the column editor and commit it through the session.
 async fn commit_column_editor_text(session: &SpreadsheetSession, text: &str) {
-    session.set_column_editor_name(text);
-    match session.commit_column_editor().await {
-        Ok(()) if session.column_editor().is_some() => {
+    let _ = session
+        .dispatch(Command::SetDraftText(text.to_owned()))
+        .await;
+    match session.dispatch(Command::Commit).await {
+        Ok(_) if session.column_editor().is_some() => {
             let (status, editor, cells) = session.with_state(|state| {
                 (
                     state.status.clone(),
@@ -84,7 +86,7 @@ async fn commit_column_editor_text(session: &SpreadsheetSession, text: &str) {
                 }
             }
         }
-        Ok(()) => log::info!("column committed"),
+        Ok(_) => log::info!("column committed"),
         Err(error) => log::error!("column commit failed: {error}"),
     }
 }
@@ -126,27 +128,29 @@ fn ime_configuration(kind: FieldKind) -> TextInputConfiguration {
 /// Create the next free `ViewN` on the active table and switch to it.
 async fn create_next_view(session: &SpreadsheetSession) {
     let name = session.next_view_name();
-    if let Err(error) = session.create_view(&name).await {
+    if let Err(error) = session.dispatch(Command::CreateView(name)).await {
         log::error!("create view failed: {error}");
     }
 }
 
 /// Switch the active table to `id`'s view.
 async fn select_view_by_id(session: &SpreadsheetSession, id: ViewId) {
-    session.select_view(id).await;
+    let _ = session.dispatch(Command::SelectView(id)).await;
 }
 
 /// Delete a view of the active table (the session refuses the last view).
 async fn delete_view_by_id(session: &SpreadsheetSession, id: ViewId) {
-    if let Err(error) = session.delete_view(id).await {
+    if let Err(error) = session.dispatch(Command::DeleteView(id)).await {
         log::error!("delete view failed: {error}");
     }
 }
 
 /// Write `text` into the view rename draft and commit it through the session.
 async fn commit_view_rename_text(session: &SpreadsheetSession, text: &str) {
-    session.set_view_rename_draft(text);
-    if let Err(error) = session.commit_view_rename().await {
+    let _ = session
+        .dispatch(Command::SetDraftText(text.to_owned()))
+        .await;
+    if let Err(error) = session.dispatch(Command::Commit).await {
         log::error!("view rename failed: {error}");
     }
 }
@@ -215,9 +219,11 @@ async fn autosave_cell(session: &SpreadsheetSession, text: &str) {
     if displayed == text && mode != InputMode::Editing {
         return;
     }
-    session.start_edit();
-    session.set_edit_draft(text);
-    if let Err(error) = session.commit_edit().await {
+    let _ = session.dispatch(Command::StartEdit).await;
+    let _ = session
+        .dispatch(Command::SetDraftText(text.to_owned()))
+        .await;
+    if let Err(error) = session.dispatch(Command::Commit).await {
         log::error!("cell autosave failed: {error}");
     }
 }
@@ -251,16 +257,29 @@ async fn autosave_note_line<S: sheetah_model::frontend::NoteStore>(
     text: &str,
     caret: usize,
 ) -> Option<(usize, String, usize)> {
-    notes.ensure_editing();
+    use sheetah_model::notes_command::NotesCommand;
+    let _ = notes.dispatch(NotesCommand::EnsureEditing).await;
     let current = notes.draft_line(line_index);
     if current == text {
         return None;
     }
-    notes.cursor_to_line(line_index);
-    notes.move_cursor(CursorMovement::LineStart, false);
-    notes.move_cursor(CursorMovement::LineEnd, true);
-    notes.insert_text(text);
-    if let Err(error) = notes.commit_edit().await {
+    let _ = notes.dispatch(NotesCommand::CursorToLine(line_index)).await;
+    let _ = notes
+        .dispatch(NotesCommand::MoveCursor {
+            movement: CursorMovement::LineStart,
+            extend: false,
+        })
+        .await;
+    let _ = notes
+        .dispatch(NotesCommand::MoveCursor {
+            movement: CursorMovement::LineEnd,
+            extend: true,
+        })
+        .await;
+    let _ = notes
+        .dispatch(NotesCommand::InsertText(text.to_string()))
+        .await;
+    if let Err(error) = notes.dispatch(NotesCommand::CommitEdit).await {
         log::error!("note line autosave failed: {error}");
         return None;
     }
@@ -284,7 +303,8 @@ async fn join_note_line<S: sheetah_model::frontend::NoteStore>(
     if line_index == 0 {
         return None;
     }
-    notes.ensure_editing();
+    use sheetah_model::notes_command::NotesCommand;
+    let _ = notes.dispatch(NotesCommand::EnsureEditing).await;
     // Out-of-range line: nothing to join (draft_line would mask it).
     let previous = notes.with_state(|state| {
         state
@@ -294,10 +314,15 @@ async fn join_note_line<S: sheetah_model::frontend::NoteStore>(
             .map(str::to_string)
     })?;
     let junction = previous.len();
-    notes.cursor_to_line(line_index);
-    notes.move_cursor(CursorMovement::LineStart, false);
-    notes.backspace();
-    if let Err(error) = notes.commit_edit().await {
+    let _ = notes.dispatch(NotesCommand::CursorToLine(line_index)).await;
+    let _ = notes
+        .dispatch(NotesCommand::MoveCursor {
+            movement: CursorMovement::LineStart,
+            extend: false,
+        })
+        .await;
+    let _ = notes.dispatch(NotesCommand::Backspace).await;
+    if let Err(error) = notes.dispatch(NotesCommand::CommitEdit).await {
         log::error!("note line join failed: {error}");
         return None;
     }

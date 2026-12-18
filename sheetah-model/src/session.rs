@@ -4152,6 +4152,18 @@ impl SpreadsheetSession {
                 }
                 _ => {}
             },
+            Command::SetDraftText(text) => match mode {
+                InputMode::Editing => self.set_edit_draft(text),
+                InputMode::Renaming => self.set_rename_draft(text),
+                InputMode::RenamingView => self.set_view_rename_draft(text),
+                InputMode::ColumnEditor => self.set_column_editor_name(text),
+                InputMode::PathPrompt => self.set_path_draft(text),
+                InputMode::CommandPalette => self.set_palette_query(text),
+                InputMode::CommandStep => self.set_command_step_draft(text),
+                InputMode::Grid if filter_open => self.set_filter_draft(text),
+                InputMode::Grid if tag_filter_open => self.set_tag_filter_draft(text),
+                _ => {}
+            },
             Command::Backspace => match mode {
                 InputMode::Editing => self.pop_edit_char(),
                 InputMode::Renaming => self.pop_rename_char(),
@@ -4230,6 +4242,9 @@ impl SpreadsheetSession {
                     .lock()
                     .expect("session state lock")
                     .selected_column();
+                self.begin_column_editor(column);
+            }
+            Command::BeginColumnEditorAt(column) => {
                 self.begin_column_editor(column);
             }
             Command::CycleSort => {

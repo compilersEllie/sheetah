@@ -67,6 +67,7 @@ mod note_search;
 mod note_search_test;
 
 mod note_store;
+pub mod notes_command;
 mod reference;
 
 #[cfg(test)]
