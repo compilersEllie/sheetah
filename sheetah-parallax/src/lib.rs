@@ -17,11 +17,12 @@ use parallax::widgets::text_field::{TextField, TextFieldEvent, TextFieldPart};
 use parallax::widgets::{ControlSize, ScrollView, SegmentItem, SegmentedControl};
 use sheetah_model::frontend::{
     self, ColorMode, Command, CursorMovement, FilePickerMode, InlineStyle, InputMode, LinkKind,
-    MarkdownLineKind, NoteId, NotesSession, PathPrompt, SessionWorker, SpreadsheetSession, TableId,
-    TableSummary, ThemePalette, ViewId, close_tab, column_editor_heading, command_step_signature,
-    csv_file_name_for_table, filtered_options, looks_like_markdown, note_counts,
-    open_or_activate_tab, ordered_entry_indexes, record_recent, render_markdown_cached,
-    selected_cell_address, spreadsheet_column_name, table_title, toggle_pin,
+    MarkdownLineKind, NodeId as TreeNodeId, NoteId, NotesSession, PathPrompt, SessionWorker,
+    SpreadsheetSession, TableId, TableSummary, ThemePalette, TreeView, ViewId, WorkspaceTree,
+    close_tab, column_editor_heading, command_step_signature, csv_file_name_for_table,
+    filtered_options, looks_like_markdown, note_counts, open_or_activate_tab,
+    ordered_entry_indexes, record_recent, render_markdown_cached, selected_cell_address,
+    spreadsheet_column_name, table_title, toggle_pin,
 };
 #[cfg(feature = "backend-sqlite")]
 use sheetah_model::frontend::{BackendConfig, Settings};
@@ -1243,6 +1244,9 @@ struct Demo {
     /// The vault tree loaded from the sessions, and the file opened from it.
     tree: Vec<FileNode>,
     selected: Option<SelectedFile>,
+    /// Shared workspace tree (backends/tables/notes), synced from sessions.
+    workspace_tree: WorkspaceTree,
+    tree_view: TreeView,
     session: SpreadsheetSession,
     behaviour: Option<parallax::platform::behaviour::Behaviour>,
     /// Auto (the default) follows the OS light/dark setting; Light/Dark force a mode.
@@ -2171,6 +2175,8 @@ impl Demo {
             notes,
             tree: Vec::new(),
             selected: None,
+            workspace_tree: WorkspaceTree::new(),
+            tree_view: TreeView::new(&WorkspaceTree::new()),
             session,
             behaviour: None,
             appearance_mode: initial_appearance_mode(),
@@ -2398,6 +2404,16 @@ impl Demo {
                 this.session = startup.session;
                 this.files = startup.files;
                 this.rebuild_tree();
+                let st = this.session.state();
+                let backend_name = st
+                    .selected_backend
+                    .clone()
+                    .unwrap_or_else(|| "local".to_string());
+                let _ = this.workspace_tree.sync_tables(&backend_name, &st.tables);
+                this.tree_view = TreeView::new(&this.workspace_tree);
+                if let Some(id) = st.table_id {
+                    this.tree_view.select(&TreeNodeId::Table(id));
+                }
                 this.tabs = vec![Pane::Note(startup.first_note)];
                 if let Some(sheet) = startup.first_sheet {
                     this.tabs.push(Pane::Sheet(sheet));
@@ -2854,6 +2870,87 @@ impl Demo {
         self.tree = tree_from_files(&all);
     }
 
+    fn render_workspace_tree(&mut self, cx: &mut Context<Self>) -> parallax::gpui::AnyElement {
+        use parallax::gpui::{InteractiveElement, IntoElement, ParentElement, Styled, div, px};
+        let rows = self.tree_view.rows().to_vec();
+        let mut out = div().flex().flex_col().gap_1();
+        out = out.child(div().text_xs().child("Workspace tree"));
+        for (ix, row) in rows.iter().enumerate() {
+            let Some(node) = self.workspace_tree.node(&row.id).cloned() else {
+                continue;
+            };
+            let has_children = !node.children.is_empty();
+            let expanded = self.tree_view.is_expanded(&row.id);
+            let icon = match node.kind {
+                sheetah_model::frontend::NodeKind::Backend => "▣",
+                sheetah_model::frontend::NodeKind::Vault => "▣",
+                sheetah_model::frontend::NodeKind::Directory => {
+                    if expanded {
+                        "▾"
+                    } else {
+                        "▸"
+                    }
+                }
+                sheetah_model::frontend::NodeKind::Table => "▦",
+                sheetah_model::frontend::NodeKind::Note => "▤",
+                sheetah_model::frontend::NodeKind::File(_) => "▥",
+            };
+            let label = format!("{icon} {}", node.name);
+            let id = row.id.clone();
+            let is_selected = self.tree_view.selected() == Some(&id);
+            let mut line = div()
+                .id(("ws-tree-row", ix))
+                .pl(px(8.0 * row.depth as f32))
+                .py(px(2.))
+                .rounded_sm()
+                .cursor_pointer()
+                .text_xs()
+                .child(label);
+            if is_selected {
+                line = line.bg(cx.theme().colors.surface);
+            }
+            line = line.on_click(cx.listener(move |this, _, _window, cx| {
+                this.tree_view.select(&id);
+                let node = this.workspace_tree.node(&id).cloned();
+                if let Some(node) = node {
+                    match node.id {
+                        TreeNodeId::Table(table_id) => {
+                            this.open_tab(Pane::Sheet(table_id), cx);
+                        }
+                        TreeNodeId::Note(_) => {
+                            // note opening follows existing note tab flow; selection is enough for now
+                        }
+                        _ => {
+                            this.tree_view.toggle(&this.workspace_tree, id.clone());
+                        }
+                    }
+                }
+                cx.notify();
+            }));
+            // suppress unused var
+            let _ = has_children;
+            out = out.child(line);
+        }
+        out.into_any_element()
+    }
+
+    /// Sync the shared WorkspaceTree (backends/tables/notes) from the session.
+    fn sync_shared_tree(&mut self) {
+        let st = self.session.state();
+        let backend_name = st
+            .selected_backend
+            .clone()
+            .unwrap_or_else(|| "local".to_string());
+        let _ = self.workspace_tree.sync_tables(&backend_name, &st.tables);
+        let selected = self.tree_view.selected().cloned();
+        self.tree_view = TreeView::new(&self.workspace_tree);
+        if let Some(sel) = selected {
+            self.tree_view.select(&sel);
+        } else if let Some(id) = st.table_id {
+            self.tree_view.select(&TreeNodeId::Table(id));
+        }
+    }
+
     /// Reload tree entries from the live sessions (new notes/tables appear),
     /// reapplying presentation moves for files that still exist. The load
     /// runs on the worker; the completion caches the files in `self.files`
@@ -2870,6 +2967,7 @@ impl Demo {
                 }
                 this.files = files;
                 this.rebuild_tree();
+                this.sync_shared_tree();
                 cx.notify();
             },
         );
@@ -3033,6 +3131,14 @@ impl Demo {
         };
         self.notes = frontend::local_notes(vault);
         let notes = self.notes.clone();
+        self.workspace_tree = WorkspaceTree::new();
+        let st = self.session.state();
+        let backend_name = st
+            .selected_backend
+            .clone()
+            .unwrap_or_else(|| "local".to_string());
+        let _ = self.workspace_tree.sync_tables(&backend_name, &st.tables);
+        self.tree_view = TreeView::new(&self.workspace_tree);
         self.run_on_worker(
             cx,
             async move {
@@ -5009,6 +5115,7 @@ impl Demo {
                     }))
                     .child(div().text_xs().child(format!("Workspace: {ws_name}")))
             })
+            .child(self.render_workspace_tree(cx))
             .child(
                 div()
                     .flex()

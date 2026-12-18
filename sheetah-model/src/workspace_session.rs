@@ -6,13 +6,14 @@
 //! directly until its keymap moves into the model.
 
 #![allow(dead_code)] // WorkspaceSession is in place ahead of the shell migration slices.
-use crate::backend::Backend;
+use crate::backend::{Backend, TableSummary};
 use crate::command::{Command, CommandOutcome};
 use crate::error::Result;
 use crate::note_store::NoteStore;
 use crate::notes_session::NotesSession;
 use crate::session::SpreadsheetSession;
 use crate::tree::{TreeDelta, TreePersistence, WorkspaceTree};
+use crate::workspace::Workspace;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -45,10 +46,18 @@ impl<N: NoteStore> WorkspaceSession<N> {
         notes: NotesSession<N>,
         backend: Arc<RwLock<dyn Backend>>,
     ) -> Self {
-        Self {
-            tree_store: Some(TreePersistence::new(backend)),
-            ..Self::new(spreadsheet, notes)
-        }
+        Self::new(spreadsheet, notes).with_persistence(backend)
+    }
+
+    /// Attach reserved-table persistence for the tree structure.
+    pub fn with_persistence(mut self, backend: Arc<RwLock<dyn Backend>>) -> Self {
+        self.tree_store = Some(TreePersistence::new(backend));
+        self
+    }
+
+    /// Attach or replace reserved-table persistence for the tree structure.
+    pub fn set_persistence(&mut self, backend: Arc<RwLock<dyn Backend>>) {
+        self.tree_store = Some(TreePersistence::new(backend));
     }
 
     /// Load the persisted tree structure and resume id allocation above
@@ -74,10 +83,52 @@ impl<N: NoteStore> WorkspaceSession<N> {
         &self.tree
     }
 
+    pub fn tree_mut(&mut self) -> &mut WorkspaceTree {
+        &mut self.tree
+    }
+
+    pub fn replace_notes(&mut self, notes: NotesSession<N>) {
+        self.notes = notes;
+    }
+
+    /// Replace the in-memory tree (used when switching workspace). Deltas are not queued.
+    pub fn reset_tree(&mut self) {
+        self.tree = WorkspaceTree::new();
+        self.pending_tree_deltas.clear();
+    }
+
     /// Tree deltas produced since the last call, oldest first. A UI drains these and applies
     /// them to its cached view.
     pub fn take_tree_deltas(&mut self) -> Vec<TreeDelta> {
         std::mem::take(&mut self.pending_tree_deltas)
+    }
+
+    /// Reconcile the local backend's tables into the tree and queue the delta for the UI.
+    pub fn sync_tables(&mut self, backend: &str, tables: &[TableSummary]) -> Result<()> {
+        let delta = self.tree.sync_tables(backend, tables)?;
+        self.push_delta(delta);
+        Ok(())
+    }
+
+    /// Reconcile one note vault into the tree and queue the delta for the UI.
+    pub fn sync_notes(&mut self, vault: &str) -> Result<()> {
+        let notes = self.notes.state().notes;
+        let delta = self.tree.sync_note_summaries(vault, &notes)?;
+        self.push_delta(delta);
+        Ok(())
+    }
+
+    /// Reconcile all workspace backends/tables into the tree and queue the delta for the UI.
+    pub async fn sync_workspace(&mut self, workspace: &Workspace) -> Result<()> {
+        let delta = self.tree.sync_workspace(workspace).await?;
+        self.push_delta(delta);
+        Ok(())
+    }
+
+    fn push_delta(&mut self, delta: TreeDelta) {
+        if !delta.events.is_empty() {
+            self.pending_tree_deltas.push(delta);
+        }
     }
 
     /// Run one command: tree commands against the tree, everything else against the
