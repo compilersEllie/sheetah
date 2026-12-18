@@ -44,15 +44,21 @@ type NotesHandle = frontend::MemoryNotesSession;
 /// with. The shared `Command::BeginColumnEditor` opens on the *selected*
 /// column, so a tapped column that is not selected still opens directly.
 fn open_column_editor(session: &SpreadsheetSession, column: u32) -> Option<String> {
-    session.begin_column_editor(column);
+    let _ = pollster::block_on(
+        session.dispatch(sheetah_model::frontend::Command::BeginColumnEditorAt(column)),
+    );
     session.column_editor().map(|editor| editor.name)
 }
 
 /// Write `text` into the column editor and commit it through the session.
 async fn commit_column_editor_text(session: &SpreadsheetSession, text: &str) {
-    session.set_column_editor_name(text);
-    match session.commit_column_editor().await {
-        Ok(()) if session.column_editor().is_some() => {
+    let _ = session
+        .dispatch(sheetah_model::frontend::Command::SetDraftText(text.to_owned()))
+        .await;
+    match session
+        .dispatch(sheetah_model::frontend::Command::Commit)
+        .await {
+        Ok(_) if session.column_editor().is_some() => {
             let (status, editor, cells) = session.with_state(|state| {
                 (
                     state.status.clone(),
@@ -73,7 +79,7 @@ async fn commit_column_editor_text(session: &SpreadsheetSession, text: &str) {
                 }
             }
         }
-        Ok(()) => log::info!("column committed"),
+        Ok(_) => log::info!("column committed"),
         Err(error) => log::error!("column commit failed: {error}"),
     }
 }
@@ -115,27 +121,40 @@ fn ime_configuration(kind: FieldKind) -> TextInputConfiguration {
 /// Create the next free `ViewN` on the active table and switch to it.
 async fn create_next_view(session: &SpreadsheetSession) {
     let name = session.next_view_name();
-    if let Err(error) = session.create_view(&name).await {
+    if let Err(error) = session
+        .dispatch(sheetah_model::frontend::Command::CreateView(name))
+        .await
+    {
         log::error!("create view failed: {error}");
     }
 }
 
 /// Switch the active table to `id`'s view.
 async fn select_view_by_id(session: &SpreadsheetSession, id: ViewId) {
-    session.select_view(id).await;
+    let _ = session
+        .dispatch(sheetah_model::frontend::Command::SelectView(id))
+        .await;
 }
 
 /// Delete a view of the active table (the session refuses the last view).
 async fn delete_view_by_id(session: &SpreadsheetSession, id: ViewId) {
-    if let Err(error) = session.delete_view(id).await {
+    if let Err(error) = session
+        .dispatch(sheetah_model::frontend::Command::DeleteView(id))
+        .await
+    {
         log::error!("delete view failed: {error}");
     }
 }
 
 /// Write `text` into the view rename draft and commit it through the session.
 async fn commit_view_rename_text(session: &SpreadsheetSession, text: &str) {
-    session.set_view_rename_draft(text);
-    if let Err(error) = session.commit_view_rename().await {
+    let _ = session
+        .dispatch(sheetah_model::frontend::Command::SetDraftText(text.to_owned()))
+        .await;
+    if let Err(error) = session
+        .dispatch(sheetah_model::frontend::Command::Commit)
+        .await
+    {
         log::error!("view rename failed: {error}");
     }
 }
@@ -204,8 +223,12 @@ async fn autosave_cell(session: &SpreadsheetSession, text: &str) {
     if displayed == text && mode != InputMode::Editing {
         return;
     }
-    session.start_edit();
-    session.set_edit_draft(text);
+    let _ = session
+        .dispatch(sheetah_model::frontend::Command::StartEdit)
+        .await;
+    let _ = session
+        .dispatch(sheetah_model::frontend::Command::SetDraftText(text.to_owned()))
+        .await;
     if let Err(error) = session
         .dispatch(sheetah_model::frontend::Command::Commit)
         .await
@@ -814,8 +837,10 @@ async fn rename_sheet_to(session: &SpreadsheetSession, id: TableId, new_name: &s
         return;
     }
     dispatch(session, Command::BeginRename).await;
-    session.set_rename_draft(new_name);
-    if let Err(error) = session.commit_rename().await {
+    let _ = session
+        .dispatch(Command::SetDraftText(new_name.to_owned()))
+        .await;
+    if let Err(error) = session.dispatch(Command::Commit).await {
         log::error!("rename table failed: {error}");
     }
 }
@@ -1614,8 +1639,8 @@ async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
         for (id, source) in SAMPLE_NOTES {
             if let Err(error) = notes
                 .dispatch(sheetah_model::notes_command::NotesCommand::CreateNote {
-                    name: id.clone(),
-                    source: source.clone(),
+                    name: (*id).to_owned(),
+                    source: (*source).to_owned(),
                 })
                 .await
             {
@@ -1846,7 +1871,9 @@ impl Demo {
                 self.run_on_worker(
                     cx,
                     async move {
-                        session.set_path_draft(path.to_string_lossy().into_owned());
+                        let _ = session
+                            .dispatch(Command::SetDraftText(path.to_string_lossy().into_owned()))
+                            .await;
                         session.dispatch(Command::Commit).await
                     },
                     move |this, cx, result| {
@@ -1862,7 +1889,9 @@ impl Demo {
                 self.run_on_worker(
                     cx,
                     async move {
-                        session.set_path_draft(path.to_string_lossy().into_owned());
+                        let _ = session
+                            .dispatch(Command::SetDraftText(path.to_string_lossy().into_owned()))
+                            .await;
                         let result = session.dispatch(Command::Commit).await;
                         (path, result)
                     },
@@ -2114,8 +2143,10 @@ impl Demo {
         let Some(dir) = self.fs_browser_dir.clone() else {
             return;
         };
-        self.session
-            .set_command_step_draft(dir.to_string_lossy().into_owned());
+        let _ = pollster::block_on(
+            self.session
+                .dispatch(Command::SetDraftText(dir.to_string_lossy().into_owned())),
+        );
         let session = self.session.clone();
         let picked = dir.clone();
         self.run_on_worker(
@@ -2344,7 +2375,7 @@ impl Demo {
                     let text = field.read(cx).text().to_string();
                     this.dialog_notice = None;
                     if this.session.with_state(|s| s.tag_filter_editing) {
-                        this.session.set_tag_filter_draft(text);
+                        let _ = pollster::block_on(this.session.dispatch(Command::SetDraftText(text.clone())));
                         cx.notify();
                     } else if this.notes.with_state(|state| state.search_mode.is_some()) {
                         let notes = this.notes.clone();
@@ -2363,12 +2394,11 @@ impl Demo {
                         flow.selected = 0;
                         cx.notify();
                     } else if this.session.has_command_step() {
-                        // No set-draft command: the field delivers the whole
-                        // text on every change (see the draft adapters).
-                        this.session.set_command_step_draft(text);
+                        // The field delivers the whole text on every change; route through the command.
+                        let _ = pollster::block_on(this.session.dispatch(Command::SetDraftText(text.clone())));
                         cx.notify();
                     } else {
-                        this.session.set_palette_query(text);
+                        let _ = pollster::block_on(this.session.dispatch(Command::SetDraftText(text)));
                         cx.notify();
                     }
                 }
@@ -3289,7 +3319,7 @@ impl Demo {
 
     /// Start renaming the active view and seed the rename field with its name.
     fn begin_view_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.session.begin_view_rename();
+        let _ = pollster::block_on(self.session.dispatch(Command::BeginViewRename));
         let draft = self
             .session
             .with_state(|state| state.view_rename_draft.clone());
@@ -4370,7 +4400,7 @@ impl Demo {
         self.run_on_worker(
             cx,
             async move {
-                if let Err(error) = session.create_table().await {
+                if let Err(error) = session.dispatch(Command::CreateTable).await {
                     log::error!("open external csv: create table failed: {error}");
                 }
                 let id = session.table_id();
@@ -4397,8 +4427,12 @@ impl Demo {
                             },
                         )
                         .await;
-                        session.start_edit();
-                        session.set_edit_draft(value);
+                        let _ = session
+                            .dispatch(sheetah_model::frontend::Command::StartEdit)
+                            .await;
+                        let _ = session
+                            .dispatch(sheetah_model::frontend::Command::SetDraftText(value.clone()))
+                            .await;
                         if let Err(error) = session
                             .dispatch(sheetah_model::frontend::Command::Commit)
                             .await
