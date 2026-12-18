@@ -4188,6 +4188,15 @@ impl SpreadsheetSession {
                     .selected_column();
                 self.begin_column_editor(column);
             }
+            Command::BeginColumnEditorAt(column) => {
+                let row = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .selected_row();
+                self.select_cell(column, row);
+                self.begin_column_editor(column);
+            }
             Command::CycleSort => {
                 let column = self
                     .state

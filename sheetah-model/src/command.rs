@@ -112,6 +112,8 @@ pub enum Command {
     MoveColumn(i32),
     StartEdit,
     BeginColumnEditor,
+    /// Open the column editor for an absolute column.
+    BeginColumnEditorAt(u32),
     CycleSort,
     /// Cycle this view's sort for an absolute column (a clicked column
     /// heading), leaving the selection where it is. The keyboard `CycleSort`
