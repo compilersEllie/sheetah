@@ -1415,6 +1415,70 @@ impl<S: NoteStore> NotesSession<S> {
 
     /// Ask for confirmation before deleting the selected note.
     /// Persist the editor draft and refresh the list title and backlinks.
+    /// Execute a notes command. This is the model-owned entry point for frontend input.
+    pub async fn dispatch(&self, command: crate::notes_command::NotesCommand) -> Result<()> {
+        use crate::notes_command::NotesCommand;
+        match command {
+            NotesCommand::StartEdit => {
+                self.ensure_editing();
+                let line = self.body_line_offset();
+                self.cursor_to_line(line);
+            }
+            NotesCommand::CancelEdit => self.cancel_edit(),
+            NotesCommand::CommitEdit => self.commit_edit().await?,
+            NotesCommand::InsertText(text) => self.insert_text(&text),
+            NotesCommand::Backspace => self.backspace(),
+            NotesCommand::DeleteForward => self.delete_forward(),
+            NotesCommand::MoveCursor { movement, extend } => self.move_cursor(movement, extend),
+            NotesCommand::SelectAll => self.select_all(),
+            NotesCommand::Undo => {
+                self.undo().await;
+            }
+            NotesCommand::Redo => {
+                self.redo().await;
+            }
+            NotesCommand::MoveNoteSelection(direction) => {
+                self.select_adjacent_note(direction).await?
+            }
+            NotesCommand::NewNote => {
+                let name = self.next_note_name();
+                let source = format!("---\ntitle: {name}\n---\n\n");
+                self.create_note(&name, source).await?;
+            }
+            NotesCommand::DeleteNote => self.delete_note().await?,
+            NotesCommand::BeginTagFilter => self.begin_tag_filter(),
+            NotesCommand::SetTagFilterDraft(text) => self.set_tag_filter_draft(text),
+            NotesCommand::PushTagFilterChar(ch) => self.push_tag_filter_char(ch),
+            NotesCommand::PopTagFilterChar => self.pop_tag_filter_char(),
+            NotesCommand::ApplyTagFilter => self.apply_tag_filter().await?,
+            NotesCommand::CancelTagFilter => self.cancel_tag_filter(),
+            NotesCommand::ClearTagFilter => self.clear_tag_filter().await?,
+            NotesCommand::BeginQuickSwitch => self.begin_quick_switch(),
+            NotesCommand::BeginFullTextSearch => self.begin_full_text_search(),
+            NotesCommand::SetSearchQuery(text) => self.set_search_query(text),
+            NotesCommand::PushSearchChar(ch) => {
+                self.push_search_char(ch);
+                self.run_search().await?;
+            }
+            NotesCommand::PopSearchChar => {
+                self.pop_search_char();
+                self.run_search().await?;
+            }
+            NotesCommand::MoveSearchSelection(direction) => self.move_search_selection(direction),
+            NotesCommand::OpenSearchResult => self.open_selected_search_result().await?,
+            NotesCommand::CancelSearch => self.cancel_search(),
+            NotesCommand::RunSearch => self.run_search().await?,
+            NotesCommand::BeginPropertyEdit(key) => self.begin_property_edit(key),
+            NotesCommand::SetPropertyDraft(text) => self.set_property_draft(text),
+            NotesCommand::PushPropertyChar(text) => self.push_property_text(&text),
+            NotesCommand::PopPropertyChar => self.pop_property_char(),
+            NotesCommand::CommitProperty => self.commit_property_edit().await?,
+            NotesCommand::CancelProperty => self.cancel_property_edit(),
+            NotesCommand::Save => self.commit_edit().await?,
+        }
+        Ok(())
+    }
+
     pub async fn commit_edit(&self) -> Result<()> {
         let (id, source) = {
             let state = self.state.lock().expect("notes state lock");

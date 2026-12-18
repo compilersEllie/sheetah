@@ -1,6 +1,7 @@
 mod backend;
 mod backends;
 mod command;
+pub mod notes_command;
 
 #[cfg(test)]
 mod command_test;

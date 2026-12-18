@@ -794,7 +794,7 @@ impl SheetahApp {
                 // Resolve the action under one brief borrow of the notes
                 // state instead of cloning it for every keydown.
                 let action = self.notes.with_state(|state| {
-                    notes_key_action(
+                    sheetah_model::notes_command::notes_key_action(
                         state,
                         notes_blocked,
                         modifiers.control,
@@ -805,99 +805,29 @@ impl SheetahApp {
                     )
                 });
                 match action {
-                    NotesKeyAction::Ignore => return,
-                    NotesKeyAction::Notify => {}
-                    NotesKeyAction::CommitEdit => {
-                        self.save_note(cx);
-                        return;
-                    }
-                    NotesKeyAction::CancelEdit => self.notes.cancel_edit(),
-                    NotesKeyAction::Backspace => self.notes.backspace(),
-                    NotesKeyAction::DeleteForward => self.notes.delete_forward(),
-                    NotesKeyAction::InsertEdit(text) => self.notes.insert_text(&text),
-                    NotesKeyAction::StartEdit => {
-                        // Live preview: entering the document keeps the
-                        // cursor where it is (first body line after load)
-                        // instead of resetting to the top of the draft.
-                        self.notes.ensure_editing();
-                        let line = self.notes.body_line_offset();
-                        self.notes.cursor_to_line(line);
-                    }
-                    NotesKeyAction::NewNote => {
-                        self.create_note(cx);
-                        return;
-                    }
-                    NotesKeyAction::ApplyTagFilter => {
-                        self.apply_note_tag_filter(cx);
-                        return;
-                    }
-                    NotesKeyAction::CancelTagFilter => self.notes.cancel_tag_filter(),
-                    NotesKeyAction::PopTagFilterChar => self.notes.pop_tag_filter_char(),
-                    NotesKeyAction::InsertTagFilter(text) => {
-                        for character in text.chars() {
-                            self.notes.push_tag_filter_char(character);
-                        }
-                    }
-                    NotesKeyAction::BeginQuickSwitch | NotesKeyAction::BeginFullTextSearch => {
-                        self.begin_search(cx);
-                        return;
-                    }
-                    NotesKeyAction::OpenSearchResult => {
-                        self.open_note_search_result(cx);
-                        return;
-                    }
-                    NotesKeyAction::CancelSearch => self.notes.cancel_search(),
-                    NotesKeyAction::MoveSearchSelection(direction) => {
-                        self.notes.move_search_selection(direction)
-                    }
-                    NotesKeyAction::PopSearchChar => {
-                        self.notes.pop_search_char();
-                        self.run_note_search(cx);
-                        return;
-                    }
-                    NotesKeyAction::InsertSearchChar(text) => {
-                        for character in text.chars() {
-                            self.notes.push_search_char(character);
-                        }
-                        self.run_note_search(cx);
-                        return;
-                    }
-                    NotesKeyAction::MoveCursor(movement, extend) => {
-                        self.notes.move_cursor(movement, extend)
-                    }
-                    NotesKeyAction::SelectAll => self.notes.select_all(),
-                    NotesKeyAction::Undo => {
-                        let notes = self.notes.clone();
-                        self.spawn_notes_work(cx, async move {
-                            notes.undo().await;
-                        });
-                        return;
-                    }
-                    NotesKeyAction::Redo => {
-                        let notes = self.notes.clone();
-                        self.spawn_notes_work(cx, async move {
-                            notes.redo().await;
-                        });
-                        return;
-                    }
-                    NotesKeyAction::Paste => {
+                    sheetah_model::notes_command::NotesKeyAction::Ignore => return,
+                    sheetah_model::notes_command::NotesKeyAction::Notify => {}
+                    sheetah_model::notes_command::NotesKeyAction::Paste => {
                         if let Some(item) = cx.read_from_clipboard() {
                             if let Some(text) = item.text() {
-                                self.notes.insert_text(&text);
+                                let notes = self.notes.clone();
+                                self.spawn_notes_work(cx, async move {
+                                    let _ = notes
+                                        .dispatch(
+                                            sheetah_model::notes_command::NotesCommand::InsertText(
+                                                text,
+                                            ),
+                                        )
+                                        .await;
+                                });
                             }
                         }
                     }
-                    NotesKeyAction::MoveNoteSelection(direction) => {
-                        self.move_note_selection(direction, cx)
-                    }
-                    NotesKeyAction::CommitProperty => {
-                        self.commit_property(cx);
-                        return;
-                    }
-                    NotesKeyAction::CancelProperty => self.notes.cancel_property_edit(),
-                    NotesKeyAction::PopPropertyChar => self.notes.pop_property_char(),
-                    NotesKeyAction::InsertPropertyChar(text) => {
-                        self.notes.push_property_text(&text)
+                    sheetah_model::notes_command::NotesKeyAction::Command(cmd) => {
+                        let notes = self.notes.clone();
+                        self.spawn_notes_work(cx, async move {
+                            let _ = notes.dispatch(cmd).await;
+                        });
                     }
                 }
             }
