@@ -6957,6 +6957,7 @@ dependencies = [
  "gpui-fast-platform",
  "image",
  "notify",
+ "pollster 0.4.0",
  "rfd",
  "serde",
  "serde_json",

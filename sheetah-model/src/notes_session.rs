@@ -117,7 +117,7 @@ impl NotesState {
     }
 
     /// True while an edit session has changes the note does not yet have on disk.
-    pub(crate) fn is_dirty(&self) -> bool {
+    pub fn is_dirty(&self) -> bool {
         self.editing && self.draft != self.source
     }
 

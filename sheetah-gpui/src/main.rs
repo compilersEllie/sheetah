@@ -4589,8 +4589,8 @@ mod tests {
         shift: bool,
         key: &str,
         key_char: Option<&str>,
-    ) -> NotesKeyAction {
-        super::notes_key_action(
+    ) -> sheetah_model::notes_command::NotesKeyAction {
+        sheetah_model::notes_command::notes_key_action(
             state,
             blocked,
             ctrl,
@@ -5403,12 +5403,14 @@ mod tests {
                 // shows the block cursor, the selection background, and the "edited" status.
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
-                    let _ = pollster::block_on(this.notes.dispatch(
-                        sheetah_model::notes_command::NotesCommand::StartEdit,
-                    ));
-                    let _ = pollster::block_on(this.notes.dispatch(
-                        sheetah_model::notes_command::NotesCommand::CursorToLine(6),
-                    )); // the blank line under the heading
+                    let _ = pollster::block_on(
+                        this.notes
+                            .dispatch(sheetah_model::notes_command::NotesCommand::StartEdit),
+                    );
+                    let _ = pollster::block_on(
+                        this.notes
+                            .dispatch(sheetah_model::notes_command::NotesCommand::CursorToLine(6)),
+                    ); // the blank line under the heading
                     let _ = pollster::block_on(this.notes.dispatch(
                         sheetah_model::notes_command::NotesCommand::InsertText(
                             "double-check the tent seams ".to_owned(),
@@ -5430,7 +5432,10 @@ mod tests {
                 select_note_for_capture(&mut cx, &window, &note_name);
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
-                    this.notes.begin_quick_switch();
+                    let _ = pollster::block_on(
+                        this.notes
+                            .dispatch(sheetah_model::notes_command::NotesCommand::BeginQuickSwitch),
+                    );
                     let _ = pollster::block_on(this.notes.dispatch(
                         sheetah_model::notes_command::NotesCommand::SetSearchQuery(
                             "falls".to_owned(),
@@ -5540,15 +5545,23 @@ mod tests {
                         let _ = tokio_handle
                             .spawn(async move {
                                 session
-                                    .dispatch(sheetah_model::frontend::Command::BeginColumnEditorAt(0))
+                                    .dispatch(
+                                        sheetah_model::frontend::Command::BeginColumnEditorAt(0),
+                                    )
                                     .await
                                     .expect("open column editor");
                                 session
-                                    .dispatch(sheetah_model::frontend::Command::SetDraftText("Item".to_owned()))
+                                    .dispatch(sheetah_model::frontend::Command::SetDraftText(
+                                        "Item".to_owned(),
+                                    ))
                                     .await
                                     .expect("set name");
                                 session
-                                    .dispatch(sheetah_model::frontend::Command::SelectColumnEditorKindAt(0))
+                                    .dispatch(
+                                        sheetah_model::frontend::Command::SelectColumnEditorKindAt(
+                                            0,
+                                        ),
+                                    )
                                     .await
                                     .expect("set kind");
                                 session
@@ -5570,7 +5583,9 @@ mod tests {
                                         .await
                                         .expect("start edit");
                                     session
-                                        .dispatch(sheetah_model::frontend::Command::SetDraftText(text.to_owned()))
+                                        .dispatch(sheetah_model::frontend::Command::SetDraftText(
+                                            text.to_owned(),
+                                        ))
                                         .await
                                         .expect("set draft");
                                     session
@@ -5585,7 +5600,10 @@ mod tests {
                                         .expect("cycle sort");
                                 }
                                 session
-                                    .dispatch(sheetah_model::frontend::Command::SelectCell { column: 0, row: 0 })
+                                    .dispatch(sheetah_model::frontend::Command::SelectCell {
+                                        column: 0,
+                                        row: 0,
+                                    })
                                     .await
                                     .expect("select origin");
                             })
@@ -5637,9 +5655,16 @@ mod tests {
                             .map(|draft| draft.text == "=0")
                             .unwrap_or(false);
                         if !settled && draft.is_none() {
-                            this.session.begin_filter(0);
+                            let _ = pollster::block_on(
+                                this.session
+                                    .dispatch(sheetah_model::frontend::Command::BeginFilterAt(0)),
+                            );
                             for character in "=0".chars() {
-                                this.session.push_filter_char(character);
+                                let _ = pollster::block_on(this.session.dispatch(
+                                    sheetah_model::frontend::Command::InsertText(
+                                        character.to_string(),
+                                    ),
+                                ));
                             }
                             cx.notify();
                         }
@@ -5673,7 +5698,9 @@ mod tests {
                                 .await
                                 .expect("start edit");
                             session
-                                .dispatch(sheetah_model::frontend::Command::SetDraftText(text.to_owned()))
+                                .dispatch(sheetah_model::frontend::Command::SetDraftText(
+                                    text.to_owned(),
+                                ))
                                 .await
                                 .expect("set draft");
                             session
@@ -5683,7 +5710,10 @@ mod tests {
                         }
                         for (column, row, text) in [(1, 0, "=SUM(A1:A4)"), (1, 1, "=A1*2+5")] {
                             session
-                                .dispatch(sheetah_model::frontend::Command::SelectCell { column, row })
+                                .dispatch(sheetah_model::frontend::Command::SelectCell {
+                                    column,
+                                    row,
+                                })
                                 .await
                                 .expect("select cell");
                             session
@@ -5691,7 +5721,9 @@ mod tests {
                                 .await
                                 .expect("start edit");
                             session
-                                .dispatch(sheetah_model::frontend::Command::SetDraftText(text.to_owned()))
+                                .dispatch(sheetah_model::frontend::Command::SetDraftText(
+                                    text.to_owned(),
+                                ))
                                 .await
                                 .expect("set draft");
                             session
@@ -5700,7 +5732,10 @@ mod tests {
                                 .expect("commit demo formula for screenshot");
                         }
                         session
-                            .dispatch(sheetah_model::frontend::Command::SelectCell { column: 1, row: 0 })
+                            .dispatch(sheetah_model::frontend::Command::SelectCell {
+                                column: 1,
+                                row: 0,
+                            })
                             .await
                             .expect("select result");
                         weak.update(cx, |_, cx| cx.notify()).ok();
@@ -5740,9 +5775,16 @@ mod tests {
                         let state = this.session.state();
                         settled = state.path_prompt.is_some() && state.path_draft == "leads.csv";
                         if !settled && state.path_prompt.is_none() {
-                            this.session.begin_import_csv();
+                            let _ = pollster::block_on(
+                                this.session
+                                    .dispatch(sheetah_model::frontend::Command::BeginImportCsv),
+                            );
                             for character in "leads.csv".chars() {
-                                this.session.push_path_char(character);
+                                let _ = pollster::block_on(this.session.dispatch(
+                                    sheetah_model::frontend::Command::InsertText(
+                                        character.to_string(),
+                                    ),
+                                ));
                             }
                             cx.notify();
                         }
@@ -5758,9 +5800,14 @@ mod tests {
             ScreenshotState::CommandPalette => {
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
-                    this.session.begin_command_palette();
+                    let _ = pollster::block_on(
+                        this.session
+                            .dispatch(sheetah_model::frontend::Command::BeginCommandPalette),
+                    );
                     for character in "csv".chars() {
-                        this.session.push_palette_char(character);
+                        let _ = pollster::block_on(this.session.dispatch(
+                            sheetah_model::frontend::Command::InsertText(character.to_string()),
+                        ));
                     }
                     cx.notify();
                 });
@@ -5770,9 +5817,14 @@ mod tests {
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
                     if this.session.state().command_palette.is_none() {
-                        this.session.begin_command_palette();
+                        let _ = pollster::block_on(
+                            this.session
+                                .dispatch(sheetah_model::frontend::Command::BeginCommandPalette),
+                        );
                         for character in "csv".chars() {
-                            this.session.push_palette_char(character);
+                            let _ = pollster::block_on(this.session.dispatch(
+                                sheetah_model::frontend::Command::InsertText(character.to_string()),
+                            ));
                         }
                         cx.notify();
                     }
@@ -5808,7 +5860,9 @@ mod tests {
             ScreenshotState::ThemePicker => {
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
-                    this.session.begin_multi_step("appearance.theme");
+                    let _ = pollster::block_on(this.session.dispatch(
+                        sheetah_model::frontend::Command::BeginMultiStep("appearance.theme"),
+                    ));
                     cx.notify();
                 });
                 cx.run_until_parked();
@@ -5818,7 +5872,9 @@ mod tests {
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
                     if this.session.state().command_step.is_none() {
-                        this.session.begin_multi_step("appearance.theme");
+                        let _ = pollster::block_on(this.session.dispatch(
+                            sheetah_model::frontend::Command::BeginMultiStep("appearance.theme"),
+                        ));
                         cx.notify();
                     }
                 });

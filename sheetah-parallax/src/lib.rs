@@ -44,20 +44,23 @@ type NotesHandle = frontend::MemoryNotesSession;
 /// with. The shared `Command::BeginColumnEditor` opens on the *selected*
 /// column, so a tapped column that is not selected still opens directly.
 fn open_column_editor(session: &SpreadsheetSession, column: u32) -> Option<String> {
-    let _ = pollster::block_on(
-        session.dispatch(sheetah_model::frontend::Command::BeginColumnEditorAt(column)),
-    );
+    let _ = pollster::block_on(session.dispatch(
+        sheetah_model::frontend::Command::BeginColumnEditorAt(column),
+    ));
     session.column_editor().map(|editor| editor.name)
 }
 
 /// Write `text` into the column editor and commit it through the session.
 async fn commit_column_editor_text(session: &SpreadsheetSession, text: &str) {
     let _ = session
-        .dispatch(sheetah_model::frontend::Command::SetDraftText(text.to_owned()))
+        .dispatch(sheetah_model::frontend::Command::SetDraftText(
+            text.to_owned(),
+        ))
         .await;
     match session
         .dispatch(sheetah_model::frontend::Command::Commit)
-        .await {
+        .await
+    {
         Ok(_) if session.column_editor().is_some() => {
             let (status, editor, cells) = session.with_state(|state| {
                 (
@@ -149,7 +152,9 @@ async fn delete_view_by_id(session: &SpreadsheetSession, id: ViewId) {
 /// Write `text` into the view rename draft and commit it through the session.
 async fn commit_view_rename_text(session: &SpreadsheetSession, text: &str) {
     let _ = session
-        .dispatch(sheetah_model::frontend::Command::SetDraftText(text.to_owned()))
+        .dispatch(sheetah_model::frontend::Command::SetDraftText(
+            text.to_owned(),
+        ))
         .await;
     if let Err(error) = session
         .dispatch(sheetah_model::frontend::Command::Commit)
@@ -227,7 +232,9 @@ async fn autosave_cell(session: &SpreadsheetSession, text: &str) {
         .dispatch(sheetah_model::frontend::Command::StartEdit)
         .await;
     let _ = session
-        .dispatch(sheetah_model::frontend::Command::SetDraftText(text.to_owned()))
+        .dispatch(sheetah_model::frontend::Command::SetDraftText(
+            text.to_owned(),
+        ))
         .await;
     if let Err(error) = session
         .dispatch(sheetah_model::frontend::Command::Commit)
@@ -322,7 +329,9 @@ async fn join_note_line<S: sheetah_model::frontend::NoteStore>(
     if line_index == 0 {
         return None;
     }
-    let _ = notes.dispatch(sheetah_model::notes_command::NotesCommand::EnsureEditing).await;
+    let _ = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::EnsureEditing)
+        .await;
     // Out-of-range line: nothing to join (draft_line would mask it).
     let previous = notes.with_state(|state| {
         state
@@ -332,10 +341,24 @@ async fn join_note_line<S: sheetah_model::frontend::NoteStore>(
             .map(str::to_string)
     })?;
     let junction = previous.len();
-    let _ = notes.dispatch(sheetah_model::notes_command::NotesCommand::CursorToLine(line_index)).await;
-    let _ = notes.dispatch(sheetah_model::notes_command::NotesCommand::MoveCursor { movement: CursorMovement::LineStart, extend: false }).await;
-    let _ = notes.dispatch(sheetah_model::notes_command::NotesCommand::Backspace).await;
-    if let Err(error) = notes.dispatch(sheetah_model::notes_command::NotesCommand::CommitEdit).await {
+    let _ = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::CursorToLine(
+            line_index,
+        ))
+        .await;
+    let _ = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::MoveCursor {
+            movement: CursorMovement::LineStart,
+            extend: false,
+        })
+        .await;
+    let _ = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::Backspace)
+        .await;
+    if let Err(error) = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::CommitEdit)
+        .await
+    {
         log::error!("note line join failed: {error}");
         return None;
     }
@@ -402,10 +425,19 @@ async fn autosave_note<S: sheetah_model::frontend::NoteStore>(notes: &NotesSessi
         return;
     }
     if !state.editing {
-        let _ = notes.dispatch(sheetah_model::notes_command::NotesCommand::StartEdit).await;
+        let _ = notes
+            .dispatch(sheetah_model::notes_command::NotesCommand::StartEdit)
+            .await;
     }
-    let _ = notes.dispatch(sheetah_model::notes_command::NotesCommand::SetDraft(text.to_string())).await;
-    if let Err(error) = notes.dispatch(sheetah_model::notes_command::NotesCommand::CommitEdit).await {
+    let _ = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::SetDraft(
+            text.to_string(),
+        ))
+        .await;
+    if let Err(error) = notes
+        .dispatch(sheetah_model::notes_command::NotesCommand::CommitEdit)
+        .await
+    {
         log::error!("note autosave failed: {error}");
     }
 }
@@ -1737,9 +1769,13 @@ impl Demo {
                     if let Some(stem) = this.session.theme_request() {
                         this.set_theme(stem, cx);
                         let session = this.session.clone();
-                        this.run_on_worker(cx, async move {
-                            let _ = session.dispatch(Command::ClearThemeRequest).await;
-                        }, |_, _, ()| {});
+                        this.run_on_worker(
+                            cx,
+                            async move {
+                                let _ = session.dispatch(Command::ClearThemeRequest).await;
+                            },
+                            |_, _, ()| {},
+                        );
                     }
                     // A dispatch may have opened a CSV path prompt or a
                     // workspace-directory step inside the session.
@@ -2564,9 +2600,17 @@ impl Demo {
                 self.run_on_worker(
                     cx,
                     async move {
-                        let _ = session.dispatch(sheetah_model::frontend::Command::BeginRename).await;
-                        let _ = session.dispatch(sheetah_model::frontend::Command::SetDraftText("Budget".to_owned())).await;
-                        let _ = session.dispatch(sheetah_model::frontend::Command::Commit).await;
+                        let _ = session
+                            .dispatch(sheetah_model::frontend::Command::BeginRename)
+                            .await;
+                        let _ = session
+                            .dispatch(sheetah_model::frontend::Command::SetDraftText(
+                                "Budget".to_owned(),
+                            ))
+                            .await;
+                        let _ = session
+                            .dispatch(sheetah_model::frontend::Command::Commit)
+                            .await;
                         let _ = notes
                             .dispatch(
                                 sheetah_model::notes_command::NotesCommand::SelectNoteByName(
@@ -2611,7 +2655,9 @@ impl Demo {
                             this.tabs = vec![Pane::Note("guide".to_owned()), Pane::Sheet(sheet)];
                             this.active_tab = 1;
                         }
-                        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::BeginRename));
+                        let _ = pollster::block_on(
+                            session.dispatch(sheetah_model::frontend::Command::BeginRename),
+                        );
                         this.seed_rename_field = true;
                         cx.notify();
                     },
@@ -3201,9 +3247,16 @@ impl Demo {
         self.run_on_worker(
             cx,
             async move {
-                let _ = session.dispatch(sheetah_model::frontend::Command::BeginRename).await;
-                let _ = session.dispatch(sheetah_model::frontend::Command::SetDraftText(text)).await;
-                match session.dispatch(sheetah_model::frontend::Command::Commit).await {
+                let _ = session
+                    .dispatch(sheetah_model::frontend::Command::BeginRename)
+                    .await;
+                let _ = session
+                    .dispatch(sheetah_model::frontend::Command::SetDraftText(text))
+                    .await;
+                match session
+                    .dispatch(sheetah_model::frontend::Command::Commit)
+                    .await
+                {
                     Ok(_) => log::info!("table renamed"),
                     Err(error) => log::error!("table rename failed: {error}"),
                 }
@@ -4437,7 +4490,9 @@ impl Demo {
                             .dispatch(sheetah_model::frontend::Command::StartEdit)
                             .await;
                         let _ = session
-                            .dispatch(sheetah_model::frontend::Command::SetDraftText(value.clone()))
+                            .dispatch(sheetah_model::frontend::Command::SetDraftText(
+                                value.clone(),
+                            ))
                             .await;
                         if let Err(error) = session
                             .dispatch(sheetah_model::frontend::Command::Commit)
@@ -6602,18 +6657,26 @@ mod tests {
     #[test]
     fn replacing_the_draft_keeps_only_the_new_text() {
         let session = session();
-        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::SelectCell { column: 0, row: 0 }));
+        let _ = pollster::block_on(
+            session.dispatch(sheetah_model::frontend::Command::SelectCell { column: 0, row: 0 }),
+        );
         let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::StartEdit));
-        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::SetDraftText("123".to_owned())));
+        let _ = pollster::block_on(session.dispatch(
+            sheetah_model::frontend::Command::SetDraftText("123".to_owned()),
+        ));
         assert_eq!(session.state().draft, "123");
     }
 
     #[test]
     fn committing_a_cell_writes_it_through_the_session() {
         let session = session();
-        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::SelectCell { column: 0, row: 0 }));
+        let _ = pollster::block_on(
+            session.dispatch(sheetah_model::frontend::Command::SelectCell { column: 0, row: 0 }),
+        );
         let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::StartEdit));
-        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::SetDraftText("42".to_owned())));
+        let _ = pollster::block_on(session.dispatch(
+            sheetah_model::frontend::Command::SetDraftText("42".to_owned()),
+        ));
         pollster::block_on(session.dispatch(sheetah_model::frontend::Command::Commit))
             .expect("commit the edit");
         assert_eq!(session.state().displayed_cell(0, 0), "42");
@@ -6623,17 +6686,25 @@ mod tests {
     fn renaming_a_table_writes_it_through_the_session() {
         let session = session();
         let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::BeginRename));
-        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::SetDraftText("Renamed".to_owned())));
-        pollster::block_on(session.dispatch(sheetah_model::frontend::Command::Commit)).expect("commit the rename");
+        let _ = pollster::block_on(session.dispatch(
+            sheetah_model::frontend::Command::SetDraftText("Renamed".to_owned()),
+        ));
+        pollster::block_on(session.dispatch(sheetah_model::frontend::Command::Commit))
+            .expect("commit the rename");
         assert_eq!(session.state().active_table_name(), "Renamed");
     }
 
     #[test]
     fn editing_a_column_writes_its_name_through_the_session() {
         let session = session();
-        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::BeginColumnEditorAt(0)));
-        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::SetDraftText("Amount".to_owned())));
-        pollster::block_on(session.dispatch(sheetah_model::frontend::Command::Commit)).expect("commit the column");
+        let _ = pollster::block_on(
+            session.dispatch(sheetah_model::frontend::Command::BeginColumnEditorAt(0)),
+        );
+        let _ = pollster::block_on(session.dispatch(
+            sheetah_model::frontend::Command::SetDraftText("Amount".to_owned()),
+        ));
+        pollster::block_on(session.dispatch(sheetah_model::frontend::Command::Commit))
+            .expect("commit the column");
         assert_eq!(session.state().column_names[0], "Amount");
     }
 
@@ -6724,13 +6795,25 @@ mod tests {
     fn editing_a_note_commits_through_the_session() {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
-        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::CreateNote { name: "n1".to_owned(), source: "hello".to_owned() })).expect("create");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::CreateNote {
+                name: "n1".to_owned(),
+                source: "hello".to_owned(),
+            },
+        ))
+        .expect("create");
         pollster::block_on(notes.dispatch(
             sheetah_model::notes_command::NotesCommand::SelectNoteByName("n1".to_owned()),
         ))
         .expect("select");
-        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::StartEdit)).unwrap();
-        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::SetDraft("hello world".to_owned()))).unwrap();
+        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::StartEdit))
+            .unwrap();
+        pollster::block_on(
+            notes.dispatch(sheetah_model::notes_command::NotesCommand::SetDraft(
+                "hello world".to_owned(),
+            )),
+        )
+        .unwrap();
         pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::CommitEdit))
             .expect("commit");
         assert_eq!(notes.state().source, "hello world");
@@ -6761,7 +6844,13 @@ mod tests {
     fn the_file_tree_loads_note_sources_from_the_notes_session() {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
-        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::CreateNote { name: "inbox".to_owned(), source: "# Real inbox\n\nLoaded.".to_owned() })).expect("create");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::CreateNote {
+                name: "inbox".to_owned(),
+                source: "# Real inbox\n\nLoaded.".to_owned(),
+            },
+        ))
+        .expect("create");
         let sheet = session();
         let files = pollster::block_on(load_tree_files(&notes, &sheet));
         let inbox = files
@@ -6782,8 +6871,20 @@ mod tests {
     fn startup_restores_the_last_opened_note_by_uid() {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
-        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::CreateNote { name: "inbox".to_owned(), source: "# Inbox\n".to_owned() })).expect("create inbox");
-        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::CreateNote { name: "guide".to_owned(), source: "# Guide\n".to_owned() })).expect("create guide");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::CreateNote {
+                name: "inbox".to_owned(),
+                source: "# Inbox\n".to_owned(),
+            },
+        ))
+        .expect("create inbox");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::CreateNote {
+                name: "guide".to_owned(),
+                source: "# Guide\n".to_owned(),
+            },
+        ))
+        .expect("create guide");
         let guide_uid = notes
             .state()
             .notes
@@ -6931,10 +7032,15 @@ mod tests {
         // Swipe typing, speech-to-text and non-English IMEs deliver composed
         // Unicode text; the draft API is char-based, never byte-based.
         let session = session();
-        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::SelectCell { column: 0, row: 0 }));
+        let _ = pollster::block_on(
+            session.dispatch(sheetah_model::frontend::Command::SelectCell { column: 0, row: 0 }),
+        );
         let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::StartEdit));
-        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::SetDraftText("héllo 🌍".to_owned())));
-        pollster::block_on(session.dispatch(sheetah_model::frontend::Command::Commit)).expect("commit unicode");
+        let _ = pollster::block_on(session.dispatch(
+            sheetah_model::frontend::Command::SetDraftText("héllo 🌍".to_owned()),
+        ));
+        pollster::block_on(session.dispatch(sheetah_model::frontend::Command::Commit))
+            .expect("commit unicode");
         assert_eq!(session.state().displayed_cell(0, 0), "héllo 🌍");
     }
 
@@ -7023,7 +7129,8 @@ mod tests {
     #[test]
     fn shell_commit_view_rename_text_renames_the_active_view() {
         let session = session();
-        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::BeginViewRename));
+        let _ =
+            pollster::block_on(session.dispatch(sheetah_model::frontend::Command::BeginViewRename));
         pollster::block_on(commit_view_rename_text(&session, "Mine"));
         assert_eq!(session.state().active_view_name(), "Mine");
     }
@@ -7031,7 +7138,8 @@ mod tests {
     #[test]
     fn shell_table_switch_dispatch_cycles_tables() {
         let session = session();
-        pollster::block_on(session.dispatch(sheetah_model::frontend::Command::CreateTable)).expect("create a second table");
+        pollster::block_on(session.dispatch(sheetah_model::frontend::Command::CreateTable))
+            .expect("create a second table");
         let first = session.state().active_table_name().to_owned();
         pollster::block_on(dispatch(&session, Command::SelectAdjacentTable(1)));
         let second = session.state().active_table_name().to_owned();
@@ -7043,7 +7151,9 @@ mod tests {
     #[test]
     fn shell_navigation_moves_the_selection_through_the_move_command() {
         let session = session();
-        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::SelectCell { column: 0, row: 0 }));
+        let _ = pollster::block_on(
+            session.dispatch(sheetah_model::frontend::Command::SelectCell { column: 0, row: 0 }),
+        );
         pollster::block_on(dispatch(
             &session,
             Command::MoveSelection {
@@ -7111,7 +7221,9 @@ mod tests {
     #[test]
     fn autosaving_a_cell_commits_without_a_save_step() {
         let session = session();
-        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::SelectCell { column: 0, row: 0 }));
+        let _ = pollster::block_on(
+            session.dispatch(sheetah_model::frontend::Command::SelectCell { column: 0, row: 0 }),
+        );
         pollster::block_on(autosave_cell(&session, "42"));
         assert_eq!(session.state().displayed_cell(0, 0), "42");
     }
@@ -7120,7 +7232,13 @@ mod tests {
     fn autosaving_a_note_commits_without_a_save_step() {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
-        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::CreateNote { name: "n1".to_owned(), source: "hello".to_owned() })).expect("create");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::CreateNote {
+                name: "n1".to_owned(),
+                source: "hello".to_owned(),
+            },
+        ))
+        .expect("create");
         pollster::block_on(notes.dispatch(
             sheetah_model::notes_command::NotesCommand::SelectNoteByName("n1".to_owned()),
         ))
@@ -7133,7 +7251,13 @@ mod tests {
     fn autosaving_a_note_line_replaces_only_that_line() {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
-        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::CreateNote { name: "n1".to_owned(), source: "one\ntwo\nthree".to_owned() })).expect("create");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::CreateNote {
+                name: "n1".to_owned(),
+                source: "one\ntwo\nthree".to_owned(),
+            },
+        ))
+        .expect("create");
         pollster::block_on(notes.dispatch(
             sheetah_model::notes_command::NotesCommand::SelectNoteByName("n1".to_owned()),
         ))
@@ -7154,7 +7278,13 @@ mod tests {
     fn autosaving_a_split_line_reseeds_the_new_line() {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
-        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::CreateNote { name: "n1".to_owned(), source: "alpha\nbeta".to_owned() })).expect("create");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::CreateNote {
+                name: "n1".to_owned(),
+                source: "alpha\nbeta".to_owned(),
+            },
+        ))
+        .expect("create");
         pollster::block_on(notes.dispatch(
             sheetah_model::notes_command::NotesCommand::SelectNoteByName("n1".to_owned()),
         ))
@@ -7171,7 +7301,13 @@ mod tests {
     fn joining_a_note_line_merges_it_upward() {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
-        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::CreateNote { name: "n1".to_owned(), source: "one\ntwo".to_owned() })).expect("create");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::CreateNote {
+                name: "n1".to_owned(),
+                source: "one\ntwo".to_owned(),
+            },
+        ))
+        .expect("create");
         pollster::block_on(notes.dispatch(
             sheetah_model::notes_command::NotesCommand::SelectNoteByName("n1".to_owned()),
         ))
@@ -7317,7 +7453,13 @@ mod tests {
                 .iter()
                 .any(|f| f.path == std::path::Path::new("notes/later.md"))
         );
-        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::CreateNote { name: "later".to_owned(), source: "# Later".to_owned() })).expect("create");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::CreateNote {
+                name: "later".to_owned(),
+                source: "# Later".to_owned(),
+            },
+        ))
+        .expect("create");
         assert!(
             pollster::block_on(load_tree_files(&notes, &sheet))
                 .iter()
@@ -7458,7 +7600,13 @@ mod tests {
     fn renaming_a_note_through_the_shell_keeps_its_identity() {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
-        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::CreateNote { name: "inbox".to_owned(), source: "# Inbox".to_owned() })).expect("create");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::CreateNote {
+                name: "inbox".to_owned(),
+                source: "# Inbox".to_owned(),
+            },
+        ))
+        .expect("create");
         pollster::block_on(notes.dispatch(
             sheetah_model::notes_command::NotesCommand::SelectNoteByName("inbox".to_owned()),
         ))
@@ -7475,9 +7623,20 @@ mod tests {
     fn following_a_link_and_opening_a_backlink_moves_the_selection() {
         let notes = frontend::memory_notes();
         pollster::block_on(notes.open()).expect("open the notes session");
-        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::CreateNote { name: "n1".to_owned(), source: "# One".to_owned() })).expect("create n1");
-        pollster::block_on(notes.dispatch(sheetah_model::notes_command::NotesCommand::CreateNote { name: "inbox".to_owned(), source: "# Inbox\n\nSee [[n1]].".to_owned() }))
-            .expect("create inbox");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::CreateNote {
+                name: "n1".to_owned(),
+                source: "# One".to_owned(),
+            },
+        ))
+        .expect("create n1");
+        pollster::block_on(notes.dispatch(
+            sheetah_model::notes_command::NotesCommand::CreateNote {
+                name: "inbox".to_owned(),
+                source: "# Inbox\n\nSee [[n1]].".to_owned(),
+            },
+        ))
+        .expect("create inbox");
         pollster::block_on(notes.dispatch(
             sheetah_model::notes_command::NotesCommand::SelectNoteByName("inbox".to_owned()),
         ))
@@ -7636,7 +7795,11 @@ mod tests {
         pollster::block_on(async {
             dispatch(&session, Command::BeginTagFilter).await;
             assert!(session.state().tag_filter_editing);
-            let _ = session.dispatch(sheetah_model::frontend::Command::SetDraftText("#sales".to_owned())).await;
+            let _ = session
+                .dispatch(sheetah_model::frontend::Command::SetDraftText(
+                    "#sales".to_owned(),
+                ))
+                .await;
             dispatch(&session, Command::Commit).await;
             assert_eq!(session.state().tag_filter.as_deref(), Some("sales"));
 
@@ -7657,9 +7820,24 @@ mod tests {
                 .dispatch(sheetah_model::notes_command::NotesCommand::Refresh)
                 .await
                 .unwrap();
-            notes.dispatch(sheetah_model::notes_command::NotesCommand::CreateNote { name: "Alpha".to_owned(), source: "first".to_owned() }).await.unwrap();
-            notes.dispatch(sheetah_model::notes_command::NotesCommand::CreateNote { name: "Beta".to_owned(), source: "second".to_owned() }).await.unwrap();
-            notes.dispatch(sheetah_model::notes_command::NotesCommand::BeginSearch).await.unwrap();
+            notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::CreateNote {
+                    name: "Alpha".to_owned(),
+                    source: "first".to_owned(),
+                })
+                .await
+                .unwrap();
+            notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::CreateNote {
+                    name: "Beta".to_owned(),
+                    source: "second".to_owned(),
+                })
+                .await
+                .unwrap();
+            notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::BeginSearch)
+                .await
+                .unwrap();
             notes
                 .dispatch(sheetah_model::notes_command::NotesCommand::SetSearchQuery(
                     "Beta".to_owned(),
@@ -7689,13 +7867,17 @@ mod tests {
     fn cycling_a_column_kind_wraps_the_options() {
         use sheetah_model::frontend::ColumnKind;
         let session = session();
-        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::BeginColumnEditorAt(0)));
+        let _ = pollster::block_on(
+            session.dispatch(sheetah_model::frontend::Command::BeginColumnEditorAt(0)),
+        );
         let before = session
             .state()
             .column_editor
             .expect("open editor")
             .kind_index;
-        let _ = pollster::block_on(session.dispatch(sheetah_model::frontend::Command::CycleColumnKind(1)));
+        let _ = pollster::block_on(
+            session.dispatch(sheetah_model::frontend::Command::CycleColumnKind(1)),
+        );
         let after = session
             .state()
             .column_editor
