@@ -2322,7 +2322,7 @@ impl Demo {
                         this.run_on_worker(
                             cx,
                             async move {
-                                if let Err(error) = notes.open_selected_search_result().await {
+                                if let Err(error) = notes.dispatch(sheetah_model::notes_command::NotesCommand::OpenSearchResult).await {
                                     log::error!("open note search result failed: {error}");
                                 }
                             },
@@ -2745,7 +2745,10 @@ impl Demo {
     }
 
     fn close_note_search(&mut self, cx: &mut Context<Self>) {
-        self.notes.cancel_search();
+        let _ = pollster::block_on(
+            self.notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::CancelSearch),
+        );
         self.pending_palette_clear = true;
         cx.notify();
     }
@@ -3601,7 +3604,10 @@ impl Demo {
                         if let Err(error) = notes.select_note_by_name(&work_name).await {
                             log::error!("delete note: select {work_name} failed: {error}");
                         }
-                        if let Err(error) = notes.delete_note().await {
+                        if let Err(error) = notes
+                            .dispatch(sheetah_model::notes_command::NotesCommand::DeleteNote)
+                            .await
+                        {
                             log::error!("delete note {work_name} failed: {error}");
                         }
                     },
@@ -4532,7 +4538,9 @@ impl Demo {
                                 let _ = notes.select_note(id).await;
                             },
                             |this, cx, ()| {
-                                this.notes.cancel_search();
+                                let _ = pollster::block_on(this.notes.dispatch(
+                                    sheetah_model::notes_command::NotesCommand::CancelSearch,
+                                ));
                                 this.sync_note_tab_to_selection(cx);
                                 this.pending_palette_clear = true;
                                 this.show_menu = false;
