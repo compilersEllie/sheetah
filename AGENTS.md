@@ -59,20 +59,28 @@ Whenever a new `sheetah-parallax` Android build is produced on the dev machine (
 e.g. after `cargo parallax build android` in a parallax worktree — make it installable on
 Ellie's phone and **prompt her with the link; do not just leave the APK on disk**:
 
-1. Run `./scripts/serve-apk.sh` (from the main checkout). It copies the debug APK
-   from the shared `CARGO_TARGET_DIR` (`target/parallax/android/sheetah-parallax/build/outputs/apk/debug/`)
-   to `~/sheetah-apk/`, verifies it contains `arm64-v8a`, and serves only that directory on
-   the Tailscale IP (default port 8811). It is idempotent and survives SSH disconnects.
+1. Run `./scripts/serve-apk.sh --release-arm64` (from the main checkout). Phone builds are
+   ALWAYS the release arm64 pipeline (~27MB), never the universal debug APK (203MB — two
+   ABIs of unoptimised code). The script builds the release APK (adding a temporary local
+   `[android.release]` debug-key signing config to `parallax.toml` and restoring it after),
+   repacks it arm64-only, re-signs with the machine debug key so it installs as an update
+   over any previous build, copies it to `~/sheetah-apk/` under the canonical name
+   `sheetah-parallax-debug.apk`, verifies it contains `arm64-v8a`, and serves only that
+   directory on the Tailscale IP (default port 8811). It is idempotent and survives SSH
+   disconnects. (Plain `./scripts/serve-apk.sh [APK]` still serves an existing APK under
+   the same canonical name.)
 2. Give Ellie the printed `http://<tailscale-ip>:8811/sheetah-parallax-debug.apk` URL in your
    reply: on her Pixel (`pixel-6`, on the tailnet) she taps it → downloads → **Install**.
 3. After she confirms the install, stop the server:
    `./scripts/serve-apk.sh --stop`.
 
 Never bind the server to `0.0.0.0` when Tailscale is available, and never serve anything from
-outside `~/sheetah-apk/`. Builds are debug-signed (sideloadable) and currently universal
-(`arm64-v8a` + `x86_64`); storage in the shell is in-memory until the workspace filesystem
-backends land (see `sheetah-parallax/README.md` Status). From another machine over SSH:
-`ssh ellie@100.111.131.121 '<main-checkout>/scripts/serve-apk.sh'`.
+outside `~/sheetah-apk/`. Builds are debug-signed (sideloadable); the phone build is
+release-optimised and arm64-only via the pipeline above (a proper upload keystore for
+store distribution is still open — see `docs/tasks.md` §8). Storage in the shell is
+in-memory until the workspace filesystem backends land (see `sheetah-parallax/README.md`
+Status). From another machine over SSH:
+`ssh ellie@100.111.131.121 '<main-checkout>/scripts/serve-apk.sh --release-arm64'`.
 
 ## Layout
 
