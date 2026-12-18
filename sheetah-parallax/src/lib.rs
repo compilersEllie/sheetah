@@ -2258,7 +2258,11 @@ impl Demo {
             |this, field, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::Change => {
                     let text = field.read(cx).text().to_string();
-                    this.session.set_filter_draft(text);
+                    let session = this.session.clone();
+                    cx.spawn(async move |_, _| {
+                        let _ = session.dispatch(Command::SetDraftText(text)).await;
+                    })
+                    .detach();
                     cx.notify();
                 }
                 TextFieldEvent::Submit => {
