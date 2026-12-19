@@ -72,9 +72,11 @@ cargo run -p sheetah-tui -- export Sheet1 out.csv
 cargo run -p sheetah-tui -- commands
 ```
 
-Settings live in `~/.config/sheetah/settings.json` (global) and `sheetah.settings.json` (workspace,
-overriding global): database/notes paths, theme and light/dark mode, grid sizing, and keybindings.
-See [`docs/settings.md`](docs/settings.md).
+Settings live in `~/.config/sheetah/settings.json` (global), overridden by `sheetah.settings.json`
+in a workspace and by `sheetah.workspace.json` when present (workspace config, which can also
+carry settings and backends). The active workspace comes from `SHEETAH_WORKSPACE_DIR`,
+`active_workspace`, or the current directory (the CLI also accepts `--workspace DIR`). See
+[`docs/settings.md`](docs/settings.md).
 
 ## Features
 
