@@ -4624,7 +4624,7 @@ async fn replace_cells_replaces_literal_matches_and_skips_formulas() -> Result<(
     session.state.lock().expect("state lock").draft = "no match".to_string();
     session.commit_edit().await?;
 
-    session.replace_cells("hello", "hi").await?;
+    session.replace_cells("hello", "hi", "values").await?;
     let state = session.state();
     assert_eq!(state.cells[0][0], "hi world");
     assert_eq!(state.cells[0][1], "hi");
@@ -4649,7 +4649,9 @@ async fn replace_cells_regex_and_empty_replacement() -> Result<()> {
 
     // Match only the digits inside this cell (other default cells are "0" but
     // this confirms regex replacement works on the target).
-    session.replace_cells("/foo[0-9]+bar/", "foobar").await?;
+    session
+        .replace_cells("/foo[0-9]+bar/", "foobar", "values")
+        .await?;
     let state = session.state();
     assert_eq!(state.cells[0][0], "foobar");
     assert!(
@@ -4679,7 +4681,7 @@ async fn replace_cells_skips_invalid_schema_replacements() -> Result<()> {
 
     // Replacing in col 1 (text) is fine, but replacing col 0 "10" with "xx" should be invalid.
     session.select_cell(0, 0);
-    session.replace_cells("10", "xx").await?;
+    session.replace_cells("10", "xx", "values").await?;
     let state = session.state();
     // col 0 should remain 10 because "xx" is invalid for number column
     assert_eq!(state.cells[0][0], "10");
@@ -4721,6 +4723,8 @@ async fn replace_cells_is_undoable_via_command_flow() -> Result<()> {
         }
     }
     session.dispatch(crate::command::Command::Commit).await?;
+    // step 3: scope (default selection is Values)
+    session.dispatch(crate::command::Command::Commit).await?;
     assert_eq!(session.state().cells[0][0], "pear");
 
     session.dispatch(crate::command::Command::Undo).await?;
@@ -4733,7 +4737,84 @@ async fn replace_cells_is_undoable_via_command_flow() -> Result<()> {
 #[tokio::test]
 async fn replace_cells_rejects_empty_query() -> Result<()> {
     let session = SpreadsheetSession::opened(backend()).await?;
-    session.replace_cells("", "x").await?;
+    session.replace_cells("", "x", "values").await?;
     assert!(session.state().status.contains("empty"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn replace_cells_scope_values_skips_formulas() -> Result<()> {
+    let session = SpreadsheetSession::opened(backend()).await?;
+    session
+        .set_column_schema(0, ColumnSchema::manual(ColumnKind::Text))
+        .await?;
+    session
+        .set_column_schema(1, ColumnSchema::manual(ColumnKind::Number(NumberKind::I64)))
+        .await?;
+    session.select_cell(0, 0);
+    session.start_edit();
+    session.state.lock().expect("state lock").draft = "foo".to_string();
+    session.commit_edit().await?;
+    session.select_cell(1, 0);
+    session.start_edit();
+    session.state.lock().expect("state lock").draft = "=7+8".to_string();
+    session.commit_edit().await?;
+
+    session.replace_cells("foo", "bar", "values").await?;
+    let st = session.state();
+    assert_eq!(st.cells[0][0], "bar");
+    assert_eq!(st.formulas.get(&(1, 0)).map(String::as_str), Some("=7+8"));
+    assert_eq!(st.cells[0][1], "15");
+
+    // values scope must not rewrite formula source.
+    session.replace_cells("7", "9", "values").await?;
+    let st = session.state();
+    assert_eq!(st.formulas.get(&(1, 0)).map(String::as_str), Some("=7+8"));
+    assert_eq!(st.cells[0][1], "15");
+    Ok(())
+}
+
+#[tokio::test]
+async fn replace_cells_scope_formulas_rewrites_formula_source() -> Result<()> {
+    let session = SpreadsheetSession::opened(backend()).await?;
+    session
+        .set_column_schema(1, ColumnSchema::manual(ColumnKind::Number(NumberKind::I64)))
+        .await?;
+    session.select_cell(1, 0);
+    session.start_edit();
+    session.state.lock().expect("state lock").draft = "=7+8".to_string();
+    session.commit_edit().await?;
+
+    session.replace_cells("7", "9", "formulas").await?;
+    let st = session.state();
+    assert_eq!(st.status, "replaced 1 cell(s)");
+    assert_eq!(st.formulas.get(&(1, 0)).map(String::as_str), Some("=9+8"));
+    assert_eq!(st.cells[0][1], "17");
+    Ok(())
+}
+
+#[tokio::test]
+async fn replace_cells_scope_both_replaces_values_and_formulas() -> Result<()> {
+    let session = SpreadsheetSession::opened(backend()).await?;
+    session
+        .set_column_schema(0, ColumnSchema::manual(ColumnKind::Text))
+        .await?;
+    session
+        .set_column_schema(1, ColumnSchema::manual(ColumnKind::Number(NumberKind::I64)))
+        .await?;
+    session.select_cell(0, 0);
+    session.start_edit();
+    session.state.lock().expect("state lock").draft = "foo7".to_string();
+    session.commit_edit().await?;
+    session.select_cell(1, 0);
+    session.start_edit();
+    session.state.lock().expect("state lock").draft = "=7+8".to_string();
+    session.commit_edit().await?;
+
+    session.replace_cells("7", "9", "both").await?;
+    let st = session.state();
+    assert_eq!(st.cells[0][0], "foo9");
+    assert_eq!(st.formulas.get(&(1, 0)).map(String::as_str), Some("=9+8"));
+    assert_eq!(st.cells[0][1], "17");
     Ok(())
 }

@@ -3151,7 +3151,10 @@ impl SpreadsheetSession {
                 self.search_cells(&answers[0]);
                 Ok(())
             }
-            "table.replace" => self.replace_cells(&answers[0], &answers[1]).await,
+            "table.replace" => {
+                let scope = answers.get(2).map(String::as_str).unwrap_or("values");
+                self.replace_cells(&answers[0], &answers[1], scope).await
+            }
             "backend.switch" => self.switch_backend(&answers[0]).await,
             "appearance.theme" => {
                 // The palette is shell-global rendering state, not session
@@ -3307,15 +3310,21 @@ impl SpreadsheetSession {
         hits
     }
 
-    /// Replace all query matches in the active table's non-formula cells.
+    /// Replace all query matches in the active table.
     /// The query uses the same syntax as cell search: plain text is matched
     /// case-insensitively, and `/pattern/` is treated as a regular expression.
-    /// Formula cells are skipped (their displayed values are computed). Each
-    /// replacement is validated against the column schema like a normal edit;
-    /// invalid replacements are skipped and reported. One data-epoch bump is
-    /// issued so the dispatch history records the whole operation as a single
-    /// undoable mutation.
-    pub async fn replace_cells(&self, raw_query: &str, replacement: &str) -> Result<()> {
+    /// `scope` controls what is searched/replaced: `"values"` (non-formula
+    /// displayed values only), `"formulas"` (formula source text only), or
+    /// `"both"`. Formula-source replacements are re-evaluated; invalid
+    /// replacements are skipped and reported. One data-epoch bump is issued so
+    /// the dispatch history records the whole operation as a single undoable
+    /// mutation.
+    pub async fn replace_cells(
+        &self,
+        raw_query: &str,
+        replacement: &str,
+        scope: &str,
+    ) -> Result<()> {
         use crate::search_index::{SearchQuery, TextSearchIndex, parse_search_query};
         let query = parse_search_query(raw_query);
         let empty_query = match &query {
@@ -3327,6 +3336,11 @@ impl SpreadsheetSession {
                 "error: replace query is empty".to_string();
             return Ok(());
         }
+        let scope = match scope {
+            "formulas" => "formulas",
+            "both" => "both",
+            _ => "values",
+        };
         let (version, table_id, cells, formulas, schemas) = {
             let state = self.state.lock().expect("session state lock");
             (
@@ -3343,7 +3357,7 @@ impl SpreadsheetSession {
             return Ok(());
         };
 
-        // Reuse the maintained trigram index to find candidate matches.
+        // Reuse the maintained trigram index to find candidate value matches.
         let ids: Vec<u64> = {
             let mut cache = self.cell_index.lock().expect("cell index lock");
             if cache.0 != version || cache.1 != Some(table_id) {
@@ -3376,48 +3390,85 @@ impl SpreadsheetSession {
             },
             SearchQuery::Literal(_) => None,
         };
-
-        let mut skipped_formula: u32 = 0;
-        let mut skipped_invalid: u32 = 0;
-        let mut candidates: Vec<(u32, u32, String)> = Vec::new(); // (col,row,new_text)
-
-        for id in &ids {
-            let column = (id & 0xffff_ffff) as u32;
-            let row = (id >> 32) as u32;
-            let Some(cell_text) = cells.get(row as usize).and_then(|r| r.get(column as usize))
-            else {
-                continue;
-            };
-            if formulas.contains_key(&(column, row)) {
-                skipped_formula += 1;
-                continue;
-            }
-            let new_text = match (&query, &regex) {
+        let replace_text = |cell_text: &str| -> String {
+            match (&query, &regex) {
                 (SearchQuery::Literal(needle), _) => {
                     replace_case_insensitive(cell_text, needle, replacement)
                 }
                 (SearchQuery::Regex(_), Some(re)) => {
                     re.replace_all(cell_text, replacement).into_owned()
                 }
-                _ => cell_text.clone(),
-            };
-            if &new_text == cell_text {
-                continue;
+                _ => cell_text.to_string(),
             }
-            candidates.push((column, row, new_text));
+        };
+        let text_matches = |cell_text: &str| -> bool {
+            match (&query, &regex) {
+                (SearchQuery::Literal(needle), _) => {
+                    // mirror index semantics: case-insensitive containment
+                    if needle.is_empty() {
+                        return false;
+                    }
+                    let pattern = format!("(?i){}", regex::escape(needle));
+                    regex::Regex::new(&pattern)
+                        .map(|re| re.is_match(cell_text))
+                        .unwrap_or(false)
+                }
+                (SearchQuery::Regex(_), Some(re)) => re.is_match(cell_text),
+                _ => false,
+            }
+        };
+
+        let mut skipped_formula: u32 = 0;
+        let mut skipped_invalid: u32 = 0;
+        let mut value_candidates: Vec<(u32, u32, String)> = Vec::new(); // (col,row,new_text)
+        let mut formula_candidates: Vec<(u32, u32, String)> = Vec::new(); // (col,row,new_formula_text)
+
+        if scope == "values" || scope == "both" {
+            for id in &ids {
+                let column = (id & 0xffff_ffff) as u32;
+                let row = (id >> 32) as u32;
+                let Some(cell_text) = cells.get(row as usize).and_then(|r| r.get(column as usize))
+                else {
+                    continue;
+                };
+                if formulas.contains_key(&(column, row)) {
+                    if scope == "values" {
+                        skipped_formula += 1;
+                    }
+                    continue;
+                }
+                let new_text = replace_text(cell_text);
+                if &new_text == cell_text {
+                    continue;
+                }
+                value_candidates.push((column, row, new_text));
+            }
+        }
+
+        if scope == "formulas" || scope == "both" {
+            for ((column, row), formula_text) in &formulas {
+                if text_matches(formula_text) {
+                    let new_text = replace_text(formula_text);
+                    if &new_text != formula_text {
+                        formula_candidates.push((*column, *row, new_text));
+                    }
+                }
+            }
         }
 
         // Validate and resolve display values per column schema.
-        let mut staged: Vec<(u32, u32, String, Box<dyn Value>)> = Vec::new();
-        if !candidates.is_empty() {
+        let mut staged_values: Vec<(u32, u32, String, Box<dyn Value>)> = Vec::new();
+        let mut staged_formulas: Vec<(u32, u32, String, Box<dyn Value>)> = Vec::new();
+        if !value_candidates.is_empty() || !formula_candidates.is_empty() {
             let backend = self.backend().await;
             let guard = backend.read().await;
+            let rows_count = cells.len() as u32;
+
             let mut by_column: std::collections::BTreeMap<u32, Vec<(u32, String)>> =
                 std::collections::BTreeMap::new();
-            for (column, row, new_text) in candidates {
+            for (column, row, new_text) in value_candidates {
                 by_column.entry(column).or_default().push((row, new_text));
             }
-            let rows_count = cells.len() as u32;
             for (column, items) in by_column {
                 let Some(schema) = schemas.get(column as usize).copied() else {
                     continue;
@@ -3435,15 +3486,62 @@ impl SpreadsheetSession {
                     match value_for_edit(schema, &new_text, &column_values_vec) {
                         Ok(value) => {
                             let display = value.to_text();
-                            staged.push((column, row, display, value));
+                            staged_values.push((column, row, display, value));
                         }
                         Err(_) => skipped_invalid += 1,
                     }
                 }
             }
+
+            let mut by_column_f: std::collections::BTreeMap<u32, Vec<(u32, String)>> =
+                std::collections::BTreeMap::new();
+            for (column, row, new_text) in formula_candidates {
+                by_column_f.entry(column).or_default().push((row, new_text));
+            }
+            for (column, items) in by_column_f {
+                let Some(schema) = schemas.get(column as usize).copied() else {
+                    continue;
+                };
+                let needs_column = schema.source != SchemaSource::Manual
+                    && matches!(schema.kind, ColumnKind::Text | ColumnKind::Number(_));
+                let column_values_vec = if needs_column {
+                    column_values(&*guard, table_id, column, rows_count)
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                for (row, new_text) in items {
+                    if new_text.starts_with('=') {
+                        match formula_for_edit(
+                            &*guard,
+                            table_id,
+                            schema,
+                            &new_text,
+                            &column_values_vec,
+                        )
+                        .await
+                        {
+                            Ok(value) => {
+                                staged_formulas.push((column, row, new_text, value));
+                            }
+                            Err(_) => skipped_invalid += 1,
+                        }
+                    } else {
+                        // Replacement removed the leading '=': treat as a plain value.
+                        match value_for_edit(schema, &new_text, &column_values_vec) {
+                            Ok(value) => {
+                                let display = value.to_text();
+                                staged_values.push((column, row, display, value));
+                            }
+                            Err(_) => skipped_invalid += 1,
+                        }
+                    }
+                }
+            }
         }
 
-        if staged.is_empty() {
+        if staged_values.is_empty() && staged_formulas.is_empty() {
             let mut state = self.state.lock().expect("session state lock");
             if state.cells_version != version || state.table_id != Some(table_id) {
                 return Ok(());
@@ -3452,10 +3550,8 @@ impl SpreadsheetSession {
                 format!(
                     "replace: no changes (skipped {skipped_formula} formula, {skipped_invalid} invalid)"
                 )
-            } else if ids.is_empty() {
-                "replace: no matches".to_string()
             } else {
-                "replace: no changes".to_string()
+                "replace: no matches".to_string()
             };
             return Ok(());
         }
@@ -3464,7 +3560,16 @@ impl SpreadsheetSession {
         let result = async {
             let backend = self.backend().await;
             let mut guard = backend.write().await;
-            for (column, row, _display, value) in &staged {
+            for (column, row, _display, value) in &staged_values {
+                let stored_pos = Pos {
+                    column: Index::new(*column),
+                    row: Index::new(*row),
+                };
+                guard
+                    .set_cell(table_id, &stored_pos, value.cloned())
+                    .await?;
+            }
+            for (column, row, _formula_text, value) in &staged_formulas {
                 let stored_pos = Pos {
                     column: Index::new(*column),
                     row: Index::new(*row),
@@ -3480,46 +3585,91 @@ impl SpreadsheetSession {
         }
         .await;
 
-        let replaced_count = staged.len() as u32;
+        let replaced_count = (staged_values.len() + staged_formulas.len()) as u32;
         match result {
-            Ok((report, new_schemas)) => self.try_apply(Guard::Data, expected, |state| {
-                if state.table_id != Some(table_id) {
-                    return;
-                }
-                for (column, row, display, _value) in &staged {
-                    if let Some(cell) = state
-                        .cells
-                        .get_mut(*row as usize)
-                        .and_then(|r| r.get_mut(*column as usize))
+            Ok((mut report, new_schemas)) => {
+                // Ensure the newly written formulas are present in the report
+                // even if recalculate did not observe them (defensive).
+                for (column, row, formula_text, value) in &staged_formulas {
+                    report
+                        .formulas
+                        .entry((*column, *row))
+                        .or_insert_with(|| formula_text.clone());
+                    if !report
+                        .displays
+                        .iter()
+                        .any(|((c, r), _)| c == column && r == row)
                     {
-                        *cell = display.clone();
+                        report.displays.push(((*column, *row), value.to_text()));
                     }
-                    state.formulas.remove(&(*column, *row));
                 }
-                state.cells_version += 1;
-                apply_recalculation(state, &report);
-                state.column_schemas = new_schemas;
-                recompute_row_order(state);
-                let sel_row = state
-                    .selected
-                    .row
-                    .raw()
-                    .min(state.row_order.len().saturating_sub(1) as u32);
-                state.selected.row = Index::new(sel_row);
-                let mut parts = format!("replaced {replaced_count} cell(s)");
-                if skipped_formula > 0 {
-                    parts.push_str(&format!(", skipped {skipped_formula} formula"));
-                }
-                if skipped_invalid > 0 {
-                    parts.push_str(&format!(", skipped {skipped_invalid} invalid"));
-                }
-                if let Some(detail) = report.error.as_deref() {
-                    parts.push_str(&format!(" ({})", error_marker(detail)));
-                }
-                state.status = parts;
-                state.editing = false;
-                state.draft.clear();
-            }),
+                self.try_apply(Guard::Data, expected, |state| {
+                    if state.table_id != Some(table_id) {
+                        return;
+                    }
+                    for (column, row, display, _value) in &staged_values {
+                        if let Some(cell) = state
+                            .cells
+                            .get_mut(*row as usize)
+                            .and_then(|r| r.get_mut(*column as usize))
+                        {
+                            *cell = display.clone();
+                        }
+                        state.formulas.remove(&(*column, *row));
+                    }
+                    for (column, row, formula_text, value) in &staged_formulas {
+                        state.formulas.insert((*column, *row), formula_text.clone());
+                        if let Some(cell) = state
+                            .cells
+                            .get_mut(*row as usize)
+                            .and_then(|r| r.get_mut(*column as usize))
+                        {
+                            *cell = value.to_text();
+                        }
+                    }
+                    state.cells_version += 1;
+                    apply_recalculation(state, &report);
+                    // Ensure staged formula text/display is present (recalculate
+                    // is authoritative for dependents; this keeps the replaced cell).
+                    for (column, row, formula_text, value) in &staged_formulas {
+                        state.formulas.insert((*column, *row), formula_text.clone());
+                        let reported = report
+                            .displays
+                            .iter()
+                            .any(|((c, r), _)| c == column && r == row);
+                        if !reported {
+                            if let Some(cell) = state
+                                .cells
+                                .get_mut(*row as usize)
+                                .and_then(|r| r.get_mut(*column as usize))
+                            {
+                                *cell = value.to_text();
+                            }
+                        }
+                    }
+                    state.column_schemas = new_schemas;
+                    recompute_row_order(state);
+                    let sel_row = state
+                        .selected
+                        .row
+                        .raw()
+                        .min(state.row_order.len().saturating_sub(1) as u32);
+                    state.selected.row = Index::new(sel_row);
+                    let mut parts = format!("replaced {replaced_count} cell(s)");
+                    if skipped_formula > 0 {
+                        parts.push_str(&format!(", skipped {skipped_formula} formula"));
+                    }
+                    if skipped_invalid > 0 {
+                        parts.push_str(&format!(", skipped {skipped_invalid} invalid"));
+                    }
+                    if let Some(detail) = report.error.as_deref() {
+                        parts.push_str(&format!(" ({})", error_marker(detail)));
+                    }
+                    state.status = parts;
+                    state.editing = false;
+                    state.draft.clear();
+                });
+            }
             Err(error) => self.apply_error(Guard::Data, expected, error),
         }
         Ok(())
@@ -3965,9 +4115,11 @@ impl SpreadsheetSession {
                 }
                 self.apply_filter().await
             }
-            ReplayAction::ReplaceInCells { query, replacement } => {
-                self.replace_cells(query, replacement).await
-            }
+            ReplayAction::ReplaceInCells {
+                query,
+                replacement,
+                scope,
+            } => self.replace_cells(query, replacement, scope).await,
         }
     }
 
@@ -4565,18 +4717,19 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
                         })
                     }
                     // Replace mutates existing table cells. Only plan when the
-                    // final answer is present (query + replacement collected).
+                    // final answers are present (query + replacement + scope).
                     "table.replace" => {
                         let answer = step.answer()?;
                         let mut answers = step.answers.clone();
                         answers.push(answer);
-                        if answers.len() != 2 {
+                        if answers.len() != 3 {
                             return None;
                         }
                         existing(
                             ReplayAction::ReplaceInCells {
                                 query: answers[0].clone(),
                                 replacement: answers[1].clone(),
+                                scope: answers[2].clone(),
                             },
                             Guard::Data,
                             1,

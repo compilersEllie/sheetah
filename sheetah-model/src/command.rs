@@ -914,6 +914,28 @@ pub fn next_command_step(
             true,
             true,
         )),
+        "table.replace" if answers.len() == 2 => Some(follow(
+            "table.replace",
+            "Replace in cells",
+            "Replace in",
+            answers,
+            vec![
+                StepOption {
+                    label: "Values".to_string(),
+                    value: "values".to_string(),
+                },
+                StepOption {
+                    label: "Formulas".to_string(),
+                    value: "formulas".to_string(),
+                },
+                StepOption {
+                    label: "Both".to_string(),
+                    value: "both".to_string(),
+                },
+            ],
+            false,
+            false,
+        )),
         "table.import" if answers.len() == 1 => Some(follow(
             "table.import",
             "Import CSV into backend",

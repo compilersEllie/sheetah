@@ -162,6 +162,7 @@ pub(super) enum ReplayAction {
     ReplaceInCells {
         query: String,
         replacement: String,
+        scope: String,
     },
 }
 
