@@ -363,6 +363,12 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             context: ActiveTableWithColumns,
         },
         PaletteEntry {
+            id: "cell.replace",
+            label: "Replace in cells…",
+            command: Command::BeginMultiStep("table.replace"),
+            context: ActiveTableWithColumns,
+        },
+        PaletteEntry {
             id: "table.next",
             label: "Next table",
             command: Command::SelectAdjacentTable(1),
@@ -669,6 +675,13 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
             Vec::new(),
             true,
         )),
+        "table.replace" => Some(step(
+            "table.replace",
+            "Replace in cells",
+            "Search (/regex/ supported)",
+            Vec::new(),
+            true,
+        )),
         "backend.switch" => {
             let options = backend_step_options(state);
             (!options.is_empty()).then(|| {
@@ -891,6 +904,15 @@ pub fn next_command_step(
             Vec::new(),
             true,
             false,
+        )),
+        "table.replace" if answers.len() == 1 => Some(follow(
+            "table.replace",
+            "Replace in cells",
+            "Replace with",
+            answers,
+            Vec::new(),
+            true,
+            true,
         )),
         "table.import" if answers.len() == 1 => Some(follow(
             "table.import",

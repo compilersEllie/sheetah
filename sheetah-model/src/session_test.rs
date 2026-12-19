@@ -3212,7 +3212,7 @@ async fn workspace_switch_multi_step_flow_creates_new_workspace() -> Result<()> 
     assert!(step.free_text);
     assert_eq!(step.prompt, "Workspace directory");
     session.set_command_step_draft(dir_b.to_string_lossy().into_owned());
-    session.dispatch(Command::Commit).await?;
+    session.dispatch(crate::command::Command::Commit).await?;
 
     assert_eq!(session.state().workspace_dir, Some(dir_b.clone()));
     assert_eq!(session.state().tables.len(), 1, "fresh workspace seeded");
@@ -4112,7 +4112,7 @@ async fn dispatch_edit_cell(session: &SpreadsheetSession, row: u32, text: &str) 
     session
         .dispatch(Command::InsertText(text.to_string()))
         .await?;
-    session.dispatch(Command::Commit).await?;
+    session.dispatch(crate::command::Command::Commit).await?;
     Ok(())
 }
 
@@ -4599,5 +4599,141 @@ async fn reserved_table_names_are_rejected_for_create_and_rename() -> Result<()>
         "Sheet1",
         "the active table kept its name"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn replace_cells_replaces_literal_matches_and_skips_formulas() -> Result<()> {
+    let session = SpreadsheetSession::opened(backend()).await?;
+    // Use text columns so free-form strings are valid.
+    for col in 0..3 {
+        session
+            .set_column_schema(col, ColumnSchema::manual(ColumnKind::Text))
+            .await?;
+    }
+    session.select_cell(0, 0);
+    session.start_edit();
+    session.state.lock().expect("state lock").draft = "Hello world".to_string();
+    session.commit_edit().await?;
+    session.select_cell(1, 0);
+    session.start_edit();
+    session.state.lock().expect("state lock").draft = "hello".to_string();
+    session.commit_edit().await?;
+    session.select_cell(2, 0);
+    session.start_edit();
+    session.state.lock().expect("state lock").draft = "no match".to_string();
+    session.commit_edit().await?;
+
+    session.replace_cells("hello", "hi").await?;
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "hi world");
+    assert_eq!(state.cells[0][1], "hi");
+    assert_eq!(state.cells[0][2], "no match");
+    assert!(
+        state.status.contains("replaced 2 cell(s)"),
+        "status: {}",
+        state.status
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn replace_cells_regex_and_empty_replacement() -> Result<()> {
+    let session = SpreadsheetSession::opened(backend()).await?;
+    session
+        .set_column_schema(0, ColumnSchema::manual(ColumnKind::Text))
+        .await?;
+    session.start_edit();
+    session.state.lock().expect("state lock").draft = "foo123bar".to_string();
+    session.commit_edit().await?;
+
+    // Match only the digits inside this cell (other default cells are "0" but
+    // this confirms regex replacement works on the target).
+    session.replace_cells("/foo[0-9]+bar/", "foobar").await?;
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "foobar");
+    assert!(
+        state.status.contains("replaced 1 cell(s)"),
+        "status: {}",
+        state.status
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn replace_cells_skips_invalid_schema_replacements() -> Result<()> {
+    let session = SpreadsheetSession::opened(backend()).await?;
+    // Make column 0 a number column by committing a number.
+    session.start_edit();
+    session.state.lock().expect("state lock").draft = "10".to_string();
+    session.commit_edit().await?;
+    // Set column 0 to manual number schema.
+    session
+        .set_column_schema(0, ColumnSchema::manual(ColumnKind::Number(NumberKind::I64)))
+        .await?;
+    // Put a numeric-looking text in col 1 to replace into invalid number.
+    session.select_cell(1, 0);
+    session.start_edit();
+    session.state.lock().expect("state lock").draft = "abc10".to_string();
+    session.commit_edit().await?;
+
+    // Replacing in col 1 (text) is fine, but replacing col 0 "10" with "xx" should be invalid.
+    session.select_cell(0, 0);
+    session.replace_cells("10", "xx").await?;
+    let state = session.state();
+    // col 0 should remain 10 because "xx" is invalid for number column
+    assert_eq!(state.cells[0][0], "10");
+    assert!(state.status.contains("skipped 1 invalid") || state.status.contains("no changes"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn replace_cells_is_undoable_via_command_flow() -> Result<()> {
+    let session = SpreadsheetSession::opened(backend()).await?;
+    session
+        .set_column_schema(0, ColumnSchema::manual(ColumnKind::Text))
+        .await?;
+    session.start_edit();
+    session.state.lock().expect("state lock").draft = "apple".to_string();
+    session.commit_edit().await?;
+
+    // Run replace through the multi-step command flow so history is recorded.
+    session
+        .dispatch(crate::command::Command::BeginCommandPalette)
+        .await?;
+    session.state.lock().expect("state lock").command_palette = None;
+    session
+        .dispatch(crate::command::Command::BeginMultiStep("table.replace"))
+        .await?;
+    // step 1: query
+    {
+        let mut state = session.state.lock().expect("state lock");
+        if let Some(step) = state.command_step.as_mut() {
+            step.draft = "apple".to_string();
+        }
+    }
+    session.dispatch(crate::command::Command::Commit).await?;
+    // step 2: replacement
+    {
+        let mut state = session.state.lock().expect("state lock");
+        if let Some(step) = state.command_step.as_mut() {
+            step.draft = "pear".to_string();
+        }
+    }
+    session.dispatch(crate::command::Command::Commit).await?;
+    assert_eq!(session.state().cells[0][0], "pear");
+
+    session.dispatch(crate::command::Command::Undo).await?;
+    assert_eq!(session.state().cells[0][0], "apple");
+    session.dispatch(crate::command::Command::Redo).await?;
+    assert_eq!(session.state().cells[0][0], "pear");
+    Ok(())
+}
+
+#[tokio::test]
+async fn replace_cells_rejects_empty_query() -> Result<()> {
+    let session = SpreadsheetSession::opened(backend()).await?;
+    session.replace_cells("", "x").await?;
+    assert!(session.state().status.contains("empty"));
     Ok(())
 }

@@ -3151,6 +3151,7 @@ impl SpreadsheetSession {
                 self.search_cells(&answers[0]);
                 Ok(())
             }
+            "table.replace" => self.replace_cells(&answers[0], &answers[1]).await,
             "backend.switch" => self.switch_backend(&answers[0]).await,
             "appearance.theme" => {
                 // The palette is shell-global rendering state, not session
@@ -3304,6 +3305,224 @@ impl SpreadsheetSession {
             }
         }
         hits
+    }
+
+    /// Replace all query matches in the active table's non-formula cells.
+    /// The query uses the same syntax as cell search: plain text is matched
+    /// case-insensitively, and `/pattern/` is treated as a regular expression.
+    /// Formula cells are skipped (their displayed values are computed). Each
+    /// replacement is validated against the column schema like a normal edit;
+    /// invalid replacements are skipped and reported. One data-epoch bump is
+    /// issued so the dispatch history records the whole operation as a single
+    /// undoable mutation.
+    pub async fn replace_cells(&self, raw_query: &str, replacement: &str) -> Result<()> {
+        use crate::search_index::{SearchQuery, TextSearchIndex, parse_search_query};
+        let query = parse_search_query(raw_query);
+        let empty_query = match &query {
+            SearchQuery::Literal(text) => text.is_empty(),
+            SearchQuery::Regex(pattern) => pattern.is_empty(),
+        };
+        if empty_query {
+            self.state.lock().expect("session state lock").status =
+                "error: replace query is empty".to_string();
+            return Ok(());
+        }
+        let (version, table_id, cells, formulas, schemas) = {
+            let state = self.state.lock().expect("session state lock");
+            (
+                state.cells_version,
+                state.table_id,
+                state.cells.clone(),
+                state.formulas.clone(),
+                state.column_schemas.clone(),
+            )
+        };
+        let Some(table_id) = table_id else {
+            self.state.lock().expect("session state lock").status =
+                "error: no active table".to_string();
+            return Ok(());
+        };
+
+        // Reuse the maintained trigram index to find candidate matches.
+        let ids: Vec<u64> = {
+            let mut cache = self.cell_index.lock().expect("cell index lock");
+            if cache.0 != version || cache.1 != Some(table_id) {
+                let mut index = TextSearchIndex::new();
+                index.rebuild(cells.iter().enumerate().flat_map(|(row, values)| {
+                    values.iter().enumerate().map(move |(column, text)| {
+                        (((row as u64) << 32) | column as u64, text.clone())
+                    })
+                }));
+                *cache = (version, Some(table_id), index);
+            }
+            match cache.2.find(&query) {
+                Ok(ids) => ids.iter().copied().collect(),
+                Err(error) => {
+                    self.state.lock().expect("session state lock").status =
+                        format!("error: invalid regex: {error}");
+                    return Ok(());
+                }
+            }
+        };
+
+        let regex = match &query {
+            SearchQuery::Regex(pattern) => match regex::Regex::new(pattern) {
+                Ok(re) => Some(re),
+                Err(error) => {
+                    self.state.lock().expect("session state lock").status =
+                        format!("error: invalid regex: {error}");
+                    return Ok(());
+                }
+            },
+            SearchQuery::Literal(_) => None,
+        };
+
+        let mut skipped_formula: u32 = 0;
+        let mut skipped_invalid: u32 = 0;
+        let mut candidates: Vec<(u32, u32, String)> = Vec::new(); // (col,row,new_text)
+
+        for id in &ids {
+            let column = (id & 0xffff_ffff) as u32;
+            let row = (id >> 32) as u32;
+            let Some(cell_text) = cells.get(row as usize).and_then(|r| r.get(column as usize))
+            else {
+                continue;
+            };
+            if formulas.contains_key(&(column, row)) {
+                skipped_formula += 1;
+                continue;
+            }
+            let new_text = match (&query, &regex) {
+                (SearchQuery::Literal(needle), _) => {
+                    replace_case_insensitive(cell_text, needle, replacement)
+                }
+                (SearchQuery::Regex(_), Some(re)) => {
+                    re.replace_all(cell_text, replacement).into_owned()
+                }
+                _ => cell_text.clone(),
+            };
+            if &new_text == cell_text {
+                continue;
+            }
+            candidates.push((column, row, new_text));
+        }
+
+        // Validate and resolve display values per column schema.
+        let mut staged: Vec<(u32, u32, String, Box<dyn Value>)> = Vec::new();
+        if !candidates.is_empty() {
+            let backend = self.backend().await;
+            let guard = backend.read().await;
+            let mut by_column: std::collections::BTreeMap<u32, Vec<(u32, String)>> =
+                std::collections::BTreeMap::new();
+            for (column, row, new_text) in candidates {
+                by_column.entry(column).or_default().push((row, new_text));
+            }
+            let rows_count = cells.len() as u32;
+            for (column, items) in by_column {
+                let Some(schema) = schemas.get(column as usize).copied() else {
+                    continue;
+                };
+                let needs_column = schema.source != SchemaSource::Manual
+                    && matches!(schema.kind, ColumnKind::Text | ColumnKind::Number(_));
+                let column_values_vec = if needs_column {
+                    column_values(&*guard, table_id, column, rows_count)
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                for (row, new_text) in items {
+                    match value_for_edit(schema, &new_text, &column_values_vec) {
+                        Ok(value) => {
+                            let display = value.to_text();
+                            staged.push((column, row, display, value));
+                        }
+                        Err(_) => skipped_invalid += 1,
+                    }
+                }
+            }
+        }
+
+        if staged.is_empty() {
+            let mut state = self.state.lock().expect("session state lock");
+            if state.cells_version != version || state.table_id != Some(table_id) {
+                return Ok(());
+            }
+            state.status = if skipped_formula > 0 || skipped_invalid > 0 {
+                format!(
+                    "replace: no changes (skipped {skipped_formula} formula, {skipped_invalid} invalid)"
+                )
+            } else if ids.is_empty() {
+                "replace: no matches".to_string()
+            } else {
+                "replace: no changes".to_string()
+            };
+            return Ok(());
+        }
+
+        let expected = self.bump(Guard::Data);
+        let result = async {
+            let backend = self.backend().await;
+            let mut guard = backend.write().await;
+            for (column, row, _display, value) in &staged {
+                let stored_pos = Pos {
+                    column: Index::new(*column),
+                    row: Index::new(*row),
+                };
+                guard
+                    .set_cell(table_id, &stored_pos, value.cloned())
+                    .await?;
+            }
+            let report = recalculate(&mut *guard, table_id).await?;
+            guard.flush().await?;
+            let schemas = current_column_schemas(&*guard, table_id).await?;
+            Ok::<_, SheetahError>((report, schemas))
+        }
+        .await;
+
+        let replaced_count = staged.len() as u32;
+        match result {
+            Ok((report, new_schemas)) => self.try_apply(Guard::Data, expected, |state| {
+                if state.table_id != Some(table_id) {
+                    return;
+                }
+                for (column, row, display, _value) in &staged {
+                    if let Some(cell) = state
+                        .cells
+                        .get_mut(*row as usize)
+                        .and_then(|r| r.get_mut(*column as usize))
+                    {
+                        *cell = display.clone();
+                    }
+                    state.formulas.remove(&(*column, *row));
+                }
+                state.cells_version += 1;
+                apply_recalculation(state, &report);
+                state.column_schemas = new_schemas;
+                recompute_row_order(state);
+                let sel_row = state
+                    .selected
+                    .row
+                    .raw()
+                    .min(state.row_order.len().saturating_sub(1) as u32);
+                state.selected.row = Index::new(sel_row);
+                let mut parts = format!("replaced {replaced_count} cell(s)");
+                if skipped_formula > 0 {
+                    parts.push_str(&format!(", skipped {skipped_formula} formula"));
+                }
+                if skipped_invalid > 0 {
+                    parts.push_str(&format!(", skipped {skipped_invalid} invalid"));
+                }
+                if let Some(detail) = report.error.as_deref() {
+                    parts.push_str(&format!(" ({})", error_marker(detail)));
+                }
+                state.status = parts;
+                state.editing = false;
+                state.draft.clear();
+            }),
+            Err(error) => self.apply_error(Guard::Data, expected, error),
+        }
+        Ok(())
     }
 
     /// Capture the full restore point of `table_id` from the active backend:
@@ -3745,6 +3964,9 @@ impl SpreadsheetSession {
                     draft.text = text.clone();
                 }
                 self.apply_filter().await
+            }
+            ReplayAction::ReplaceInCells { query, replacement } => {
+                self.replace_cells(query, replacement).await
             }
         }
     }
@@ -4327,20 +4549,41 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
             },
             InputMode::CommandStep => {
                 let step = state.command_step.as_ref()?;
-                // Only the named-table flow mutates the active backend's
-                // tables in place; the other flows switch tables, search,
-                // export, or manage backends/workspaces, none of which a
-                // table restore point can undo.
-                (step.flow_id == "table.new-named").then_some(())?;
-                let name = step.answer()?;
-                Some(HistoryPlan {
-                    replay: ReplayAction::CreateTableNamed { name },
-                    kind: HistoryKind::Created {
-                        active_before: Some(table_id),
-                    },
-                    guard: Guard::All,
-                    epoch_delta: 1,
-                })
+                match step.flow_id {
+                    // Only the named-table flow mutates the active backend's
+                    // tables in place by creating one; other flows switch
+                    // tables, search, export, or manage backends/workspaces.
+                    "table.new-named" => {
+                        let name = step.answer()?;
+                        Some(HistoryPlan {
+                            replay: ReplayAction::CreateTableNamed { name },
+                            kind: HistoryKind::Created {
+                                active_before: Some(table_id),
+                            },
+                            guard: Guard::All,
+                            epoch_delta: 1,
+                        })
+                    }
+                    // Replace mutates existing table cells. Only plan when the
+                    // final answer is present (query + replacement collected).
+                    "table.replace" => {
+                        let answer = step.answer()?;
+                        let mut answers = step.answers.clone();
+                        answers.push(answer);
+                        if answers.len() != 2 {
+                            return None;
+                        }
+                        existing(
+                            ReplayAction::ReplaceInCells {
+                                query: answers[0].clone(),
+                                replacement: answers[1].clone(),
+                            },
+                            Guard::Data,
+                            1,
+                        )
+                    }
+                    _ => None,
+                }
             }
             InputMode::Grid if state.filter_draft.is_some() => {
                 let draft = state.filter_draft.as_ref()?;
@@ -5106,6 +5349,19 @@ fn value_for_edit(
             }
         }
         ColumnKind::Bool | ColumnKind::Date | ColumnKind::Note => parse_for(schema.kind, text),
+    }
+}
+
+fn replace_case_insensitive(text: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return text.to_string();
+    }
+    let pattern = format!("(?i){}", regex::escape(needle));
+    match regex::Regex::new(&pattern) {
+        Ok(re) => re
+            .replace_all(text, regex::NoExpand(replacement))
+            .into_owned(),
+        Err(_) => text.to_string(),
     }
 }
 

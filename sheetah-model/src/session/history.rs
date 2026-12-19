@@ -159,6 +159,10 @@ pub(super) enum ReplayAction {
         column: u32,
         text: String,
     },
+    ReplaceInCells {
+        query: String,
+        replacement: String,
+    },
 }
 
 /// One undo/redo history entry: the dispatched command, the replay that
