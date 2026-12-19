@@ -4818,3 +4818,32 @@ async fn replace_cells_scope_both_replaces_values_and_formulas() -> Result<()> {
     assert_eq!(st.cells[0][1], "17");
     Ok(())
 }
+
+#[tokio::test]
+async fn replace_cells_formula_scope_persists_after_reopen() -> Result<()> {
+    let b = backend();
+    let session = SpreadsheetSession::opened(b.clone()).await?;
+    session
+        .set_column_schema(1, ColumnSchema::manual(ColumnKind::Number(NumberKind::I64)))
+        .await?;
+    session.select_cell(1, 0);
+    session.start_edit();
+    session.state.lock().expect("state lock").draft = "=7+8".to_string();
+    session.commit_edit().await?;
+
+    session.replace_cells("7", "9", "formulas").await?;
+    let st = session.state();
+    assert_eq!(st.formulas.get(&(1, 0)).map(String::as_str), Some("=9+8"));
+    assert_eq!(st.cells[0][1], "17");
+
+    let reopened = SpreadsheetSession::opened(b.clone()).await?;
+    let st = reopened.state();
+    assert_eq!(
+        st.formulas.get(&(1, 0)).map(String::as_str),
+        Some("=9+8"),
+        "formula lost after reopen, status={}",
+        st.status
+    );
+    assert_eq!(st.cells[0][1], "17");
+    Ok(())
+}

@@ -3569,14 +3569,18 @@ impl SpreadsheetSession {
                     .set_cell(table_id, &stored_pos, value.cloned())
                     .await?;
             }
-            for (column, row, _formula_text, value) in &staged_formulas {
+            for (column, row, formula_text, _value) in &staged_formulas {
                 let stored_pos = Pos {
                     column: Index::new(*column),
                     row: Index::new(*row),
                 };
-                guard
-                    .set_cell(table_id, &stored_pos, value.cloned())
-                    .await?;
+                // Persist formula source as a FormulaValue; recalculate below
+                // computes and caches the display result.
+                let v = Box::new(FormulaValue {
+                    text: formula_text.clone(),
+                    cached: None,
+                }) as Box<dyn Value>;
+                guard.set_cell(table_id, &stored_pos, v).await?;
             }
             let report = recalculate(&mut *guard, table_id).await?;
             guard.flush().await?;
