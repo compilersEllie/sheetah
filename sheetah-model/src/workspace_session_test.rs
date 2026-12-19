@@ -167,3 +167,30 @@ async fn sync_tables_and_notes_queue_deltas() {
             .any(|n| matches!(n, NodeId::Backend(v) if v == "local"))
     );
 }
+
+#[tokio::test]
+async fn dispatch_note_routes_through_workspace_session() {
+    let session = workspace().await;
+    session
+        .dispatch_note(crate::notes_command::NotesCommand::NewNote)
+        .await
+        .expect("dispatch note");
+    assert_eq!(session.notes().state().notes.len(), 1);
+}
+
+#[tokio::test]
+async fn rebind_notes_replaces_store_and_resets_tree() {
+    let mut session = workspace().await;
+    session
+        .dispatch(Command::Tree(TreeCommand::AddBackend {
+            name: "Finance".to_string(),
+        }))
+        .await
+        .expect("dispatch tree command");
+    assert!(!session.tree().roots().is_empty());
+    session.rebind_notes(NotesSession::new(Arc::new(RwLock::new(
+        InMemoryNoteStore::new(),
+    ))));
+    assert!(session.tree().roots().is_empty());
+    assert!(session.notes().state().notes.is_empty());
+}

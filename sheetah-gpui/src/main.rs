@@ -1203,7 +1203,7 @@ impl SheetahApp {
         if let Some(vault) = notes_vault_path.clone() {
             let notes = sheetah_model::frontend::local_notes(vault.clone());
             let notes_handle = notes.clone();
-            self.workspace.replace_notes(notes);
+            self.workspace.rebind_notes(notes);
             let last_opened = self.settings.notes.last_opened.clone();
             self.spawn_notes_work(cx, async move {
                 let _ = notes_handle.open().await;
@@ -1212,8 +1212,9 @@ impl SheetahApp {
                 }
             });
             self.watch_vault(vault, cx);
+        } else {
+            self.workspace.reset_tree();
         }
-        self.workspace.reset_tree();
         self.tree_view = TreeView::new(self.workspace.tree());
         let session = self.workspace.spreadsheet().clone();
         cx.spawn(async move |this, cx| {
@@ -2472,7 +2473,7 @@ impl SheetahApp {
         Settings::update_global(|settings| settings.notes.vault_path = dir.clone());
         let notes = sheetah_model::frontend::local_notes(dir.clone());
         let notes_handle = notes.clone();
-        self.workspace.replace_notes(notes);
+        self.workspace.rebind_notes(notes);
         let last_opened = self.settings.notes.last_opened.clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes_handle.open().await;
@@ -2480,7 +2481,6 @@ impl SheetahApp {
                 let _ = notes_handle.restore_by_uid(&uid).await;
             }
         });
-        self.workspace.reset_tree();
         self.tree_view = TreeView::new(self.workspace.tree());
         self.watch_vault(dir, cx);
     }
