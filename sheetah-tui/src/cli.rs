@@ -56,6 +56,7 @@ Commands:
 pub enum CliCommand {
     Help,
     Commands,
+    Keybindings,
     Tables,
     Show {
         table: Option<String>,
@@ -148,6 +149,7 @@ pub fn parse(args: &[String]) -> Result<CliCommand, String> {
     match command.as_str() {
         "help" | "--help" | "-h" => Ok(CliCommand::Help),
         "commands" => no_args(rest, CliCommand::Commands),
+        "keybindings" => no_args(rest, CliCommand::Keybindings),
         "tables" => no_args(rest, CliCommand::Tables),
         "show" => match rest {
             [] => Ok(CliCommand::Show { table: None }),
@@ -392,6 +394,31 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
         CliCommand::Commands => {
             for entry in palette_entries(&session.state()) {
                 println!("{:<20} {}", entry.id, entry.label);
+            }
+        }
+        CliCommand::Keybindings => {
+            let settings = sheetah_model::frontend::Settings::load().unwrap_or_default();
+            println!("Grid keybindings:");
+            for (action, chord, _) in settings.keybindings.grid.entries() {
+                println!("  {:<24} {}", action, chord);
+            }
+            println!("Notes keybindings:");
+            for (action, chord) in settings.keybindings.notes.entries() {
+                println!("  {:<24} {}", action, chord);
+            }
+            let conflicts = settings.keybindings.conflicts();
+            if conflicts.is_empty() {
+                println!("Conflicts: none");
+            } else {
+                println!("Conflicts:");
+                for conflict in conflicts {
+                    println!(
+                        "  {}: {} -> {}",
+                        conflict.scope,
+                        conflict.chord,
+                        conflict.actions.join(", ")
+                    );
+                }
             }
         }
         CliCommand::Tables => {

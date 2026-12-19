@@ -596,42 +596,99 @@ impl Default for GridKeybindings {
     }
 }
 
+/// One keybinding entry: command/action name and its chord.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeybindingEntry {
+    pub scope: &'static str,
+    pub action: &'static str,
+    pub chord: KeyChord,
+}
+
+/// A conflict where the same chord is bound to more than one action in a scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeybindingConflict {
+    pub scope: &'static str,
+    pub chord: String,
+    pub actions: Vec<&'static str>,
+}
+
 impl GridKeybindings {
+    /// All grid bindings as (action name, chord, command).
+    pub fn entries(&self) -> Vec<(&'static str, &KeyChord, Command)> {
+        vec![
+            ("quit", &self.quit, Command::Quit),
+            ("save", &self.save, Command::Save),
+            ("edit_cell", &self.edit_cell, Command::StartEdit),
+            (
+                "column_editor",
+                &self.column_editor,
+                Command::BeginColumnEditor,
+            ),
+            ("cycle_sort", &self.cycle_sort, Command::CycleSort),
+            ("filter", &self.filter, Command::BeginFilter),
+            ("tag_filter", &self.tag_filter, Command::BeginTagFilter),
+            ("import_csv", &self.import_csv, Command::BeginImportCsv),
+            ("export_csv", &self.export_csv, Command::BeginExportCsv),
+            ("new_table", &self.new_table, Command::CreateTable),
+            ("rename_table", &self.rename_table, Command::BeginRename),
+            ("delete_table", &self.delete_table, Command::DeleteTable),
+            ("add_row", &self.add_row, Command::AddRow),
+            ("add_column", &self.add_column, Command::AddColumn),
+            (
+                "next_table",
+                &self.next_table,
+                Command::SelectAdjacentTable(1),
+            ),
+            (
+                "previous_table",
+                &self.previous_table,
+                Command::SelectAdjacentTable(-1),
+            ),
+            ("next_view", &self.next_view, Command::SelectAdjacentView(1)),
+            ("delete_row", &self.delete_row, Command::DeleteRow),
+            ("delete_column", &self.delete_column, Command::DeleteColumn),
+            ("insert_row", &self.insert_row, Command::InsertRowAt),
+            (
+                "insert_column",
+                &self.insert_column,
+                Command::InsertColumnAt,
+            ),
+            (
+                "move_column_left",
+                &self.move_column_left,
+                Command::MoveColumn(-1),
+            ),
+            (
+                "move_column_right",
+                &self.move_column_right,
+                Command::MoveColumn(1),
+            ),
+            (
+                "command_palette",
+                &self.command_palette,
+                Command::BeginCommandPalette,
+            ),
+            ("undo", &self.undo, Command::Undo),
+            ("redo", &self.redo, Command::Redo),
+        ]
+    }
+
     /// The command bound to `key` under `modifiers`, if any.
     pub fn command_for(&self, key: &Key, modifiers: KeyModifiers) -> Option<Command> {
         let name = key_name(key)?;
-        let bindings = [
-            (&self.quit, Command::Quit),
-            (&self.save, Command::Save),
-            (&self.edit_cell, Command::StartEdit),
-            (&self.column_editor, Command::BeginColumnEditor),
-            (&self.cycle_sort, Command::CycleSort),
-            (&self.filter, Command::BeginFilter),
-            (&self.tag_filter, Command::BeginTagFilter),
-            (&self.import_csv, Command::BeginImportCsv),
-            (&self.export_csv, Command::BeginExportCsv),
-            (&self.new_table, Command::CreateTable),
-            (&self.rename_table, Command::BeginRename),
-            (&self.delete_table, Command::DeleteTable),
-            (&self.add_row, Command::AddRow),
-            (&self.add_column, Command::AddColumn),
-            (&self.next_table, Command::SelectAdjacentTable(1)),
-            (&self.previous_table, Command::SelectAdjacentTable(-1)),
-            (&self.next_view, Command::SelectAdjacentView(1)),
-            (&self.delete_row, Command::DeleteRow),
-            (&self.delete_column, Command::DeleteColumn),
-            (&self.insert_row, Command::InsertRowAt),
-            (&self.insert_column, Command::InsertColumnAt),
-            (&self.move_column_left, Command::MoveColumn(-1)),
-            (&self.move_column_right, Command::MoveColumn(1)),
-            (&self.command_palette, Command::BeginCommandPalette),
-            (&self.undo, Command::Undo),
-            (&self.redo, Command::Redo),
-        ];
-        bindings
+        self.entries()
             .into_iter()
-            .find(|(chord, _)| chord.matches(&name, modifiers.ctrl, modifiers.shift, modifiers.alt))
-            .map(|(_, command)| command)
+            .find(|(_, chord, _)| {
+                chord.matches(&name, modifiers.ctrl, modifiers.shift, modifiers.alt)
+            })
+            .map(|(_, _, command)| command)
+    }
+
+    pub fn chord_for_action(&self, action: &str) -> Option<&KeyChord> {
+        self.entries()
+            .into_iter()
+            .find(|(name, _, _)| *name == action)
+            .map(|(_, chord, _)| chord)
     }
 }
 
@@ -656,6 +713,24 @@ impl Default for NotesKeybindings {
     }
 }
 
+impl NotesKeybindings {
+    pub fn entries(&self) -> Vec<(&'static str, &KeyChord)> {
+        vec![
+            ("save", &self.save),
+            ("quick_switch", &self.quick_switch),
+            ("full_text_search", &self.full_text_search),
+            ("new_note", &self.new_note),
+        ]
+    }
+
+    pub fn chord_for_action(&self, action: &str) -> Option<&KeyChord> {
+        self.entries()
+            .into_iter()
+            .find(|(name, _)| *name == action)
+            .map(|(_, chord)| chord)
+    }
+}
+
 /// All remappable keys, grouped by the view that owns them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -672,6 +747,79 @@ pub struct Keybindings {
 }
 
 impl Keybindings {
+    /// All bindings across scopes for display/lookup.
+    pub fn entries(&self) -> Vec<KeybindingEntry> {
+        let mut entries: Vec<KeybindingEntry> = self
+            .grid
+            .entries()
+            .into_iter()
+            .map(|(action, chord, _)| KeybindingEntry {
+                scope: "grid",
+                action,
+                chord: chord.clone(),
+            })
+            .collect();
+        entries.extend(
+            self.notes
+                .entries()
+                .into_iter()
+                .map(|(action, chord)| KeybindingEntry {
+                    scope: "notes",
+                    action,
+                    chord: chord.clone(),
+                }),
+        );
+        entries
+    }
+
+    /// Conflicts where the same chord is bound to more than one action within the same scope.
+    pub fn conflicts(&self) -> Vec<KeybindingConflict> {
+        fn conflicts_for(
+            scope: &'static str,
+            entries: Vec<(&'static str, String)>,
+        ) -> Vec<KeybindingConflict> {
+            let mut out = Vec::new();
+            for (_action, chord) in &entries {
+                if out
+                    .iter()
+                    .any(|c: &KeybindingConflict| c.scope == scope && c.chord == *chord)
+                {
+                    continue;
+                }
+                let actions: Vec<&'static str> = entries
+                    .iter()
+                    .filter(|(_, c)| c == chord)
+                    .map(|(a, _)| *a)
+                    .collect();
+                if actions.len() > 1 {
+                    out.push(KeybindingConflict {
+                        scope,
+                        chord: chord.clone(),
+                        actions,
+                    });
+                }
+            }
+            out
+        }
+        let mut out = conflicts_for(
+            "grid",
+            self.grid
+                .entries()
+                .into_iter()
+                .map(|(a, c, _)| (a, c.to_string()))
+                .collect(),
+        );
+        out.extend(conflicts_for(
+            "notes",
+            self.notes
+                .entries()
+                .into_iter()
+                .map(|(a, c)| (a, c.to_string()))
+                .collect(),
+        ));
+        out
+    }
+
     /// Resolve a key press to a command. In the grid's command mode the configured bindings are
     /// authoritative (so rebinding a command frees its old key); navigation keys and every other
     /// mode keep the shared default keymap. Modified keys outside the grid's command mode are

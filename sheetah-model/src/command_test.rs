@@ -2081,3 +2081,65 @@ fn critical_keys_route_through_model_resolution() {
     assert_eq!(settings.command_for(&editing, &Key::Enter, ctrl), None);
     assert_eq!(settings.command_for(&editing, &Key::Enter, alt), None);
 }
+
+#[test]
+fn key_script_grid_default_trace_is_stable() {
+    let state = crate::session::SpreadsheetState::default();
+    let script = vec![
+        (
+            Key::Left,
+            Some(Command::MoveSelection {
+                columns: -1,
+                rows: 0,
+            }),
+        ),
+        (
+            Key::Right,
+            Some(Command::MoveSelection {
+                columns: 1,
+                rows: 0,
+            }),
+        ),
+        (
+            Key::Up,
+            Some(Command::MoveSelection {
+                columns: 0,
+                rows: -1,
+            }),
+        ),
+        (
+            Key::Down,
+            Some(Command::MoveSelection {
+                columns: 0,
+                rows: 1,
+            }),
+        ),
+        (Key::Enter, Some(Command::StartEdit)),
+        (Key::char('e'), Some(Command::BeginColumnEditor)),
+        (Key::char('o'), Some(Command::CycleSort)),
+        (Key::char('/'), Some(Command::BeginFilter)),
+        (Key::char(':'), Some(Command::BeginCommandPalette)),
+        (Key::char('s'), Some(Command::Save)),
+        (Key::char('q'), Some(Command::Quit)),
+        (Key::char('n'), Some(Command::CreateTable)),
+        (Key::char('r'), Some(Command::BeginRename)),
+        (Key::char('d'), Some(Command::DeleteTable)),
+        (Key::char('a'), Some(Command::AddRow)),
+        (Key::char('c'), Some(Command::AddColumn)),
+        (Key::char(']'), Some(Command::SelectAdjacentTable(1))),
+        (Key::char('['), Some(Command::SelectAdjacentTable(-1))),
+        (Key::char('v'), Some(Command::SelectAdjacentView(1))),
+        (Key::char('x'), Some(Command::DeleteRow)),
+        (Key::char('X'), Some(Command::DeleteColumn)),
+        (Key::char('A'), Some(Command::InsertRowAt)),
+        (Key::char('C'), Some(Command::InsertColumnAt)),
+        (Key::char('<'), Some(Command::MoveColumn(-1))),
+        (Key::char('>'), Some(Command::MoveColumn(1))),
+    ];
+    let actual: Vec<Option<Command>> = script
+        .iter()
+        .map(|(key, _)| command_for_key(&state, key))
+        .collect();
+    let expected: Vec<Option<Command>> = script.into_iter().map(|(_, cmd)| cmd).collect();
+    assert_eq!(actual, expected);
+}

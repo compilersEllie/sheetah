@@ -72,8 +72,9 @@ pub use crate::workspace_session::WorkspaceSession;
 // Settings ----------------------------------------------------------------------------------
 
 pub use crate::settings::{
-    AppearanceSettings, BackendConfig, ColorMode, FilePickerMode, FilesSettings, KeyModifiers,
-    Keybindings, NoteStoreKind, NotesSettings, Settings, WORKSPACE_CONFIG_FILE, WorkspaceConfig,
+    AppearanceSettings, BackendConfig, ColorMode, FilePickerMode, FilesSettings, KeyChord,
+    KeyModifiers, KeybindingConflict, KeybindingEntry, Keybindings, NoteStoreKind, NotesSettings,
+    Settings, WORKSPACE_CONFIG_FILE, WorkspaceConfig,
 };
 
 // Theme -----------------------------------------------------------------------------------

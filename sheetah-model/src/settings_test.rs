@@ -786,3 +786,36 @@ fn workspace_config_update_at_persists_settings_changes() {
         .expect("overlay workspace config");
     assert_eq!(settings.notes.last_opened.as_deref(), Some("abc"));
 }
+
+#[test]
+fn keybinding_overrides_apply_from_global_and_workspace_layers() {
+    let dir = std::env::temp_dir().join(format!("sheetah-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let global = dir.join("global.json");
+    let workspace = dir.join("workspace.json");
+    std::fs::write(
+        &global,
+        r#"{"keybindings":{"grid":{"save":"ctrl+s"},"notes":{"quick_switch":"ctrl+k"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &workspace,
+        r#"{"keybindings":{"grid":{"save":"ctrl+shift+s"}}}"#,
+    )
+    .unwrap();
+
+    let settings = crate::settings::Settings::load_from(Some(&global), Some(&workspace)).unwrap();
+    assert_eq!(settings.keybindings.grid.save.to_string(), "ctrl+shift+s");
+    assert_eq!(
+        settings.keybindings.notes.quick_switch.to_string(),
+        "ctrl+k"
+    );
+    assert_eq!(settings.keybindings.grid.quit.to_string(), "q");
+
+    let conflicts = settings.keybindings.conflicts();
+    assert!(
+        conflicts.is_empty(),
+        "default+overrides should not conflict: {conflicts:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
