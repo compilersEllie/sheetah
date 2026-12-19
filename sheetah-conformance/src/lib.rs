@@ -60,6 +60,78 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
     }
 }
 
+/// Parse the frontend capability matrix from `docs/feature_status.md` and
+/// return the feature ids marked ✅ for `column` ("GPUI", "TUI", "CLI",
+/// "Parallax"). The column is matched case-insensitively against the header.
+pub fn matrix_frontend_feature_ids(feature_status_md: &str, column: &str) -> Vec<String> {
+    let mut lines = feature_status_md.lines();
+    let header = lines
+        .by_ref()
+        .find(|line| line.trim() == "| Capability | GPUI | TUI | CLI | Parallax |")
+        .unwrap_or_else(|| panic!("frontend capability matrix header not found"));
+    let headers: Vec<String> = header
+        .split('|')
+        .map(|cell| cell.trim().to_owned())
+        .collect();
+    let col_index = headers
+        .iter()
+        .position(|cell| cell.eq_ignore_ascii_case(column))
+        .unwrap_or_else(|| panic!("column {column:?} not found in matrix header: {headers:?}"));
+
+    let mut ids = Vec::new();
+    for line in lines {
+        let line = line.trim();
+        if !line.starts_with('|') {
+            if !ids.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if line.contains("---") || line.contains("Capability") {
+            continue;
+        }
+        let cells: Vec<&str> = line.split('|').map(|cell| cell.trim()).collect();
+        if cells.len() <= col_index {
+            continue;
+        }
+        let Some(id) = cells.get(1).and_then(|cell| cell.split('`').nth(1)) else {
+            continue;
+        };
+        if cells[col_index] == "✅" {
+            ids.push(id.to_owned());
+        }
+    }
+    ids
+}
+
+/// Check that a frontend's declared capabilities match the ✅ cells in the
+/// frontend capability matrix column for this frontend. `feature_status_md` is
+/// the contents of `docs/feature_status.md`.
+///
+/// The frontend name is mapped to a matrix column: "gpui" -> "GPUI",
+/// "tui" -> "TUI", "cli" -> "CLI", "parallax" -> "Parallax".
+pub fn check_frontend_matches_matrix(frontend: &dyn Frontend, feature_status_md: &str) {
+    let column = match frontend.name() {
+        "gpui" => "GPUI",
+        "tui" => "TUI",
+        "cli" => "CLI",
+        "parallax" => "Parallax",
+        other => panic!("unknown frontend name {other:?}; add a matrix column mapping"),
+    };
+    let expected = matrix_frontend_feature_ids(feature_status_md, column);
+    let actual: Vec<String> = frontend
+        .supported_features()
+        .iter()
+        .map(|feature| feature.id().to_owned())
+        .collect();
+    assert_eq!(
+        actual,
+        expected,
+        "{} supported_features() drifted from docs/feature_status.md column {column}",
+        frontend.name()
+    );
+}
+
 /// Bidirectional declaration check for one frontend.
 ///
 /// Panics (via assertion) when a listed feature's probe panics, or when an
