@@ -64,3 +64,38 @@ async fn canonical_column_editor_cancel_leaves_state_unchanged() {
     assert_eq!(after.status, "ready");
     assert_eq!(after.input_mode(), InputMode::Grid);
 }
+
+#[tokio::test]
+async fn canonical_undo_redo_script_uses_settings_aware_bindings() {
+    let session = sheetah_model::frontend::memory();
+    session.open().await.expect("open memory session");
+    let bindings = sheetah_model::frontend::Keybindings::default();
+    let report = key_script::run_spreadsheet_key_script_with_bindings(
+        &session,
+        &bindings,
+        &key_script::canonical_undo_redo_script(),
+    )
+    .await;
+
+    let commands: Vec<Option<Command>> = report
+        .trace
+        .iter()
+        .map(|step| step.command.clone())
+        .collect();
+    assert_eq!(
+        commands,
+        vec![
+            Some(Command::StartEdit),
+            Some(Command::Backspace),
+            Some(Command::InsertText("9".to_owned())),
+            Some(Command::Commit),
+            Some(Command::Undo),
+            Some(Command::Redo),
+        ]
+    );
+
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "9");
+    assert_eq!(state.status, "redone");
+    assert_eq!(state.input_mode(), InputMode::Grid);
+}

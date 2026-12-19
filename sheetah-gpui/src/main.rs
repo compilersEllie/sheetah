@@ -2,6 +2,7 @@ mod app;
 mod fonts;
 mod frontend;
 mod icons;
+mod keys;
 mod theme;
 
 use crate::icons::{app_icon, icon, Assets, IconName};
@@ -81,33 +82,11 @@ fn typed_text(key: &str, key_char: Option<&str>) -> String {
     key_char.unwrap_or(key).chars().collect()
 }
 
-/// Translate a GPUI keystroke into the platform-neutral [`Key`]. `blocked` marks modifiers the
-/// tables view does not bind, so modified combos never reach the shared keymap as text.
+/// Translate a GPUI keystroke into the platform-neutral [`Key`]. Delegates to
+/// [`keys::translate_key`], which is the testable adapter exercised by the
+/// shared key-script conformance harness.
 fn translate_key(blocked: bool, key: &str, key_char: Option<&str>) -> Option<Key> {
-    if blocked {
-        return None;
-    }
-    match key {
-        "enter" => Some(Key::Enter),
-        "escape" => Some(Key::Escape),
-        "backspace" => Some(Key::Backspace),
-        "delete" => Some(Key::Delete),
-        "up" => Some(Key::Up),
-        "down" => Some(Key::Down),
-        "left" => Some(Key::Left),
-        "right" => Some(Key::Right),
-        "home" => Some(Key::Home),
-        "end" => Some(Key::End),
-        "tab" => Some(Key::Tab),
-        _ => {
-            let text = match key_char {
-                Some(text) if !text.is_empty() => text,
-                _ if key.chars().count() == 1 => key,
-                _ => return None,
-            };
-            Some(Key::text(text))
-        }
-    }
+    keys::translate_key(blocked, key, key_char)
 }
 
 /// Whether running `command` in `mode` should close the column-type dropdown: opening the

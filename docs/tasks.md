@@ -75,10 +75,20 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 Detail: [`contract_plan.md`](contract_plan.md),
 [`frontend_backend_traits.md`](frontend_backend_traits.md).
 
-- [ ] Phase 3: shared key-script conformance (same `Key` scripts drive
-      GPUI/TUI/CLI; Parallax adapter when wired).
-- [ ] Phase 4: golden output snapshots (TUI `TestBackend` goldens first,
-      then CLI).
+- [~] Phase 3: shared key-script conformance (same `Key` scripts drive
+      GPUI/TUI/CLI; Parallax adapter when wired). Shared settings-aware
+      key-script harness + canonical scripts in `sheetah-conformance`
+      (`src/key_script.rs`, `tests/key_script.rs`) drive the model
+      `Keybindings::command_for` + dispatch path; TUI `translate_key` adapter
+      is covered by mapping test and GPUI `translate_key` is extracted into a
+      testable module (`sheetah-gpui/src/keys.rs`) exercised against the same
+      scripts. Full native-key scripts across all shells / Parallax adapter
+      remain.
+- [~] Phase 4: golden output snapshots (TUI `TestBackend` goldens first,
+      then CLI). Baseline landed: TUI `TestBackend` grid/palette/filter
+      goldens (`sheetah-tui/src/ui.rs` tests, `sheetah-tui/tests/golden/`)
+      and CLI stdout goldens (`sheetah-tui/tests/cli_golden.rs`). Broader
+      view coverage remains.
 - [ ] Parallax `Frontend`-trait migration for the remaining capability
       groups (matrix ⏳): table management, column schema, views, CSV,
       command palette, native file dialog, clipboard, async task
