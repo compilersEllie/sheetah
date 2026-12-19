@@ -9,17 +9,13 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
+use sheetah_model::frontend::{
+    AppearanceSettings, Command, CommandOutcome, CursorMovement, FileNoteStore, InputMode, Key,
+    KeyModifiers as ChordModifiers, NodeId, NotesInputMode, Settings, SpreadsheetSession,
+    ThemePalette, TreeView, WorkspaceSession, is_markdown_path,
+};
 #[cfg(test)]
 use sheetah_model::frontend::{NotesSession, WorkspaceTree};
-use sheetah_model::{
-    frontend::CursorMovement,
-    frontend::NotesInputMode,
-    frontend::is_markdown_path,
-    frontend::{AppearanceSettings, KeyModifiers as ChordModifiers, Settings, ThemePalette},
-    frontend::{Command, CommandOutcome, Key},
-    frontend::{InputMode, SpreadsheetSession},
-    frontend::{NodeId, TreeView},
-};
 use std::{error::Error, io, path::PathBuf};
 
 /// Which top-level tab the terminal shows.
@@ -44,21 +40,15 @@ struct TreePrompt {
 
 #[derive(Clone, Debug)]
 enum TreePromptKind {
-    CreateDir {
-        parent: sheetah_model::frontend::NodeId,
-    },
-    Rename {
-        node: sheetah_model::frontend::NodeId,
-    },
-    Link {
-        from: sheetah_model::frontend::NodeId,
-    },
+    CreateDir { parent: NodeId },
+    Rename { node: NodeId },
+    Link { from: NodeId },
 }
 
 struct App {
     view: View,
     pane: Pane,
-    workspace: sheetah_model::frontend::WorkspaceSession<sheetah_model::frontend::FileNoteStore>,
+    workspace: WorkspaceSession<FileNoteStore>,
     /// Workspace directory the notes session is currently rooted in.
     workspace_dir: Option<PathBuf>,
     /// Control channel for the vault watcher thread (re-watch on switch).
