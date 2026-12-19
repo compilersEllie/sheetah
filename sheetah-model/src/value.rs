@@ -1,3 +1,7 @@
+//! Cell value types and the 2D value grid used by tables.
+//!
+//! [`Value`] is the dyn-compatible cell trait; [`Values`] and [`Values2D`] store typed cells.
+
 use crate::editor::{Index, Pos};
 use crate::error::{Result, SheetahError};
 use crate::optic::OpticId;
