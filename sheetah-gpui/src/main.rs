@@ -22,16 +22,16 @@ use sheetah_model::frontend::{
     is_markdown_path, note_link_label, notes_status_line, open_or_activate_tab,
     ordered_entry_indexes, record_recent, render_markdown_cached, search_empty_message,
     search_hit_detail, search_placeholder, selected_cell_address, selection_range,
-    spreadsheet_status_line, strip_task_marker, table_title, task_indent, toggle_pin, ColorMode,
+    spreadsheet_status_line, strip_task_marker, task_indent, toggle_pin, ColorMode,
     ColumnAlignment, ColumnKind, Command, CommandPalette, CommandStep, CursorMovement,
     FileNoteStore, FilePickerMode, FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers,
     Keybindings, LinkKind, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId,
-    NodeKind, NoteId, NoteSummary, NoteTransclusion, NotesInputMode, NotesState, PathPrompt,
-    Settings, SpreadsheetSession, SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition,
-    ViewId, WorkspaceTree,
+    NodeKind, NoteId, NoteTransclusion, NotesInputMode, NotesState, PathPrompt, Settings,
+    SpreadsheetSession, SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition, ViewId,
+    WorkspaceTree,
 };
 #[cfg(test)]
-use sheetah_model::frontend::{ColumnEditor, NoteLink, NotesSearchMode};
+use sheetah_model::frontend::{ColumnEditor, NoteLink, NoteSummary, NotesSearchMode};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
