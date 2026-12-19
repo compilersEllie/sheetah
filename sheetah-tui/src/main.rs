@@ -487,13 +487,14 @@ async fn sync_workspace_notes(app: &mut App) {
     }
     if let Some(vault) = notes_vault_path.clone() {
         app.workspace
-            .replace_notes(sheetah_model::frontend::local_notes(vault.clone()));
+            .rebind_notes(sheetah_model::frontend::local_notes(vault.clone()));
         let _ = app.workspace.notes().open().await;
         if let Some(tx) = &app.vault_watch {
             let _ = tx.send(WatchCommand::Watch(vault));
         }
+    } else {
+        app.workspace.reset_tree();
     }
-    app.workspace.reset_tree();
     let backend_handle = app.workspace.spreadsheet().backend_handle().await;
     app.workspace.set_persistence(backend_handle);
     if let Err(error) = app.workspace.open_tree().await {
