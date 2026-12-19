@@ -702,6 +702,23 @@ fn lookup_table_backend_reports_missing_entries() {
     assert!(matches!(error, SheetahError::InternalError(_)));
 }
 
+#[test]
+fn next_field_id_is_monotonic() {
+    let mut workspace = Workspace::new();
+    let a = workspace.next_field_id();
+    let b = workspace.next_field_id();
+    let c = workspace.next_field_id();
+    assert!(a < b && b < c);
+}
+
+#[tokio::test]
+async fn flush_and_destroy_on_empty_workspace_are_ok() -> Result<()> {
+    let mut workspace = Workspace::new();
+    workspace.flush().await?;
+    workspace.destroy().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn table_count_returns_zero_for_unknown_backend_and_counts_known() -> Result<()> {
     let mut workspace = Workspace::new();
