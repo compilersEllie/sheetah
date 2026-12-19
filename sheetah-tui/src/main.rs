@@ -1941,4 +1941,63 @@ mod tests {
 
         std::fs::remove_dir_all(&vault).ok();
     }
+
+    #[test]
+    fn translate_key_matches_canonical_script_keys() {
+        // The shared key-script conformance harness drives platform-neutral Keys.
+        // This proves the TUI's crossterm adapter produces those same Keys for the
+        // canonical script surface (contract Phase 3).
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let cases = vec![
+            (
+                KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+                Key::Right,
+            ),
+            (KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), Key::Down),
+            (
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                Key::Enter,
+            ),
+            (
+                KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+                Key::char('h'),
+            ),
+            (
+                KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE),
+                Key::char('i'),
+            ),
+            (
+                KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE),
+                Key::char('u'),
+            ),
+            (
+                KeyEvent::new(KeyCode::Char('U'), KeyModifiers::NONE),
+                Key::char('U'),
+            ),
+            (
+                KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+                Key::char('e'),
+            ),
+            (KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), Key::Escape),
+            (KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), Key::Left),
+            (KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), Key::Up),
+            (
+                KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+                Key::Backspace,
+            ),
+            (
+                KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE),
+                Key::Delete,
+            ),
+            (KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), Key::Tab),
+        ];
+        for (event, expected) in cases {
+            assert_eq!(
+                translate_key(event),
+                Some(expected),
+                "crossterm event {:?}",
+                event.code
+            );
+        }
+    }
 }

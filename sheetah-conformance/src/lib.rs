@@ -22,6 +22,8 @@ use sheetah_model::test_support::view::ViewDefinition;
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+pub mod key_script;
+
 /// Shells that have not yet migrated to a `Frontend` declaration type.
 /// Shrinking only: a migration PR removes its shell's entry in the same
 /// commit that adds the declaration (and flips its `feature_status.md`
