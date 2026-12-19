@@ -2,18 +2,17 @@
 //!
 //! Frontends dispatch one [`Command`] vocabulary here. Tree commands mutate the shared tree and
 //! queue their [`TreeDelta`]s for the UI; everything else is delegated to
-//! [`SpreadsheetSession`]. Notes commands are not unified yet, so the notes session is exposed
-//! directly until its keymap moves into the model.
-
-#![allow(dead_code)] // WorkspaceSession is in place ahead of the shell migration slices.
+//! [`SpreadsheetSession`]. Notes commands dispatch through [`Self::dispatch_note`].
 use crate::backend::{Backend, TableSummary};
 use crate::command::{Command, CommandOutcome};
 use crate::error::Result;
 use crate::note_store::NoteStore;
+use crate::notes_command::NotesCommand;
 use crate::notes_session::NotesSession;
 use crate::session::SpreadsheetSession;
 use crate::tree::{TreeDelta, TreePersistence, WorkspaceTree};
 use crate::workspace::Workspace;
+use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -146,5 +145,31 @@ impl<N: NoteStore> WorkspaceSession<N> {
             }
             other => self.spreadsheet.dispatch(other).await,
         }
+    }
+
+    /// Run a notes command through the notes session.
+    pub async fn dispatch_note(&self, command: NotesCommand) -> Result<()> {
+        self.notes.dispatch(command).await
+    }
+
+    /// Switch to the workspace rooted at `dir`: switches the spreadsheet
+    /// session (flushes the old backend, loads the new workspace config and
+    /// opens its first backend), installs `notes` as the notes session for the
+    /// new vault, and resets the in-memory tree (callers reload/sync it for the
+    /// new backend). This is the single coordination point for a workspace
+    /// switch; frontends handle only shell-local follow-up (watchers, settings
+    /// persistence, UI refresh).
+    pub async fn switch_workspace(&mut self, dir: &Path, notes: NotesSession<N>) -> Result<()> {
+        self.spreadsheet.switch_workspace(dir).await?;
+        self.rebind_notes(notes);
+        Ok(())
+    }
+
+    /// Replace the notes session and reset the in-memory tree. Used when the
+    /// spreadsheet session already switched workspace and the frontend needs to
+    /// rebind the notes store and tree to the new workspace.
+    pub fn rebind_notes(&mut self, notes: NotesSession<N>) {
+        self.notes = notes;
+        self.reset_tree();
     }
 }
