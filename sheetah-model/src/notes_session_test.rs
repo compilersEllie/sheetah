@@ -429,7 +429,10 @@ impl NoteStore for GatedStore {
         self.inner.put_note(id, source).await
     }
 
-    async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
+    async fn remove_note(
+        &mut self,
+        uid: &NoteUid,
+    ) -> Result<Option<crate::note_store::TrashedNote>> {
         self.inner.remove_note(uid).await
     }
 
@@ -465,7 +468,10 @@ impl NoteStore for CountingStore {
         self.inner.put_note(id, source).await
     }
 
-    async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
+    async fn remove_note(
+        &mut self,
+        uid: &NoteUid,
+    ) -> Result<Option<crate::note_store::TrashedNote>> {
         self.inner.remove_note(uid).await
     }
 
@@ -766,6 +772,66 @@ async fn delete_is_immediate_and_undo_restores_the_note() {
     assert!(store.read().await.get_note(&packing.uid).await.is_err());
     assert!(session.undo().await);
     assert!(store.read().await.get_note(&packing.uid).await.is_ok());
+}
+
+#[tokio::test]
+async fn undo_delete_restores_file_back_from_trash() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "sheetah-session-trash-{}-{nanos}",
+        std::process::id()
+    ));
+    let store = Arc::new(RwLock::new(FileNoteStore::new(root.clone())));
+    let (_trip, packing) = {
+        let mut notes = store.write().await;
+        let trip = notes
+            .put_note(&note_id("Trip"), TRIP.to_owned())
+            .await
+            .unwrap()
+            .id;
+        let packing = notes
+            .put_note(&note_id("Packing"), PACKING.to_owned())
+            .await
+            .unwrap()
+            .id;
+        (trip, packing)
+    };
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    session.select_note(packing.clone()).await.unwrap();
+
+    session.delete_note().await.expect("delete");
+    assert!(!root.join("packing.md").exists());
+    let trash = store.read().await.list_trash().await.unwrap();
+    assert_eq!(trash.len(), 1, "delete should move the file to trash");
+
+    // Undo moves the file back to its old location and consumes the trash entry.
+    assert!(session.undo().await);
+    assert!(
+        root.join("packing.md").exists(),
+        "undo should restore file to original path"
+    );
+    assert!(
+        store.read().await.list_trash().await.unwrap().is_empty(),
+        "undo should consume the trash entry"
+    );
+    let state = session.state();
+    assert_eq!(state.selected, Some(packing.clone()));
+    assert_eq!(state.status, "restored");
+
+    // Redo trashes it again (new trash entry), and undo restores it again.
+    assert!(session.redo().await);
+    assert!(!root.join("packing.md").exists());
+    assert_eq!(store.read().await.list_trash().await.unwrap().len(), 1);
+    assert!(session.undo().await);
+    assert!(root.join("packing.md").exists());
+    assert!(store.read().await.list_trash().await.unwrap().is_empty());
+
+    let _ = tokio::fs::remove_dir_all(&root).await;
 }
 
 #[tokio::test]

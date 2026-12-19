@@ -47,6 +47,9 @@ Commands:
   notes search QUERY    Full-text search notes (slug, line, snippet)
   notes links NAME      List a note's outgoing links (target, kind, label)
   notes backlinks NAME  List notes linking to NAME (slug, title, tags)
+  notes trash [list]    List trashed vault notes
+  notes restore ENTRY   Restore a trashed note by trash entry name
+  notes purge [ENTRY]   Permanently delete one trashed note or the whole trash
   completions SHELL     Print shell completion (bash, zsh, fish, powershell)
   help                  Show this help
 ";
@@ -85,6 +88,13 @@ pub enum CliCommand {
     },
     NotesBacklinks {
         name: String,
+    },
+    NotesTrash,
+    NotesTrashRestore {
+        entry: String,
+    },
+    NotesTrashPurge {
+        entry: Option<String>,
     },
     Backends,
     BackendsAdd {
@@ -215,8 +225,19 @@ fn parse_notes(rest: &[String]) -> Result<CliCommand, String> {
                 Ok(CliCommand::NotesSearch { query })
             }
         }
+        ["trash"] | ["trash", "list"] => Ok(CliCommand::NotesTrash),
+        ["trash", ..] => Err("notes trash takes no arguments".to_string()),
+        ["restore", entry] => Ok(CliCommand::NotesTrashRestore {
+            entry: entry.to_string(),
+        }),
+        ["restore", ..] => Err("notes restore takes exactly one trash entry name".to_string()),
+        ["purge"] => Ok(CliCommand::NotesTrashPurge { entry: None }),
+        ["purge", entry] => Ok(CliCommand::NotesTrashPurge {
+            entry: Some(entry.to_string()),
+        }),
+        ["purge", ..] => Err("notes purge takes at most one trash entry name".to_string()),
         [other, ..] => Err(format!(
-            "unknown notes subcommand '{other}'; expected list, show, search, links, or backlinks"
+            "unknown notes subcommand '{other}'; expected list, show, search, links, backlinks, trash, restore, or purge"
         )),
     }
 }
@@ -353,6 +374,9 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
             | CliCommand::NotesSearch { .. }
             | CliCommand::NotesLinks { .. }
             | CliCommand::NotesBacklinks { .. }
+            | CliCommand::NotesTrash
+            | CliCommand::NotesTrashRestore { .. }
+            | CliCommand::NotesTrashPurge { .. }
     ) {
         return run_notes_in(command, workspace).await;
     }
@@ -386,7 +410,10 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
         | CliCommand::NotesShow { .. }
         | CliCommand::NotesSearch { .. }
         | CliCommand::NotesLinks { .. }
-        | CliCommand::NotesBacklinks { .. } => {
+        | CliCommand::NotesBacklinks { .. }
+        | CliCommand::NotesTrash
+        | CliCommand::NotesTrashRestore { .. }
+        | CliCommand::NotesTrashPurge { .. } => {
             unreachable!("handled above")
         }
         CliCommand::Commands => {
@@ -529,6 +556,29 @@ async fn run_notes_in(
                     backlink.tags.join(",")
                 );
             }
+        }
+        CliCommand::NotesTrash => {
+            for entry in session.list_trash().await? {
+                println!(
+                    "{}\t{}\t{}",
+                    entry.trash_name,
+                    entry.note_name.unwrap_or_else(|| "?".to_owned()),
+                    entry.title.unwrap_or_default()
+                );
+            }
+        }
+        CliCommand::NotesTrashRestore { entry } => {
+            session.restore_trashed(&entry).await?;
+            let state = session.state();
+            if let Some(id) = &state.selected {
+                println!("restored\t{}\t{}", id.as_str(), state.title());
+            } else {
+                println!("restored\t{entry}");
+            }
+        }
+        CliCommand::NotesTrashPurge { entry } => {
+            let removed = session.purge_trash(entry.as_deref()).await?;
+            println!("purged\t{removed}");
         }
         _ => unreachable!("run_notes only handles notes commands"),
     }

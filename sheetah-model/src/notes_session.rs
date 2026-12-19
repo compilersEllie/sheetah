@@ -370,10 +370,13 @@ struct SearchCache {
 }
 
 /// A deleted note kept for undo/redo: its identity and full source at deletion.
+/// When the backing store moved the file to trash, `trash_name` records the entry
+/// so undo can move it back to its original location.
 #[derive(Clone)]
 struct DeletedNote {
     id: NoteId,
     source: String,
+    trash_name: Option<String>,
 }
 
 /// One restorable point of an edit session.
@@ -1007,8 +1010,8 @@ impl<S: NoteStore> NotesSession<S> {
             .lock()
             .expect("deleted notes lock")
             .pop_back();
-        if let Some(deleted) = deleted {
-            return if self.redelete(&deleted).await {
+        if let Some(mut deleted) = deleted {
+            return if self.redelete(&mut deleted).await {
                 push_deleted(&self.deleted_notes, deleted);
                 true
             } else {
@@ -1054,15 +1057,29 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Restore a deleted note from the store under its original uid and select it.
+    /// When the delete moved the file to trash, restore consumes that trash entry so the
+    /// file returns to its old location instead of leaving a duplicate in trash.
     async fn restore_deleted(&self, deleted: &DeletedNote) -> bool {
         self.invalidate_search_cache();
         let expected = self.bump();
         let store = Arc::clone(&self.store);
         let id = deleted.id.clone();
         let source = deleted.source.clone();
+        let trash_name = deleted.trash_name.clone();
         let result = async move {
             let mut store = store.write().await;
-            let note = store.put_note(&id, source).await?;
+            let note = if let Some(trash_name) = trash_name {
+                match store.restore_trashed(&trash_name).await {
+                    Ok(note) => note,
+                    Err(SheetahError::NoteStoreError(_)) => {
+                        // Trash entry missing or unsupported: fall back to recreating.
+                        store.put_note(&id, source).await?
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                store.put_note(&id, source).await?
+            };
             let notes = store.list_notes().await?;
             let report = store.identity_report();
             let view = load_note_view(&*store, &note).await?;
@@ -1088,14 +1105,14 @@ impl<S: NoteStore> NotesSession<S> {
     }
 
     /// Delete a previously restored note again (the redo of a deletion).
-    async fn redelete(&self, deleted: &DeletedNote) -> bool {
+    async fn redelete(&self, deleted: &mut DeletedNote) -> bool {
         self.invalidate_search_cache();
         let expected = self.bump();
         let store = Arc::clone(&self.store);
         let uid = deleted.id.uid;
         let result = async move {
             let mut store = store.write().await;
-            store.remove_note(&uid).await?;
+            let trashed = store.remove_note(&uid).await?;
             let notes = store.list_notes().await?;
             let report = store.identity_report();
             let next = notes.first().map(|note| note.id.clone());
@@ -1107,11 +1124,11 @@ impl<S: NoteStore> NotesSession<S> {
                 }
                 None => (None, NoteView::default()),
             };
-            Ok::<_, SheetahError>((notes, note, view, report))
+            Ok::<_, SheetahError>((notes, note, view, report, trashed))
         }
         .await;
         match result {
-            Ok((notes, note, view, report)) => {
+            Ok((notes, note, view, report, trashed)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
                     match &note {
@@ -1121,6 +1138,7 @@ impl<S: NoteStore> NotesSession<S> {
                     state.identity_report = report;
                     state.status = "saved".to_owned();
                 });
+                deleted.trash_name = trashed.map(|entry| entry.trash_name);
                 self.clear_history();
                 true
             }
@@ -1562,7 +1580,7 @@ impl<S: NoteStore> NotesSession<S> {
     /// (see [`NotesSession::undo`]) restores the note under the same uid.
     pub async fn delete_note(&self) -> Result<()> {
         self.invalidate_search_cache();
-        let (id, stash) = {
+        let (id, source) = {
             let state = self.state.lock().expect("notes state lock");
             let Some(id) = state.selected.clone() else {
                 return Ok(());
@@ -1572,14 +1590,14 @@ impl<S: NoteStore> NotesSession<S> {
             } else {
                 state.source.clone()
             };
-            (id.clone(), DeletedNote { id, source })
+            (id, source)
         };
         let expected = self.bump();
         let store = Arc::clone(&self.store);
 
         let result = async move {
             let mut store = store.write().await;
-            store.remove_note(&id.uid).await?;
+            let trashed = store.remove_note(&id.uid).await?;
             let notes = store.list_notes().await?;
             let report = store.identity_report();
             let next = notes.first().map(|note| note.id.clone());
@@ -1591,12 +1609,12 @@ impl<S: NoteStore> NotesSession<S> {
                 }
                 None => (None, NoteView::default()),
             };
-            Ok::<_, SheetahError>((notes, note, view, report))
+            Ok::<_, SheetahError>((notes, note, view, report, trashed))
         }
         .await;
 
         match result {
-            Ok((notes, note, view, report)) => {
+            Ok((notes, note, view, report, trashed)) => {
                 self.try_apply(expected, |state| {
                     state.replace_notes(notes);
                     match &note {
@@ -1606,7 +1624,14 @@ impl<S: NoteStore> NotesSession<S> {
                     state.identity_report = report;
                     state.status = "saved".to_owned();
                 });
-                push_deleted(&self.deleted_notes, stash);
+                push_deleted(
+                    &self.deleted_notes,
+                    DeletedNote {
+                        id,
+                        source,
+                        trash_name: trashed.map(|entry| entry.trash_name),
+                    },
+                );
                 self.deleted_redo
                     .lock()
                     .expect("deleted notes lock")
@@ -1704,6 +1729,53 @@ impl<S: NoteStore> NotesSession<S> {
     fn apply_error(&self, expected: u64, error: &SheetahError) {
         let status = error_status(error);
         self.try_apply(expected, |state| state.status = status);
+    }
+
+    /// List trashed vault notes (file-backed stores only; others return empty).
+    pub async fn list_trash(&self) -> Result<Vec<crate::note_store::TrashedNote>> {
+        let store = Arc::clone(&self.store);
+        let store = store.read().await;
+        store.list_trash().await
+    }
+
+    /// Restore a trashed note by trash entry name and select it.
+    pub async fn restore_trashed(&self, trash_name: &str) -> Result<()> {
+        self.invalidate_search_cache();
+        let expected = self.bump();
+        let store = Arc::clone(&self.store);
+        let trash_name = trash_name.to_owned();
+        let result = async move {
+            let mut store = store.write().await;
+            let restored = store.restore_trashed(&trash_name).await?;
+            let notes = store.list_notes().await?;
+            let report = store.identity_report();
+            let view = load_note_view(&*store, &restored).await?;
+            Ok::<_, SheetahError>((restored, notes, view, report))
+        }
+        .await;
+        match result {
+            Ok((note, notes, view, report)) => {
+                self.try_apply(expected, |state| {
+                    state.replace_notes(notes);
+                    state.load_note(&note, view);
+                    state.identity_report = report;
+                    state.status = "restored".to_owned();
+                });
+                Ok(())
+            }
+            Err(error) => {
+                self.apply_error(expected, &error);
+                Err(error)
+            }
+        }
+    }
+
+    /// Permanently delete one trashed entry, or the whole trash when `trash_name` is None.
+    /// Returns the number of removed entries.
+    pub async fn purge_trash(&self, trash_name: Option<&str>) -> Result<usize> {
+        let store = Arc::clone(&self.store);
+        let mut store = store.write().await;
+        store.purge_trash(trash_name).await
     }
 }
 

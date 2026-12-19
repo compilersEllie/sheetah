@@ -94,7 +94,7 @@ pub use crate::note::{
 pub use crate::note_search::SearchHit;
 pub use crate::note_store::{
     BackendNoteStore, FileNoteStore, InMemoryNoteStore, NoteStore, RESERVED_NOTES_TABLE,
-    is_markdown_path,
+    TrashedNote, is_markdown_path,
 };
 pub use crate::notes_session::{
     NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState, PropertyEdit,
