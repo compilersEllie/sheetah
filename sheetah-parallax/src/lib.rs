@@ -3105,7 +3105,7 @@ impl Demo {
                             // note opening follows existing note tab flow; selection is enough for now
                         }
                         _ => {
-                            this.tree_view.toggle(&this.workspace.tree(), id.clone());
+                            this.tree_view.toggle(this.workspace.tree(), id.clone());
                         }
                     }
                 }
