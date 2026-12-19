@@ -259,6 +259,162 @@ slices close what still blocks primary, multi-device, attachment-rich use.
         extensions target a stable facade. Last: every slice above is
         usable without it.
 
+## 10. Feature candidates (backlog, not scheduled)
+
+Extra features that fit the product vision but are not yet committed to a
+slice. Promote an item into §§1–9 (or a new roadmap doc) when it is picked up;
+keep the owner doc authoritative. Table-engine parking-lot items already listed
+in [`table_roadmap.md`](table_roadmap.md) (find/replace, range selection +
+copy/paste/fill, number/cell formatting, validation lists, freeze
+panes/column widths, charts/pivot summaries, grid virtualization, cross-table
+references, etc.) stay there; this section adds scope/detail or net-new
+candidates.
+
+### 10.1 Tables and data
+
+- [ ] **Find and replace in cells.** Scoped to current table/view (and an
+      explicit "all tables" mode); literal + `/regex/` consistent with cell
+      search; preview count before apply; undoable as a single history entry.
+      (Expands table-roadmap parking lot.)
+- [ ] **Range selection and clipboard.** Rectangular selection, copy/paste as
+      TSV/CSV, cut, clear, and fill-down/right; paste validates per column
+      schema and reports partial failures without corrupting rows.
+      (Expands table-roadmap parking lot.)
+- [ ] **Column widths and frozen header.** Persist per-view column widths;
+      resize in GPUI/TUI; freeze the header row (and optionally leading
+      columns) so context survives scrolling. (Expands table-roadmap parking lot.)
+- [ ] **Cell formatting and typed display.** Per-column display formats
+      (number precision, thousands separator, currency, date/time format,
+      percent, checkbox) without changing stored values; builds on
+      `ColumnSchema`/`ColumnKind`. (Expands table-roadmap parking lot.)
+- [ ] **Data validation and pick lists.** Constrain a column to an enum/range/
+      regex or a referenced column's values; surface violations inline like the
+      existing draft validation. (Expands table-roadmap parking lot.)
+- [ ] **Row/column grouping and outlines.** Collapse/expand groups for large
+      tables; group metadata stored in the view definition.
+- [ ] **Cell comments / annotations.** Per-cell note anchored to row id + field
+      id (survives sort/filter/reorder); shown on hover/select; searchable.
+- [ ] **Import/export formats beyond CSV.** XLSX/ODS import-export (preserving
+      typed values), JSON/NDJSON export, and Markdown-table export for notes.
+
+### 10.2 Notes and PKM
+
+- [ ] **Wikilink autocomplete.** Suggest existing note titles/aliases (and
+      create-on-confirm) while typing `[[`; model-backed so every shell shares
+      candidates.
+- [ ] **Note outline / heading navigation.** TOC from Markdown headings with
+      jump-to-heading; backlinks/unlinked-mentions pane surfacing notes that
+      mention a title without a link.
+- [ ] **Bulk attachment import (external files).** Import multiple external
+      files into the vault/attachment store (picker/drag-drop/CLI path), with
+      filename collision handling, content-hash dedupe, and per-file error
+      reporting; optionally attach to the current note/cell and insert the
+      embed/link. Depends on §9 slice 3 (attachment store/preview).
+- [ ] **Clipboard image paste and attachments.** Paste/attach images into a
+      note, store in the vault/attachment store, and insert the embed link;
+      shares storage/metadata rules with bulk attachment import.
+- [ ] **Note templates and daily notes (expansion of §9.7).** Template folder +
+      "new from template"; daily/weekly note command with configurable name
+      format and template; calendar-jump to a day's note.
+- [ ] **Handlebars-style note templates from a meta table.** Generate
+      note/title/frontmatter content from a selected table row using a
+      constrained template syntax (variables + `each`/`if`, non-Turing);
+      preview and missing-field report; optional batch "one note per row"
+      command with idempotent keys. Depends on §5 cross-surface references.
+- [ ] **Bookmarks, pinned notes, and random note.** Star/pin in the tree and a
+      "random note" palette command for rediscovery.
+- [ ] **Export/share notes and tables as images/PDF.** Render note(s),
+      selection, or a table view to PNG/SVG/PDF/HTML (respecting active
+      view/theme); "slides" is treated as paginated PDF initially (PPTX
+      deferred). Android share uses the same exported artifact.
+- [ ] **Multi-image/chart media viewer.** Shared viewer for image
+      attachments/embeds (and future chart artifacts) with zoom, pan, next/prev,
+      and gallery mode over a note/table row's media. Depends on §9.3.
+- [ ] **Voice recorder (local-only).** Record audio on-device into the
+      attachment store and insert an embed/link into a note; optional
+      local-only transcription job appends an editable transcript (no network
+      required; no external transcription providers). Depends on §9.3 and async
+      task capability.
+
+### 10.3 Workspace, navigation, and UX
+
+- [ ] **Unified global search.** One palette surface that merges note
+      title/body hits and table/cell hits (reusing `note_search` and the
+      cell-search index) with source badges and jump-to-result.
+- [ ] **Command palette history and favorites.** Recent/frequent commands
+      surfaced first; pinnable entries; per-workspace.
+- [ ] **Keyboard shortcut reference.** A discoverable in-app cheat sheet
+      generated from the command registry + active keymap (so it stays correct
+      across vim/default modes and user rebinds).
+- [ ] **Onboarding / sample workspace.** First-run creates an optional demo
+      workspace (a table + a few linked notes) that exercises the core flows.
+- [ ] **Recent items.** Recently opened notes/tables/views surfaced in the
+      switcher and palette.
+- [ ] **XDG/MIME open and import handlers.** Register desktop file
+      associations/MIME handlers for supported types (csv/tsv/md/workspace
+      files), open/import paths safely from CLI/desktop launch, use
+      `xdg-open`/platform equivalent for external attachments, and consider a
+      `sheetah://` deep-link scheme.
+
+### 10.4 Safety, interop, and platform
+
+- [ ] **Local version history.** Lightweight per-note/table snapshots (or
+      journal) with diff and restore, independent of Borg; complements §9.2.
+- [ ] **Trash / soft-delete for files.** Move deleted vault files to a
+      workspace trash with restore/purge; table/note deletes inside the app
+      remain undoable (existing behavior).
+- [ ] **Import from Obsidian vault.** Open an existing vault folder in place
+      (Markdown + frontmatter + `[[wikilinks]]` already compatible); report
+      unsupported plugin syntax as warnings, not errors.
+- [ ] **Android share/quick-capture.** Accept Android share intents
+      (`ACTION_SEND`/`SEND_MULTIPLE`, text/URLs/images/files) into a note,
+      attachment, or table row, plus a quick-capture action; outbound sharing
+      uses exported artifacts. Depends on §9.6.
+- [ ] **Localisation and internationalisation.** Externalize UI strings behind
+      an i18n key layer, add locale selection (`auto`/explicit), and support
+      locale-aware date/number/currency display (pairs with cell formatting);
+      include translation-contribution guidance and missing-key lint.
+- [ ] **LTR/RTL and bidi support.** Bidi-aware text rendering/editing in
+      notes/cells, UI direction setting (`auto`/LTR/RTL), and per-surface
+      handling/golden tests where toolkit support differs (GPUI/TUI/Parallax).
+- [ ] **Accessibility.** Screen-reader labels/focus order audit per shell and
+      keyboard-only coverage for primary flows.
+
+### 10.5 Quality, conformance, and performance
+
+- [ ] **Command-context validity tests.** Model/conformance tests that every
+      available command produces an observable state change or a documented
+      prompt/error (no panic, no silent no-op surprises), unavailable commands
+      are rejected cleanly, and follow-up prompts have valid scripted responses.
+      Extends §2.
+- [ ] **Command-state fuzz/property tests.** Property/state-machine tests over
+      random dispatch sequences (commands/keys/text) across backends and
+      start states, with invariants: no panic, no corruption, no stuck input
+      mode, flush/load round-trip holds, undo/redo restores snapshots.
+- [ ] **Command->ready benchmarks.** Criterion benches for command dispatch to
+      ready-state across representative/random start states (small/medium/large
+      fixtures), with budgets/regression checks tied to `docs/performance.md`.
+
+### 10.6 CRDT and remote-workspace extensions
+
+- [ ] **CRDT-based history.** Evaluate CRDT/operation-log-backed history for
+      time travel/audit while preserving command-level undo/redo UX; scope
+      granularity and local-only fallback (ties to 10.4 local version history).
+- [ ] **CRDT P2P collaborative editing.** Real-time/async peer editing built on
+      the Loro adoption gates (`docs/loro_adoption_plan.md`, §9.10), with
+      explicit trust/transport model.
+- [ ] **CRDT P2P storage for large workspaces.** Peer sync for large workspaces
+      using metadata CRDT plus content-addressed blob sync for attachments/media
+      (not CRDT-for-binaries); partial sync and integrity verification. Design
+      stub: [`remote_backends_and_blob_sync.md`](remote_backends_and_blob_sync.md).
+- [ ] **0..N remote storage databases in a workspace.** Model remote databases
+      as workspace backend kinds (0, 1, or many) with capability flags/sync
+      policy (e.g. Postgres/libsql-class endpoints), offline-first local
+      cache/replication as configured, and credentials stored outside the
+      workspace config (keyring/env/reference). Extends
+      `docs/workspace_backends_plan.md` phases C–E and §6. Design stub:
+      [`remote_backends_and_blob_sync.md`](remote_backends_and_blob_sync.md).
+
 ## Recently landed (prune next cycle)
 
 - [x] Absolute-column `CycleSortAt`/`BeginFilterAt` commands (model + GPUI
