@@ -736,6 +736,7 @@ async fn handle_notes_key(
             match key.code {
                 KeyCode::Char('p') => app.workspace.notes().begin_quick_switch(),
                 KeyCode::Char('f') => app.workspace.notes().begin_full_text_search(),
+                KeyCode::Char('o') => app.workspace.notes().begin_outline(),
                 // Undo/redo in list mode too, so a just-deleted note can be
                 // restored without re-entering the editor.
                 KeyCode::Char('z') => {
@@ -788,6 +789,15 @@ async fn handle_notes_key(
                 app.workspace.notes().push_search_char(character);
                 app.workspace.notes().run_search().await?;
             }
+            _ => {}
+        },
+        NotesInputMode::Outline => match key.code {
+            KeyCode::Enter => app.workspace.notes().open_selected_outline_heading(),
+            KeyCode::Esc => app.workspace.notes().cancel_outline(),
+            KeyCode::Up => app.workspace.notes().move_outline_selection(-1),
+            KeyCode::Down => app.workspace.notes().move_outline_selection(1),
+            KeyCode::Char('j') if vim_mode => app.workspace.notes().move_outline_selection(1),
+            KeyCode::Char('k') if vim_mode => app.workspace.notes().move_outline_selection(-1),
             _ => {}
         },
         NotesInputMode::Editing => match key.code {

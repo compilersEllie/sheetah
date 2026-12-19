@@ -756,6 +756,69 @@ fn divider_cell(width: usize, alignment: ColumnAlignment) -> String {
     }
 }
 
+/// A heading extracted from Markdown source.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NoteHeading {
+    pub level: u8,
+    pub text: String,
+    /// 0-based line index in the source.
+    pub line: usize,
+}
+
+/// Extract ATX headings (`#` .. `######`) from Markdown source, ignoring headings inside fenced
+/// code blocks. Setext headings are not detected.
+pub fn extract_headings(source: &str) -> Vec<NoteHeading> {
+    let mut headings = Vec::new();
+    let mut in_fence: Option<char> = None;
+    for (line_index, line) in source.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if let Some(fence) = in_fence {
+            if is_fence_close(trimmed, fence) {
+                in_fence = None;
+            }
+            continue;
+        }
+        if let Some(fence) = fence_char(trimmed) {
+            in_fence = Some(fence);
+            continue;
+        }
+        let hashes = trimmed.chars().take_while(|ch| *ch == '#').count();
+        if hashes == 0 || hashes > 6 {
+            continue;
+        }
+        let rest = &trimmed[hashes..];
+        if !rest.is_empty() && !rest.starts_with(' ') && !rest.starts_with('\t') {
+            continue;
+        }
+        let text = rest.trim().trim_end_matches('#').trim().to_owned();
+        if text.is_empty() {
+            continue;
+        }
+        headings.push(NoteHeading {
+            level: hashes as u8,
+            text,
+            line: line_index,
+        });
+    }
+    headings
+}
+
+fn fence_char(trimmed: &str) -> Option<char> {
+    let bytes = trimmed.as_bytes();
+    let ch = *bytes.first()? as char;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let count = bytes.iter().take_while(|b| **b == ch as u8).count();
+    (count >= 3).then_some(ch)
+}
+
+fn is_fence_close(trimmed: &str, fence: char) -> bool {
+    let bytes = trimmed.as_bytes();
+    let count = bytes.iter().take_while(|b| **b == fence as u8).count();
+    count >= 3 && trimmed[count..].trim().is_empty()
+}
+
 /// Append text to a span list, merging into the last span when the style, image
 /// destination, and link destination match.
 fn push_span(

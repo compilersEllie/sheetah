@@ -143,6 +143,10 @@ enum NotesKeyAction {
     MoveSearchSelection(i32),
     PopSearchChar,
     InsertSearchChar(String),
+    BeginOutline,
+    MoveOutlineSelection(i32),
+    OpenOutlineHeading,
+    CancelOutline,
     /// One cursor movement; the flag extends the selection instead of moving it.
     MoveCursor(CursorMovement, bool),
     SelectAll,
@@ -183,6 +187,9 @@ fn notes_key_action(
         if keys.notes.full_text_search.matches(key, true, shift, false) {
             return NotesKeyAction::BeginFullTextSearch;
         }
+        if keys.notes.outline.matches(key, true, shift, false) {
+            return NotesKeyAction::BeginOutline;
+        }
         return match (editing, key) {
             (true, "v") => NotesKeyAction::Paste,
             (true, "a") => NotesKeyAction::SelectAll,
@@ -206,6 +213,13 @@ fn notes_key_action(
                 Some(text) => NotesKeyAction::InsertSearchChar(text.to_owned()),
                 None => NotesKeyAction::Ignore,
             },
+        },
+        NotesInputMode::Outline => match key {
+            "enter" => NotesKeyAction::OpenOutlineHeading,
+            "escape" => NotesKeyAction::CancelOutline,
+            "up" => NotesKeyAction::MoveOutlineSelection(-1),
+            "down" => NotesKeyAction::MoveOutlineSelection(1),
+            _ => NotesKeyAction::Ignore,
         },
         NotesInputMode::TagFilter => match key {
             "enter" => NotesKeyAction::ApplyTagFilter,
@@ -834,6 +848,14 @@ impl SheetahApp {
                     NotesKeyAction::MoveSearchSelection(direction) => {
                         self.workspace.notes().move_search_selection(direction)
                     }
+                    NotesKeyAction::BeginOutline => self.workspace.notes().begin_outline(),
+                    NotesKeyAction::MoveOutlineSelection(direction) => {
+                        self.workspace.notes().move_outline_selection(direction)
+                    }
+                    NotesKeyAction::OpenOutlineHeading => {
+                        self.workspace.notes().open_selected_outline_heading();
+                    }
+                    NotesKeyAction::CancelOutline => self.workspace.notes().cancel_outline(),
                     NotesKeyAction::PopSearchChar => {
                         self.workspace.notes().pop_search_char();
                         self.run_note_search(cx);
@@ -1427,6 +1449,17 @@ impl Render for SheetahApp {
                     .right(px(12.))
                     .bottom(px(48.))
                     .child(self.note_search_panel(&notes, &theme, cx)),
+            );
+        }
+        if notes.outline_open {
+            root = root.child(
+                div()
+                    .id("note-outline-sheet")
+                    .absolute()
+                    .left(px(12.))
+                    .right(px(12.))
+                    .bottom(px(48.))
+                    .child(self.note_outline_panel(&notes, &theme, cx)),
             );
         }
         root.bg(theme.background)
@@ -3391,6 +3424,75 @@ impl SheetahApp {
 
     /// The quick switcher / full-text find sheet: ranked results first, the query field at
     /// the bottom (Parallax palette style), rendered over the notes view.
+    fn note_outline_panel(
+        &self,
+        state: &NotesState,
+        theme: &Theme,
+        _cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut rows = Vec::new();
+        if state.outline_entries.is_empty() {
+            rows.push(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("No headings")
+                    .into_any_element(),
+            );
+        } else {
+            for (index, heading) in state.outline_entries.iter().enumerate() {
+                let selected = index == state.outline_selected;
+                let indent = (heading.level.saturating_sub(1) as f32) * 12.0;
+                let mut row = div()
+                    .id(format!("note-outline-{}", index))
+                    .flex()
+                    .px_2()
+                    .py_1()
+                    .pl(px(indent))
+                    .rounded_sm()
+                    .child(format!(
+                        "{} {}",
+                        "#".repeat(heading.level as usize),
+                        heading.text
+                    ));
+                row = if selected {
+                    row.bg(theme.accent).text_color(theme.accent_foreground)
+                } else {
+                    row.hover(|style| style.bg(theme.surface_hover))
+                };
+                rows.push(row.into_any_element());
+            }
+        }
+        div()
+            .id("note-outline")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.editor_background)
+            .max_h(px(320.))
+            .child(
+                div()
+                    .id("note-outline-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Outline — ↑↓ move  Enter jump  Esc close"),
+            )
+    }
+
     fn note_search_panel(
         &self,
         state: &NotesState,

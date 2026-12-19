@@ -2045,3 +2045,38 @@ async fn duplicate_uid_report_surfaces_in_session_state() {
 
     let _ = tokio::fs::remove_dir_all(root).await;
 }
+
+#[tokio::test]
+async fn outline_lists_headings_and_jumps_to_selected_heading() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    {
+        let mut notes = store.write().await;
+        notes
+            .put_note(
+                &note_id("Demo"),
+                "---\ntitle: Demo\n---\n# One\n\nText\n## Two\nMore\n".to_owned(),
+            )
+            .await
+            .unwrap();
+    }
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+
+    session.begin_outline();
+    let state = session.state();
+    assert_eq!(state.input_mode(), NotesInputMode::Outline);
+    assert_eq!(state.outline_entries.len(), 2);
+    assert_eq!(state.outline_entries[0].text, "One");
+    assert_eq!(state.outline_entries[0].level, 1);
+    assert_eq!(state.outline_entries[0].line, 3);
+    assert_eq!(state.outline_entries[1].text, "Two");
+    assert_eq!(state.outline_entries[1].line, 6);
+
+    session.move_outline_selection(1);
+    assert_eq!(session.state().outline_selected, 1);
+    session.open_selected_outline_heading();
+    let state = session.state();
+    assert!(!state.outline_open);
+    assert_eq!(state.cursor.line, 6);
+}

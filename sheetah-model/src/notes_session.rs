@@ -8,6 +8,7 @@ use crate::cursor::{
     selection_range,
 };
 use crate::error::{Result, SheetahError};
+use crate::markdown::NoteHeading;
 use crate::note::{
     Frontmatter, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary, NoteUid, ParsedNote,
     normalize_note_id, resolve_media_path, retitle_source, rewrite_note_links,
@@ -30,6 +31,7 @@ pub enum NotesInputMode {
     Search,
     TagFilter,
     Property,
+    Outline,
     Editing,
     List,
 }
@@ -97,6 +99,10 @@ pub struct NotesState {
     pub search_query: String,
     pub search_results: Vec<SearchHit>,
     pub search_selected: usize,
+    /// Outline overlay: headings of the selected note.
+    pub outline_open: bool,
+    pub outline_entries: Vec<NoteHeading>,
+    pub outline_selected: usize,
     /// Parsed frontmatter of the selected note, shown in the properties panel.
     pub frontmatter: Frontmatter,
     /// Inline property edit in progress, if any.
@@ -226,6 +232,8 @@ impl NotesState {
             NotesInputMode::Search
         } else if self.tag_filter_editing {
             NotesInputMode::TagFilter
+        } else if self.outline_open {
+            NotesInputMode::Outline
         } else if self.property_edit.is_some() {
             NotesInputMode::Property
         } else if self.editing {
@@ -292,6 +300,9 @@ impl NotesState {
         self.editing = false;
         self.cursor = Cursor::default();
         self.selection_anchor = None;
+        self.outline_open = false;
+        self.outline_entries.clear();
+        self.outline_selected = 0;
     }
 
     /// Clear the selection when the last note is gone.
@@ -307,6 +318,9 @@ impl NotesState {
         self.transclusions.clear();
         self.media_root = None;
         self.editing = false;
+        self.outline_open = false;
+        self.outline_entries.clear();
+        self.outline_selected = 0;
     }
 }
 
@@ -1254,6 +1268,9 @@ impl<S: NoteStore> NotesSession<S> {
     /// listed; typing narrows by title/alias/tag and adds body matches).
     pub fn begin_search(&self) {
         let mut state = self.state.lock().expect("notes state lock");
+        state.outline_open = false;
+        state.outline_entries.clear();
+        state.outline_selected = 0;
         state.search_mode = Some(NotesSearchMode::Search);
         state.search_query.clear();
         state.search_results.clear();
@@ -1368,6 +1385,75 @@ impl<S: NoteStore> NotesSession<S> {
         state.search_selected = next.rem_euclid(count as i32) as usize;
     }
 
+    /// Open the outline overlay for the selected note's headings.
+    pub fn begin_outline(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        state.search_mode = None;
+        state.search_query.clear();
+        state.search_results.clear();
+        state.search_selected = 0;
+        state.tag_filter_editing = false;
+        let source = if state.editing {
+            state.draft.clone()
+        } else {
+            state.source.clone()
+        };
+        state.outline_entries = crate::markdown::extract_headings(&source);
+        state.outline_selected = 0;
+        let cursor_line = state.cursor.line;
+        if let Some((idx, _)) = state
+            .outline_entries
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, heading)| heading.line <= cursor_line)
+        {
+            state.outline_selected = idx;
+        }
+        state.outline_open = true;
+    }
+
+    /// Close the outline overlay.
+    pub fn cancel_outline(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        state.outline_open = false;
+        state.outline_entries.clear();
+        state.outline_selected = 0;
+    }
+
+    /// Move the highlighted outline heading, wrapping around the list.
+    pub fn move_outline_selection(&self, direction: i32) {
+        let mut state = self.state.lock().expect("notes state lock");
+        let count = state.outline_entries.len();
+        if count == 0 {
+            state.outline_selected = 0;
+            return;
+        }
+        let next = state.outline_selected as i32 + direction;
+        state.outline_selected = next.rem_euclid(count as i32) as usize;
+    }
+
+    /// Jump to the highlighted heading and close the outline overlay.
+    pub fn open_selected_outline_heading(&self) {
+        let (line, was_open) = {
+            let state = self.state.lock().expect("notes state lock");
+            (
+                state
+                    .outline_entries
+                    .get(state.outline_selected)
+                    .map(|heading| heading.line),
+                state.outline_open,
+            )
+        };
+        if !was_open {
+            return;
+        }
+        self.cancel_outline();
+        if let Some(line) = line {
+            self.cursor_to_line(line);
+        }
+    }
+
     /// Recompute the unified search results for the current query: fuzzy
     /// title/alias/tag hits ranked first, body hits merged in (regex
     /// queries search bodies only). An empty query lists every note.
@@ -1467,6 +1553,10 @@ impl<S: NoteStore> NotesSession<S> {
             NotesCommand::OpenSearchResult => self.open_selected_search_result().await?,
             NotesCommand::CancelSearch => self.cancel_search(),
             NotesCommand::RunSearch => self.run_search().await?,
+            NotesCommand::BeginOutline => self.begin_outline(),
+            NotesCommand::MoveOutlineSelection(direction) => self.move_outline_selection(direction),
+            NotesCommand::OpenOutlineHeading => self.open_selected_outline_heading(),
+            NotesCommand::CancelOutline => self.cancel_outline(),
             NotesCommand::BeginPropertyEdit(key) => self.begin_property_edit(key),
             NotesCommand::SetPropertyDraft(text) => self.set_property_draft(text),
             NotesCommand::PushPropertyChar(text) => self.push_property_text(&text),

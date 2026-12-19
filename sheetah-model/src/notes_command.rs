@@ -38,6 +38,10 @@ pub enum NotesCommand {
     OpenSearchResult,
     CancelSearch,
     RunSearch,
+    BeginOutline,
+    MoveOutlineSelection(i32),
+    OpenOutlineHeading,
+    CancelOutline,
     BeginPropertyEdit(FrontmatterKey),
     SetPropertyDraft(String),
     PushPropertyChar(String),
@@ -103,6 +107,9 @@ pub fn notes_key_action(
         if keys.notes.full_text_search.matches(key, true, shift, false) {
             return NotesKeyAction::Command(NotesCommand::BeginFullTextSearch);
         }
+        if keys.notes.outline.matches(key, true, shift, false) {
+            return NotesKeyAction::Command(NotesCommand::BeginOutline);
+        }
         return match (editing, key) {
             (true, "v") => NotesKeyAction::Paste,
             (true, "a") => NotesKeyAction::Command(NotesCommand::SelectAll),
@@ -127,6 +134,13 @@ pub fn notes_key_action(
                 )),
                 None => NotesKeyAction::Ignore,
             },
+        },
+        NotesInputMode::Outline => match key {
+            "enter" => NotesKeyAction::Command(NotesCommand::OpenOutlineHeading),
+            "escape" => NotesKeyAction::Command(NotesCommand::CancelOutline),
+            "up" => NotesKeyAction::Command(NotesCommand::MoveOutlineSelection(-1)),
+            "down" => NotesKeyAction::Command(NotesCommand::MoveOutlineSelection(1)),
+            _ => NotesKeyAction::Ignore,
         },
         NotesInputMode::TagFilter => match key {
             "enter" => NotesKeyAction::Command(NotesCommand::ApplyTagFilter),

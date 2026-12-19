@@ -1,7 +1,7 @@
 use crate::markdown::{
-    ColumnAlignment, InlineStyle, MarkdownDocument, MarkdownLine, MarkdownLineKind, TaskMarker,
-    looks_like_markdown, render_markdown, render_markdown_cached, rendered_source_lines,
-    toggle_task_marker,
+    ColumnAlignment, InlineStyle, MarkdownDocument, MarkdownLine, MarkdownLineKind, NoteHeading,
+    TaskMarker, extract_headings, looks_like_markdown, render_markdown, render_markdown_cached,
+    rendered_source_lines, toggle_task_marker,
 };
 
 #[test]
@@ -49,12 +49,10 @@ fn renders_headings_lists_and_quotes() {
 fn renders_strikethrough() {
     let doc = render_markdown("Plan ~~cancelled~~ confirmed");
     assert_eq!(doc.plain_text(), "Plan cancelled confirmed");
-    assert!(
-        doc.lines[0]
-            .spans
-            .iter()
-            .any(|span| span.text == "cancelled" && span.style.contains(InlineStyle::STRIKETHROUGH))
-    );
+    assert!(doc.lines[0]
+        .spans
+        .iter()
+        .any(|span| span.text == "cancelled" && span.style.contains(InlineStyle::STRIKETHROUGH)));
 }
 
 #[test]
@@ -633,4 +631,44 @@ fn bad_sheetah_table_fences_keep_the_error_visible() {
     let text = line.plain_text();
     assert!(text.contains("table embed error"), "{text}");
     assert!(text.contains("table: is required"), "{text}");
+}
+
+#[test]
+fn extract_headings_finds_atx_headings_and_ignores_fences() {
+    let source = "# Title\n\ntext\n\n## Section\n```\n# not a heading\n```\n### Sub *em*\n";
+    let headings = extract_headings(source);
+    assert_eq!(
+        headings,
+        vec![
+            NoteHeading {
+                level: 1,
+                text: "Title".to_owned(),
+                line: 0,
+            },
+            NoteHeading {
+                level: 2,
+                text: "Section".to_owned(),
+                line: 4,
+            },
+            NoteHeading {
+                level: 3,
+                text: "Sub *em*".to_owned(),
+                line: 8,
+            },
+        ]
+    );
+}
+
+#[test]
+fn extract_headings_ignores_closing_hashes_and_requires_space() {
+    let source = "## Heading ##\n#NoSpace\n####### TooDeep\n####    \n";
+    let headings = extract_headings(source);
+    assert_eq!(
+        headings,
+        vec![NoteHeading {
+            level: 2,
+            text: "Heading".to_owned(),
+            line: 0,
+        }]
+    );
 }

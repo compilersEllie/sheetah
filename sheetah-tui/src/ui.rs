@@ -717,7 +717,7 @@ pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16, palette: P
         .split(vertical[1]);
     draw_notes_sidebar(frame, state, body[0], palette);
     let visible = body[1].height as usize;
-    let scroll = if state.search_mode.is_some() {
+    let scroll = if state.search_mode.is_some() || state.outline_open {
         0
     } else if state.editing {
         state.cursor.line.saturating_sub(visible / 2) as u16
@@ -726,6 +726,8 @@ pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16, palette: P
     };
     let lines = if state.search_mode.is_some() {
         note_search_lines(state, palette)
+    } else if state.outline_open {
+        note_outline_lines(state, palette)
     } else {
         note_live_lines(state, palette)
     };
@@ -757,8 +759,9 @@ pub fn notes_help_line(state: &NotesState) -> &'static str {
         }
         NotesInputMode::TagFilter => "type #tag  Enter apply  Esc cancel",
         NotesInputMode::Search => "type to search  ↑↓ move  Enter open  Esc close",
+        NotesInputMode::Outline => "↑↓ heading  Enter jump  Esc close  Ctrl+O outline",
         _ => {
-            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  f follow  d delete  Ctrl+Z undo  Tab tables  q quit"
+            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  f follow  o outline  d delete  Ctrl+Z undo  Tab tables  q quit"
         }
     }
 }
@@ -991,6 +994,41 @@ fn push_styled(spans: &mut Vec<(String, Style)>, text: String, style: Style) {
 }
 
 /// The unified search panel: query, ranked hits, and footer hints.
+pub fn note_outline_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(Span::styled(
+        "Outline",
+        Style::default()
+            .fg(palette.muted_foreground)
+            .add_modifier(Modifier::BOLD),
+    ))];
+    if state.outline_entries.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "No headings in this note.",
+            Style::default().fg(palette.muted_foreground),
+        )));
+        return lines;
+    }
+    for (index, heading) in state.outline_entries.iter().enumerate() {
+        let selected = index == state.outline_selected;
+        let indent = "  ".repeat(heading.level.saturating_sub(1) as usize);
+        let label = format!(
+            "{}{} {}",
+            indent,
+            "#".repeat(heading.level as usize),
+            heading.text
+        );
+        let style = if selected {
+            Style::default()
+                .fg(palette.background)
+                .bg(palette.foreground)
+        } else {
+            Style::default().fg(palette.foreground)
+        };
+        lines.push(Line::from(Span::styled(label, style)));
+    }
+    lines
+}
+
 pub fn note_search_lines(state: &NotesState, palette: Palette) -> Vec<Line<'static>> {
     let placeholder = search_placeholder(state);
     let query = if state.search_query.is_empty() {

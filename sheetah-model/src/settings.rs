@@ -699,6 +699,7 @@ pub struct NotesKeybindings {
     pub save: KeyChord,
     pub quick_switch: KeyChord,
     pub full_text_search: KeyChord,
+    pub outline: KeyChord,
     pub new_note: KeyChord,
 }
 
@@ -708,6 +709,7 @@ impl Default for NotesKeybindings {
             save: KeyChord::ctrl("s"),
             quick_switch: KeyChord::ctrl("p"),
             full_text_search: KeyChord::ctrl("f"),
+            outline: KeyChord::ctrl("o"),
             new_note: KeyChord::plain("n"),
         }
     }
@@ -719,6 +721,7 @@ impl NotesKeybindings {
             ("save", &self.save),
             ("quick_switch", &self.quick_switch),
             ("full_text_search", &self.full_text_search),
+            ("outline", &self.outline),
             ("new_note", &self.new_note),
         ]
     }
