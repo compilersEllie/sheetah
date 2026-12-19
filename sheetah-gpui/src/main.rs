@@ -1,3 +1,4 @@
+mod app;
 mod fonts;
 mod frontend;
 mod icons;
@@ -15,70 +16,27 @@ use gpui::{
 };
 use gpui_platform::application;
 use notify::Watcher as _;
-use sheetah_model::frontend::ColumnKind;
-use sheetah_model::frontend::FileNoteStore;
-use sheetah_model::frontend::TableId;
-use sheetah_model::frontend::{byte_offset, selection_range, CursorMovement};
 use sheetah_model::frontend::{
-    close_tab, column_editor_heading, column_type_dropdown_label, command_step_signature,
-    csv_file_name_for_table, filter_draft_line, frontmatter_panel_value, is_markdown_path,
-    note_link_label, notes_status_line, open_or_activate_tab, ordered_entry_indexes, record_recent,
-    search_empty_message, search_hit_detail, search_placeholder, selected_cell_address,
-    spreadsheet_status_line, table_title, toggle_pin, ColorMode, FilePickerMode, KeyModifiers,
-    Keybindings, Settings,
-};
-use sheetah_model::frontend::{
-    render_markdown_cached, strip_task_marker, task_indent, ColumnAlignment, InlineStyle,
-    MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, TaskMarker,
+    byte_offset, close_tab, column_editor_heading, column_type_dropdown_label,
+    command_step_signature, csv_file_name_for_table, filter_draft_line, frontmatter_panel_value,
+    is_markdown_path, note_link_label, notes_status_line, open_or_activate_tab,
+    ordered_entry_indexes, record_recent, render_markdown_cached, search_empty_message,
+    search_hit_detail, search_placeholder, selected_cell_address, selection_range,
+    spreadsheet_status_line, strip_task_marker, table_title, task_indent, toggle_pin, ColorMode,
+    ColumnAlignment, ColumnKind, Command, CommandPalette, CommandStep, CursorMovement,
+    FileNoteStore, FilePickerMode, FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers,
+    Keybindings, LinkKind, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId,
+    NodeKind, NoteId, NoteSummary, NoteTransclusion, NotesInputMode, NotesState, PathPrompt,
+    Settings, SpreadsheetSession, SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition,
+    ViewId, WorkspaceTree,
 };
 #[cfg(test)]
 use sheetah_model::frontend::{ColumnEditor, NoteLink, NotesSearchMode};
-use sheetah_model::frontend::{Command, CommandPalette, CommandStep, Key};
-use sheetah_model::frontend::{FrontmatterKey, LinkKind, NoteId, NoteSummary};
-use sheetah_model::frontend::{InputMode, PathPrompt, SpreadsheetSession, SpreadsheetState};
-use sheetah_model::frontend::{NodeId, NodeKind, TreeView, WorkspaceTree};
-use sheetah_model::frontend::{NoteTransclusion, NotesInputMode, NotesState};
-use sheetah_model::frontend::{ViewDefinition, ViewId};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Which top-level view the window shows. All views share the window chrome and focus handling.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum AppView {
-    Tables,
-    Notes,
-    Settings,
-}
-
-/// One open document (or the Settings page), mirroring the Parallax shell's tabs: tabs are
-/// documents, not modes — opening a note or table activates its tab instead of just switching
-/// the pane.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum OpenTab {
-    Table(TableId),
-    Note(NoteId),
-    Settings,
-}
-
-/// The tab-strip label for one tab: the table or note title, falling back to a generic name
-/// while the session has not loaded it yet. (Tab-list operations and the table-title fallback
-/// are the shared model presentation helpers.)
-fn tab_title(
-    tab: &OpenTab,
-    tables: &[sheetah_model::frontend::TableSummary],
-    notes: &[NoteSummary],
-) -> String {
-    match tab {
-        OpenTab::Table(id) => table_title(tables, *id),
-        OpenTab::Note(id) => notes
-            .iter()
-            .find(|note| &note.id == id)
-            .map(|note| note.title.clone())
-            .unwrap_or_else(|| id.as_str().to_owned()),
-        OpenTab::Settings => "Settings".to_string(),
-    }
-}
+use crate::app::{tab_title, AppView, OpenTab};
 
 struct SheetahApp {
     workspace: sheetah_model::frontend::WorkspaceSession<FileNoteStore>,

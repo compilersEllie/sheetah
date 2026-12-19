@@ -1,3 +1,7 @@
+//! Tables: named, typed data containers with a schema, rows, and column optics.
+//!
+//! A [`Table`] pairs a [`Shape`] (columns) with 2D cell values and per-column optic ids.
+
 use crate::error::{Result, SheetahError};
 use crate::shape::Shape;
 use crate::{editor::Pos, optic::OpticId};

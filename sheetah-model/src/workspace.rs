@@ -1,3 +1,7 @@
+//! Workspace composition: backends, tables, and persisted workspace configuration.
+//!
+//! [`Workspace`] owns the configured backends and loaded tables and coordinates persistence.
+
 use crate::backend::{Backend, BackendKind, BackendOptions};
 use crate::error::{Result, SheetahError};
 use crate::settings::{BackendConfig, WorkspaceConfig};
