@@ -3152,6 +3152,97 @@ impl SpreadsheetSession {
                 Ok(())
             }
             "backend.switch" => self.switch_backend(&answers[0]).await,
+            "keybindings.lookup" => {
+                let settings = crate::settings::Settings::load().unwrap_or_default();
+                let mut state = self.state.lock().expect("session state lock");
+                if answers.first().map(String::as_str) == Some("by_command") {
+                    let scope = answers.get(1).map(String::as_str).unwrap_or("");
+                    let action = answers.get(2).map(String::as_str).unwrap_or("");
+                    let chord = settings
+                        .keybindings
+                        .entries()
+                        .into_iter()
+                        .find(|e| e.scope == scope && e.action == action)
+                        .map(|e| e.chord.to_string());
+                    state.status = match chord {
+                        Some(chord) => format!("{scope}.{action} = {chord}"),
+                        None => format!("error: unknown keybinding {scope}.{action}"),
+                    };
+                } else {
+                    let scope = answers.get(1).map(String::as_str).unwrap_or("");
+                    let chord_text = answers.get(2).map(String::as_str).unwrap_or("");
+                    match chord_text.parse::<crate::settings::KeyChord>() {
+                        Ok(chord) => {
+                            let actions = settings.keybindings.actions_for_chord(scope, &chord);
+                            state.status = if actions.is_empty() {
+                                format!("{scope} {chord}: (unbound)")
+                            } else {
+                                format!("{scope} {chord} -> {}", actions.join(", "))
+                            };
+                        }
+                        Err(err) => state.status = format!("error: {err}"),
+                    }
+                }
+                Ok(())
+            }
+            "keybindings.set" => {
+                let scope = answers.first().cloned().unwrap_or_default();
+                let action = answers.get(1).cloned().unwrap_or_default();
+                let chord_text = answers.get(2).cloned().unwrap_or_default();
+                let target = answers.get(3).cloned().unwrap_or_default();
+                let chord = match chord_text.parse::<crate::settings::KeyChord>() {
+                    Ok(chord) => chord,
+                    Err(err) => {
+                        self.state.lock().expect("session state lock").status =
+                            format!("error: {err}");
+                        return Ok(());
+                    }
+                };
+                let mut settings = crate::settings::Settings::load().unwrap_or_default();
+                if let Err(err) = settings
+                    .keybindings
+                    .set_binding(&scope, &action, chord.clone())
+                {
+                    self.state.lock().expect("session state lock").status = format!("error: {err}");
+                    return Ok(());
+                }
+                let conflicts = settings.keybindings.conflicts();
+                let conflict_note = conflicts
+                    .iter()
+                    .find(|c| c.scope == scope && c.chord == chord.to_string())
+                    .map(|c| format!(" (conflicts: {})", c.actions.join(", ")))
+                    .unwrap_or_default();
+                let workspace_dir = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .workspace_dir
+                    .clone();
+                let save_result = if target == "workspace" {
+                    if let Some(dir) = workspace_dir {
+                        crate::settings::WorkspaceConfig::update_at(&dir, |s| {
+                            let _ = s.keybindings.set_binding(&scope, &action, chord.clone());
+                        })
+                    } else {
+                        Err(crate::error::SheetahError::SettingsError(
+                            "no workspace directory".to_string(),
+                        ))
+                    }
+                } else {
+                    crate::settings::Settings::update_global(|s| {
+                        let _ = s.keybindings.set_binding(&scope, &action, chord.clone());
+                    });
+                    Ok(())
+                };
+                let mut state = self.state.lock().expect("session state lock");
+                state.status = match save_result {
+                    Ok(()) => {
+                        format!("keybinding {scope}.{action} = {chord} ({target}){conflict_note}")
+                    }
+                    Err(err) => format!("error: {err}"),
+                };
+                Ok(())
+            }
             "appearance.theme" => {
                 // The palette is shell-global rendering state, not session
                 // state: record the chosen stem for the frontend to pick up
@@ -4049,6 +4140,20 @@ impl SpreadsheetSession {
             Command::BeginFilterAt(column) => self.begin_filter(column),
             Command::BeginTagFilter => self.begin_tag_filter(),
             Command::ClearTagFilter => self.clear_tag_filter().await?,
+            Command::ShowKeybindingConflicts => {
+                let settings = crate::settings::Settings::load().unwrap_or_default();
+                let conflicts = settings.keybindings.conflicts();
+                let mut state = self.state.lock().expect("session state lock");
+                state.status = if conflicts.is_empty() {
+                    "no keybinding conflicts".to_string()
+                } else {
+                    let parts: Vec<String> = conflicts
+                        .iter()
+                        .map(|c| format!("{}:{} -> {}", c.scope, c.chord, c.actions.join(",")))
+                        .collect();
+                    format!("conflicts: {}", parts.join("; "))
+                };
+            }
             Command::CreateTable => self.create_table().await?,
             Command::BeginRename => self.begin_rename(),
             Command::BeginImportCsv => self.begin_import_csv(),
