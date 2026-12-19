@@ -125,6 +125,8 @@ pub enum Command {
     BeginTagFilter,
     /// Clear the active table tag filter.
     ClearTagFilter,
+    /// Show keybinding conflicts in the status line.
+    ShowKeybindingConflicts,
     CreateTable,
     BeginRename,
     BeginImportCsv,
@@ -414,6 +416,24 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             id: "theme.switch",
             label: "Switch theme…",
             command: Command::BeginMultiStep("appearance.theme"),
+            context: Always,
+        },
+        PaletteEntry {
+            id: "keybindings.lookup",
+            label: "Look up keybinding…",
+            command: Command::BeginMultiStep("keybindings.lookup"),
+            context: Always,
+        },
+        PaletteEntry {
+            id: "keybindings.set",
+            label: "Set keybinding…",
+            command: Command::BeginMultiStep("keybindings.set"),
+            context: Always,
+        },
+        PaletteEntry {
+            id: "keybindings.conflicts",
+            label: "Show keybinding conflicts",
+            command: Command::ShowKeybindingConflicts,
             context: Always,
         },
         PaletteEntry {
@@ -796,6 +816,38 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
                 )
             })
         }
+        "keybindings.lookup" => Some(step(
+            "keybindings.lookup",
+            "Look up keybinding",
+            "Look up by",
+            vec![
+                StepOption {
+                    label: "Command (show its hotkey)".to_string(),
+                    value: "by_command".to_string(),
+                },
+                StepOption {
+                    label: "Hotkey (show its command)".to_string(),
+                    value: "by_hotkey".to_string(),
+                },
+            ],
+            false,
+        )),
+        "keybindings.set" => Some(step(
+            "keybindings.set",
+            "Set keybinding",
+            "Scope",
+            vec![
+                StepOption {
+                    label: "Grid".to_string(),
+                    value: "grid".to_string(),
+                },
+                StepOption {
+                    label: "Notes".to_string(),
+                    value: "notes".to_string(),
+                },
+            ],
+            false,
+        )),
         "workspace.create" => Some(CommandStep {
             flow_id: "workspace.create",
             title: "Create workspace",
@@ -848,6 +900,48 @@ fn export_step_options(state: &SpreadsheetState) -> Vec<StepOption> {
         .map(|table| StepOption {
             label: table.name.clone(),
             value: format!("{backend}\u{1}{}", table.id.raw()),
+        })
+        .collect()
+}
+
+fn keybinding_action_options(scope: &str) -> Vec<StepOption> {
+    let names: &[&str] = match scope {
+        "grid" => &[
+            "quit",
+            "save",
+            "edit_cell",
+            "column_editor",
+            "cycle_sort",
+            "filter",
+            "tag_filter",
+            "import_csv",
+            "export_csv",
+            "new_table",
+            "rename_table",
+            "delete_table",
+            "add_row",
+            "add_column",
+            "next_table",
+            "previous_table",
+            "next_view",
+            "delete_row",
+            "delete_column",
+            "insert_row",
+            "insert_column",
+            "move_column_left",
+            "move_column_right",
+            "command_palette",
+            "undo",
+            "redo",
+        ],
+        "notes" => &["save", "quick_switch", "full_text_search", "new_note"],
+        _ => &[],
+    };
+    names
+        .iter()
+        .map(|name| StepOption {
+            label: (*name).to_string(),
+            value: (*name).to_string(),
         })
         .collect()
 }
@@ -942,6 +1036,96 @@ pub fn next_command_step(
                 StepOption {
                     label: "Database (backend)".to_string(),
                     value: "backend".to_string(),
+                },
+            ],
+            false,
+            false,
+        )),
+        "keybindings.lookup" if answers.len() == 1 && answers[0] == "by_command" => Some(follow(
+            "keybindings.lookup",
+            "Look up keybinding",
+            "Scope",
+            answers,
+            vec![
+                StepOption {
+                    label: "Grid".to_string(),
+                    value: "grid".to_string(),
+                },
+                StepOption {
+                    label: "Notes".to_string(),
+                    value: "notes".to_string(),
+                },
+            ],
+            false,
+            false,
+        )),
+        "keybindings.lookup" if answers.len() == 1 && answers[0] == "by_hotkey" => Some(follow(
+            "keybindings.lookup",
+            "Look up keybinding",
+            "Scope",
+            answers,
+            vec![
+                StepOption {
+                    label: "Grid".to_string(),
+                    value: "grid".to_string(),
+                },
+                StepOption {
+                    label: "Notes".to_string(),
+                    value: "notes".to_string(),
+                },
+            ],
+            false,
+            false,
+        )),
+        "keybindings.lookup" if answers.len() == 2 && answers[0] == "by_command" => Some(follow(
+            "keybindings.lookup",
+            "Look up keybinding",
+            "Command/action",
+            answers.clone(),
+            keybinding_action_options(&answers[1]),
+            false,
+            false,
+        )),
+        "keybindings.lookup" if answers.len() == 2 && answers[0] == "by_hotkey" => Some(follow(
+            "keybindings.lookup",
+            "Look up keybinding",
+            "Hotkey (e.g. ctrl+s, enter, :)",
+            answers,
+            Vec::new(),
+            true,
+            false,
+        )),
+        "keybindings.set" if answers.len() == 1 => Some(follow(
+            "keybindings.set",
+            "Set keybinding",
+            "Command/action",
+            answers.clone(),
+            keybinding_action_options(&answers[0]),
+            false,
+            false,
+        )),
+        "keybindings.set" if answers.len() == 2 => Some(follow(
+            "keybindings.set",
+            "Set keybinding",
+            "New hotkey (e.g. ctrl+s, enter, :)",
+            answers,
+            Vec::new(),
+            true,
+            false,
+        )),
+        "keybindings.set" if answers.len() == 3 => Some(follow(
+            "keybindings.set",
+            "Set keybinding",
+            "Save to",
+            answers,
+            vec![
+                StepOption {
+                    label: "Device settings (global)".to_string(),
+                    value: "global".to_string(),
+                },
+                StepOption {
+                    label: "Workspace settings".to_string(),
+                    value: "workspace".to_string(),
                 },
             ],
             false,

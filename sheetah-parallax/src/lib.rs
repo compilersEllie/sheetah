@@ -11,7 +11,7 @@ mod capability;
 
 use markdown_editor::{cell_plain, invalid_cells_for_kind, is_table_divider};
 use parallax::gpui::{
-    Autocapitalize, FontWeight, InteractiveElement, PathPromptOptions, Subscription,
+    Autocapitalize, FontWeight, InteractiveElement, KeyDownEvent, PathPromptOptions, Subscription,
     TextInputAction, TextInputConfiguration, transparent_black,
 };
 use parallax::prelude::*;
@@ -5888,6 +5888,42 @@ impl Demo {
                 ),
             )
             .child(div().h(px(1.)).bg(cx.theme().colors.border))
+            .child(div().text_sm().w_full().min_w_0().child("Keybindings"))
+            .child(
+                div().text_sm().w_full().min_w_0().text_color(cx.theme().colors.muted_foreground).child(
+                    "Look up or change hotkeys. Changes can be saved to device (global) or workspace settings.",
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(Button::new("kb-lookup").size(ControlSize::Small).child("Look up…").on_click(cx.listener(|this, _, _window, cx| {
+                        this.run_command(Command::BeginMultiStep("keybindings.lookup"), cx);
+                    })))
+                    .child(Button::new("kb-set").size(ControlSize::Small).child("Set…").on_click(cx.listener(|this, _, _window, cx| {
+                        this.run_command(Command::BeginMultiStep("keybindings.set"), cx);
+                    })))
+                    .child(Button::new("kb-conflicts").size(ControlSize::Small).child("Conflicts").on_click(cx.listener(|this, _, _window, cx| {
+                        this.run_command(Command::ShowKeybindingConflicts, cx);
+                    }))),
+            )
+            .child({
+                let settings = sheetah_model::frontend::Settings::load().unwrap_or_default();
+                let conflicts = settings.keybindings.conflicts();
+                let conflict_text = if conflicts.is_empty() {
+                    "No keybinding conflicts.".to_string()
+                } else {
+                    conflicts.iter().map(|c| format!("{}:{} -> {}", c.scope, c.chord, c.actions.join(", "))).collect::<Vec<_>>().join("; ")
+                };
+                let mut rows: Vec<AnyElement> = Vec::new();
+                rows.push(div().text_sm().text_color(cx.theme().colors.muted_foreground).child(conflict_text).into_any_element());
+                for entry in settings.keybindings.entries() {
+                    rows.push(div().text_sm().child(format!("{}.{} = {}", entry.scope, entry.action, entry.chord)).into_any_element());
+                }
+                ScrollView::new("keybindings-list").max_h(px(180.)).child(div().flex().flex_col().gap_1().children(rows))
+            })
+            .child(div().h(px(1.)).bg(cx.theme().colors.border))
             .child(div().text_sm().w_full().min_w_0().child("Storage"))
             .child(
                 div().text_sm().w_full().min_w_0().child(
@@ -6442,6 +6478,201 @@ impl Demo {
     }
 }
 
+impl Demo {
+    fn run_command(&mut self, command: Command, cx: &mut Context<Self>) {
+        let session = self.workspace.spreadsheet().clone();
+        self.run_on_worker(
+            cx,
+            async move {
+                let _ = session.dispatch(command).await;
+            },
+            |this, cx, ()| {
+                this.pending_cell_sync = true;
+                cx.notify();
+            },
+        );
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let key_char = event.keystroke.key_char.as_deref();
+        let modifiers = event.keystroke.modifiers;
+        let ctrl = modifiers.control || modifiers.platform;
+        let blocked = modifiers.alt || modifiers.function;
+        if blocked {
+            return;
+        }
+        let palette_open = self
+            .workspace
+            .spreadsheet()
+            .state()
+            .command_palette
+            .is_some()
+            || self.workspace.spreadsheet().state().command_step.is_some()
+            || self.palette_flow.is_some()
+            || self
+                .workspace
+                .notes()
+                .with_state(|s| s.search_mode.is_some())
+            || self
+                .workspace
+                .spreadsheet()
+                .with_state(|s| s.tag_filter_editing);
+        let grid_editing = self.workspace.spreadsheet().state().input_mode()
+            != sheetah_model::frontend::InputMode::Grid;
+        let note_active = matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_)));
+        let sheet_active = matches!(self.tabs.get(self.active_tab), Some(Pane::Sheet(_)));
+
+        // Ctrl/cmd shortcuts (keyboard support for Parallax).
+        if ctrl {
+            let Some(ch) = key_char.or(Some(key)).and_then(|s| s.chars().next()) else {
+                return;
+            };
+            let lower = ch.to_ascii_lowercase();
+            if note_active {
+                match lower {
+                    's' => {
+                        let notes = self.workspace.notes().clone();
+                        self.run_on_worker(
+                            cx,
+                            async move {
+                                let _ = notes
+                                    .dispatch(
+                                        sheetah_model::notes_command::NotesCommand::CommitEdit,
+                                    )
+                                    .await;
+                            },
+                            |_, cx, ()| cx.notify(),
+                        );
+                        return;
+                    }
+                    'f' => {
+                        self.open_note_search(cx);
+                        return;
+                    }
+                    'z' => {
+                        let notes = self.workspace.notes().clone();
+                        self.run_on_worker(
+                            cx,
+                            async move {
+                                let _ = notes
+                                    .dispatch(sheetah_model::notes_command::NotesCommand::Undo)
+                                    .await;
+                            },
+                            |_, cx, ()| cx.notify(),
+                        );
+                        return;
+                    }
+                    'y' => {
+                        let notes = self.workspace.notes().clone();
+                        self.run_on_worker(
+                            cx,
+                            async move {
+                                let _ = notes
+                                    .dispatch(sheetah_model::notes_command::NotesCommand::Redo)
+                                    .await;
+                            },
+                            |_, cx, ()| cx.notify(),
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if sheet_active || palette_open {
+                let k = sheetah_model::frontend::Key::char(lower);
+                let mods = sheetah_model::frontend::KeyModifiers {
+                    ctrl: true,
+                    ..Default::default()
+                };
+                let state = self.workspace.spreadsheet().state();
+                let settings = sheetah_model::frontend::Settings::load().unwrap_or_default();
+                if let Some(cmd) = settings.keybindings.command_for(&state, &k, mods) {
+                    self.run_command(cmd, cx);
+                    return;
+                }
+            }
+            return;
+        }
+
+        // Non-ctrl keys: palette navigation, or grid command-mode keys.
+        if palette_open {
+            match key.to_ascii_lowercase().as_str() {
+                "escape" => {
+                    self.run_command(Command::Cancel, cx);
+                }
+                "enter" => {
+                    self.run_command(Command::Commit, cx);
+                }
+                "up" => {
+                    self.run_command(
+                        Command::MoveSelection {
+                            columns: 0,
+                            rows: -1,
+                        },
+                        cx,
+                    );
+                }
+                "down" => {
+                    self.run_command(
+                        Command::MoveSelection {
+                            columns: 0,
+                            rows: 1,
+                        },
+                        cx,
+                    );
+                }
+                "tab" => { /* no palette preview toggle in this shell */ }
+                _ => {}
+            }
+            return;
+        }
+
+        if sheet_active && !grid_editing {
+            let mapped = match key.to_ascii_lowercase().as_str() {
+                "left" => Some(sheetah_model::frontend::Key::Left),
+                "right" => Some(sheetah_model::frontend::Key::Right),
+                "up" => Some(sheetah_model::frontend::Key::Up),
+                "down" => Some(sheetah_model::frontend::Key::Down),
+                "enter" => Some(sheetah_model::frontend::Key::Enter),
+                "escape" => Some(sheetah_model::frontend::Key::Escape),
+                "tab" => Some(sheetah_model::frontend::Key::Tab),
+                "backspace" => Some(sheetah_model::frontend::Key::Backspace),
+                "delete" => Some(sheetah_model::frontend::Key::Delete),
+                "home" => Some(sheetah_model::frontend::Key::Home),
+                "end" => Some(sheetah_model::frontend::Key::End),
+                "pageup" => None,
+                "pagedown" => None,
+                _ => {
+                    let s = key_char.unwrap_or(key);
+                    let mut chars = s.chars();
+                    let ch = chars.next();
+                    if let Some(ch) = ch {
+                        if chars.next().is_none() {
+                            Some(sheetah_model::frontend::Key::char(ch))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some(mapped) = mapped {
+                let state = self.workspace.spreadsheet().state();
+                if let Some(cmd) = sheetah_model::frontend::command_for_key(&state, &mapped) {
+                    self.run_command(cmd, cx);
+                }
+            }
+        }
+    }
+}
+
 impl Render for Demo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.starting {
@@ -6626,6 +6857,7 @@ impl Render for Demo {
                 this.selected_entry = None;
                 cx.notify();
             }))
+            .on_key_down(cx.listener(Self::handle_key_down))
             .on_action(cx.listener(|this, _a: &ConversionCancel, _window, cx| {
                 if let Some(id) = this.conversions.first().map(|c| c.id) {
                     this.conversion_cancel(id, cx);

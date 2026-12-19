@@ -952,6 +952,10 @@ impl SheetahApp {
         cx.spawn(async move |this, cx| {
             let _ = session.dispatch(command).await;
             this.update(cx, |this, cx| {
+                // Pick up keybinding changes saved by the keybindings flow.
+                if let Ok(s) = Settings::load() {
+                    this.settings.keybindings = s.keybindings;
+                }
                 // The `appearance.theme` flow records its choice on the
                 // session; pick it up here like the workspace switch.
                 if let Some(stem) = this.workspace.spreadsheet().take_theme_request() {
@@ -2399,6 +2403,66 @@ impl SheetahApp {
                     .text_color(theme.muted_foreground)
                     .child("System uses the OS document picker; In-app keeps the typed prompt."),
             )
+            .child(div().h(px(1.)).bg(theme.border))
+            .child(div().text_sm().child("Keybindings"))
+            .child(
+                div().text_sm().text_color(theme.muted_foreground).child(
+                    "Look up or change hotkeys. Save to device (global) or workspace settings.",
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(button(
+                        &theme,
+                        "Look up…",
+                        cx.listener(|this, _, _, cx| {
+                            this.run_command(Command::BeginMultiStep("keybindings.lookup"), cx);
+                        }),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Set…",
+                        cx.listener(|this, _, _, cx| {
+                            this.run_command(Command::BeginMultiStep("keybindings.set"), cx);
+                        }),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Conflicts",
+                        cx.listener(|this, _, _, cx| {
+                            this.run_command(Command::ShowKeybindingConflicts, cx);
+                        }),
+                    )),
+            )
+            .child({
+                let loaded = Settings::load().unwrap_or_default();
+                let conflicts = loaded.keybindings.conflicts();
+                let conflict_text = if conflicts.is_empty() {
+                    "No keybinding conflicts.".to_string()
+                } else {
+                    conflicts
+                        .iter()
+                        .map(|c| format!("{}:{} -> {}", c.scope, c.chord, c.actions.join(", ")))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                };
+                let mut list = div().id("keybindings-list").flex().flex_col().gap_1();
+                list = list.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(conflict_text),
+                );
+                for entry in loaded.keybindings.entries() {
+                    list = list.child(div().text_sm().child(format!(
+                        "{}.{} = {}",
+                        entry.scope, entry.action, entry.chord
+                    )));
+                }
+                list
+            })
             .child(div().h(px(1.)).bg(theme.border))
             .child(div().text_sm().child("Storage"))
             .child(storage)

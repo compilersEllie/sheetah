@@ -261,6 +261,9 @@ fn palette_entries_follow_the_active_table() {
             "workspace.switch",
             "workspace.create",
             "theme.switch",
+            "keybindings.lookup",
+            "keybindings.set",
+            "keybindings.conflicts",
             "notes.migrate"
         ]
     );

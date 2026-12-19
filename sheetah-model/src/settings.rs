@@ -673,6 +673,42 @@ impl GridKeybindings {
         ]
     }
 
+    pub fn set_binding(&mut self, action: &str, chord: KeyChord) -> Result<()> {
+        match action {
+            "quit" => self.quit = chord,
+            "save" => self.save = chord,
+            "edit_cell" => self.edit_cell = chord,
+            "column_editor" => self.column_editor = chord,
+            "cycle_sort" => self.cycle_sort = chord,
+            "filter" => self.filter = chord,
+            "tag_filter" => self.tag_filter = chord,
+            "import_csv" => self.import_csv = chord,
+            "export_csv" => self.export_csv = chord,
+            "new_table" => self.new_table = chord,
+            "rename_table" => self.rename_table = chord,
+            "delete_table" => self.delete_table = chord,
+            "add_row" => self.add_row = chord,
+            "add_column" => self.add_column = chord,
+            "next_table" => self.next_table = chord,
+            "previous_table" => self.previous_table = chord,
+            "next_view" => self.next_view = chord,
+            "delete_row" => self.delete_row = chord,
+            "delete_column" => self.delete_column = chord,
+            "insert_row" => self.insert_row = chord,
+            "insert_column" => self.insert_column = chord,
+            "move_column_left" => self.move_column_left = chord,
+            "move_column_right" => self.move_column_right = chord,
+            "command_palette" => self.command_palette = chord,
+            "undo" => self.undo = chord,
+            "redo" => self.redo = chord,
+            _ => {
+                return Err(settings_error(format!(
+                    "unknown grid keybinding action: {action}"
+                )));
+            }
+        }
+        Ok(())
+    }
     /// The command bound to `key` under `modifiers`, if any.
     pub fn command_for(&self, key: &Key, modifiers: KeyModifiers) -> Option<Command> {
         let name = key_name(key)?;
@@ -729,8 +765,22 @@ impl NotesKeybindings {
             .find(|(name, _)| *name == action)
             .map(|(_, chord)| chord)
     }
-}
 
+    pub fn set_binding(&mut self, action: &str, chord: KeyChord) -> Result<()> {
+        match action {
+            "save" => self.save = chord,
+            "quick_switch" => self.quick_switch = chord,
+            "full_text_search" => self.full_text_search = chord,
+            "new_note" => self.new_note = chord,
+            _ => {
+                return Err(settings_error(format!(
+                    "unknown notes keybinding action: {action}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
 /// All remappable keys, grouped by the view that owns them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -820,6 +870,23 @@ impl Keybindings {
         out
     }
 
+    pub fn set_binding(&mut self, scope: &str, action: &str, chord: KeyChord) -> Result<()> {
+        match scope {
+            "grid" => self.grid.set_binding(action, chord),
+            "notes" => self.notes.set_binding(action, chord),
+            _ => Err(settings_error(format!("unknown keybinding scope: {scope}"))),
+        }
+    }
+
+    /// Actions bound to `chord` in `scope` (reverse lookup).
+    pub fn actions_for_chord(&self, scope: &str, chord: &KeyChord) -> Vec<&'static str> {
+        let needle = chord.to_string();
+        self.entries()
+            .into_iter()
+            .filter(|entry| entry.scope == scope && entry.chord.to_string() == needle)
+            .map(|entry| entry.action)
+            .collect()
+    }
     /// Resolve a key press to a command. In the grid's command mode the configured bindings are
     /// authoritative (so rebinding a command frees its old key); navigation keys and every other
     /// mode keep the shared default keymap. Modified keys outside the grid's command mode are
