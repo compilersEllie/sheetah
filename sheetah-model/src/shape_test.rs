@@ -5,6 +5,7 @@ mod tests {
     use crate::schema::{ColumnKind, ColumnSchema};
     use crate::shape::*;
     use crate::value::ValueInfo;
+    use proptest::prelude::*;
     use stable_hash::crypto::CryptoStableHasher;
     use stable_hash::{FieldAddress, StableHash, StableHasher};
 
@@ -234,5 +235,87 @@ mod tests {
         assert!(!shape.remove_field(99));
         assert_eq!(shape.fields().len(), 1);
         Ok(())
+    }
+
+    #[test]
+    fn field_info_set_id_rejects_second_set() -> Result<()> {
+        let mut field = FieldInfo::new(0, None, ValueInfo::default());
+        field.set_id(7)?;
+        assert_eq!(*field.id(), 7);
+        assert!(field.set_id(8).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn dimension_move_field_rejects_out_of_range() {
+        let mut dim = Dimension::default();
+        dim.add(None, 1).unwrap();
+        assert!(dim.move_field(0, 2).is_err());
+        assert!(dim.move_field(2, 0).is_err());
+    }
+
+    #[test]
+    fn dimension_add_inserts_at_index_and_appends_out_of_bounds() -> Result<()> {
+        let mut dim = Dimension::default();
+        dim.add(None, 1)?;
+        dim.add(None, 3)?;
+        dim.add(Some(1), 2)?;
+        assert_eq!(dim.order(), &[1, 2, 3]);
+        dim.add(Some(99), 4)?;
+        assert_eq!(dim.order(), &[1, 2, 3, 4]);
+        Ok(())
+    }
+
+    #[test]
+    fn remove_clears_sort_entries_for_field() -> Result<()> {
+        let mut dim = Dimension::default();
+        dim.add(None, 1)?;
+        dim.add(None, 2)?;
+        dim.add_sort(1, SortOrder::Ascending);
+        dim.add_sort(2, SortOrder::Descending);
+        assert!(dim.remove(1));
+        assert_eq!(dim.order(), &[2]);
+        assert_eq!(dim.sort(), &[(2, SortOrder::Descending)]);
+        Ok(())
+    }
+
+    #[test]
+    fn field_name_validate_rejects_control_chars() {
+        assert!(FieldInfo::validate_name("bad\nname").is_err());
+        assert!(FieldInfo::validate_name("bad\tname").is_err());
+    }
+
+    proptest! {
+        #[test]
+        fn move_field_preserves_multiset(ids in prop::collection::vec(0u32..50, 1..20), from in 0usize..20, to in 0usize..20) {
+            let mut dim = Dimension::default();
+            for id in &ids { dim.add(None, *id).unwrap(); }
+            let mut expected = ids.clone();
+            let len = expected.len();
+            let from = from % len;
+            let to = to % len;
+            dim.move_field(from, to).unwrap();
+            let item = expected.remove(from);
+            expected.insert(to, item);
+            prop_assert_eq!(dim.order(), expected.as_slice());
+            prop_assert_eq!(dim.len(), Index::new(expected.len() as u32));
+        }
+
+        #[test]
+        fn remove_field_removes_all_order_and_sort_occurrences(
+            ids in prop::collection::vec(0u32..8, 0..20),
+            target in 0u32..8,
+        ) {
+            let mut dim = Dimension::default();
+            for id in &ids { dim.add(None, *id).unwrap(); }
+            dim.add_sort(target, SortOrder::Ascending);
+            let existed = ids.contains(&target);
+            prop_assert_eq!(dim.remove(target), existed);
+            prop_assert!(dim.order().iter().all(|id| *id != target));
+            prop_assert!(dim.sort().iter().all(|(id, _)| *id != target));
+            let expected: Vec<u32> = ids.into_iter().filter(|id| *id != target).collect();
+            prop_assert_eq!(dim.order(), expected.as_slice());
+            prop_assert!(!dim.remove(target));
+        }
     }
 }
