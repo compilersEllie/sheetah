@@ -142,6 +142,9 @@ mod workspace_session;
 #[cfg(test)]
 mod workspace_session_test;
 
+#[cfg(all(test, feature = "backend-memory", feature = "backend-sqlite"))]
+mod backend_parity_test;
+
 /// Internal modules re-exported for `sheetah-conformance` and other test crates when the
 /// `test-support` feature is enabled. Not part of the frontend contract.
 #[cfg(feature = "test-support")]
