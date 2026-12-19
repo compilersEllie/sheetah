@@ -2080,3 +2080,51 @@ async fn outline_lists_headings_and_jumps_to_selected_heading() {
     assert!(!state.outline_open);
     assert_eq!(state.cursor.line, 6);
 }
+
+#[tokio::test]
+async fn unlinked_mentions_match_title_and_aliases_case_insensitively() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    {
+        let mut notes = store.write().await;
+        notes
+            .put_note(
+                &note_id("Trip"),
+                "---\ntitle: Trip\naliases:\n  - Vacation\n---\n\nPlan.\n".to_owned(),
+            )
+            .await
+            .unwrap();
+        notes
+            .put_note(
+                &note_id("Packing"),
+                "---\ntitle: Packing\n---\n\nSee [[Trip]] for details.\n".to_owned(),
+            )
+            .await
+            .unwrap();
+        notes
+            .put_note(
+                &note_id("Journal"),
+                "---\ntitle: Journal\n---\n\nMy next vacation was great.\n".to_owned(),
+            )
+            .await
+            .unwrap();
+    }
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    session.select_note(note_id("Trip")).await.unwrap();
+
+    let state = session.state();
+    let backlink_titles: Vec<String> = state
+        .backlinks
+        .iter()
+        .map(|note| note.title.clone())
+        .collect();
+    let mention_titles: Vec<String> = state
+        .unlinked_mentions
+        .iter()
+        .map(|note| note.title.clone())
+        .collect();
+
+    assert_eq!(backlink_titles, vec!["Packing".to_owned()]);
+    assert_eq!(mention_titles, vec!["Journal".to_owned()]);
+}

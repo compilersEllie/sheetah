@@ -2147,8 +2147,8 @@ impl SheetahApp {
                 drawer = drawer.child(item);
             }
         }
-        if !notes.backlinks.is_empty() {
-            drawer = drawer.child(div().text_sm().child("Backlinks"));
+        if !notes.backlinks.is_empty() || !notes.unlinked_mentions.is_empty() {
+            drawer = drawer.child(div().text_sm().child("Mentions"));
             for backlink in &notes.backlinks {
                 let id = backlink.id.clone();
                 drawer = drawer.child(
@@ -2166,6 +2166,30 @@ impl SheetahApp {
                         }))
                         .child(icon(IconName::Backlink, theme.muted_foreground, 12.0))
                         .child(div().text_sm().child(backlink.title.clone())),
+                );
+            }
+            for mention in &notes.unlinked_mentions {
+                let id = mention.id.clone();
+                drawer = drawer.child(
+                    div()
+                        .id(format!("note-mention-{}", mention.id))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_hover))
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            this.select_note(id.clone(), cx);
+                        }))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child("~"),
+                        )
+                        .child(div().text_sm().child(mention.title.clone())),
                 );
             }
         }

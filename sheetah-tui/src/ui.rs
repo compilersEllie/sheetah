@@ -768,7 +768,8 @@ pub fn notes_help_line(state: &NotesState) -> &'static str {
 
 fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette: Palette) {
     let links_height = (state.links.len() as u16 + 2).min(area.height / 3);
-    let backlinks_height = (state.backlinks.len() as u16 + 2).min(area.height / 3);
+    let mention_count = state.backlinks.len() + state.unlinked_mentions.len();
+    let backlinks_height = (mention_count as u16 + 2).min(area.height / 3);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -829,15 +830,18 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
         chunks[1],
     );
 
-    let backlinks: Vec<ListItem> = state
+    let mut mentions: Vec<ListItem> = state
         .backlinks
         .iter()
         .map(|note| ListItem::new(format!("← {}", note.title)))
         .collect();
+    for note in &state.unlinked_mentions {
+        mentions.push(ListItem::new(format!("~ {}", note.title)));
+    }
     frame.render_widget(
-        List::new(backlinks).block(
+        List::new(mentions).block(
             Block::default()
-                .title(" Backlinks ")
+                .title(" Mentions ")
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(palette.border)),
         ),

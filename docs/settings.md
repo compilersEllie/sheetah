@@ -33,6 +33,7 @@ read, parsed, or validated is reported on stderr and the run continues with defa
       "save": "ctrl+s",
       "quick_switch": "ctrl+p",
       "full_text_search": "ctrl+f",
+      "outline": "ctrl+o",
       "new_note": "n"
     }
   }
@@ -144,8 +145,8 @@ Grid defaults:
 | `export_csv`      | `w`     | `undo`             | `ctrl+z` |
 |                    |         | `redo`             | `ctrl+shift+z` |
 
-Notes defaults: `save` `ctrl+s`, `quick_switch` `ctrl+p`, `full_text_search` `ctrl+f`, `new_note`
-`n`.
+Notes defaults: `save` `ctrl+s`, `quick_switch` `ctrl+p`, `full_text_search` `ctrl+f`,
+`outline` `ctrl+o`, `new_note` `n`.
 
 `keybindings.vim_mode` (bool, default `false`): vim-style navigation keys on top of the
 defaults, always contextually scoped like commands — in the grid's command mode `h`/`j`/`k`/`l`

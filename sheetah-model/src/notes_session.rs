@@ -63,6 +63,7 @@ pub struct PropertyEdit {
 #[derive(Clone, Debug, Default)]
 struct NoteView {
     backlinks: Vec<NoteSummary>,
+    unlinked_mentions: Vec<NoteSummary>,
     media_root: Option<PathBuf>,
     transclusions: BTreeMap<NoteUid, NoteTransclusion>,
 }
@@ -80,6 +81,8 @@ pub struct NotesState {
     pub draft: String,
     pub editing: bool,
     pub backlinks: Vec<NoteSummary>,
+    /// Notes that mention this note's title or aliases but do not link to it.
+    pub unlinked_mentions: Vec<NoteSummary>,
     /// Internal links and embeds parsed from the selected note's body.
     pub links: Vec<NoteLink>,
     /// Embedded notes shown inline, keyed by the target note's uid.
@@ -255,7 +258,7 @@ impl NotesState {
 
     /// Lazily refresh every cached [`NoteId`] label in visible state from the note list: a note
     /// renamed outside this session (or by it) keeps its uid, and holders of its id — selection,
-    /// backlinks, search hits, transclusions — pick up the new name here instead
+    /// backlinks, unlinked mentions, search hits, transclusions — pick up the new name here instead
     /// of matching on a stale slug. Uids with no list entry keep their last known label.
     fn refresh_labels(&mut self) {
         fn fresh<'a>(notes: &'a [NoteSummary], id: &NoteId) -> Option<&'a NoteSummary> {
@@ -270,6 +273,11 @@ impl NotesState {
         for backlink in &mut self.backlinks {
             if let Some(summary) = fresh(&self.notes, &backlink.id) {
                 backlink.id = summary.id.clone();
+            }
+        }
+        for mention in &mut self.unlinked_mentions {
+            if let Some(summary) = fresh(&self.notes, &mention.id) {
+                mention.id = summary.id.clone();
             }
         }
         for hit in &mut self.search_results {
@@ -295,6 +303,7 @@ impl NotesState {
         self.frontmatter = note.frontmatter.clone();
         self.property_edit = None;
         self.backlinks = view.backlinks;
+        self.unlinked_mentions = view.unlinked_mentions;
         self.media_root = view.media_root;
         self.transclusions = view.transclusions;
         self.editing = false;
@@ -315,6 +324,7 @@ impl NotesState {
         self.frontmatter = Frontmatter::default();
         self.property_edit = None;
         self.backlinks.clear();
+        self.unlinked_mentions.clear();
         self.transclusions.clear();
         self.media_root = None;
         self.editing = false;
@@ -324,11 +334,55 @@ impl NotesState {
     }
 }
 
+/// Find notes that mention the selected note's title or aliases in their body without linking to it.
+async fn unlinked_mentions<S: NoteStore>(
+    store: &S,
+    note: &ParsedNote,
+    backlinks: &[NoteSummary],
+) -> Result<Vec<NoteSummary>> {
+    let mut needles: Vec<String> = Vec::new();
+    let mut push = |value: &str| {
+        let trimmed = value.trim();
+        if trimmed.chars().count() < 2 {
+            return;
+        }
+        let lower = trimmed.to_lowercase();
+        if !needles.iter().any(|existing| existing == &lower) {
+            needles.push(lower);
+        }
+    };
+    push(note.title());
+    for alias in &note.frontmatter.aliases {
+        push(alias);
+    }
+    if needles.is_empty() {
+        return Ok(Vec::new());
+    }
+    let backlink_uids: std::collections::BTreeSet<NoteUid> =
+        backlinks.iter().map(|note| note.id.uid).collect();
+    let mut mentions = Vec::new();
+    for summary in store.list_notes().await? {
+        if summary.id.uid == note.id.uid || backlink_uids.contains(&summary.id.uid) {
+            continue;
+        }
+        let other = match store.get_note(&summary.id.uid).await {
+            Ok(other) => other,
+            Err(_) => continue,
+        };
+        let haystack = other.body.to_lowercase();
+        if needles.iter().any(|needle| haystack.contains(needle)) {
+            mentions.push(summary);
+        }
+    }
+    Ok(mentions)
+}
+
 /// Load everything derived from a note's stored context: backlinks, the media root, and the
 /// bodies of embedded notes. Transclusion is one level deep; embedded notes' own embeds are not
 /// expanded, which also makes cycles impossible.
 async fn load_note_view<S: NoteStore>(store: &S, note: &ParsedNote) -> Result<NoteView> {
     let backlinks = store.backlinks(&note.id.uid).await?;
+    let unlinked_mentions = unlinked_mentions(store, note, &backlinks).await?;
     let media_root = store.media_root();
     let mut transclusions = BTreeMap::new();
     for link in &note.links {
@@ -353,6 +407,7 @@ async fn load_note_view<S: NoteStore>(store: &S, note: &ParsedNote) -> Result<No
     }
     Ok(NoteView {
         backlinks,
+        unlinked_mentions,
         media_root,
         transclusions,
     })

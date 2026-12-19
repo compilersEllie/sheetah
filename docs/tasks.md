@@ -302,9 +302,10 @@ candidates.
 - [ ] **Wikilink autocomplete.** Suggest existing note titles/aliases (and
       create-on-confirm) while typing `[[`; model-backed so every shell shares
       candidates.
-- [ ] **Note outline / heading navigation.** TOC from Markdown headings with
+- [~] **Note outline / heading navigation.** TOC from Markdown headings with
       jump-to-heading; backlinks/unlinked-mentions pane surfacing notes that
-      mention a title without a link.
+      mention a title without a link. (Model + TUI/GPUI wired; Parallax overlay/
+      mentions UI and screenshots still pending.)
 - [ ] **Bulk attachment import (external files).** Import multiple external
       files into the vault/attachment store (picker/drag-drop/CLI path), with
       filename collision handling, content-hash dedupe, and per-file error
