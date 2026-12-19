@@ -87,6 +87,26 @@ async fn sqlite_backend_passes_check() {
     outcome.expect("sqlite backend probes");
 }
 
+#[test]
+fn matrix_parser_reads_frontend_columns() {
+    let doc = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../docs/feature_status.md"
+    ))
+    .expect("read feature_status.md");
+    let gpui = sheetah_conformance::matrix_frontend_feature_ids(&doc, "GPUI");
+    assert!(gpui.contains(&"grid".to_owned()));
+    assert!(gpui.contains(&"file-dialog".to_owned()));
+    assert!(!gpui.contains(&"quit".to_owned()));
+
+    let cli = sheetah_conformance::matrix_frontend_feature_ids(&doc, "CLI");
+    assert_eq!(cli, vec!["table-management", "notes-browse", "quit"]);
+
+    let parallax = sheetah_conformance::matrix_frontend_feature_ids(&doc, "Parallax");
+    assert!(parallax.contains(&"grid".to_owned()));
+    assert!(!parallax.contains(&"workspace-tree".to_owned()));
+}
+
 /// Minimal backend implementing only the required core: lists no features,
 /// so every probe must observe the graceful defaults.
 #[derive(Debug, Default)]

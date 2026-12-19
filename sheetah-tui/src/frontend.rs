@@ -65,6 +65,14 @@ impl Frontend for TuiFrontend {
 mod tests {
     use super::*;
 
+    fn feature_status_md() -> String {
+        std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../docs/feature_status.md"
+        ))
+        .expect("read docs/feature_status.md")
+    }
+
     #[test]
     fn cli_declares_exactly_its_matrix_capabilities() {
         let frontend = CliFrontend;
@@ -97,7 +105,9 @@ mod tests {
 
     #[test]
     fn cli_declaration_passes_conformance_check() {
-        sheetah_conformance::check_frontend(&CliFrontend);
+        let frontend = CliFrontend;
+        sheetah_conformance::check_frontend(&frontend);
+        sheetah_conformance::check_frontend_matches_matrix(&frontend, &feature_status_md());
     }
 
     #[test]
@@ -141,6 +151,8 @@ mod tests {
 
     #[test]
     fn tui_declaration_passes_conformance_check() {
-        sheetah_conformance::check_frontend(&TuiFrontend);
+        let frontend = TuiFrontend;
+        sheetah_conformance::check_frontend(&frontend);
+        sheetah_conformance::check_frontend_matches_matrix(&frontend, &feature_status_md());
     }
 }

@@ -24,8 +24,10 @@ const PARALLAX_FEATURES: &[FrontendFeature] = &[
     FrontendFeature::Grid,
     FrontendFeature::CellEditing,
     FrontendFeature::ColumnEditor,
+    FrontendFeature::TableTags,
     FrontendFeature::NotesBrowse,
     FrontendFeature::NotesEdit,
+    FrontendFeature::NotesSearch,
 ];
 
 impl Frontend for ParallaxFrontend {
@@ -42,6 +44,14 @@ impl Frontend for ParallaxFrontend {
 mod tests {
     use super::*;
 
+    fn feature_status_md() -> String {
+        std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../docs/feature_status.md"
+        ))
+        .expect("read docs/feature_status.md")
+    }
+
     #[test]
     fn parallax_declares_exactly_its_matrix_capabilities() {
         let frontend = ParallaxFrontend;
@@ -56,27 +66,32 @@ mod tests {
                 "grid",
                 "cell-editing",
                 "column-editor",
+                "table-tags",
                 "notes-browse",
-                "notes-edit"
+                "notes-edit",
+                "notes-search",
             ]
         );
         assert!(frontend.supports(FrontendFeature::ColumnEditor));
+        assert!(frontend.supports(FrontendFeature::TableTags));
+        assert!(frontend.supports(FrontendFeature::NotesSearch));
         assert!(
             !frontend.supports(FrontendFeature::TableManagement),
             "Parallax has no dedicated table switcher chrome yet"
         );
-        assert!(!frontend.supports(FrontendFeature::NotesSearch));
         assert!(!frontend.supports(FrontendFeature::Views));
     }
 
     #[test]
-    #[should_panic(expected = "feat: notes-search not implemented for parallax")]
+    #[should_panic(expected = "feat: views not implemented for parallax")]
     fn parallax_require_panics_for_unlisted_feature() {
-        ParallaxFrontend.require(FrontendFeature::NotesSearch);
+        ParallaxFrontend.require(FrontendFeature::Views);
     }
 
     #[test]
     fn parallax_declaration_passes_conformance_check() {
-        sheetah_conformance::check_frontend(&ParallaxFrontend);
+        let frontend = ParallaxFrontend;
+        sheetah_conformance::check_frontend(&frontend);
+        sheetah_conformance::check_frontend_matches_matrix(&frontend, &feature_status_md());
     }
 }

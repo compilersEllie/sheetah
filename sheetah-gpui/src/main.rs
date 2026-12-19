@@ -1,4 +1,5 @@
 mod fonts;
+mod frontend;
 mod icons;
 mod theme;
 

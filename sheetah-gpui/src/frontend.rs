@@ -48,6 +48,14 @@ impl Frontend for GpuiFrontend {
 mod tests {
     use super::*;
 
+    fn feature_status_md() -> String {
+        std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../docs/feature_status.md"
+        ))
+        .expect("read docs/feature_status.md")
+    }
+
     #[test]
     fn gpui_declares_exactly_its_matrix_capabilities() {
         let frontend = GpuiFrontend;
@@ -91,6 +99,8 @@ mod tests {
 
     #[test]
     fn gpui_declaration_passes_conformance_check() {
-        sheetah_conformance::check_frontend(&GpuiFrontend);
+        let frontend = GpuiFrontend;
+        sheetah_conformance::check_frontend(&frontend);
+        sheetah_conformance::check_frontend_matches_matrix(&frontend, &feature_status_md());
     }
 }
