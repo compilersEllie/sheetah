@@ -74,6 +74,25 @@ where
     }
 }
 
+fn row_values(data: &crate::value::Values2D, row_index: Index) -> Result<crate::value::Values> {
+    let cols = data.columns().raw();
+    let mut out = Vec::with_capacity(cols as usize);
+    for c in 0..cols {
+        out.push(data.get(Index::new(c), row_index)?.cloned());
+    }
+    Ok(out)
+}
+
+fn row_index_for_field(table: &crate::table::Table, field_id: u32) -> Option<Index> {
+    table
+        .shape
+        .rows
+        .order()
+        .iter()
+        .position(|id| *id == field_id)
+        .map(|ix| Index::new(ix as u32))
+}
+
 /// Apply a whole-backend snapshot into `cache` using row-level keep-both.
 ///
 /// v0 behavior (conservative, never silently overwrite):
@@ -97,33 +116,52 @@ pub async fn apply_snapshot_keep_both<C: Backend>(
         let id = table_snapshot.id();
         if existing.contains(&id) {
             // Row-level keep-both: detect diverging/shared row ids.
-            let local = cache.get(&id).await?;
+            let local = cache.get(&id).await?.clone();
             let local_rows: HashSet<u32> = local.shape.rows.order().iter().copied().collect();
-            let incoming_rows = table_snapshot.table.shape.rows.order();
-            for &row_id in incoming_rows {
+            let mut next_field_id = local
+                .shape
+                .columns
+                .order()
+                .iter()
+                .chain(local.shape.rows.order())
+                .copied()
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            let incoming_rows = table_snapshot.table.shape.rows.order().to_vec();
+            for row_id in incoming_rows {
+                let Some(src_ix) = row_index_for_field(&table_snapshot.table, row_id) else {
+                    continue;
+                };
+                let Ok(values) = row_values(&table_snapshot.data, src_ix) else {
+                    continue;
+                };
+                let local_len = cache.get(&id).await?.shape.rows.order().len() as u32;
                 if local_rows.contains(&row_id) {
-                    report.conflicts.push(RowConflict {
-                        table: id,
-                        row_field_id: Some(row_id),
-                        resolution: ConflictResolution::KeptBoth {
-                            original_row: row_id,
-                            conflict_row: row_id,
-                        },
-                        note: "row exists in cache; kept local row (conflict copy pending)"
-                            .to_string(),
-                    });
+                    // Keep local row, append incoming as a conflict copy with a fresh id.
+                    let conflict_row = next_field_id;
+                    next_field_id = next_field_id.saturating_add(1);
+                    let at = Index::new(local_len);
+                    if cache.add_row(id, conflict_row, at, values).await.is_ok() {
+                        report.rows_applied += 1;
+                        report.conflicts.push(RowConflict {
+                            table: id,
+                            row_field_id: Some(row_id),
+                            resolution: ConflictResolution::KeptBoth {
+                                original_row: row_id,
+                                conflict_row,
+                            },
+                            note:
+                                "row conflict: kept local row and appended incoming conflict copy"
+                                    .to_string(),
+                        });
+                    }
                 } else {
-                    // Row exists only remotely: append is safe but needs per-row extraction.
-                    report.conflicts.push(RowConflict {
-                        table: id,
-                        row_field_id: Some(row_id),
-                        resolution: ConflictResolution::KeptBoth {
-                            original_row: 0,
-                            conflict_row: row_id,
-                        },
-                        note: "row missing locally; append pending (no overwrite performed)"
-                            .to_string(),
-                    });
+                    // Row exists only remotely: append safely (no overwrite).
+                    let at = Index::new(local_len);
+                    if cache.add_row(id, row_id, at, values).await.is_ok() {
+                        report.rows_applied += 1;
+                    }
                 }
             }
             continue;
