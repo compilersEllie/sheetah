@@ -73,6 +73,7 @@ mod settings;
 #[cfg(test)]
 mod settings_test;
 mod shape;
+pub mod sync;
 #[cfg(test)]
 mod shape_test;
 mod table;
@@ -125,6 +126,9 @@ pub mod test_support {
     }
     pub mod shape {
         pub use crate::shape::*;
+    }
+    pub mod sync {
+        pub use crate::sync::*;
     }
     pub mod table {
         pub use crate::table::*;
