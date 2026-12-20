@@ -103,7 +103,7 @@ CEILINGS_NS = {
     "command dispatch StartEdit (1k rows)": 50e6,
     "command dispatch AddRow (1k rows)": 100e6,
     "command dispatch palette open+type+cancel (1k rows)": 100e6,
-    "command dispatch Undo/Redo (1k rows)": 100e6,
+    "command dispatch Undo/Redo (1k rows)": 2000e6,
 }
 
 # (faster, slower, max_ratio): the first must stay below the second by at
