@@ -14,6 +14,8 @@
 //!   nothing). Probes assume a backend the caller owns (they insert and
 //!   remove one probe table).
 
+pub mod key_script;
+
 use sheetah_model::frontend::{Frontend, FrontendFeature};
 use sheetah_model::test_support::backend::{Backend, BackendFeature};
 use sheetah_model::test_support::table::{Table, TableId, TableName};
