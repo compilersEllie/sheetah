@@ -142,7 +142,7 @@ Pressing : in the grid (or the Rising Bars button, from any tab) opens the share
 
 **Desktop (verified)** · CI golden · `Notes` · capability: Notes & PKM
 
-Selecting a note renders frontmatter as editable property rows (Title, Tags, Aliases) above live-preview Markdown: scaled headings, a styled wiki link, strikethrough, clickable task checkboxes, an aligned GFM table, a rendered media embed, and a one-level note transclusion. The drawer carries the note list, its outgoing links, and its backlinks; Edit, Save, Delete, Quick switch, and Find sit under the document.
+Selecting a note renders frontmatter as editable property rows (Title, Tags, Aliases) above live-preview Markdown: scaled headings, a styled wiki link, strikethrough, clickable task checkboxes, an aligned GFM table, a rendered media embed, and a one-level note transclusion. The drawer carries the note list, its outgoing links, and its backlinks; Save, Delete, Search, Random, Bookmark, Pin, and Trash actions sit under the document.
 
 *Get there:* Select a note in the Files drawer (or create one with the bottom-bar button). [Full caption and regeneration](screenshots.md#notes-view)
 

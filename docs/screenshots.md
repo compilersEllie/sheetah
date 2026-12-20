@@ -61,10 +61,10 @@ toggled marker back to the note file. Frontmatter renders as flat property rows 
 (Title, Tags, Aliases); clicking a row edits it inline, Enter saves, and Esc cancels. The
 frontmatter stays in the editor buffer when editing raw source. The drawer also carries the
 note `#tag` filter, the selected note's outgoing links and embeds, and its backlinks; clicking
-a link or backlink selects that note. The note actions (Edit, Save, Delete, Quick switch,
-Find) sit in a bottom row under the document, and the bottom bar shows the character/line
-count. Edit switches the pane to the raw source, Delete asks for confirmation before removing
-the file, and Quick switch / Find open the navigation sheets documented below. This image is
+a link or backlink selects that note. The note actions (Save, Delete, Search, Random, Bookmark,
+Pin, Trash) sit in a bottom row under the document, and the bottom bar shows the character/line
+count. Save/Delete/Search/Trash act on the selected note, Random opens a random visible note
+(avoiding open notes), and Bookmark/Pin toggle user-specific workspace note state. This image is
 seeded from a temporary notes directory, never the runtime vault:
 
 ```bash
