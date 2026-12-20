@@ -124,7 +124,7 @@ impl Workspace {
             kind: backend_kind.id.to_string(),
             version: options.version.clone(),
             relative_path: options.relative_path.clone(),
-            connection: None,
+            connection: options.connection.clone(),
             sync: None,
             cache: None,
         };
@@ -210,6 +210,7 @@ impl Workspace {
                 name: name.to_string(),
                 version: "0".to_string(),
                 relative_path: relative_path.into(),
+                connection: None,
             },
         )
         .await

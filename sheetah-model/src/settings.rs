@@ -285,7 +285,7 @@ pub struct BackendConfig {
 /// Non-secret connection details for a remote backend. Credentials are external
 /// to the workspace config: the config names where to read them, it does not
 /// contain them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteConnectionConfig {
     pub host: String,
@@ -541,6 +541,7 @@ impl BackendConfig {
             name: self.name.clone(),
             version: self.version.clone(),
             relative_path: self.relative_path.clone(),
+            connection: self.connection.clone(),
         }
     }
 

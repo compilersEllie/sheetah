@@ -229,6 +229,7 @@ async fn workspace_management() -> Result<()> {
                 name: "test".to_string(),
                 version: "0.1.0".to_string(),
                 relative_path: PathBuf::new().join(".test"),
+                connection: None,
             },
         )
         .await?;
@@ -248,6 +249,9 @@ async fn workspace_backend_kinds() -> Result<()> {
     let mut expected = Vec::new();
     if cfg!(feature = "backend-memory") {
         expected.push("In Memory (volatile)".to_string());
+    }
+    if cfg!(feature = "backend-postgres") {
+        expected.push("Postgres (remote, spike)".to_string());
     }
     if cfg!(feature = "backend-sqlite") {
         expected.push("SQLite".to_string());
@@ -379,6 +383,7 @@ async fn workspace_create_backend_duplicate() -> Result<()> {
                     name: "test".to_string(),
                     version: "0.1.0".to_string(),
                     relative_path: PathBuf::new().join(".test"),
+                    connection: None,
                 },
             )
             .await
@@ -392,6 +397,7 @@ async fn workspace_create_backend_duplicate() -> Result<()> {
                     name: "test".to_string(),
                     version: "0.1.0".to_string(),
                     relative_path: PathBuf::new().join(".test"),
+                    connection: None,
                 },
             )
             .await
@@ -411,6 +417,7 @@ async fn workspace_create_backend_nonexistent() -> Result<()> {
                     name: "test".to_string(),
                     version: "0.1.0".to_string(),
                     relative_path: PathBuf::new().join(".test"),
+                    connection: None,
                 },
             )
             .await
@@ -442,6 +449,7 @@ async fn workspace_create_and_get_table() -> Result<()> {
                 name: "test".to_string(),
                 version: "0.1.0".to_string(),
                 relative_path: PathBuf::new().join(".test"),
+                connection: None,
             },
         )
         .await?;
@@ -471,6 +479,7 @@ async fn workspace_create_table_duplicate() -> Result<()> {
                 name: "test".to_string(),
                 version: "0.1.0".to_string(),
                 relative_path: PathBuf::new().join(".test"),
+                connection: None,
             },
         )
         .await?;
@@ -492,6 +501,7 @@ fn options(name: &str) -> BackendOptions {
         name: name.to_string(),
         version: "0.1.0".to_string(),
         relative_path: PathBuf::new().join(".test"),
+        connection: None,
     }
 }
 

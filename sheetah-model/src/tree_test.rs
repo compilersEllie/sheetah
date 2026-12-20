@@ -326,6 +326,7 @@ async fn sync_workspace_mirrors_backends_and_tables() {
                 name: "Finance".to_string(),
                 version: "0".to_string(),
                 relative_path: "memory".into(),
+                connection: None,
             },
         )
         .await
@@ -492,6 +493,7 @@ mod persistence {
                 name: "tree-test".to_string(),
                 version: "0".to_string(),
                 relative_path: "tree.sqlite".into(),
+                connection: None,
             })));
         handle.write().await.setup().await.expect("backend setup");
         handle
@@ -714,6 +716,7 @@ mod persistence {
                         name: "tree-sqlite".to_string(),
                         version: "0".to_string(),
                         relative_path: path.clone(),
+                        connection: None,
                     })));
                 handle.write().await.setup().await.expect("setup");
                 let mut tree = WorkspaceTree::new();
@@ -749,6 +752,7 @@ mod persistence {
                     name: "tree-sqlite".to_string(),
                     version: "0".to_string(),
                     relative_path: path,
+                    connection: None,
                 })));
             handle.write().await.setup().await.expect("setup");
             let mut reloaded = WorkspaceTree::new();

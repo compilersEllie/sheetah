@@ -16,6 +16,7 @@ async fn workspace() -> WorkspaceSession<InMemoryNoteStore> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: "memory".into(),
+        connection: None,
     })));
     let spreadsheet = SpreadsheetSession::opened(backend)
         .await
@@ -71,6 +72,7 @@ async fn tree_structure_persists_across_a_relaunch() {
             name: "persisted".to_string(),
             version: "0".to_string(),
             relative_path: "memory".into(),
+            connection: None,
         })));
     let notes = || NotesSession::new(Arc::new(RwLock::new(InMemoryNoteStore::new())));
 

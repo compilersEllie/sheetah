@@ -18,6 +18,7 @@ fn backend(name: &str) -> Arc<RwLock<InMemoryBackend>> {
         name: name.to_string(),
         version: "1".to_string(),
         relative_path: PathBuf::from("memory"),
+        connection: None,
     })))
 }
 
