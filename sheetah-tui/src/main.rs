@@ -1057,6 +1057,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rebound_key_script_matches_shared_model_trace() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let mut settings = Settings::default();
+        settings.keybindings.grid.add_row = sheetah_model::frontend::KeyChord::plain("m");
+
+        let rebound = key(KeyCode::Char('m'));
+        assert_eq!(
+            translate_key(rebound),
+            Some(sheetah_model::frontend::Key::char('m'))
+        );
+        assert!(!super::handle_key(&session, rebound, &settings).await?);
+        let rows_after_rebound = session.state().cells.len();
+
+        // Original key no longer triggers AddRow under the rebound settings.
+        let original = key(KeyCode::Char('a'));
+        assert_eq!(
+            translate_key(original),
+            Some(sheetah_model::frontend::Key::char('a'))
+        );
+        assert!(!super::handle_key(&session, original, &settings).await?);
+        assert_eq!(session.state().cells.len(), rows_after_rebound);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn grid_keys_drive_the_shared_session() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
 
