@@ -776,6 +776,42 @@ proptest::proptest! {
             let _ = session.dispatch(Command::Save).await;
             assert_state_invariants(&session.state());
             let _ = std::fs::remove_file(&path);
+
+        });
+    }
+
+    #[test]
+    fn random_command_sequences_preserve_invariants_rich_start(commands in proptest::collection::vec(arb_command(), 1..30)) {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        rt.block_on(async move {
+            let session = rich_session().await.expect("rich");
+            // Make start state richer: second table + sort + filter.
+            let _ = session.dispatch(Command::CreateTable).await;
+            let _ = session.dispatch(Command::SelectAdjacentTable(-1)).await;
+            let _ = session.dispatch(Command::CycleSort).await;
+            for cmd in commands {
+                let _ = session.dispatch(cmd).await;
+                let state = session.state();
+                if state.path_prompt.is_some() {
+                    let _ = session.dispatch(Command::Cancel).await;
+                }
+                if let Some(step) = &session.state().command_step {
+                    if matches!(
+                        step.flow_id,
+                        "table.export"
+                            | "table.import"
+                            | "backend.add"
+                            | "workspace.switch"
+                            | "workspace.create"
+                    ) {
+                        let _ = session.dispatch(Command::Cancel).await;
+                    }
+                }
+                assert_state_invariants(&session.state());
+            }
+            let _ = session.dispatch(Command::Cancel).await;
+            let _ = session.dispatch(Command::Save).await;
+            assert_state_invariants(&session.state());
         });
     }
 }
