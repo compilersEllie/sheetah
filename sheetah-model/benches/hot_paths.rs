@@ -10,8 +10,9 @@ use criterion::async_executor::FuturesExecutor;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use sheetah_model::frontend::{
     Command, FileNoteStore, NoteId, NoteStore, NoteUid, SpreadsheetState, TextSearchIndex, memory,
-    parse_search_query, render_markdown_cached,
+    memory_notes, parse_search_query, render_markdown_cached,
 };
+use sheetah_model::notes_command::NotesCommand;
 use sheetah_model::test_support::backend::{Backend as _, BackendOptions};
 use sheetah_model::test_support::backends::in_memory::InMemoryBackend;
 use sheetah_model::test_support::backends::sqlite::SqliteBackend;
@@ -644,6 +645,52 @@ fn hot_paths(c: &mut Criterion) {
                     .dispatch(Command::Redo)
                     .await
                     .expect("redo");
+            });
+        });
+    });
+    // Notes command dispatch to ready-state.
+    let notes_session = runtime.block_on(async {
+        let session = memory_notes();
+        session.open().await.expect("memory notes session opens");
+        session
+            .dispatch(NotesCommand::NewNote)
+            .await
+            .expect("seed note");
+        session
+    });
+    c.bench_function("notes command dispatch edit+commit to ready", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                notes_session
+                    .dispatch(NotesCommand::StartEdit)
+                    .await
+                    .expect("start edit");
+                notes_session
+                    .dispatch(NotesCommand::InsertText("hi".to_string()))
+                    .await
+                    .expect("insert");
+                notes_session
+                    .dispatch(NotesCommand::CommitEdit)
+                    .await
+                    .expect("commit");
+            });
+        });
+    });
+    c.bench_function("notes command dispatch search open+cancel to ready", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                notes_session
+                    .dispatch(NotesCommand::BeginQuickSwitch)
+                    .await
+                    .expect("open search");
+                notes_session
+                    .dispatch(NotesCommand::SetSearchQuery("trip".to_string()))
+                    .await
+                    .expect("query");
+                notes_session
+                    .dispatch(NotesCommand::CancelSearch)
+                    .await
+                    .expect("cancel");
             });
         });
     });

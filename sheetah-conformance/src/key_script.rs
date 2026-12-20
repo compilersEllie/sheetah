@@ -93,6 +93,30 @@ pub fn rename_table_script_expected_commands() -> Vec<Command> {
     ]
 }
 
+/// Canonical filter script: open filter draft, type, commit.
+pub fn filter_script_keys() -> Vec<Key> {
+    vec![Key::char('/'), Key::char('1'), Key::Enter]
+}
+
+/// Expected commands for [`filter_script_keys`] from grid mode.
+pub fn filter_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::BeginFilter,
+        Command::InsertText("1".to_string()),
+        Command::Commit,
+    ]
+}
+
+/// Canonical sort script: cycle sort on the selected column.
+pub fn sort_script_keys() -> Vec<Key> {
+    vec![Key::char('o')]
+}
+
+/// Expected commands for [`sort_script_keys`] from grid mode.
+pub fn sort_script_expected_commands() -> Vec<Command> {
+    vec![Command::CycleSort]
+}
+
 /// One observed step when a key is applied.
 #[derive(Clone, Debug)]
 pub struct KeyStepTrace {
@@ -103,6 +127,42 @@ pub struct KeyStepTrace {
     pub outcome: Option<CommandOutcome>,
     /// Snapshot after the step.
     pub state: SpreadsheetState,
+}
+
+/// Stable text fixture format for a key-script trace.
+///
+/// This is the shared command-trace format used by conformance goldens: each
+/// line records the key, resolved command, outcome, and the resulting mode.
+pub fn format_trace(trace: &[KeyStepTrace]) -> String {
+    let mut out = String::new();
+    for (i, step) in trace.iter().enumerate() {
+        let command = step
+            .command
+            .as_ref()
+            .map(|c| format!("{c:?}"))
+            .unwrap_or_else(|| "None".to_string());
+        let outcome = step
+            .outcome
+            .as_ref()
+            .map(|o| format!("{o:?}"))
+            .unwrap_or_else(|| "None".to_string());
+        out.push_str(&format!(
+            "{i:02} key={:?} cmd={} outcome={} mode={:?} editing={} renaming={} palette={} tables={} rows={} cols={} selected=({}, {})\n",
+            step.key,
+            command,
+            outcome,
+            step.state.input_mode(),
+            step.state.editing,
+            step.state.renaming,
+            step.state.command_palette.is_some(),
+            step.state.tables.len(),
+            step.state.cells.len(),
+            step.state.cells.first().map_or(0, |r| r.len()),
+            u32::from(step.state.selected.row),
+            u32::from(step.state.selected.column),
+        ));
+    }
+    out
 }
 
 /// Run `keys` through the shared settings keybinding resolver and dispatch

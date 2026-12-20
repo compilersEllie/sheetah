@@ -1,6 +1,6 @@
 use sheetah_conformance::key_script::{run_key_script, run_key_script_with_modifiers};
 use sheetah_model::frontend::{
-    Command, CommandOutcome, InputMode, Key, Settings, SpreadsheetSession, local_workspace_at,
+    Command, CommandOutcome, InputMode, Key, Settings, local_workspace_at,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -133,6 +133,130 @@ async fn rename_table_script_drives_shared_session() {
     assert_eq!(state.input_mode(), InputMode::Grid);
     assert!(!state.renaming);
     assert!(state.active_table_name().ends_with("B2"));
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn filter_script_drives_shared_session() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+
+    let keys = sheetah_conformance::key_script::filter_script_keys();
+    let trace = run_key_script(&session, &settings, &keys).await;
+    let commands: Vec<Option<Command>> = trace.iter().map(|step| step.command.clone()).collect();
+    let expected: Vec<Option<Command>> =
+        sheetah_conformance::key_script::filter_script_expected_commands()
+            .into_iter()
+            .map(Some)
+            .collect();
+    assert_eq!(commands, expected);
+
+    let state = session.state();
+    assert_eq!(state.input_mode(), InputMode::Grid);
+    assert!(state.filter_draft.is_none());
+    assert!(!state.filters.is_empty());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn sort_script_drives_shared_session() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+
+    let keys = sheetah_conformance::key_script::sort_script_keys();
+    let trace = run_key_script(&session, &settings, &keys).await;
+    let commands: Vec<Option<Command>> = trace.iter().map(|step| step.command.clone()).collect();
+    let expected: Vec<Option<Command>> =
+        sheetah_conformance::key_script::sort_script_expected_commands()
+            .into_iter()
+            .map(Some)
+            .collect();
+    assert_eq!(commands, expected);
+
+    let state = session.state();
+    assert!(state.sort.is_some());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn assert_trace_golden(name: &str, actual: &str) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("golden")
+        .join(name);
+    if std::env::var_os("SHEETAH_UPDATE_GOLDENS").is_some() {
+        std::fs::create_dir_all(path.parent().expect("golden parent")).expect("create golden dir");
+        std::fs::write(&path, actual).expect("write golden");
+        return;
+    }
+    let expected = std::fs::read_to_string(&path).unwrap_or_else(|err| {
+        panic!(
+            "missing golden {} ({err}); run with SHEETAH_UPDATE_GOLDENS=1 to create it",
+            path.display()
+        )
+    });
+    assert_eq!(
+        actual,
+        expected,
+        "golden {} mismatch; run with SHEETAH_UPDATE_GOLDENS=1 to update",
+        path.display()
+    );
+}
+
+#[tokio::test]
+async fn grid_key_script_trace_matches_golden() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+
+    let keys = sheetah_conformance::key_script::grid_script_keys();
+    let trace = run_key_script(&session, &settings, &keys).await;
+    let actual = sheetah_conformance::key_script::format_trace(&trace);
+    assert_trace_golden("grid_key_script_trace.txt", &actual);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn undo_redo_modifier_script_drives_shared_session() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+
+    let setup = vec![Key::char('n'), Key::char('a')];
+    run_key_script(&session, &settings, &setup).await;
+    let before = session.state().cells.len();
+
+    let undo = run_key_script_with_modifiers(
+        &session,
+        &settings,
+        &[Key::char('z')],
+        sheetah_model::frontend::KeyModifiers {
+            ctrl: true,
+            shift: false,
+            alt: false,
+        },
+    )
+    .await;
+    assert_eq!(undo[0].command, Some(Command::Undo));
+    assert!(session.state().cells.len() < before || session.state().can_redo);
+
+    let redo = run_key_script_with_modifiers(
+        &session,
+        &settings,
+        &[Key::char('z')],
+        sheetah_model::frontend::KeyModifiers {
+            ctrl: true,
+            shift: true,
+            alt: false,
+        },
+    )
+    .await;
+    assert_eq!(redo[0].command, Some(Command::Redo));
 
     let _ = std::fs::remove_dir_all(dir);
 }

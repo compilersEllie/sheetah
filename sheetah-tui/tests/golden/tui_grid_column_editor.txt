@@ -1,0 +1,14 @@
+Sheetah — Budget — Q3 Summary — ready
+┌ Workspace ───────────┐┌ Grid  rows 1-1/1  cols 1-2/2 ────────────────────────┐
+│⌂ workspace ⇄         ││Amo┌ Column ──────────────────────────────────────┐   │
+│  [w] switch  [W] new ││0  │Column Amount — name: Amount                  │   │
+│◈ local               ││   │Type: ‹ Text ›                                │   │
+│  ▦ Budget            ││   │Type options:                                 │   │
+│  ▦ Notes             ││   │> Text                                        │   │
+│                      ││   │  Bool                                        │   │
+│                      ││   │  Number (I8)                                 │   │
+│                      ││   │  Number (I16)                                │   │
+│                      ││   │  Number (I32)                                │   │
+│                      ││   └──────────────────────────────────────────────┘   │
+└──────────────────────┘└──────────────────────────────────────────────────────┘
+↑↓←→ move  Enter edit  e column  o sort  / filter  : commands  n new  r rename

@@ -197,3 +197,12 @@ one blob-sync prototype for attachments.
 
 This is intentionally small; concrete snapshot encoding, row-merge identity
 rules, and the `CachedRemoteBackend` wrapper are follow-up slices.
+
+## Landed in code (Wave 0, partial)
+
+- `BackendConfig` carries optional remote `connection`/`sync`/`cache` fields (serde-defaulted; no inline secrets, `password_env` ref).
+- Feature-gated `backend-postgres` kind skeleton is registered (`Postgres (remote, spike)`); no `sqlx` data path yet.
+- `sheetah_model::sync`: generic replication seam (`ReplicationCursor`, `BackendSnapshot`/`TableSnapshot` with stable stored table id, `RowConflict`/`SyncReport`, `ReplicationSync`) plus `export_backend_snapshot()` for plain `Backend` snapshots.
+- `sheetah_model::cached_remote`: `CachedRemoteBackend` (local cache always on) and `apply_snapshot_keep_both()` for whole-backend pull/import with row-level keep-both conflict copies, schema-drift detection, and non-fatal row-append failures.
+
+Still pending: `sqlx` Postgres connect/setup/data path + logical-replication cursor, workspace mount/open wiring for remote configs, generic push/export integration for non-in-memory caches, richer row/column merge, and UI/CLI sync flows.
