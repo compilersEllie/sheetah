@@ -2238,7 +2238,9 @@ impl SpreadsheetSession {
         let mut guard = backend.write().await;
         let trashed = crate::backend::list_trashed_tables(&*guard).await?;
         let Some(trash) = trashed.into_iter().find(|t| t.trash_name == trash_name) else {
-            return Err(SheetahError::BackendError(format!("trashed table not found: {trash_name}")));
+            return Err(SheetahError::BackendError(format!(
+                "trashed table not found: {trash_name}"
+            )));
         };
         let restored_id = crate::backend::restore_trashed_table(&mut *guard, &trash).await?;
         let tables = user_tables(guard.list_tables().await?);
