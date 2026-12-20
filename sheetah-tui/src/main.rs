@@ -1093,6 +1093,43 @@ async fn handle_notes_key(
                 let source = format!("---\ntitle: {name}\n---\n\n");
                 app.workspace.notes().create_note(&name, source).await?;
             }
+            KeyCode::Char('b') => {
+                app.workspace.notes().toggle_bookmark();
+                let bookmarked = app.workspace.notes().bookmark_uids();
+                let pinned = app.workspace.notes().pinned_uids();
+                let unpinned = app.workspace.notes().unpinned_bookmark_uids();
+                sheetah_model::frontend::Settings::update_global(|s| {
+                    s.notes.bookmarked = bookmarked;
+                    s.notes.pinned = pinned;
+                    s.notes.unpinned_bookmarks = unpinned;
+                });
+            }
+            KeyCode::Char('p') => {
+                app.workspace.notes().toggle_pin();
+                let bookmarked = app.workspace.notes().bookmark_uids();
+                let pinned = app.workspace.notes().pinned_uids();
+                let unpinned = app.workspace.notes().unpinned_bookmark_uids();
+                sheetah_model::frontend::Settings::update_global(|s| {
+                    s.notes.bookmarked = bookmarked;
+                    s.notes.pinned = pinned;
+                    s.notes.unpinned_bookmarks = unpinned;
+                });
+            }
+            KeyCode::Char('r') => {
+                // TUI has a single-note view; exclude the selected note.
+                let exclude = app
+                    .workspace
+                    .notes()
+                    .state()
+                    .selected
+                    .as_ref()
+                    .map(|id| vec![id.uid])
+                    .unwrap_or_default();
+                app.workspace
+                    .notes()
+                    .random_note_excluding(&exclude)
+                    .await?;
+            }
             KeyCode::Char('d') => app.workspace.notes().delete_note().await?,
             KeyCode::Char('q') => return Ok(true),
             _ => {}
@@ -1888,6 +1925,12 @@ mod tests {
             sheetah_model::frontend::AnyNoteStore::File(store),
         )))
         .await?;
+        let global = sheetah_model::frontend::Settings::load_from(
+            sheetah_model::frontend::Settings::global_path().as_deref(),
+            None,
+        )
+        .unwrap_or_default();
+        notes.load_preferences_from_settings(&global.notes);
         let mut workspace = sheetah_model::frontend::WorkspaceSession::new(spreadsheet, notes);
         workspace.sync_tables("local", &workspace.spreadsheet().state().tables)?;
         let mut tree_view = TreeView::new(workspace.tree());

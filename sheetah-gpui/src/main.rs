@@ -129,6 +129,9 @@ enum NotesKeyAction {
     InsertEdit(String),
     StartEdit,
     NewNote,
+    RandomNote,
+    ToggleBookmark,
+    TogglePin,
     ApplyTagFilter,
     CancelTagFilter,
     PopTagFilterChar,
@@ -214,6 +217,9 @@ fn notes_key_action(
             ModelNotesCommand::CancelProperty => NotesKeyAction::CancelProperty,
             ModelNotesCommand::PopPropertyChar => NotesKeyAction::PopPropertyChar,
             ModelNotesCommand::PushPropertyChar(text) => NotesKeyAction::InsertPropertyChar(text),
+            ModelNotesCommand::RandomNote { .. } => NotesKeyAction::RandomNote,
+            ModelNotesCommand::ToggleBookmark => NotesKeyAction::ToggleBookmark,
+            ModelNotesCommand::TogglePin => NotesKeyAction::TogglePin,
             // Commands not produced by key mapping today.
             _ => NotesKeyAction::Ignore,
         },
@@ -594,6 +600,55 @@ impl SheetahApp {
         .detach();
     }
 
+    fn open_random_note(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        let exclude: Vec<sheetah_model::frontend::NoteUid> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                OpenTab::Note(id) => Some(id.uid),
+                _ => None,
+            })
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let _ = notes.random_note_excluding(&exclude).await;
+            this.update(cx, |this, cx| {
+                this.view = AppView::Notes;
+                if let Some(id) = this.workspace.notes().selected_note() {
+                    open_or_activate_tab(&mut this.tabs, &mut this.active_tab, OpenTab::Note(id));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
+        self.workspace.notes().toggle_bookmark();
+        self.persist_note_preferences();
+        cx.notify();
+    }
+
+    fn toggle_pin(&mut self, cx: &mut Context<Self>) {
+        self.workspace.notes().toggle_pin();
+        self.persist_note_preferences();
+        cx.notify();
+    }
+
+    fn persist_note_preferences(&self) {
+        let bookmarked = self.workspace.notes().bookmark_uids();
+        let pinned = self.workspace.notes().pinned_uids();
+        let unpinned = self.workspace.notes().unpinned_bookmark_uids();
+        std::thread::spawn(move || {
+            sheetah_model::frontend::Settings::update_global(|s| {
+                s.notes.bookmarked = bookmarked;
+                s.notes.pinned = pinned;
+                s.notes.unpinned_bookmarks = unpinned;
+            });
+        });
+    }
+
     fn save_note(&mut self, cx: &mut Context<Self>) {
         let notes = self.workspace.notes().clone();
         self.spawn_notes_work(cx, async move {
@@ -933,6 +988,18 @@ impl SheetahApp {
                     }
                     NotesKeyAction::NewNote => {
                         self.create_note(cx);
+                        return;
+                    }
+                    NotesKeyAction::RandomNote => {
+                        self.open_random_note(cx);
+                        return;
+                    }
+                    NotesKeyAction::ToggleBookmark => {
+                        self.toggle_bookmark(cx);
+                        return;
+                    }
+                    NotesKeyAction::TogglePin => {
+                        self.toggle_pin(cx);
                         return;
                     }
                     NotesKeyAction::ApplyTagFilter => {
