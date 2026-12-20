@@ -1074,6 +1074,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rename_table_key_script_matches_shared_model_trace() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let settings = Settings::default();
+        for expected_key in sheetah_conformance::key_script::rename_table_script_keys() {
+            let native = native_key_for_script(&expected_key);
+            assert_eq!(translate_key(native).as_ref(), Some(&expected_key));
+            assert!(!super::handle_key(&session, native, &settings).await?);
+        }
+        let state = session.state();
+        assert_eq!(state.input_mode(), InputMode::Grid);
+        assert!(!state.renaming);
+        assert!(state.active_table_name().ends_with("B2"));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn rebound_key_script_matches_shared_model_trace() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
         let mut settings = Settings::default();

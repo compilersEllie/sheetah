@@ -5019,6 +5019,7 @@ mod tests {
         let scripts = [
             sheetah_conformance::key_script::grid_script_keys(),
             sheetah_conformance::key_script::cell_edit_script_keys(),
+            sheetah_conformance::key_script::rename_table_script_keys(),
         ];
         for script in scripts {
             for expected in script {

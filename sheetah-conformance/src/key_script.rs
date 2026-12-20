@@ -71,6 +71,28 @@ pub fn cell_edit_script_expected_commands() -> Vec<Command> {
     ]
 }
 
+/// Canonical rename script: create table, open rename, type a name, commit.
+pub fn rename_table_script_keys() -> Vec<Key> {
+    vec![
+        Key::char('n'),
+        Key::char('r'),
+        Key::char('B'),
+        Key::char('2'),
+        Key::Enter,
+    ]
+}
+
+/// Expected commands for [`rename_table_script_keys`] from grid mode.
+pub fn rename_table_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::CreateTable,
+        Command::BeginRename,
+        Command::InsertText("B".to_string()),
+        Command::InsertText("2".to_string()),
+        Command::Commit,
+    ]
+}
+
 /// One observed step when a key is applied.
 #[derive(Clone, Debug)]
 pub struct KeyStepTrace {
