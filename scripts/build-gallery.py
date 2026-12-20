@@ -261,8 +261,8 @@ ENTRIES = [
             "clickable task checkboxes, an aligned GFM table, a rendered "
             "media embed, and a one-level note transclusion. The drawer "
             "carries the note list, its outgoing links, and its "
-            "backlinks; Edit, Save, Delete, Quick switch, and Find sit "
-            "under the document."
+            "backlinks; Save, Delete, Search, Random, Bookmark, Pin, and "
+            "Trash actions sit under the document."
         ),
         "trigger": "Select a note in the Files drawer (or create one with the bottom-bar button).",
         "detail": "screenshots.md#notes-view",
