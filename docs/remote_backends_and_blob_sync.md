@@ -166,3 +166,34 @@ choices below are made.
 Write a short ADR after questions 1-3 are answered (backend kind + routing +
 consistency), then spike one remote kind behind the existing `Backend` trait and
 one blob-sync prototype for attachments.
+||||||| parent of b9893e2 (feat(sheetah-model): add generic remote sync seam types)
+
+## Wave 0 sync decisions (confirmed)
+
+- **Sync unit:** whole-backend snapshot (one sync transaction/cursor per mounted
+  backend), not per-table.
+- **Conflict rule (v0):** keep both, **row-level**. Divergent rows are preserved
+  by keeping the original row and inserting the conflicting row as a separate
+  conflict copy (new row id / conflict marker). No silent overwrite.
+- **Mechanism:** Postgres-native replication is the *transport* inside the
+  Postgres backend (logical replication/WAL/LSN where applicable), exposed
+  behind a **generic trait-level sync seam**. The seam provides a small set of
+  replication methods usable by any backend (snapshot export/import, cursor,
+  optional incremental changes since cursor). The workspace/cache wrapper drives
+  sync through this seam; no Postgres-only bypass of the backend abstraction.
+- **Cache:** local SQLite cache remains always on for mounted remotes; reads/writes
+  hit cache, sync reconciles cache <-> remote using the seam.
+
+## Model seam (v0, landed as types)
+
+`sheetah-model::sync` defines the generic seam:
+- `ReplicationCursor { kind, token }` — opaque backend cursor (LSN/version).
+- `BackendSnapshot` / `TableSnapshot` — whole-backend snapshot payload.
+- `SyncReport` / `RowConflict` / `ConflictResolution::KeptBoth` — row-level
+  keep-both conflict reporting.
+- `ReplicationSync` trait (extends `Backend`): `replication_cursor()`,
+  `export_snapshot()`, `import_snapshot()`, optional `changes_since()` /
+  `apply_changes()` (defaulting to snapshot import).
+
+This is intentionally small; concrete snapshot encoding, row-merge identity
+rules, and the `CachedRemoteBackend` wrapper are follow-up slices.
