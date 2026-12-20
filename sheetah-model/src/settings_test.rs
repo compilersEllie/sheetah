@@ -130,9 +130,7 @@ fn workspace_config_settings_overlay_wins_when_present() {
             store: crate::settings::NoteStoreKind::default(),
             vault_path: PathBuf::from("/tmp/loaded-vault"),
             last_opened: None,
-            bookmarked: Vec::new(),
-            pinned: Vec::new(),
-            unpinned_bookmarks: Vec::new(),
+            user_state: std::collections::BTreeMap::new(),
         },
         ..Settings::default()
     };

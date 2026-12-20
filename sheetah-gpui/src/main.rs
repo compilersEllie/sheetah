@@ -297,6 +297,9 @@ impl SheetahApp {
             grid_scroll_handle: UniformListScrollHandle::default(),
             focus_handle: cx.focus_handle(),
         };
+        this.workspace
+            .notes()
+            .load_preferences_from_settings(&this.settings.notes);
         let first_backend = sheetah_model::frontend::BackendConfig {
             name: "local".to_string(),
             kind: "sqlite".to_string(),
@@ -637,14 +640,12 @@ impl SheetahApp {
     }
 
     fn persist_note_preferences(&self) {
-        let bookmarked = self.workspace.notes().bookmark_uids();
-        let pinned = self.workspace.notes().pinned_uids();
-        let unpinned = self.workspace.notes().unpinned_bookmark_uids();
+        let state = self.workspace.notes().note_user_state();
+        let dir = self.settings.workspace_dir();
         std::thread::spawn(move || {
-            sheetah_model::frontend::Settings::update_global(|s| {
-                s.notes.bookmarked = bookmarked;
-                s.notes.pinned = pinned;
-                s.notes.unpinned_bookmarks = unpinned;
+            let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |s| {
+                let user = sheetah_model::frontend::NotesSettings::local_user_key();
+                s.notes.set_note_user_state(user, state);
             });
         });
     }

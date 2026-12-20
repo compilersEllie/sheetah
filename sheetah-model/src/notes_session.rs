@@ -976,8 +976,10 @@ impl<S: NoteStore> NotesSession<S> {
             .collect()
     }
 
-    /// Load bookmark/pin preferences from persisted settings strings.
+    /// Load bookmark/pin preferences from persisted workspace settings.
     pub fn load_preferences_from_settings(&self, notes: &crate::settings::NotesSettings) {
+        let user = crate::settings::NotesSettings::local_user_key();
+        let prefs = notes.note_user_state(&user);
         let parse = |values: &[String]| {
             values
                 .iter()
@@ -985,10 +987,18 @@ impl<S: NoteStore> NotesSession<S> {
                 .collect::<Vec<_>>()
         };
         self.set_note_preferences(
-            parse(&notes.bookmarked),
-            parse(&notes.pinned),
-            parse(&notes.unpinned_bookmarks),
+            parse(&prefs.bookmarked),
+            parse(&prefs.pinned),
+            parse(&prefs.unpinned_bookmarks),
         );
+    }
+
+    pub fn note_user_state(&self) -> crate::settings::NoteUserState {
+        crate::settings::NoteUserState {
+            bookmarked: self.bookmark_uids(),
+            pinned: self.pinned_uids(),
+            unpinned_bookmarks: self.unpinned_bookmark_uids(),
+        }
     }
 
     /// Move to the next or previous visible note, wrapping around. Note navigation is shared
