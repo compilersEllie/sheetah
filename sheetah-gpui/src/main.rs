@@ -325,6 +325,9 @@ impl SheetahApp {
             kind: "sqlite".to_string(),
             version: "0".to_string(),
             relative_path: database_path,
+            connection: None,
+            sync: None,
+            cache: None,
         };
         cx.spawn(async move |this, cx| {
             // Attach the workspace (backend manager) when one is configured;

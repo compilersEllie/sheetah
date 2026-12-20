@@ -1537,6 +1537,9 @@ async fn open_sessions<S: sheetah_model::frontend::NoteStore + Send + Sync>(
         kind: "sqlite".to_string(),
         version: "0".to_string(),
         relative_path: root.settings.database.path.clone(),
+        connection: None,
+        sync: None,
+        cache: None,
     };
     if let Err(error) = frontend::attach_local_workspace(&session, &root.dir, first).await {
         log::warn!("attach workspace {:?} failed: {error}", root.dir);
