@@ -481,10 +481,10 @@ fn count_replace_matches_in_state(state: &SpreadsheetState, replace: &ReplaceSes
             } else {
                 text.clone()
             };
-            if let Ok((_new, n)) = replace_matches(&query, &source, "", false) {
-                if n > 0 {
-                    count += 1;
-                }
+            if let Ok((_new, n)) = replace_matches(&query, &source, "", false)
+                && n > 0
+            {
+                count += 1;
             }
         }
     }
@@ -523,10 +523,10 @@ fn find_next_replace_match(
             } else {
                 text.clone()
             };
-            if let Ok((_new, n)) = replace_matches(&query, &source, "", false) {
-                if n > 0 {
-                    positions.push((column as u32, row as u32, source));
-                }
+            if let Ok((_new, n)) = replace_matches(&query, &source, "", false)
+                && n > 0
+            {
+                positions.push((column as u32, row as u32, source));
             }
         }
     }
@@ -3706,7 +3706,7 @@ impl SpreadsheetSession {
                 &replace.replacement,
                 replace.regex_capture_groups,
             )
-            .map_err(|e| SheetahError::BackendError(e))?;
+            .map_err(SheetahError::BackendError)?;
             if n == 0 || new_text == *text {
                 return Ok(());
             }
