@@ -49,6 +49,8 @@ mod note_store;
 mod note_store_test;
 #[cfg(test)]
 mod note_test;
+#[cfg(all(test, feature = "backend-memory"))]
+mod notes_command_context_test;
 mod notes_session;
 #[cfg(test)]
 mod notes_session_test;
@@ -75,18 +77,25 @@ mod session;
 mod settings;
 #[cfg(test)]
 mod settings_test;
+
+mod theme;
+
+#[cfg(test)]
+mod theme_test;
+
+pub mod cached_remote;
+#[cfg(test)]
+mod cached_remote_test;
 mod shape;
 #[cfg(test)]
 mod shape_test;
+pub mod sync;
 mod table;
 #[cfg(test)]
 mod table_test;
 mod tags;
 #[cfg(test)]
 mod tags_test;
-mod theme;
-#[cfg(test)]
-mod theme_test;
 mod tree;
 #[cfg(test)]
 mod tree_test;
@@ -97,6 +106,8 @@ mod view;
 #[cfg(test)]
 mod view_test;
 mod workspace;
+#[cfg(all(test, feature = "backend-memory"))]
+mod workspace_command_context_test;
 mod workspace_session;
 #[cfg(test)]
 mod workspace_session_test;
@@ -128,6 +139,9 @@ pub mod test_support {
     }
     pub mod shape {
         pub use crate::shape::*;
+    }
+    pub mod sync {
+        pub use crate::sync::*;
     }
     pub mod table {
         pub use crate::table::*;

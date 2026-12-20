@@ -1,0 +1,14 @@
+Notes — Trip — ready
+┌ Notes ───────────────────┐Title: Trip
+│Trip                      │Tags: travel
+│                          │Aliases: empty
+│                          │
+│                          │Hello
+│                          │Body text.
+│                          │
+└──────────────────────────┘
+┌ Links ───────────────────┐
+└──────────────────────────┘
+┌ Backlinks ───────────────┐
+└──────────────────────────┘
+↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  f follow  d delete  Ctrl+Z

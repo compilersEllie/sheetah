@@ -1267,6 +1267,12 @@ mod tests {
     }
 
     fn render_text(state: &SpreadsheetState, width: u16, height: u16) -> String {
+        render_lines(state, width, height).join("")
+    }
+
+    /// Render the grid view to line-based text (trailing spaces trimmed per line).
+    /// Used by golden snapshot tests.
+    fn render_lines(state: &SpreadsheetState, width: u16, height: u16) -> Vec<String> {
         let mut tree = WorkspaceTree::new();
         tree.sync_tables("local", &state.tables).expect("sync tree");
         let mut view = TreeView::new(&tree);
@@ -1277,13 +1283,39 @@ mod tests {
         terminal
             .draw(|frame| draw(frame, state, &tree, &view, false, None, Palette::default()))
             .expect("draw");
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect()
+        let buffer = terminal.backend().buffer();
+        let mut lines = Vec::new();
+        for y in 0..height {
+            let mut line = String::new();
+            for x in 0..width {
+                line.push_str(buffer[(x, y)].symbol());
+            }
+            lines.push(line.trim_end().to_string());
+        }
+        lines
+    }
+
+    fn assert_golden(name: &str, actual: &str) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden")
+            .join(name);
+        if std::env::var_os("SHEETAH_UPDATE_GOLDENS").is_some() {
+            std::fs::create_dir_all(path.parent().expect("golden parent")).expect("mkdir");
+            std::fs::write(&path, actual).expect("write golden");
+            return;
+        }
+        let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "missing golden {} ({error}); run with SHEETAH_UPDATE_GOLDENS=1 to create it",
+                path.display()
+            )
+        });
+        assert_eq!(
+            actual,
+            expected,
+            "golden snapshot mismatch: {} (run with SHEETAH_UPDATE_GOLDENS=1 to accept)",
+            path.display()
+        );
     }
 
     /// Deterministic identity for fixtures: the same name always yields the same uid, so seeded
@@ -1961,5 +1993,57 @@ mod tests {
                 .any(|line| line.contains("Trip") && line.contains("L4"))
         );
         assert!(text.iter().any(|line| line.contains("Enter open")));
+    }
+
+    #[test]
+    fn golden_grid_default() {
+        let actual = render_lines(&state(), 80, 12).join("\n") + "\n";
+        assert_golden("tui_grid_default.txt", &actual);
+    }
+
+    #[test]
+    fn golden_grid_editing() {
+        let mut state = state();
+        state.editing = true;
+        state.draft = "hello".to_string();
+        let actual = render_lines(&state, 80, 12).join("\n") + "\n";
+        assert_golden("tui_grid_editing.txt", &actual);
+    }
+
+    #[test]
+    fn golden_grid_command_palette() {
+        let mut state = state();
+        state.command_palette = Some(CommandPalette::open(&state));
+        let actual = render_lines(&state, 80, 16).join("\n") + "\n";
+        assert_golden("tui_grid_command_palette.txt", &actual);
+    }
+
+    #[test]
+    fn golden_grid_path_prompt() {
+        let mut state = state();
+        state.path_prompt = Some(PathPrompt::ImportCsv);
+        state.path_draft = "/tmp/budget.csv".to_string();
+        let actual = render_lines(&state, 80, 12).join("\n") + "\n";
+        assert_golden("tui_grid_path_prompt.txt", &actual);
+    }
+
+    #[test]
+    fn golden_notes_default() {
+        let state = notes_state("# Hello\n\nBody text.");
+        let mut terminal = Terminal::new(TestBackend::new(80, 14)).expect("test terminal");
+        terminal
+            .draw(|frame| draw_notes(frame, &state, 0, Palette::default()))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let mut lines = Vec::new();
+        for y in 0..14 {
+            let mut line = String::new();
+            for x in 0..80 {
+                line.push_str(buffer[(x, y)].symbol());
+            }
+            lines.push(line.trim_end().to_string());
+        }
+        let actual = lines.join("\n") + "\n";
+        assert_golden("tui_notes_default.txt", &actual);
     }
 }

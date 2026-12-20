@@ -200,3 +200,164 @@ pub fn notes_key_action(
 fn typed_text(key: &str, key_char: Option<&str>) -> String {
     key_char.unwrap_or(key).chars().collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{NotesCommand, NotesKeyAction, notes_key_action};
+    use crate::cursor::CursorMovement;
+    use crate::frontend::{FrontmatterKey, NoteId, NoteSummary, NotesSearchMode, NotesState};
+    use crate::note::NoteUid;
+    use crate::notes_session::PropertyEdit;
+    use crate::settings::Settings;
+
+    fn note_id(name: &str) -> NoteId {
+        let mut hash: u128 = 0xcbf2_9ce4_8422_2325;
+        let slug = name.trim().to_lowercase();
+        let slug = slug.strip_suffix(".md").unwrap_or(&slug).replace(' ', "-");
+        for byte in slug.bytes() {
+            hash ^= u128::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        NoteId::new(NoteUid::from_u128(hash | 1), name).expect("test note name should be valid")
+    }
+
+    fn notes_state() -> NotesState {
+        NotesState {
+            notes: vec![NoteSummary {
+                id: note_id("Trip"),
+                title: "Trip".to_string(),
+                tags: vec!["travel".to_string()],
+                aliases: Vec::new(),
+            }],
+            selected: Some(note_id("Trip")),
+            source: "---\ntitle: Trip\n---\n\nBody.\n".to_string(),
+            status: "ready".to_string(),
+            ..NotesState::default()
+        }
+    }
+
+    fn keys() -> crate::settings::Keybindings {
+        Settings::default().keybindings
+    }
+
+    #[test]
+    fn list_mode_maps_navigation_and_new_note() {
+        let state = notes_state();
+        let keys = keys();
+        assert_eq!(
+            notes_key_action(&state, true, false, false, "y", None, &keys),
+            NotesKeyAction::Ignore
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "enter", None, &keys),
+            NotesKeyAction::Command(NotesCommand::StartEdit)
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "n", None, &keys),
+            NotesKeyAction::Command(NotesCommand::NewNote)
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "up", None, &keys),
+            NotesKeyAction::Command(NotesCommand::MoveNoteSelection(-1))
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "down", None, &keys),
+            NotesKeyAction::Command(NotesCommand::MoveNoteSelection(1))
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "x", None, &keys),
+            NotesKeyAction::Notify
+        );
+    }
+
+    #[test]
+    fn editing_mode_maps_text_and_cursor_keys() {
+        let mut state = notes_state();
+        state.editing = true;
+        let keys = keys();
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "enter", None, &keys),
+            NotesKeyAction::Command(NotesCommand::InsertText("\n".to_owned()))
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "backspace", None, &keys),
+            NotesKeyAction::Command(NotesCommand::Backspace)
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, true, "right", None, &keys),
+            NotesKeyAction::Command(NotesCommand::MoveCursor {
+                movement: CursorMovement::Right,
+                extend: true,
+            })
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "7", None, &keys),
+            NotesKeyAction::Command(NotesCommand::InsertText("7".to_owned()))
+        );
+    }
+
+    #[test]
+    fn ctrl_shortcuts_map_to_commands() {
+        let list = notes_state();
+        let mut editing = notes_state();
+        editing.editing = true;
+        let keys = keys();
+        assert_eq!(
+            notes_key_action(&list, false, true, false, "s", None, &keys),
+            NotesKeyAction::Command(NotesCommand::Save)
+        );
+        assert_eq!(
+            notes_key_action(&editing, false, true, false, "v", None, &keys),
+            NotesKeyAction::Paste
+        );
+        assert_eq!(
+            notes_key_action(&editing, false, true, false, "z", None, &keys),
+            NotesKeyAction::Command(NotesCommand::Undo)
+        );
+        assert_eq!(
+            notes_key_action(&editing, false, true, true, "z", None, &keys),
+            NotesKeyAction::Command(NotesCommand::Redo)
+        );
+        assert_eq!(
+            notes_key_action(&list, false, true, false, "v", None, &keys),
+            NotesKeyAction::Ignore
+        );
+    }
+
+    #[test]
+    fn search_mode_maps_query_and_navigation_keys() {
+        let mut state = notes_state();
+        state.search_mode = Some(NotesSearchMode::Search);
+        let keys = keys();
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "enter", None, &keys),
+            NotesKeyAction::Command(NotesCommand::OpenSearchResult)
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "a", Some("a"), &keys),
+            NotesKeyAction::Command(NotesCommand::PushSearchChar('a'))
+        );
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "left", None, &keys),
+            NotesKeyAction::Ignore
+        );
+    }
+
+    #[test]
+    fn property_edit_maps_commit_and_ctrl_s() {
+        let mut state = notes_state();
+        state.property_edit = Some(PropertyEdit {
+            key: FrontmatterKey::Title,
+            draft: "Trip".to_string(),
+        });
+        let keys = keys();
+        assert_eq!(
+            notes_key_action(&state, false, false, false, "enter", None, &keys),
+            NotesKeyAction::Command(NotesCommand::CommitProperty)
+        );
+        assert_eq!(
+            notes_key_action(&state, false, true, false, "s", None, &keys),
+            NotesKeyAction::Command(NotesCommand::CommitProperty)
+        );
+    }
+}
