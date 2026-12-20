@@ -1,0 +1,8 @@
+00 key=Text("n") cmd=CreateTable outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=4 cols=4 selected=(0, 0)
+01 key=Text("a") cmd=AddRow outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=5 cols=4 selected=(0, 0)
+02 key=Text("c") cmd=AddColumn outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=5 cols=5 selected=(0, 0)
+03 key=Text("e") cmd=BeginColumnEditor outcome=Continue mode=ColumnEditor editing=false renaming=false palette=false tables=2 rows=5 cols=5 selected=(0, 0)
+04 key=Escape cmd=Cancel outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=5 cols=5 selected=(0, 0)
+05 key=Text(":") cmd=BeginCommandPalette outcome=Continue mode=CommandPalette editing=false renaming=false palette=true tables=2 rows=5 cols=5 selected=(0, 0)
+06 key=Escape cmd=Cancel outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=5 cols=5 selected=(0, 0)
+07 key=Text("s") cmd=Save outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=5 cols=5 selected=(0, 0)

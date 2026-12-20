@@ -79,8 +79,9 @@ Detail: [`contract_plan.md`](contract_plan.md),
       GPUI/TUI/CLI; Parallax adapter when wired). Model-level canonical
       key-script runner + fixture landed in `sheetah-conformance`; TUI drives
       the same script via native key translation + `handle_key`, GPUI asserts
-      native translation for the same script. CLI/Parallax adapter and a
-      shared command-trace fixture format across all shells remain open.
+      native translation for the same script. A stable text command-trace
+      fixture format + golden exists in `sheetah-conformance` for the canonical
+      grid script; CLI/Parallax adapters and cross-shell consumption remain open.
 - [x] Phase 4: golden output snapshots (TUI `TestBackend` goldens first,
       then CLI).
 - [ ] Parallax `Frontend`-trait migration for the remaining capability
