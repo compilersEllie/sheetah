@@ -9,6 +9,9 @@
 
 mod capability;
 
+#[cfg(target_os = "android")]
+mod android_saf;
+
 use markdown_editor::{cell_plain, invalid_cells_for_kind, is_table_divider};
 use parallax::gpui::{
     Autocapitalize, FontWeight, InteractiveElement, KeyDownEvent, PathPromptOptions, Subscription,
@@ -48,9 +51,37 @@ fn build_any_note_store(
             frontend::BackendNoteStore::new(session.active_backend_sync()),
         ),
         frontend::NoteStoreKind::File => {
-            frontend::AnyNoteStore::File(frontend::FileNoteStore::new(vault))
+            let vault_str = vault.to_string_lossy();
+            if vault_str.starts_with("content://") {
+                #[cfg(target_os = "android")]
+                {
+                    frontend::AnyNoteStore::Saf(frontend::SafNoteStore::new(
+                        vault_str.into_owned(),
+                        std::sync::Arc::new(crate::android_saf::AndroidSafBridge),
+                    ))
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    let _ = vault_str;
+                    frontend::AnyNoteStore::Memory(frontend::InMemoryNoteStore::new())
+                }
+            } else {
+                frontend::AnyNoteStore::File(frontend::FileNoteStore::new(vault))
+            }
         }
     }
+}
+
+fn build_notes_handle(
+    kind: frontend::NoteStoreKind,
+    session: &SpreadsheetSession,
+    vault: std::path::PathBuf,
+) -> NotesHandle {
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+    frontend::NotesSession::new(Arc::new(RwLock::new(build_any_note_store(
+        kind, session, vault,
+    ))))
 }
 
 /// Open the column editor for `column` and return the name to seed the field
@@ -1286,6 +1317,8 @@ struct Demo {
     tree_view: TreeView,
     /// Spreadsheet, notes, and workspace tree (single session entry point).
     workspace: frontend::WorkspaceSession<frontend::AnyNoteStore>,
+    /// Persists tree dirs/links/file ids across launches (reserved tables).
+    tree_store: Option<sheetah_model::frontend::TreePersistence>,
     behaviour: Option<parallax::platform::behaviour::Behaviour>,
     /// Auto (the default) follows the OS light/dark setting; Light/Dark force a mode.
     /// Chosen from the sidebar settings, not from app-bar chrome.
@@ -1629,6 +1662,7 @@ struct Startup {
     files: Vec<TreeFile>,
     first_note: String,
     first_sheet: Option<TableId>,
+    workspace_tree: WorkspaceTree,
 }
 
 /// Seed a fresh vault, select the first note, then load the tree. Runs after
@@ -1669,11 +1703,24 @@ async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
         })
         .unwrap_or_else(|| "inbox".to_string());
     let first_sheet = session.table_id();
+    let mut workspace_tree = WorkspaceTree::new();
+    let store = sheetah_model::frontend::TreePersistence::new(session.active_backend_sync());
+    match store.load(&mut workspace_tree).await {
+        Ok(warnings) => {
+            for warning in warnings {
+                log::warn!("workspace tree load: {warning}");
+            }
+        }
+        Err(error) => {
+            log::error!("open the workspace tree failed: {error}");
+        }
+    }
     Startup {
         session,
         files,
         first_note,
         first_sheet,
+        workspace_tree,
     }
 }
 
@@ -2294,6 +2341,7 @@ impl Demo {
             selected: None,
             tree_view: TreeView::new(&WorkspaceTree::new()),
             workspace,
+            tree_store: None,
             behaviour: None,
             appearance_mode,
             theme_stem,
@@ -2533,6 +2581,9 @@ impl Demo {
             cx,
             async move { startup(notes, session, root).await },
             |this, cx, startup| {
+                this.tree_store = Some(sheetah_model::frontend::TreePersistence::new(
+                    startup.session.active_backend_sync(),
+                ));
                 // startup now carries the session handle; rebuild workspace entry point
                 this.workspace = frontend::WorkspaceSession::new(
                     startup.session,
@@ -2540,6 +2591,7 @@ impl Demo {
                 );
                 this.files = startup.files;
                 this.rebuild_tree();
+                *this.workspace.tree_mut() = startup.workspace_tree;
                 let st = this.workspace.spreadsheet().state();
                 let backend_name = st
                     .selected_backend
@@ -3272,6 +3324,7 @@ impl Demo {
     /// editor), switch to that table's tab and flag the field for seeding
     /// in render; otherwise resync the cell field on the next render.
     fn finish_palette_run(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "backend-sqlite")]
         self.sync_notes_workspace(cx);
         self.refresh_tree(cx);
         let (renaming, has_column_editor, active_table) =
@@ -3316,40 +3369,57 @@ impl Demo {
             let _ = Settings::record_workspace_in_global(dir);
         }
         let notes = match self.note_store_kind {
-            frontend::NoteStoreKind::Backend => {
-                frontend::backend_notes(self.workspace.spreadsheet().active_backend_sync())
-            }
+            frontend::NoteStoreKind::Backend => build_notes_handle(
+                frontend::NoteStoreKind::Backend,
+                self.workspace.spreadsheet(),
+                std::path::PathBuf::new(),
+            ),
             frontend::NoteStoreKind::File => {
                 let Some(vault) = notes_vault_path else {
                     return;
                 };
-                frontend::shared_local_notes(vault)
+                build_notes_handle(
+                    frontend::NoteStoreKind::File,
+                    self.workspace.spreadsheet(),
+                    vault,
+                )
             }
         };
         let notes_for_open = notes.clone();
         self.workspace.replace_notes(notes);
         self.workspace.reset_tree();
-        let st = self.workspace.spreadsheet().state();
-        let backend_name = st
-            .selected_backend
-            .clone()
-            .unwrap_or_else(|| "local".to_string());
-        let _ = self.workspace.sync_tables(&backend_name, &st.tables);
-        self.tree_view = TreeView::new(self.workspace.tree());
+        self.tree_store = Some(sheetah_model::frontend::TreePersistence::new(
+            self.workspace.spreadsheet().active_backend_sync(),
+        ));
+        let store = self.tree_store.clone();
         self.run_on_worker(
             cx,
             async move {
                 let _ = notes_for_open.open().await;
+                let mut loaded = WorkspaceTree::new();
+                if let Some(store) = store {
+                    let _ = store.load(&mut loaded).await;
+                }
+                loaded
             },
-            |this, cx, ()| {
+            |this, cx, loaded| {
+                *this.workspace.tree_mut() = loaded;
+                let st = this.workspace.spreadsheet().state();
+                let backend_name = st
+                    .selected_backend
+                    .clone()
+                    .unwrap_or_else(|| "local".to_string());
+                let _ = this.workspace.sync_tables(&backend_name, &st.tables);
+                this.tree_view = TreeView::new(this.workspace.tree());
+                if let Some(id) = st.table_id {
+                    this.tree_view
+                        .select(&sheetah_model::frontend::NodeId::Table(id));
+                }
                 this.refresh_tree(cx);
                 cx.notify();
             },
         );
     }
-
-    #[cfg(not(feature = "backend-sqlite"))]
-    fn sync_notes_workspace(&mut self, _cx: &mut Context<Self>) {}
 
     /// Show the selected cell's value in the editing field.
     fn sync_cell_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {

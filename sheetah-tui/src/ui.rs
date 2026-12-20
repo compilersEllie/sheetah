@@ -2065,6 +2065,38 @@ mod tests {
     }
 
     #[test]
+    fn golden_grid_rename_prompt() {
+        let mut state = state();
+        state.renaming = true;
+        state.rename_draft = "Budget2".to_string();
+        let actual = render_lines(&state, 80, 12).join("\n") + "\n";
+        assert_golden("tui_grid_rename_prompt.txt", &actual);
+    }
+
+    #[test]
+    fn golden_grid_column_editor() {
+        let mut state = state();
+        state.column_editor = Some(ColumnEditor {
+            column: 0,
+            name: "Amount".to_string(),
+            kind_index: 0,
+        });
+        let actual = render_lines(&state, 80, 14).join("\n") + "\n";
+        assert_golden("tui_grid_column_editor.txt", &actual);
+    }
+
+    #[test]
+    fn golden_grid_filter_draft() {
+        let mut state = state();
+        state.filter_draft = Some(ColumnFilterDraft {
+            column: 1,
+            text: "ell".to_string(),
+        });
+        let actual = render_lines(&state, 80, 12).join("\n") + "\n";
+        assert_golden("tui_grid_filter_draft.txt", &actual);
+    }
+
+    #[test]
     fn golden_notes_default() {
         let state = notes_state("# Hello\n\nBody text.");
         let mut terminal = Terminal::new(TestBackend::new(80, 14)).expect("test terminal");
