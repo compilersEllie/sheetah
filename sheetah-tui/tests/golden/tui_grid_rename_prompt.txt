@@ -1,0 +1,12 @@
+Sheetah — Budget — Q3 Summary — ready
+┌ Workspace ───────────┐┌ Grid  rows 1-1/1  cols 1-2/2 ────────────────────────┐
+│⌂ workspace ⇄         ││Amount · text   Note · text (manual)                  │
+│  [w] switch  [W] new ││0               hello                                 │
+│◈ local               ││                                                      │
+│  ▦ Budget            ││                                                      │
+│  ▦ Notes             ││                                                      │
+│                      ││                                                      │
+│                      ││                                                      │
+│                      ││                                                      │
+└──────────────────────┘└──────────────────────────────────────────────────────┘
+↑↓←→ move  Enter edit  e column  o sort  / filter  : commands  n new  r rename
