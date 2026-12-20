@@ -2172,7 +2172,18 @@ impl SpreadsheetSession {
         let result = async {
             let backend = self.backend().await;
             let mut guard = backend.write().await;
-            guard.remove_table(id).await?;
+            let name = guard
+                .list_tables()
+                .await?
+                .into_iter()
+                .find(|t| t.id == id)
+                .map(|t| t.name)
+                .unwrap_or_else(|| format!("Table{}", id.raw()));
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            crate::backend::trash_table(&mut *guard, id, &name, ms).await?;
             let stored = guard.list_tables().await?;
             let mut tables = user_tables(stored.clone());
             let preferred = guard
@@ -2211,6 +2222,59 @@ impl SpreadsheetSession {
             Err(error) => self.apply_error(Guard::All, expected, error),
         }
         Ok(())
+    }
+
+    /// List soft-deleted (trashed) tables.
+    pub async fn list_table_trash(&self) -> Result<Vec<crate::backend::TrashedTable>> {
+        let backend = self.backend().await;
+        let guard = backend.read().await;
+        crate::backend::list_trashed_tables(&*guard).await
+    }
+
+    /// Restore a trashed table by its trash name.
+    pub async fn restore_table_trash(&self, trash_name: &str) -> Result<()> {
+        let expected = self.bump(Guard::All);
+        let backend = self.backend().await;
+        let mut guard = backend.write().await;
+        let trashed = crate::backend::list_trashed_tables(&*guard).await?;
+        let Some(trash) = trashed.into_iter().find(|t| t.trash_name == trash_name) else {
+            return Err(SheetahError::BackendError(format!(
+                "trashed table not found: {trash_name}"
+            )));
+        };
+        let restored_id = crate::backend::restore_trashed_table(&mut *guard, &trash).await?;
+        let tables = user_tables(guard.list_tables().await?);
+        guard.set_active_table(Some(restored_id)).await?;
+        let loaded = load_table(&mut *guard, restored_id).await?;
+        guard.flush().await?;
+        drop(guard);
+        self.try_apply(Guard::All, expected, |state| {
+            apply_loaded(state, tables, loaded, "restored");
+        });
+        Ok(())
+    }
+
+    /// Permanently delete trashed tables. `None` purges all.
+    pub async fn purge_table_trash(&self, trash_name: Option<&str>) -> Result<usize> {
+        let backend = self.backend().await;
+        let mut guard = backend.write().await;
+        let trashed = crate::backend::list_trashed_tables(&*guard).await?;
+        let mut removed = 0usize;
+        if let Some(name) = trash_name {
+            if let Some(trash) = trashed.into_iter().find(|t| t.trash_name == name) {
+                crate::backend::purge_trashed_table(&mut *guard, &trash).await?;
+                removed = 1;
+            }
+        } else {
+            for trash in trashed {
+                crate::backend::purge_trashed_table(&mut *guard, &trash).await?;
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            guard.flush().await?;
+        }
+        Ok(removed)
     }
 
     pub fn start_edit(&self) {

@@ -560,8 +560,9 @@ async fn deleting_the_last_table_reseeds_sheet1() -> Result<()> {
     session.delete_table().await?;
 
     let state = session.state();
-    assert_eq!(state.tables, vec![summary(1, "Sheet1")]);
-    assert_eq!(state.table_id, Some(TableId::new(1)));
+    assert_eq!(state.tables.len(), 1);
+    assert_eq!(state.tables[0].name, "Sheet1");
+    assert_eq!(state.table_id, Some(state.tables[0].id));
     assert_eq!(state.status, "saved");
     Ok(())
 }
@@ -1907,7 +1908,11 @@ async fn removing_a_table_drops_its_stored_views() -> Result<()> {
 
     session.delete_table().await?;
 
-    assert!(store.read().await.list_views(removed).await?.is_empty());
+    // Soft-delete: table is moved to trash (hidden reserved name), so its
+    // stored views remain with the trashed table for restore.
+    let trashed = crate::backend::list_trashed_tables(&*store.read().await).await?;
+    assert!(trashed.iter().any(|t| t.id == removed));
+    assert_eq!(store.read().await.list_views(removed).await?.len(), 1);
     Ok(())
 }
 

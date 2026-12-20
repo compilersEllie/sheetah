@@ -10,7 +10,7 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 use sheetah_model::frontend::{
-    AppearanceSettings, Command, CommandOutcome, CursorMovement, FileNoteStore, InputMode, Key,
+    AnyNoteStore, AppearanceSettings, Command, CommandOutcome, CursorMovement, InputMode, Key,
     KeyModifiers as ChordModifiers, NodeId, NotesInputMode, Settings, SpreadsheetSession,
     ThemePalette, TreeView, WorkspaceSession, is_markdown_path,
 };
@@ -45,17 +45,32 @@ enum TreePromptKind {
     Link { from: NodeId },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NotesTrashConfirm {
+    PurgeSelected,
+    PurgeAll,
+}
+
 struct App {
     view: View,
     pane: Pane,
-    workspace: WorkspaceSession<FileNoteStore>,
+    workspace: WorkspaceSession<AnyNoteStore>,
     /// Workspace directory the notes session is currently rooted in.
     workspace_dir: Option<PathBuf>,
+    /// Active note-store choice (respected when re-rooting notes).
+    note_store_kind: sheetah_model::frontend::NoteStoreKind,
     /// Control channel for the vault watcher thread (re-watch on switch).
     vault_watch: Option<std::sync::mpsc::Sender<WatchCommand>>,
     notes_scroll: u16,
     /// Vim-mode `g` prefix pending in the notes list (`gg`/`gf` sequences).
     notes_pending_g: bool,
+    /// Pending destructive trash confirmation in notes view.
+    notes_trash_confirm: Option<NotesTrashConfirm>,
+    /// Table trash panel state.
+    show_table_trash: bool,
+    table_trash: Vec<sheetah_model::frontend::TrashedTable>,
+    table_trash_selected: usize,
+    table_trash_confirm: Option<NotesTrashConfirm>,
     tree_view: TreeView,
     /// Inline tree CRUD/link prompt (workspace pane).
     tree_prompt: Option<TreePrompt>,
@@ -155,7 +170,12 @@ async fn run_tui(
     let _ = Settings::record_workspace_in_global(&workspace_dir);
     spreadsheet.open().await?;
     let vault_path = settings.resolve_in_workspace(&settings.notes.vault_path);
-    let notes = sheetah_model::frontend::local_notes(vault_path.clone());
+    let note_store_kind = settings.notes.store;
+    let notes = sheetah_model::frontend::notes_for(
+        note_store_kind,
+        vault_path.clone(),
+        spreadsheet.active_backend_sync(),
+    );
     notes.open().await?;
     if let Some(uid) = &settings.notes.last_opened {
         let _ = notes.restore_by_uid(uid).await;
@@ -178,11 +198,17 @@ async fn run_tui(
         workspace,
         notes_scroll: 0,
         notes_pending_g: false,
+        notes_trash_confirm: None,
+        show_table_trash: false,
+        table_trash: Vec::new(),
+        table_trash_selected: 0,
+        table_trash_confirm: None,
         // The workspace was already attached above, so seed the synced
         // directory: leaving it `None` would make the first keypress look
         // like a workspace switch and re-root notes at the spreadsheet
         // session's vault, discarding a `--vault` override's session.
         workspace_dir: Some(workspace_dir.clone()),
+        note_store_kind,
         vault_watch: None,
         tree_view,
         tree_prompt: None,
@@ -321,15 +347,31 @@ async fn run_loop(
             ),
         });
         terminal.draw(|frame| match app.view {
-            View::Tables => ui::draw(
-                frame,
-                &app.workspace.spreadsheet().state(),
-                app.workspace.tree(),
-                &app.tree_view,
-                app.pane == Pane::Tree,
-                tree_prompt.as_deref(),
-                app.palette,
-            ),
+            View::Tables => {
+                ui::draw(
+                    frame,
+                    &app.workspace.spreadsheet().state(),
+                    app.workspace.tree(),
+                    &app.tree_view,
+                    app.pane == Pane::Tree,
+                    tree_prompt.as_deref(),
+                    app.palette,
+                );
+                if app.show_table_trash {
+                    let confirm = match app.table_trash_confirm {
+                        Some(NotesTrashConfirm::PurgeSelected) => 1,
+                        Some(NotesTrashConfirm::PurgeAll) => 2,
+                        None => 0,
+                    };
+                    ui::draw_table_trash(
+                        frame,
+                        &app.table_trash,
+                        app.table_trash_selected,
+                        confirm,
+                        app.palette,
+                    );
+                }
+            }
             View::Notes => ui::draw_notes(
                 frame,
                 &app.workspace.notes().state(),
@@ -392,7 +434,22 @@ async fn handle_app_key(
     }
     let result = match app.view {
         View::Tables => {
+            if app.show_table_trash {
+                return handle_table_trash_key(app, key).await;
+            }
             let spreadsheet_modal = app.workspace.spreadsheet().input_mode() != InputMode::Grid;
+            if !spreadsheet_modal && key.code == KeyCode::Char('T') {
+                app.table_trash = app
+                    .workspace
+                    .spreadsheet()
+                    .list_table_trash()
+                    .await
+                    .unwrap_or_default();
+                app.show_table_trash = true;
+                app.table_trash_selected = 0;
+                app.table_trash_confirm = None;
+                return Ok(false);
+            }
             match app.pane {
                 // Command steps/palette/path prompts opened from the tree pane
                 // (e.g. workspace switch/create) need the spreadsheet handler.
@@ -419,25 +476,24 @@ async fn sync_notes_migrate_request(app: &mut App) {
         .spreadsheet()
         .with_state(|s| s.notes_vault_path.clone())
         .unwrap_or_else(|| PathBuf::from("notes"));
-    let mut target: sheetah_model::frontend::AnyNoteStore = match target_kind {
-        sheetah_model::frontend::NoteStoreKind::Backend => {
-            sheetah_model::frontend::AnyNoteStore::Backend(
-                sheetah_model::frontend::BackendNoteStore::new(
-                    app.workspace.spreadsheet().active_backend_sync(),
-                ),
-            )
+    let target = sheetah_model::frontend::note_store_for(
+        target_kind,
+        vault,
+        app.workspace.spreadsheet().active_backend_sync(),
+    );
+    match app.workspace.notes().migrate_into(target, mode).await {
+        Ok(report) => {
+            if let Some(dir) = app.workspace.spreadsheet().workspace_dir() {
+                let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |settings| {
+                    settings.notes.store = target_kind;
+                });
+            }
+            app.note_store_kind = target_kind;
+            app.workspace.spreadsheet().set_status(format!(
+                "notes migrated: {} (skipped {}, removed {})",
+                report.migrated, report.skipped, report.removed
+            ));
         }
-        sheetah_model::frontend::NoteStoreKind::File => {
-            sheetah_model::frontend::AnyNoteStore::File(
-                sheetah_model::frontend::FileNoteStore::new(vault),
-            )
-        }
-    };
-    match app.workspace.notes().migrate_to(&mut target, mode).await {
-        Ok(report) => app.workspace.spreadsheet().set_status(format!(
-            "notes migrated: {} (skipped {}, removed {})",
-            report.migrated, report.skipped, report.removed
-        )),
         Err(error) => app
             .workspace
             .spreadsheet()
@@ -489,8 +545,13 @@ async fn sync_workspace_notes(app: &mut App) {
         let _ = Settings::record_workspace_in_global(dir);
     }
     if let Some(vault) = notes_vault_path.clone() {
-        app.workspace
-            .rebind_notes(sheetah_model::frontend::local_notes(vault.clone()));
+        let note_store_kind = app.note_store_kind;
+        let notes = sheetah_model::frontend::notes_for(
+            note_store_kind,
+            vault.clone(),
+            app.workspace.spreadsheet().active_backend_sync(),
+        );
+        app.workspace.rebind_notes(notes);
         let _ = app.workspace.notes().open().await;
         if let Some(tx) = &app.vault_watch {
             let _ = tx.send(WatchCommand::Watch(vault));
@@ -700,6 +761,81 @@ async fn select_visible_note_at(app: &mut App, index: usize) -> Result<(), Box<d
 }
 
 /// Map a key press onto the shared notes session while the notes tab is active.
+async fn handle_table_trash_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn Error>> {
+    if let Some(confirm) = app.table_trash_confirm {
+        match key.code {
+            KeyCode::Char('y') => {
+                match confirm {
+                    NotesTrashConfirm::PurgeSelected => {
+                        if let Some(entry) = app.table_trash.get(app.table_trash_selected) {
+                            let name = entry.trash_name.clone();
+                            let _ = app
+                                .workspace
+                                .spreadsheet()
+                                .purge_table_trash(Some(&name))
+                                .await;
+                        }
+                    }
+                    NotesTrashConfirm::PurgeAll => {
+                        let _ = app.workspace.spreadsheet().purge_table_trash(None).await;
+                    }
+                }
+                app.table_trash_confirm = None;
+                app.table_trash = app
+                    .workspace
+                    .spreadsheet()
+                    .list_table_trash()
+                    .await
+                    .unwrap_or_default();
+                app.table_trash_selected = app
+                    .table_trash_selected
+                    .min(app.table_trash.len().saturating_sub(1));
+            }
+            KeyCode::Esc | KeyCode::Char('n') => {
+                app.table_trash_confirm = None;
+            }
+            _ => {}
+        }
+        return Ok(false);
+    }
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('T') => {
+            app.show_table_trash = false;
+            app.table_trash_confirm = None;
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.table_trash_selected = app.table_trash_selected.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            let max = app.table_trash.len().saturating_sub(1);
+            app.table_trash_selected = (app.table_trash_selected + 1).min(max);
+        }
+        KeyCode::Char('r') => {
+            if let Some(entry) = app.table_trash.get(app.table_trash_selected) {
+                let name = entry.trash_name.clone();
+                let _ = app.workspace.spreadsheet().restore_table_trash(&name).await;
+                app.table_trash = app
+                    .workspace
+                    .spreadsheet()
+                    .list_table_trash()
+                    .await
+                    .unwrap_or_default();
+                app.table_trash_selected = app
+                    .table_trash_selected
+                    .min(app.table_trash.len().saturating_sub(1));
+            }
+        }
+        KeyCode::Char('x') if !app.table_trash.is_empty() => {
+            app.table_trash_confirm = Some(NotesTrashConfirm::PurgeSelected);
+        }
+        KeyCode::Char('X') if !app.table_trash.is_empty() => {
+            app.table_trash_confirm = Some(NotesTrashConfirm::PurgeAll);
+        }
+        _ => {}
+    }
+    Ok(false)
+}
+
 async fn handle_notes_key(
     app: &mut App,
     key: KeyEvent,
@@ -770,6 +906,88 @@ async fn handle_notes_key(
         }
     }
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    if mode == NotesInputMode::List {
+        let show_trash = app.workspace.notes().state().show_trash;
+        if show_trash {
+            if let Some(confirm) = app.notes_trash_confirm {
+                match key.code {
+                    KeyCode::Char('y') => {
+                        match confirm {
+                            NotesTrashConfirm::PurgeSelected => {
+                                app.workspace
+                                    .notes()
+                                    .dispatch(sheetah_model::notes_command::NotesCommand::PurgeSelectedTrash)
+                                    .await?;
+                            }
+                            NotesTrashConfirm::PurgeAll => {
+                                app.workspace
+                                    .notes()
+                                    .dispatch(
+                                        sheetah_model::notes_command::NotesCommand::PurgeAllTrash,
+                                    )
+                                    .await?;
+                            }
+                        }
+                        app.notes_trash_confirm = None;
+                        app.workspace.notes().set_trash_confirm(0);
+                    }
+                    KeyCode::Esc | KeyCode::Char('n') => {
+                        app.notes_trash_confirm = None;
+                        app.workspace.notes().set_trash_confirm(0);
+                    }
+                    _ => {}
+                }
+                return Ok(false);
+            }
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('T') => {
+                    app.notes_trash_confirm = None;
+                    app.workspace.notes().set_trash_confirm(0);
+                    app.workspace
+                        .notes()
+                        .dispatch(sheetah_model::notes_command::NotesCommand::HideTrash)
+                        .await?;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.workspace
+                        .notes()
+                        .dispatch(
+                            sheetah_model::notes_command::NotesCommand::MoveTrashSelection(-1),
+                        )
+                        .await?;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    app.workspace
+                        .notes()
+                        .dispatch(sheetah_model::notes_command::NotesCommand::MoveTrashSelection(1))
+                        .await?;
+                }
+                KeyCode::Char('r') => {
+                    app.workspace
+                        .notes()
+                        .dispatch(sheetah_model::notes_command::NotesCommand::RestoreSelectedTrash)
+                        .await?;
+                }
+                KeyCode::Char('x') if !app.workspace.notes().state().trash.is_empty() => {
+                    app.notes_trash_confirm = Some(NotesTrashConfirm::PurgeSelected);
+                    app.workspace.notes().set_trash_confirm(1);
+                }
+                KeyCode::Char('X') if !app.workspace.notes().state().trash.is_empty() => {
+                    app.notes_trash_confirm = Some(NotesTrashConfirm::PurgeAll);
+                    app.workspace.notes().set_trash_confirm(2);
+                }
+                _ => {}
+            }
+            return Ok(false);
+        }
+        if let KeyCode::Char('T') = key.code {
+            app.workspace
+                .notes()
+                .dispatch(sheetah_model::notes_command::NotesCommand::ShowTrash)
+                .await?;
+            return Ok(false);
+        }
+    }
     match mode {
         NotesInputMode::TagFilter => match key.code {
             KeyCode::Enter => app.workspace.notes().apply_tag_filter().await?,
@@ -1644,7 +1862,10 @@ mod tests {
     ) -> Result<(App, TempDb), Box<dyn Error>> {
         let (spreadsheet, mut db) = opened_session().await?;
         db.0.push(notes_root);
-        let notes = NotesSession::opened(Arc::new(RwLock::new(store))).await?;
+        let notes = NotesSession::opened(Arc::new(RwLock::new(
+            sheetah_model::frontend::AnyNoteStore::File(store),
+        )))
+        .await?;
         let mut workspace = sheetah_model::frontend::WorkspaceSession::new(spreadsheet, notes);
         workspace.sync_tables("local", &workspace.spreadsheet().state().tables)?;
         let mut tree_view = TreeView::new(workspace.tree());
@@ -1658,7 +1879,13 @@ mod tests {
                 workspace,
                 notes_scroll: 0,
                 notes_pending_g: false,
+                notes_trash_confirm: None,
+                show_table_trash: false,
+                table_trash: Vec::new(),
+                table_trash_selected: 0,
+                table_trash_confirm: None,
                 workspace_dir: None,
+                note_store_kind: sheetah_model::frontend::NoteStoreKind::File,
                 vault_watch: None,
                 tree_view,
                 tree_prompt: None,
@@ -1750,7 +1977,9 @@ mod tests {
                 "---\ntitle: Alpha\n---\n\n# Alpha\n".to_owned(),
             )
             .await?;
-        let store_arc = Arc::new(RwLock::new(store));
+        let store_arc = Arc::new(RwLock::new(sheetah_model::frontend::AnyNoteStore::File(
+            store,
+        )));
         let notes = NotesSession::opened(Arc::clone(&store_arc)).await?;
         let (spreadsheet, _db) = opened_session().await?;
         let workspace = sheetah_model::frontend::WorkspaceSession::new(spreadsheet, notes);
@@ -1760,7 +1989,13 @@ mod tests {
             workspace,
             notes_scroll: 0,
             notes_pending_g: false,
+            notes_trash_confirm: None,
+            show_table_trash: false,
+            table_trash: Vec::new(),
+            table_trash_selected: 0,
+            table_trash_confirm: None,
             workspace_dir: None,
+            note_store_kind: sheetah_model::frontend::NoteStoreKind::File,
             vault_watch: None,
             tree_view: TreeView::new(&WorkspaceTree::new()),
             tree_prompt: None,

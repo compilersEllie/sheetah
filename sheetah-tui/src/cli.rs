@@ -36,6 +36,9 @@ Commands:
   backends remove NAME [--destroy] --yes
                       Remove a backend (confirmation required)
   tables                List stored tables
+  tables trash          List trashed tables
+  tables restore ENTRY  Restore a trashed table by trash name
+  tables purge [ENTRY]  Permanently delete one trashed table or all table trash
   show [TABLE]          Print a table as CSV (the active table by default)
   new                   Create a table and make it active
   delete TABLE          Delete a table
@@ -48,6 +51,9 @@ Commands:
   notes search QUERY    Full-text search notes (slug, line, snippet)
   notes links NAME      List a note's outgoing links (target, kind, label)
   notes backlinks NAME  List notes linking to NAME (slug, title, tags)
+  notes trash [list]    List trashed vault notes
+  notes restore ENTRY   Restore a trashed note by trash entry name
+  notes purge [ENTRY]   Permanently delete one trashed note or the whole trash
   completions SHELL     Print shell completion (bash, zsh, fish, powershell)
   help                  Show this help
 ";
@@ -87,6 +93,20 @@ pub enum CliCommand {
     },
     NotesBacklinks {
         name: String,
+    },
+    NotesTrash,
+    NotesTrashRestore {
+        entry: String,
+    },
+    NotesTrashPurge {
+        entry: Option<String>,
+    },
+    TablesTrash,
+    TablesTrashRestore {
+        entry: String,
+    },
+    TablesTrashPurge {
+        entry: Option<String>,
     },
     Backends,
     BackendsAdd {
@@ -169,7 +189,7 @@ pub fn parse(args: &[String]) -> Result<CliCommand, String> {
         "help" | "--help" | "-h" => Ok(CliCommand::Help),
         "commands" => no_args(rest, CliCommand::Commands),
         "keybindings" => no_args(rest, CliCommand::Keybindings),
-        "tables" => no_args(rest, CliCommand::Tables),
+        "tables" => parse_tables(rest),
         "show" => match rest {
             [] => Ok(CliCommand::Show { table: None }),
             [table] => Ok(CliCommand::Show {
@@ -212,6 +232,27 @@ pub fn parse(args: &[String]) -> Result<CliCommand, String> {
     }
 }
 
+fn parse_tables(rest: &[String]) -> Result<CliCommand, String> {
+    let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+    match rest.as_slice() {
+        [] => Ok(CliCommand::Tables),
+        ["trash"] | ["trash", "list"] => Ok(CliCommand::TablesTrash),
+        ["trash", ..] => Err("tables trash takes no arguments".to_string()),
+        ["restore", entry] => Ok(CliCommand::TablesTrashRestore {
+            entry: entry.to_string(),
+        }),
+        ["restore", ..] => Err("tables restore takes exactly one trash entry name".to_string()),
+        ["purge"] => Ok(CliCommand::TablesTrashPurge { entry: None }),
+        ["purge", entry] => Ok(CliCommand::TablesTrashPurge {
+            entry: Some(entry.to_string()),
+        }),
+        ["purge", ..] => Err("tables purge takes at most one trash entry name".to_string()),
+        [other, ..] => Err(format!(
+            "unknown tables subcommand '{other}'; expected list, trash, restore, or purge"
+        )),
+    }
+}
+
 fn parse_notes(rest: &[String]) -> Result<CliCommand, String> {
     let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
     match rest.as_slice() {
@@ -236,8 +277,19 @@ fn parse_notes(rest: &[String]) -> Result<CliCommand, String> {
                 Ok(CliCommand::NotesSearch { query })
             }
         }
+        ["trash"] | ["trash", "list"] => Ok(CliCommand::NotesTrash),
+        ["trash", ..] => Err("notes trash takes no arguments".to_string()),
+        ["restore", entry] => Ok(CliCommand::NotesTrashRestore {
+            entry: entry.to_string(),
+        }),
+        ["restore", ..] => Err("notes restore takes exactly one trash entry name".to_string()),
+        ["purge"] => Ok(CliCommand::NotesTrashPurge { entry: None }),
+        ["purge", entry] => Ok(CliCommand::NotesTrashPurge {
+            entry: Some(entry.to_string()),
+        }),
+        ["purge", ..] => Err("notes purge takes at most one trash entry name".to_string()),
         [other, ..] => Err(format!(
-            "unknown notes subcommand '{other}'; expected list, show, search, links, or backlinks"
+            "unknown notes subcommand '{other}'; expected list, show, search, links, backlinks, trash, restore, or purge"
         )),
     }
 }
@@ -374,6 +426,9 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
             | CliCommand::NotesSearch { .. }
             | CliCommand::NotesLinks { .. }
             | CliCommand::NotesBacklinks { .. }
+            | CliCommand::NotesTrash
+            | CliCommand::NotesTrashRestore { .. }
+            | CliCommand::NotesTrashPurge { .. }
     ) {
         return run_notes_in(command, workspace).await;
     }
@@ -407,7 +462,10 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
         | CliCommand::NotesShow { .. }
         | CliCommand::NotesSearch { .. }
         | CliCommand::NotesLinks { .. }
-        | CliCommand::NotesBacklinks { .. } => {
+        | CliCommand::NotesBacklinks { .. }
+        | CliCommand::NotesTrash
+        | CliCommand::NotesTrashRestore { .. }
+        | CliCommand::NotesTrashPurge { .. } => {
             unreachable!("handled above")
         }
         CliCommand::Commands => {
@@ -440,6 +498,22 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
         }
         CliCommand::Tables => {
             print!("{}", format_tables(&session.state().tables));
+        }
+        CliCommand::TablesTrash => {
+            for entry in session.list_table_trash().await? {
+                println!(
+                    "{}\t{}\t{}",
+                    entry.trash_name, entry.table_name, entry.deleted_at_ms
+                );
+            }
+        }
+        CliCommand::TablesTrashRestore { entry } => {
+            session.restore_table_trash(&entry).await?;
+            println!("restored\t{entry}");
+        }
+        CliCommand::TablesTrashPurge { entry } => {
+            let removed = session.purge_table_trash(entry.as_deref()).await?;
+            println!("purged\t{removed}");
         }
         CliCommand::Show { table } => {
             select(&session, table.as_deref()).await?;
@@ -571,6 +645,29 @@ async fn run_notes_in(
                     backlink.tags.join(",")
                 );
             }
+        }
+        CliCommand::NotesTrash => {
+            for entry in session.list_trash().await? {
+                println!(
+                    "{}\t{}\t{}",
+                    entry.trash_name,
+                    entry.note_name.unwrap_or_else(|| "?".to_owned()),
+                    entry.title.unwrap_or_default()
+                );
+            }
+        }
+        CliCommand::NotesTrashRestore { entry } => {
+            session.restore_trashed(&entry).await?;
+            let state = session.state();
+            if let Some(id) = &state.selected {
+                println!("restored\t{}\t{}", id.as_str(), state.title());
+            } else {
+                println!("restored\t{entry}");
+            }
+        }
+        CliCommand::NotesTrashPurge { entry } => {
+            let removed = session.purge_trash(entry.as_deref()).await?;
+            println!("purged\t{removed}");
         }
         _ => unreachable!("run_notes only handles notes commands"),
     }
@@ -1022,7 +1119,10 @@ mod tests {
         assert_eq!(parse(&[]), Err("missing command".to_string()));
         assert_eq!(
             parse(&args(&["tables", "extra"])),
-            Err("unexpected arguments".to_string())
+            Err(
+                "unknown tables subcommand 'extra'; expected list, trash, restore, or purge"
+                    .to_string()
+            )
         );
         assert_eq!(
             parse(&args(&["delete"])),

@@ -67,6 +67,7 @@ mod presentation_test;
 mod reference;
 #[cfg(test)]
 mod reference_test;
+pub mod saf_note_store;
 mod schema;
 #[cfg(test)]
 mod schema_test;

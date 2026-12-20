@@ -24,11 +24,10 @@ use sheetah_model::frontend::{
     search_hit_detail, search_placeholder, selected_cell_address, selection_range,
     spreadsheet_status_line, strip_task_marker, task_indent, toggle_pin, ColorMode,
     ColumnAlignment, ColumnKind, Command, CommandPalette, CommandStep, CursorMovement,
-    FileNoteStore, FilePickerMode, FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers,
-    Keybindings, LinkKind, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId,
-    NodeKind, NoteId, NoteTransclusion, NotesInputMode, NotesState, PathPrompt, Settings,
-    SpreadsheetSession, SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition, ViewId,
-    WorkspaceTree,
+    FilePickerMode, FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers, Keybindings,
+    LinkKind, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId, NodeKind,
+    NoteId, NoteTransclusion, NotesInputMode, NotesState, PathPrompt, Settings, SpreadsheetSession,
+    SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition, ViewId, WorkspaceTree,
 };
 #[cfg(test)]
 use sheetah_model::frontend::{ColumnEditor, NoteLink, NoteSummary, NotesSearchMode};
@@ -39,7 +38,7 @@ use std::sync::Arc;
 use crate::app::{tab_title, AppView, OpenTab};
 
 struct SheetahApp {
-    workspace: sheetah_model::frontend::WorkspaceSession<FileNoteStore>,
+    workspace: sheetah_model::frontend::WorkspaceSession<sheetah_model::frontend::AnyNoteStore>,
     /// Flattened visible rows and expansion state for the sidebar.
     tree_view: TreeView,
     settings: Settings,
@@ -68,6 +67,8 @@ struct SheetahApp {
     /// model presentation helpers (pinned first, then MRU, for an empty query).
     pinned_commands: Vec<&'static str>,
     recent_commands: Vec<&'static str>,
+    table_trash: Vec<sheetah_model::frontend::TrashedTable>,
+    table_trash_selected: usize,
     /// Uid of the selected note as last recorded in the global settings
     /// (`notes.last_opened`); render-time diffs record changes when they differ.
     last_recorded_note: Option<String>,
@@ -296,8 +297,13 @@ impl SheetahApp {
         let workspace_dir = settings.workspace_dir();
         let vault_root = notes_root.clone();
         let last_recorded_note = settings.notes.last_opened.clone();
+        let note_store_kind = settings.notes.store;
         let spreadsheet = sheetah_model::frontend::local_at(database_path.clone());
-        let notes = sheetah_model::frontend::local_notes(notes_root);
+        let notes = sheetah_model::frontend::notes_for(
+            note_store_kind,
+            notes_root,
+            spreadsheet.active_backend_sync(),
+        );
         let session = spreadsheet.clone();
         let notes_handle = notes.clone();
         let mut this = Self {
@@ -316,6 +322,8 @@ impl SheetahApp {
             dialog_notice: None,
             pinned_commands: Vec::new(),
             recent_commands: Vec::new(),
+            table_trash: Vec::new(),
+            table_trash_selected: 0,
             last_recorded_note,
             grid_scroll_handle: UniformListScrollHandle::default(),
             focus_handle: cx.focus_handle(),
@@ -671,6 +679,158 @@ impl SheetahApp {
         self.run_note_search(cx);
     }
 
+    fn show_notes_trash(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        let session = self.workspace.spreadsheet().clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::ShowTrash)
+                .await;
+        });
+        cx.spawn(async move |this, cx| {
+            let trash = session.list_table_trash().await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.table_trash = trash;
+                this.table_trash_selected = 0;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn hide_notes_trash(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        notes.set_trash_confirm(0);
+        self.spawn_notes_work(cx, async move {
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::HideTrash)
+                .await;
+        });
+    }
+
+    fn restore_selected_trash(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        notes.set_trash_confirm(0);
+        self.spawn_notes_work(cx, async move {
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::RestoreSelectedTrash)
+                .await;
+        });
+    }
+
+    fn purge_selected_trash(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        notes.set_trash_confirm(1);
+        cx.notify();
+    }
+
+    fn purge_all_trash(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        notes.set_trash_confirm(2);
+        cx.notify();
+    }
+
+    fn confirm_trash_purge(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        let confirm = notes.state().trash_confirm;
+        notes.set_trash_confirm(0);
+        match confirm {
+            1 => self.spawn_notes_work(cx, async move {
+                let _ = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::PurgeSelectedTrash)
+                    .await;
+            }),
+            2 => self.spawn_notes_work(cx, async move {
+                let _ = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::PurgeAllTrash)
+                    .await;
+            }),
+            3 => {
+                let Some(entry) = self.table_trash.get(self.table_trash_selected) else {
+                    return;
+                };
+                let name = entry.trash_name.clone();
+                let session = self.workspace.spreadsheet().clone();
+                cx.spawn(async move |this, cx| {
+                    let _ = session.purge_table_trash(Some(&name)).await;
+                    let trash = session.list_table_trash().await.unwrap_or_default();
+                    this.update(cx, |this, cx| {
+                        this.table_trash = trash;
+                        this.table_trash_selected = this
+                            .table_trash_selected
+                            .min(this.table_trash.len().saturating_sub(1));
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            4 => {
+                let session = self.workspace.spreadsheet().clone();
+                cx.spawn(async move |this, cx| {
+                    let _ = session.purge_table_trash(None).await;
+                    let trash = session.list_table_trash().await.unwrap_or_default();
+                    this.update(cx, |this, cx| {
+                        this.table_trash = trash;
+                        this.table_trash_selected = 0;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            _ => {
+                cx.notify();
+            }
+        }
+    }
+
+    fn restore_selected_table_trash(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.table_trash.get(self.table_trash_selected) else {
+            return;
+        };
+        let name = entry.trash_name.clone();
+        let session = self.workspace.spreadsheet().clone();
+        cx.spawn(async move |this, cx| {
+            let _ = session.restore_table_trash(&name).await;
+            let trash = session.list_table_trash().await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.table_trash = trash;
+                this.table_trash_selected = this
+                    .table_trash_selected
+                    .min(this.table_trash.len().saturating_sub(1));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn purge_selected_table_trash(&mut self, cx: &mut Context<Self>) {
+        self.workspace.notes().set_trash_confirm(3);
+        cx.notify();
+    }
+
+    fn purge_all_table_trash(&mut self, cx: &mut Context<Self>) {
+        self.workspace.notes().set_trash_confirm(4);
+        cx.notify();
+    }
+
+    fn select_table_trash(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.table_trash.is_empty() {
+            self.table_trash_selected = 0;
+        } else {
+            self.table_trash_selected = index.min(self.table_trash.len() - 1);
+        }
+        cx.notify();
+    }
+
+    fn cancel_trash_confirm(&mut self, cx: &mut Context<Self>) {
+        self.workspace.notes().set_trash_confirm(0);
+        cx.notify();
+    }
+
     fn run_note_search(&mut self, cx: &mut Context<Self>) {
         let notes = self.workspace.notes().clone();
         self.spawn_notes_work(cx, async move {
@@ -967,10 +1127,45 @@ impl SheetahApp {
                 if let Some((mode, target_kind)) =
                     this.workspace.spreadsheet().take_notes_migrate_request()
                 {
-                    let _ = (mode, target_kind);
-                    this.workspace.spreadsheet().set_status(
-                        "notes migration is wired in Parallax; GPUI store switch is a follow-up",
+                    let vault = this
+                        .settings
+                        .resolve_in_workspace(&this.settings.notes.vault_path);
+                    let target = sheetah_model::frontend::note_store_for(
+                        target_kind,
+                        vault,
+                        this.workspace.spreadsheet().active_backend_sync(),
                     );
+                    let notes = this.workspace.notes().clone();
+                    let session = this.workspace.spreadsheet().clone();
+                    let dir = this.workspace_dir.clone();
+                    cx.spawn(
+                        async move |this, cx| match notes.migrate_into(target, mode).await {
+                            Ok(report) => {
+                                if let Some(dir) = dir {
+                                    let _ = sheetah_model::frontend::WorkspaceConfig::update_at(
+                                        &dir,
+                                        |settings| {
+                                            settings.notes.store = target_kind;
+                                        },
+                                    );
+                                }
+                                session.set_status(format!(
+                                    "notes migrated: {} (skipped {}, removed {})",
+                                    report.migrated, report.skipped, report.removed
+                                ));
+                                this.update(cx, |this, cx| {
+                                    this.settings.notes.store = target_kind;
+                                    cx.notify();
+                                })
+                                .ok();
+                            }
+                            Err(error) => {
+                                session.set_status(format!("error: {error}"));
+                                this.update(cx, |_, cx| cx.notify()).ok();
+                            }
+                        },
+                    )
+                    .detach();
                 }
                 this.sync_notes_workspace(cx);
                 this.sync_table_tab();
@@ -1208,7 +1403,12 @@ impl SheetahApp {
             let _ = Settings::record_workspace_in_global(dir);
         }
         if let Some(vault) = notes_vault_path.clone() {
-            let notes = sheetah_model::frontend::local_notes(vault.clone());
+            let note_store_kind = self.settings.notes.store;
+            let notes = sheetah_model::frontend::notes_for(
+                note_store_kind,
+                vault.clone(),
+                self.workspace.spreadsheet().active_backend_sync(),
+            );
             let notes_handle = notes.clone();
             self.workspace.rebind_notes(notes);
             let last_opened = self.settings.notes.last_opened.clone();
@@ -2538,7 +2738,11 @@ impl SheetahApp {
     fn apply_vault(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         self.settings.notes.vault_path = dir.clone();
         Settings::update_global(|settings| settings.notes.vault_path = dir.clone());
-        let notes = sheetah_model::frontend::local_notes(dir.clone());
+        let notes = sheetah_model::frontend::notes_for(
+            self.settings.notes.store,
+            dir.clone(),
+            self.workspace.spreadsheet().active_backend_sync(),
+        );
         let notes_handle = notes.clone();
         self.workspace.rebind_notes(notes);
         let last_opened = self.settings.notes.last_opened.clone();
@@ -3423,6 +3627,11 @@ impl SheetahApp {
                             .flex_col()
                             .gap_2()
                             .child(self.note_properties_panel(state, &theme, cx))
+                            .child(if state.show_trash {
+                                self.notes_trash_panel(state, &theme, cx)
+                            } else {
+                                div()
+                            })
                             .child(self.live_note_pane(state, &theme, cx))
                             .child(
                                 div()
@@ -3448,6 +3657,14 @@ impl SheetahApp {
                                         Some(IconName::Search),
                                         cx.listener(|this: &mut Self, _, _, cx| {
                                             this.begin_search(cx)
+                                        }),
+                                    ))
+                                    .child(icon_button(
+                                        &theme,
+                                        "Trash",
+                                        Some(IconName::Trash),
+                                        cx.listener(|this: &mut Self, _, _, cx| {
+                                            this.show_notes_trash(cx)
                                         }),
                                     )),
                             ),
@@ -4335,6 +4552,186 @@ fn field_label(theme: &Theme, label: &'static str) -> impl IntoElement {
 /// lines, which show source (see `live_note_pane`). Frontmatter stays in the
 /// properties panel above it.
 impl SheetahApp {
+    fn notes_trash_panel(&self, state: &NotesState, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface);
+        col = col.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(div().child("Trash"))
+                .child(icon_button(
+                    theme,
+                    "Close",
+                    None,
+                    cx.listener(|this: &mut Self, _, _, cx| this.hide_notes_trash(cx)),
+                ))
+                .child(icon_button(
+                    theme,
+                    "Restore",
+                    None,
+                    cx.listener(|this: &mut Self, _, _, cx| this.restore_selected_trash(cx)),
+                ))
+                .child(icon_button(
+                    theme,
+                    "Purge",
+                    None,
+                    cx.listener(|this: &mut Self, _, _, cx| this.purge_selected_trash(cx)),
+                ))
+                .child(icon_button(
+                    theme,
+                    "Purge all",
+                    None,
+                    cx.listener(|this: &mut Self, _, _, cx| this.purge_all_trash(cx)),
+                )),
+        );
+        if state.trash.is_empty() {
+            col = col.child(div().child("Trash is empty."));
+        } else {
+            for (i, entry) in state.trash.iter().enumerate() {
+                let name = entry.note_name.clone().unwrap_or_else(|| "?".to_owned());
+                let title = entry.title.clone().unwrap_or_default();
+                let selected = i == state.trash_selected;
+                let label = format!("{} {}  {}", if selected { ">" } else { " " }, name, title);
+                let mut row = div()
+                    .id(("trash-row", i))
+                    .px_2()
+                    .py_1()
+                    .cursor_pointer()
+                    .child(label)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this: &mut Self, _, _, cx| {
+                            let notes = this.workspace.notes().clone();
+                            this.spawn_notes_work(cx, async move {
+                                let _ = notes
+                                    .dispatch(
+                                        sheetah_model::notes_command::NotesCommand::SelectTrash(i),
+                                    )
+                                    .await;
+                            });
+                        }),
+                    );
+                if selected {
+                    row = row.bg(theme.selected);
+                }
+                col = col.child(row);
+            }
+            // Table trash section
+            col = col.child(div().mt_2().child("Table trash"));
+            if self.table_trash.is_empty() {
+                col = col.child(div().child("No trashed tables."));
+            } else {
+                for (i, entry) in self.table_trash.iter().enumerate() {
+                    let selected = i == self.table_trash_selected;
+                    let label = format!(
+                        "{} {}  {}",
+                        if selected { ">" } else { " " },
+                        entry.table_name,
+                        entry.trash_name
+                    );
+                    let mut row = div()
+                        .id(("table-trash-row", i))
+                        .px_2()
+                        .py_1()
+                        .cursor_pointer()
+                        .child(label)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this: &mut Self, _, _, cx| {
+                                this.select_table_trash(i, cx);
+                            }),
+                        );
+                    if selected {
+                        row = row.bg(theme.selected);
+                    }
+                    col = col.child(row);
+                }
+                col = col.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(icon_button(
+                            theme,
+                            "Restore table",
+                            None,
+                            cx.listener(|this: &mut Self, _, _, cx| {
+                                this.restore_selected_table_trash(cx)
+                            }),
+                        ))
+                        .child(icon_button(
+                            theme,
+                            "Purge table",
+                            None,
+                            cx.listener(|this: &mut Self, _, _, cx| {
+                                this.purge_selected_table_trash(cx)
+                            }),
+                        ))
+                        .child(icon_button(
+                            theme,
+                            "Purge all tables",
+                            None,
+                            cx.listener(|this: &mut Self, _, _, cx| this.purge_all_table_trash(cx)),
+                        )),
+                );
+            }
+
+            if state.trash_confirm == 1
+                || state.trash_confirm == 2
+                || state.trash_confirm == 3
+                || state.trash_confirm == 4
+            {
+                let msg = match state.trash_confirm {
+                    1 => "Permanently delete the selected trashed note? This cannot be undone.",
+                    2 => "Permanently delete ALL trashed notes? This cannot be undone.",
+                    3 => "Permanently delete the selected trashed table? This cannot be undone.",
+                    _ => "Permanently delete ALL trashed tables? This cannot be undone.",
+                };
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.accent)
+                        .bg(theme.surface)
+                        .child(div().child(msg))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(icon_button(
+                                    theme,
+                                    "Cancel",
+                                    None,
+                                    cx.listener(|this: &mut Self, _, _, cx| {
+                                        this.cancel_trash_confirm(cx)
+                                    }),
+                                ))
+                                .child(icon_button(
+                                    theme,
+                                    "Delete permanently",
+                                    None,
+                                    cx.listener(|this: &mut Self, _, _, cx| {
+                                        this.confirm_trash_purge(cx)
+                                    }),
+                                )),
+                        ),
+                );
+            }
+        }
+        col
+    }
+
     /// Frontmatter as editable property rows; clicking a row starts an inline edit.
     fn note_properties_panel(
         &self,

@@ -17,7 +17,9 @@ use std::path::PathBuf;
 
 // State and presentation helpers ------------------------------------------------------------
 
-pub use crate::backend::{TableSummary, backend_kind_by_id_or_name, default_backend_path};
+pub use crate::backend::{
+    TableSummary, TrashedTable, backend_kind_by_id_or_name, default_backend_path,
+};
 pub use crate::presentation::{
     close_tab, column_editor_heading, column_type_dropdown_label, command_step_signature,
     csv_file_name_for_table, filter_draft_line, filtered_options, frontmatter_panel_value,
@@ -96,11 +98,13 @@ pub use crate::note::{
 pub use crate::note_search::SearchHit;
 pub use crate::note_store::{
     AnyNoteStore, BackendNoteStore, FileNoteStore, InMemoryNoteStore, MigrationMode,
-    MigrationReport, NoteStore, RESERVED_NOTES_TABLE, is_markdown_path, migrate_notes,
+    MigrationReport, NoteStore, RESERVED_NOTES_TABLE, TrashedNote, is_markdown_path, migrate_notes,
 };
 pub use crate::notes_session::{
     NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState, PropertyEdit,
 };
+pub use crate::saf_note_store::SafOps;
+pub use crate::saf_note_store::{SafDoc, SafNoteStore};
 
 /// The spreadsheet session every shipped frontend drives.
 #[cfg(feature = "backend-sqlite")]
@@ -319,6 +323,31 @@ pub fn memory_notes() -> MemoryNotesSession {
     use tokio::sync::RwLock;
 
     MemoryNotesSession::new(Arc::new(RwLock::new(InMemoryNoteStore::new())))
+}
+
+/// Build a runtime-selected note store. `Backend` follows the active backend
+/// handle (so backend switches are visible); `File` reads the vault directory.
+pub fn note_store_for(
+    kind: NoteStoreKind,
+    vault: impl Into<PathBuf>,
+    backend: std::sync::Arc<tokio::sync::RwLock<dyn crate::backend::Backend>>,
+) -> AnyNoteStore {
+    match kind {
+        NoteStoreKind::Backend => AnyNoteStore::Backend(BackendNoteStore::new(backend)),
+        NoteStoreKind::File => AnyNoteStore::File(FileNoteStore::new(vault.into())),
+    }
+}
+
+/// Build a notes session whose store kind is selected at runtime.
+pub fn notes_for(
+    kind: NoteStoreKind,
+    vault: impl Into<PathBuf>,
+    backend: std::sync::Arc<tokio::sync::RwLock<dyn crate::backend::Backend>>,
+) -> SharedNotesSession {
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    NotesSession::new(Arc::new(RwLock::new(note_store_for(kind, vault, backend))))
 }
 
 /// Build the file-backed notes session rooted at `root` (the vault directory).
