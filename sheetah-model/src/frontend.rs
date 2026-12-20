@@ -296,6 +296,9 @@ pub async fn memory_workspace() -> Result<MemorySession> {
             kind: "In Memory (volatile)".to_string(),
             version: "0".to_string(),
             relative_path: PathBuf::from("memory"),
+            connection: None,
+            sync: None,
+            cache: None,
         }],
         ..WorkspaceConfig::default()
     };

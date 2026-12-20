@@ -124,6 +124,9 @@ impl Workspace {
             kind: backend_kind.id.to_string(),
             version: options.version.clone(),
             relative_path: options.relative_path.clone(),
+            connection: None,
+            sync: None,
+            cache: None,
         };
         let backend = (backend_kind.create)(options);
 

@@ -255,10 +255,9 @@ fn write_pretty_json<T: Serialize>(value: &T, path: &Path) -> Result<()> {
         .map_err(|error| settings_error(format!("cannot write {}: {error}", path.display())))
 }
 
-/// One configured backend instance inside a workspace: a registry `kind` name
-/// (see `BackendKind`) plus the instance `name` and storage path. Kind names are
-/// the registered display names today; stable kind ids arrive with the
-/// filesystem-backend phases in `docs/workspace_backends_plan.md`.
+/// One configured backend instance inside a workspace: a registry `kind` id
+/// (see `BackendKind`) plus the instance `name` and storage path. Kind ids are
+/// stable once shipped; display names are accepted on load for compatibility.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackendConfig {
@@ -267,7 +266,102 @@ pub struct BackendConfig {
     #[serde(default = "default_backend_version")]
     pub version: String,
     /// Storage location, relative to the workspace directory unless absolute.
+    /// For cached remote backends this points at the local SQLite cache file.
     pub relative_path: PathBuf,
+    /// Non-secret connection reference for remote backends. Never stores
+    /// passwords/tokens/inline secrets; use environment-variable or secret-ref
+    /// names instead. `None` for local backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<RemoteConnectionConfig>,
+    /// Sync policy for remote/cached backends. `None` means local-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<SyncPolicy>,
+    /// Local cache policy. Mounted remotes require a local SQLite cache
+    /// (`CacheMode::Sqlite`) so offline reads and sync staging always work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<CacheConfig>,
+}
+
+/// Non-secret connection details for a remote backend. Credentials are external
+/// to the workspace config: the config names where to read them, it does not
+/// contain them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteConnectionConfig {
+    pub host: String,
+    #[serde(default = "default_postgres_port")]
+    pub port: u16,
+    pub database: String,
+    pub user: String,
+    /// Name of the environment variable holding the password/secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_env: Option<String>,
+    /// TLS/SSL mode name (backend-specific; e.g. Postgres `prefer`/`require`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssl_mode: Option<String>,
+    /// Free-form backend-specific parameters (no secrets).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub params: std::collections::BTreeMap<String, String>,
+}
+
+fn default_postgres_port() -> u16 {
+    5432
+}
+
+/// How a remote backend synchronizes with its local cache.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncPolicy {
+    #[serde(default)]
+    pub mode: SyncMode,
+    #[serde(default)]
+    pub pull_on_open: bool,
+    #[serde(default)]
+    pub push_on_flush: bool,
+    #[serde(default)]
+    pub conflict: ConflictPolicy,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncMode {
+    /// Local SQLite cache is always present; sync is explicit/configured.
+    #[default]
+    Cached,
+    /// Read-only remote view through a local cache.
+    ReadOnlyMirror,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictPolicy {
+    /// Keep both versions as conflict copies (never silently overwrite).
+    #[default]
+    KeepBoth,
+    /// Prefer the remote version on conflict.
+    PreferRemote,
+    /// Prefer the local version on conflict.
+    PreferLocal,
+}
+
+/// Local cache configuration for a remote backend mount.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CacheConfig {
+    #[serde(default)]
+    pub mode: CacheMode,
+    /// Cache file path, relative to the workspace directory unless absolute.
+    /// When absent, callers derive a default from the backend name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheMode {
+    /// Required for mounted remotes: a local SQLite cache file.
+    #[default]
+    Sqlite,
 }
 
 fn default_backend_version() -> String {
@@ -288,6 +382,9 @@ impl BackendConfig {
             kind: kind.to_string(),
             version: default_backend_version(),
             relative_path,
+            connection: None,
+            sync: None,
+            cache: None,
         }
     }
 

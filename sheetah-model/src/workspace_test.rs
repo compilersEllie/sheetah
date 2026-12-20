@@ -268,12 +268,18 @@ async fn workspace_opens_backends_from_config() -> Result<()> {
                 kind: "In Memory (volatile)".to_string(),
                 version: "0".to_string(),
                 relative_path: TestPathBuf::from("alpha"),
+                connection: None,
+                sync: None,
+                cache: None,
             },
             BackendConfig {
                 name: "beta".to_string(),
                 kind: "In Memory (volatile)".to_string(),
                 version: "0".to_string(),
                 relative_path: TestPathBuf::from("beta"),
+                connection: None,
+                sync: None,
+                cache: None,
             },
         ],
         ..WorkspaceConfig::default()
@@ -304,12 +310,18 @@ async fn workspace_configs_track_live_backends() -> Result<()> {
                 kind: "In Memory (volatile)".to_string(),
                 version: "0".to_string(),
                 relative_path: PathBuf::from("alpha"),
+                connection: None,
+                sync: None,
+                cache: None,
             },
             BackendConfig {
                 name: "beta".to_string(),
                 kind: "In Memory (volatile)".to_string(),
                 version: "0".to_string(),
                 relative_path: PathBuf::from("beta"),
+                connection: None,
+                sync: None,
+                cache: None,
             },
         ],
         ..WorkspaceConfig::default()
@@ -346,6 +358,9 @@ async fn workspace_open_config_unknown_kind_is_an_error() {
             kind: "Nope".to_string(),
             version: "0".to_string(),
             relative_path: TestPathBuf::from("mystery"),
+            connection: None,
+            sync: None,
+            cache: None,
         }],
         ..WorkspaceConfig::default()
     };
