@@ -2146,3 +2146,43 @@ fn key_script_grid_default_trace_is_stable() {
     let expected: Vec<Option<Command>> = script.into_iter().map(|(_, cmd)| cmd).collect();
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn shortcut_reference_reflects_active_keybindings() {
+    let mut keybindings = crate::settings::Keybindings::default();
+    let rows = crate::command::shortcut_reference(&keybindings);
+    assert!(rows.iter().any(|row| {
+        row.scope == "grid"
+            && row.action == "Save"
+            && row.chord == "s"
+            && row.command_id == Some("file.save")
+    }));
+    assert!(
+        rows.iter()
+            .any(|row| { row.scope == "grid" && row.action == "Undo" && row.chord == "ctrl+z" })
+    );
+    assert!(rows.iter().any(|row| {
+        row.scope == "notes"
+            && row.action == "Quick switch"
+            && row.chord == "ctrl+p"
+            && row.command_id == Some("notes.quick_switch")
+    }));
+    assert!(
+        rows.iter()
+            .any(|row| row.scope == "grid" && row.action == "Move up" && row.chord == "up")
+    );
+    assert!(!rows.iter().any(|row| row.action == "Move left (vim)"));
+
+    // Active keymap override is reflected.
+    keybindings.grid.save = crate::settings::KeyChord::ctrl("s");
+    keybindings.vim_mode = true;
+    let rows = crate::command::shortcut_reference(&keybindings);
+    assert!(
+        rows.iter()
+            .any(|row| row.action == "Save" && row.chord == "ctrl+s")
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.action == "Move left (vim)" && row.chord == "h")
+    );
+}

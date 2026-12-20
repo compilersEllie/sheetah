@@ -11,6 +11,8 @@ mod backends;
 mod command;
 #[cfg(test)]
 mod command_test;
+
+pub use command::{ShortcutRef, shortcut_reference};
 mod content;
 #[cfg(test)]
 mod content_test;
