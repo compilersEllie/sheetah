@@ -1303,6 +1303,21 @@ mod tests {
         assert_eq!(state.input_mode(), InputMode::Grid);
         assert!(!state.editing);
         assert!(state.command_palette.is_none());
+
+        // Cross-shell consumption: the same script produces the same shared trace fixture.
+        let (model_session, _db2) = opened_session().await?;
+        let trace = sheetah_conformance::key_script::run_key_script(
+            &model_session,
+            &settings,
+            &sheetah_conformance::key_script::grid_script_keys(),
+        )
+        .await;
+        let formatted = sheetah_conformance::key_script::format_trace(&trace);
+        assert!(formatted.contains("cmd=CreateTable"));
+        assert!(formatted.contains("cmd=Save"));
+        assert_eq!(state.tables.len(), model_session.state().tables.len());
+        assert_eq!(state.selected.row, model_session.state().selected.row);
+        assert_eq!(state.selected.column, model_session.state().selected.column);
         Ok(())
     }
 
