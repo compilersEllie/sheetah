@@ -178,6 +178,9 @@ impl AssetSource for Assets {
             "icons/move-column-right.svg" => {
                 &include_bytes!("../assets/icons/move-column-right.svg")[..]
             }
+            "icons/dice.svg" => &include_bytes!("../assets/icons/dice.svg")[..],
+            "icons/bookmark.svg" => &include_bytes!("../assets/icons/bookmark.svg")[..],
+            "icons/pin.svg" => &include_bytes!("../assets/icons/pin.svg")[..],
             "icons/sheetah-app.png" => &include_bytes!("../assets/icons/sheetah-app.png")[..],
             _ => return Ok(None),
         };
