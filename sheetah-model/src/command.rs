@@ -52,6 +52,30 @@ impl Key {
     }
 }
 
+/// Scope for find/replace.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ReplaceScope {
+    /// Step one match at a time (default).
+    #[default]
+    Next,
+    /// Apply across the active table.
+    Table,
+    /// Apply across all tables in all workspace backends.
+    Workspace,
+}
+
+/// Which cell content find/replace targets.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ReplaceMode {
+    /// Match/replace displayed/value cell text; formula cells are skipped.
+    #[default]
+    Values,
+    /// Match/replace formula source text only.
+    Formulas,
+    /// Match either; formula matches edit formula source.
+    Both,
+}
+
 /// A semantic command every frontend can invoke. Commands name the user's intent, not a key or a
 /// platform event, so a click, a key press, and a CLI call can all run the same one.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -166,6 +190,28 @@ pub enum Command {
     /// Redo the last undone spreadsheet mutation by re-running it. A no-op
     /// with a `nothing to redo` status when there is nothing to redo.
     Redo,
+    /// Open the specialised replace UI/session.
+    BeginReplace,
+    /// Close the replace session.
+    ReplaceClose,
+    /// Find/select the next match from the current replace session.
+    ReplaceFindNext,
+    /// Replace the current match and advance.
+    ReplaceCurrent,
+    /// Skip the current match and advance.
+    ReplaceSkip,
+    /// Replace all remaining matches in scope.
+    ReplaceAll,
+    /// Set the replace query draft.
+    ReplaceSetQuery(String),
+    /// Set the replace replacement draft.
+    ReplaceSetReplacement(String),
+    /// Set replace scope.
+    ReplaceSetScope(ReplaceScope),
+    /// Set replace target mode.
+    ReplaceSetMode(ReplaceMode),
+    /// Toggle regex capture-group expansion ($1/${name}).
+    ReplaceToggleCaptureGroups,
     /// Ask the frontend to exit. GUI frontends may ignore this.
     Quit,
     /// Run a workspace-tree action. `WorkspaceSession` dispatches these; the spreadsheet

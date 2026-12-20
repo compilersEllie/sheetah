@@ -1,0 +1,16 @@
+Sheetah — Budget — Q3 Summary — ready
+┌ Workspace ───────────┐┌ Grid  rows 1-1/1  cols 1-2/2 ────────────────────────┐
+│⌂ workspace ⇄         ││A┌ Commands ────────────────────────────────────────┐ │
+│  [w] switch  [W] new ││0│>                                                 │ │
+│◈ local               ││ │                                                  │ │
+│  ▦ Budget            ││ │> New table                                       │ │
+│  ▦ Notes             ││ │  New named table…                                │ │
+│                      ││ │  Rename table                                    │ │
+│                      ││ │  Rename view                                     │ │
+│                      ││ │  Delete table                                    │ │
+│                      ││ │  Import CSV                                      │ │
+│                      ││ │  Export CSV                                      │ │
+│                      ││ │  Export table to file…                           │ │
+│                      ││ └──────────────────────────────────────────────────┘ │
+└──────────────────────┘└──────────────────────────────────────────────────────┘
+↑↓←→ move  Enter edit  e column  o sort  / filter  : commands  n new  r rename
