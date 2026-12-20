@@ -24,11 +24,10 @@ use sheetah_model::frontend::{
     search_hit_detail, search_placeholder, selected_cell_address, selection_range,
     spreadsheet_status_line, strip_task_marker, task_indent, toggle_pin, ColorMode,
     ColumnAlignment, ColumnKind, Command, CommandPalette, CommandStep, CursorMovement,
-    FilePickerMode, FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers,
-    Keybindings, LinkKind, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId,
-    NodeKind, NoteId, NoteTransclusion, NotesInputMode, NotesState, PathPrompt, Settings,
-    SpreadsheetSession, SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition, ViewId,
-    WorkspaceTree,
+    FilePickerMode, FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers, Keybindings,
+    LinkKind, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId, NodeKind,
+    NoteId, NoteTransclusion, NotesInputMode, NotesState, PathPrompt, Settings, SpreadsheetSession,
+    SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition, ViewId, WorkspaceTree,
 };
 #[cfg(test)]
 use sheetah_model::frontend::{ColumnEditor, NoteLink, NoteSummary, NotesSearchMode};
