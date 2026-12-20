@@ -78,10 +78,6 @@ struct SheetahApp {
 }
 
 /// A key press reduced to the platform-neutral key the shared keymap understands.
-fn typed_text(key: &str, key_char: Option<&str>) -> String {
-    key_char.unwrap_or(key).chars().collect()
-}
-
 /// Translate a GPUI keystroke into the platform-neutral [`Key`]. `blocked` marks modifiers the
 /// tables view does not bind, so modified combos never reach the shared keymap as text.
 fn translate_key(blocked: bool, key: &str, key_char: Option<&str>) -> Option<Key> {
@@ -166,94 +162,61 @@ fn notes_key_action(
     key_char: Option<&str>,
     keys: &Keybindings,
 ) -> NotesKeyAction {
-    if blocked {
-        return NotesKeyAction::Ignore;
-    }
-    // Ctrl shortcuts work in every notes mode; Ctrl+S saves from wherever you are.
-    if ctrl {
-        if state.property_edit.is_some() && key == "s" {
-            return NotesKeyAction::CommitProperty;
-        }
-        let editing = state.input_mode() == NotesInputMode::Editing;
-        if keys.notes.save.matches(key, true, shift, false) {
-            return NotesKeyAction::CommitEdit;
-        }
-        if keys.notes.quick_switch.matches(key, true, shift, false) {
-            return NotesKeyAction::BeginQuickSwitch;
-        }
-        if keys.notes.full_text_search.matches(key, true, shift, false) {
-            return NotesKeyAction::BeginFullTextSearch;
-        }
-        return match (editing, key) {
-            (true, "v") => NotesKeyAction::Paste,
-            (true, "a") => NotesKeyAction::SelectAll,
-            (true, "z") if shift => NotesKeyAction::Redo,
-            (true, "z") => NotesKeyAction::Undo,
-            (true, "y") => NotesKeyAction::Redo,
+    use sheetah_model::notes_command::{self, NotesCommand as ModelNotesCommand};
+    match notes_command::notes_key_action(state, blocked, ctrl, shift, key, key_char, keys) {
+        notes_command::NotesKeyAction::Ignore => NotesKeyAction::Ignore,
+        notes_command::NotesKeyAction::Notify => NotesKeyAction::Notify,
+        notes_command::NotesKeyAction::Paste => NotesKeyAction::Paste,
+        notes_command::NotesKeyAction::Command(command) => match command {
+            ModelNotesCommand::CommitEdit | ModelNotesCommand::Save => NotesKeyAction::CommitEdit,
+            ModelNotesCommand::CancelEdit => NotesKeyAction::CancelEdit,
+            ModelNotesCommand::Backspace => NotesKeyAction::Backspace,
+            ModelNotesCommand::DeleteForward => NotesKeyAction::DeleteForward,
+            ModelNotesCommand::InsertText(text) => {
+                // Model emits InsertText for editing, and char-push commands for
+                // search/tag/property. Keep this arm for editing text.
+                match state.input_mode() {
+                    NotesInputMode::Search => NotesKeyAction::InsertSearchChar(text),
+                    NotesInputMode::TagFilter => NotesKeyAction::InsertTagFilter(text),
+                    NotesInputMode::Property => NotesKeyAction::InsertPropertyChar(text),
+                    _ => NotesKeyAction::InsertEdit(text),
+                }
+            }
+            ModelNotesCommand::StartEdit => NotesKeyAction::StartEdit,
+            ModelNotesCommand::NewNote => NotesKeyAction::NewNote,
+            ModelNotesCommand::ApplyTagFilter => NotesKeyAction::ApplyTagFilter,
+            ModelNotesCommand::CancelTagFilter => NotesKeyAction::CancelTagFilter,
+            ModelNotesCommand::PopTagFilterChar => NotesKeyAction::PopTagFilterChar,
+            ModelNotesCommand::PushTagFilterChar(ch) => {
+                NotesKeyAction::InsertTagFilter(ch.to_string())
+            }
+            ModelNotesCommand::BeginQuickSwitch => NotesKeyAction::BeginQuickSwitch,
+            ModelNotesCommand::BeginFullTextSearch => NotesKeyAction::BeginFullTextSearch,
+            ModelNotesCommand::OpenSearchResult => NotesKeyAction::OpenSearchResult,
+            ModelNotesCommand::CancelSearch => NotesKeyAction::CancelSearch,
+            ModelNotesCommand::MoveSearchSelection(direction) => {
+                NotesKeyAction::MoveSearchSelection(direction)
+            }
+            ModelNotesCommand::PopSearchChar => NotesKeyAction::PopSearchChar,
+            ModelNotesCommand::PushSearchChar(ch) => {
+                NotesKeyAction::InsertSearchChar(ch.to_string())
+            }
+            ModelNotesCommand::MoveCursor { movement, extend } => {
+                NotesKeyAction::MoveCursor(movement, extend)
+            }
+            ModelNotesCommand::SelectAll => NotesKeyAction::SelectAll,
+            ModelNotesCommand::Undo => NotesKeyAction::Undo,
+            ModelNotesCommand::Redo => NotesKeyAction::Redo,
+            ModelNotesCommand::MoveNoteSelection(direction) => {
+                NotesKeyAction::MoveNoteSelection(direction)
+            }
+            ModelNotesCommand::CommitProperty => NotesKeyAction::CommitProperty,
+            ModelNotesCommand::CancelProperty => NotesKeyAction::CancelProperty,
+            ModelNotesCommand::PopPropertyChar => NotesKeyAction::PopPropertyChar,
+            ModelNotesCommand::PushPropertyChar(text) => NotesKeyAction::InsertPropertyChar(text),
+            // Commands not produced by key mapping today.
             _ => NotesKeyAction::Ignore,
-        };
-    }
-    let typed = typed_text(key, key_char);
-    match state.input_mode() {
-        NotesInputMode::Search => match key {
-            "enter" => NotesKeyAction::OpenSearchResult,
-            "escape" => NotesKeyAction::CancelSearch,
-            "up" => NotesKeyAction::MoveSearchSelection(-1),
-            "down" => NotesKeyAction::MoveSearchSelection(1),
-            "backspace" => NotesKeyAction::PopSearchChar,
-            // Search is end-only; forward delete is a no-op.
-            "delete" => NotesKeyAction::Ignore,
-            _ => match key_char {
-                Some(text) => NotesKeyAction::InsertSearchChar(text.to_owned()),
-                None => NotesKeyAction::Ignore,
-            },
         },
-        NotesInputMode::TagFilter => match key {
-            "enter" => NotesKeyAction::ApplyTagFilter,
-            "escape" => NotesKeyAction::CancelTagFilter,
-            "backspace" => NotesKeyAction::PopTagFilterChar,
-            // Tag filter is end-only; forward delete is a no-op.
-            "delete" => NotesKeyAction::Ignore,
-            "tab" => NotesKeyAction::Ignore,
-            _ => NotesKeyAction::InsertTagFilter(typed),
-        },
-        NotesInputMode::Property => match key {
-            "enter" => NotesKeyAction::CommitProperty,
-            "escape" => NotesKeyAction::CancelProperty,
-            "backspace" => NotesKeyAction::PopPropertyChar,
-            // Property draft is end-only; forward delete is a no-op.
-            "delete" => NotesKeyAction::Ignore,
-            _ => match key_char {
-                Some(text) => NotesKeyAction::InsertPropertyChar(text.to_owned()),
-                None => NotesKeyAction::Ignore,
-            },
-        },
-        NotesInputMode::Editing => match key {
-            "enter" => NotesKeyAction::InsertEdit("\n".to_owned()),
-            "escape" => NotesKeyAction::CancelEdit,
-            "backspace" => NotesKeyAction::Backspace,
-            "delete" => NotesKeyAction::DeleteForward,
-            "up" => NotesKeyAction::MoveCursor(CursorMovement::Up, shift),
-            "down" => NotesKeyAction::MoveCursor(CursorMovement::Down, shift),
-            "left" => NotesKeyAction::MoveCursor(CursorMovement::Left, shift),
-            "right" => NotesKeyAction::MoveCursor(CursorMovement::Right, shift),
-            "home" => NotesKeyAction::MoveCursor(CursorMovement::LineStart, shift),
-            "end" => NotesKeyAction::MoveCursor(CursorMovement::LineEnd, shift),
-            "tab" => NotesKeyAction::Ignore,
-            _ => NotesKeyAction::InsertEdit(typed),
-        },
-        NotesInputMode::List => {
-            if keys.notes.new_note.matches(key, false, shift, false) {
-                return NotesKeyAction::NewNote;
-            }
-            match key {
-                "enter" => NotesKeyAction::StartEdit,
-                "escape" => NotesKeyAction::CancelEdit,
-                "up" => NotesKeyAction::MoveNoteSelection(-1),
-                "down" => NotesKeyAction::MoveNoteSelection(1),
-                _ => NotesKeyAction::Notify,
-            }
-        }
     }
 }
 
