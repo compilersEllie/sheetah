@@ -1094,9 +1094,14 @@ impl SpreadsheetSession {
 
     pub fn select_cell(&self, column: u32, row: u32) {
         let mut state = self.state.lock().expect("session state lock");
+        let max_column = state
+            .cells
+            .first()
+            .map_or(0, |row| row.len().saturating_sub(1)) as u32;
+        let max_row = state.cells.len().saturating_sub(1) as u32;
         state.selected = Pos {
-            column: Index::new(column),
-            row: Index::new(row),
+            column: Index::new(column.min(max_column)),
+            row: Index::new(row.min(max_row)),
         };
         state.editing = false;
         state.draft.clear();
