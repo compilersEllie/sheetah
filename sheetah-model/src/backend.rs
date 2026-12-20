@@ -52,6 +52,30 @@ pub struct TableSummary {
 /// the owning adapter still finds its table through `list_tables`.
 pub const RESERVED_TABLE_PREFIX: &str = "_sheetah_";
 
+/// Prefix for soft-deleted (trashed) user tables. These are reserved backend
+/// tables that keep the full table data for restore/purge.
+pub const TABLE_TRASH_PREFIX: &str = "_sheetah_trash_table__";
+
+/// A user table moved to trash (soft-deleted) inside a backend.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TrashedTable {
+    pub id: TableId,
+    pub trash_name: String,
+    pub table_name: String,
+    pub deleted_at_ms: u128,
+}
+
+pub fn encode_table_trash_name(table_name: &str, deleted_at_ms: u128) -> String {
+    format!("{TABLE_TRASH_PREFIX}{deleted_at_ms}__{table_name}")
+}
+
+pub fn decode_table_trash_name(name: &str) -> Option<(u128, String)> {
+    let rest = name.strip_prefix(TABLE_TRASH_PREFIX)?;
+    let (ms, table_name) = rest.split_once("__")?;
+    let ms = ms.parse::<u128>().ok()?;
+    Some((ms, table_name.to_owned()))
+}
+
 /// Whether a table name belongs to Sheetah rather than the user.
 pub fn is_reserved_table_name(name: &str) -> bool {
     name.starts_with(RESERVED_TABLE_PREFIX)
@@ -375,6 +399,80 @@ pub trait Backend: Debug + Send + Sync {
 
     /// Destroy the backend, removing data from disk.
     async fn destroy(&mut self) -> Result<()>;
+}
+
+/// List trashed (soft-deleted) user tables hidden in the backend.
+pub async fn list_trashed_tables(backend: &dyn Backend) -> Result<Vec<TrashedTable>> {
+    let mut items = Vec::new();
+    for table in backend.list_tables().await? {
+        if let Some((deleted_at_ms, table_name)) = decode_table_trash_name(&table.name) {
+            items.push(TrashedTable {
+                id: table.id,
+                trash_name: table.name.clone(),
+                table_name,
+                deleted_at_ms,
+            });
+        }
+    }
+    items.sort_by(|a, b| {
+        b.deleted_at_ms
+            .cmp(&a.deleted_at_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(items)
+}
+
+/// Soft-delete a user table by renaming it to a reserved trash name.
+pub async fn trash_table(
+    backend: &mut dyn Backend,
+    table_id: TableId,
+    table_name: &str,
+    deleted_at_ms: u128,
+) -> Result<TrashedTable> {
+    let trash_name = encode_table_trash_name(table_name, deleted_at_ms);
+    backend.rename_table(table_id, trash_name.clone()).await?;
+    Ok(TrashedTable {
+        id: table_id,
+        trash_name,
+        table_name: table_name.to_owned(),
+        deleted_at_ms,
+    })
+}
+
+/// Restore a trashed table by renaming it back. If the name conflicts, a numeric suffix is added.
+pub async fn restore_trashed_table(
+    backend: &mut dyn Backend,
+    trash: &TrashedTable,
+) -> Result<TableId> {
+    let existing = backend.list_tables().await?;
+    let mut name = trash.table_name.clone();
+    if existing
+        .iter()
+        .any(|t| !is_reserved_table_name(&t.name) && t.name == name)
+    {
+        let mut n = 2u32;
+        loop {
+            let candidate = format!("{} ({n})", trash.table_name);
+            if !existing
+                .iter()
+                .any(|t| !is_reserved_table_name(&t.name) && t.name == candidate)
+            {
+                name = candidate;
+                break;
+            }
+            n += 1;
+            if n > 10_000 {
+                break;
+            }
+        }
+    }
+    backend.rename_table(trash.id, name).await?;
+    Ok(trash.id)
+}
+
+/// Permanently delete a trashed table.
+pub async fn purge_trashed_table(backend: &mut dyn Backend, trash: &TrashedTable) -> Result<()> {
+    backend.remove_table(trash.id).await
 }
 
 #[cfg(test)]

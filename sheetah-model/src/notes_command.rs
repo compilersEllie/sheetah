@@ -61,6 +61,20 @@ pub enum NotesCommand {
     RenameNote(String),
     /// Replace the whole draft body (used by note editors syncing text).
     SetDraft(String),
+    /// Load and show the trash panel.
+    ShowTrash,
+    /// Hide the trash panel.
+    HideTrash,
+    /// Move selection in the trash list.
+    MoveTrashSelection(i32),
+    /// Restore the selected trashed note.
+    RestoreSelectedTrash,
+    /// Permanently delete the selected trashed note (UI should confirm first).
+    PurgeSelectedTrash,
+    /// Permanently delete all trashed notes (UI should confirm first).
+    PurgeAllTrash,
+    /// Select a trash row by index.
+    SelectTrash(usize),
 }
 
 /// What a frontend should do after resolving a notes key.

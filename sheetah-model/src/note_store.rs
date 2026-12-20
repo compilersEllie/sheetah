@@ -30,6 +30,21 @@ pub fn is_markdown_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
 }
 
+/// A vault note moved to trash instead of being deleted permanently.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TrashedNote {
+    /// Opaque trash entry name used to restore or purge this item.
+    pub trash_name: String,
+    /// Note uid at the time it was trashed (parsed from the file when available).
+    pub uid: Option<NoteUid>,
+    /// Note name/slug at the time it was trashed (parsed from the file when available).
+    pub note_name: Option<String>,
+    /// Human title at the time it was trashed.
+    pub title: Option<String>,
+    /// Unix timestamp (milliseconds) when the entry was moved to trash.
+    pub deleted_at_ms: u128,
+}
+
 #[async_trait]
 pub trait NoteStore: Debug + Send + Sync {
     async fn list_notes(&self) -> Result<Vec<NoteSummary>>;
@@ -48,7 +63,8 @@ pub trait NoteStore: Debug + Send + Sync {
         let id = NoteId::new(NoteUid::new(), name)?;
         self.put_note(&id, source).await
     }
-    async fn remove_note(&mut self, uid: &NoteUid) -> Result<()>;
+    /// Remove a note. File-backed stores may move it to trash and return the trash entry.
+    async fn remove_note(&mut self, uid: &NoteUid) -> Result<Option<TrashedNote>>;
     /// Bodies for `uids` in request order, skipping notes that fail to
     /// load. The default reads one by one; vault-backed stores override
     /// with a single snapshot pass so index rebuilds do not rescan the
@@ -74,6 +90,23 @@ pub trait NoteStore: Debug + Send + Sync {
     /// Root directory media embeds resolve against, for stores backed by a vault directory.
     fn media_root(&self) -> Option<PathBuf> {
         None
+    }
+    /// Trashed notes, newest first. Stores without a trash return an empty list.
+    async fn list_trash(&self) -> Result<Vec<TrashedNote>> {
+        Ok(Vec::new())
+    }
+    /// Restore a trashed note by trash entry name. Stores without a trash report unsupported.
+    async fn restore_trashed(&mut self, _trash_name: &str) -> Result<ParsedNote> {
+        Err(SheetahError::NoteStoreError(
+            "trash is not supported by this note store".to_owned(),
+        ))
+    }
+    /// Permanently delete trashed notes. `None` purges the whole trash. Returns the number of
+    /// entries removed. Stores without a trash report unsupported.
+    async fn purge_trash(&mut self, _trash_name: Option<&str>) -> Result<usize> {
+        Err(SheetahError::NoteStoreError(
+            "trash is not supported by this note store".to_owned(),
+        ))
     }
 }
 
@@ -184,11 +217,11 @@ impl NoteStore for InMemoryNoteStore {
         Ok(parsed)
     }
 
-    async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
+    async fn remove_note(&mut self, uid: &NoteUid) -> Result<Option<TrashedNote>> {
         self.parsed.remove(uid);
         self.notes
             .remove(uid)
-            .map(|_| ())
+            .map(|_| None)
             .ok_or_else(|| SheetahError::NoteNotFound(*uid))
     }
 
@@ -408,6 +441,182 @@ impl FileNoteStore {
 
     fn path_for_name(&self, slug: &str) -> PathBuf {
         self.root.join(format!("{slug}.md"))
+    }
+
+    fn trash_dir(&self) -> PathBuf {
+        self.root.join(".sheetah-trash")
+    }
+
+    fn trash_entry_name(slug: &str, ms: u128, n: u32) -> String {
+        if n == 0 {
+            format!("{slug}--{ms}.md")
+        } else {
+            format!("{slug}--{ms}-{n}.md")
+        }
+    }
+
+    fn parse_trash_entry_name(name: &str) -> Option<(Option<String>, u128)> {
+        let stem = name.strip_suffix(".md")?;
+        let (slug, rest) = stem.rsplit_once("--")?;
+        let mut parts = rest.split('-');
+        let ms = parts.next()?.parse::<u128>().ok()?;
+        if let Some(extra) = parts.next() {
+            extra.parse::<u32>().ok()?;
+        }
+        if parts.next().is_some() {
+            return None;
+        }
+        let slug = if slug.is_empty() {
+            None
+        } else {
+            Some(slug.to_owned())
+        };
+        Some((slug, ms))
+    }
+
+    async fn move_to_trash(&self, path: &Path) -> Result<TrashedNote> {
+        let source = tokio::fs::read_to_string(path).await.map_err(store_error)?;
+        let trash_dir = self.trash_dir();
+        tokio::fs::create_dir_all(&trash_dir)
+            .await
+            .map_err(store_error)?;
+        let slug = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(normalize_note_id)
+            .unwrap_or_else(|| "note".to_owned());
+        let ms = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let mut n = 0u32;
+        loop {
+            let name = Self::trash_entry_name(&slug, ms, n);
+            let target = trash_dir.join(&name);
+            match tokio::fs::rename(path, &target).await {
+                Ok(()) => {
+                    let (slug_hint, deleted_at_ms) =
+                        Self::parse_trash_entry_name(&name).unwrap_or((Some(slug.clone()), ms));
+                    let mut uid = None;
+                    let mut note_name = slug_hint;
+                    let mut title = None;
+                    if let Ok(parsed) = parse_note(note_name.as_deref().unwrap_or("note"), &source)
+                    {
+                        uid = Some(parsed.id.uid);
+                        note_name = Some(parsed.id.name.to_string());
+                        title = parsed.frontmatter.title;
+                    } else if let UidStatus::Present(found) = frontmatter_uid_status(&source) {
+                        uid = Some(found);
+                    }
+                    return Ok(TrashedNote {
+                        trash_name: name,
+                        uid,
+                        note_name,
+                        title,
+                        deleted_at_ms,
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    n = n.saturating_add(1);
+                    if n > 1000 {
+                        return Err(SheetahError::NoteStoreError(
+                            "could not allocate a unique trash entry name".to_owned(),
+                        ));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(store_error(error));
+                }
+                Err(_) => {
+                    // rename can fail across filesystems; fall back to copy+remove.
+                    match tokio::fs::write(&target, &source).await {
+                        Ok(()) => {
+                            tokio::fs::remove_file(path).await.map_err(store_error)?;
+                            let (slug_hint, deleted_at_ms) = Self::parse_trash_entry_name(&name)
+                                .unwrap_or((Some(slug.clone()), ms));
+                            let mut uid = None;
+                            let mut note_name = slug_hint;
+                            let mut title = None;
+                            if let Ok(parsed) =
+                                parse_note(note_name.as_deref().unwrap_or("note"), &source)
+                            {
+                                uid = Some(parsed.id.uid);
+                                note_name = Some(parsed.id.name.to_string());
+                                title = parsed.frontmatter.title;
+                            } else if let UidStatus::Present(found) =
+                                frontmatter_uid_status(&source)
+                            {
+                                uid = Some(found);
+                            }
+                            return Ok(TrashedNote {
+                                trash_name: name,
+                                uid,
+                                note_name,
+                                title,
+                                deleted_at_ms,
+                            });
+                        }
+                        Err(write_error)
+                            if write_error.kind() == std::io::ErrorKind::AlreadyExists =>
+                        {
+                            n = n.saturating_add(1);
+                            if n > 1000 {
+                                return Err(SheetahError::NoteStoreError(
+                                    "could not allocate a unique trash entry name".to_owned(),
+                                ));
+                            }
+                        }
+                        Err(write_error) => return Err(store_error(write_error)),
+                    }
+                }
+            }
+        }
+    }
+
+    async fn read_trash_entry(&self, trash_name: &str) -> Result<(PathBuf, String, TrashedNote)> {
+        let name = Path::new(trash_name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| {
+                SheetahError::NoteStoreError(format!("invalid trash entry: {trash_name}"))
+            })?;
+        if name != trash_name || !name.ends_with(".md") {
+            return Err(SheetahError::NoteStoreError(format!(
+                "invalid trash entry: {trash_name}"
+            )));
+        }
+        let path = self.trash_dir().join(name);
+        let source = match tokio::fs::read_to_string(&path).await {
+            Ok(source) => source,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(SheetahError::NoteStoreError(format!(
+                    "trashed note not found: {trash_name}"
+                )));
+            }
+            Err(error) => return Err(store_error(error)),
+        };
+        let (slug_hint, deleted_at_ms) = Self::parse_trash_entry_name(name).unwrap_or((None, 0));
+        let mut uid = None;
+        let mut note_name = slug_hint;
+        let mut title = None;
+        if let Ok(parsed) = parse_note(note_name.as_deref().unwrap_or("note"), &source) {
+            uid = Some(parsed.id.uid);
+            note_name = Some(parsed.id.name.to_string());
+            title = parsed.frontmatter.title;
+        } else if let UidStatus::Present(found) = frontmatter_uid_status(&source) {
+            uid = Some(found);
+        }
+        Ok((
+            path,
+            source,
+            TrashedNote {
+                trash_name: name.to_owned(),
+                uid,
+                note_name,
+                title,
+                deleted_at_ms,
+            },
+        ))
     }
 
     async fn scan_note_files(&self) -> Result<BTreeMap<PathBuf, FileStamp>> {
@@ -796,19 +1005,21 @@ impl NoteStore for FileNoteStore {
         Ok(parsed.as_ref().clone())
     }
 
-    async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
+    async fn remove_note(&mut self, uid: &NoteUid) -> Result<Option<TrashedNote>> {
         let Some(path) = self.find_path_for_uid(uid).await? else {
             return Err(SheetahError::NoteNotFound(*uid));
         };
-        match tokio::fs::remove_file(&path).await {
-            Ok(()) => {
+        match self.move_to_trash(&path).await {
+            Ok(entry) => {
                 self.update_cache_after_remove(uid, &path);
-                Ok(())
+                Ok(Some(entry))
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Err(SheetahError::NoteNotFound(*uid))
+            Err(error) => {
+                if tokio::fs::metadata(&path).await.is_err() {
+                    return Err(SheetahError::NoteNotFound(*uid));
+                }
+                Err(error)
             }
-            Err(error) => Err(store_error(error)),
         }
     }
 
@@ -886,6 +1097,90 @@ impl NoteStore for FileNoteStore {
     fn media_root(&self) -> Option<PathBuf> {
         Some(self.root.clone())
     }
+
+    async fn list_trash(&self) -> Result<Vec<TrashedNote>> {
+        let trash_dir = self.trash_dir();
+        let mut entries = match tokio::fs::read_dir(&trash_dir).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(store_error(error)),
+        };
+        let mut items = Vec::new();
+        while let Some(entry) = entries.next_entry().await.map_err(store_error)? {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !name.ends_with(".md") {
+                continue;
+            }
+            let Ok((_, _, item)) = self.read_trash_entry(name).await else {
+                continue;
+            };
+            items.push(item);
+        }
+        items.sort_by(|a, b| {
+            b.deleted_at_ms
+                .cmp(&a.deleted_at_ms)
+                .then_with(|| a.trash_name.cmp(&b.trash_name))
+        });
+        Ok(items)
+    }
+
+    async fn restore_trashed(&mut self, trash_name: &str) -> Result<ParsedNote> {
+        let (path, source, entry) = self.read_trash_entry(trash_name).await?;
+        let name = entry
+            .note_name
+            .clone()
+            .unwrap_or_else(|| "restored-note".to_owned());
+        let id = if let Some(uid) = entry.uid {
+            NoteId::new(uid, &name)?
+        } else {
+            NoteId::new(NoteUid::new(), &name)?
+        };
+        let restored = self.put_note(&id, source).await?;
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(store_error(error)),
+        }
+        Ok(restored)
+    }
+
+    async fn purge_trash(&mut self, trash_name: Option<&str>) -> Result<usize> {
+        let Some(trash_name) = trash_name else {
+            let trash_dir = self.trash_dir();
+            let mut entries = match tokio::fs::read_dir(&trash_dir).await {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+                Err(error) => return Err(store_error(error)),
+            };
+            let mut removed = 0usize;
+            while let Some(entry) = entries.next_entry().await.map_err(store_error)? {
+                let path = entry.path();
+                let is_md = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("md"));
+                if !is_md {
+                    continue;
+                }
+                match tokio::fs::remove_file(&path).await {
+                    Ok(()) => removed += 1,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(store_error(error)),
+                }
+            }
+            let _ = tokio::fs::remove_dir(&trash_dir).await;
+            return Ok(removed);
+        };
+        let (path, _, _) = self.read_trash_entry(trash_name).await?;
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => Ok(1),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(store_error(error)),
+        }
+    }
 }
 
 /// Sort key for filesystem creation times: known times first (earliest wins), unknown last.
@@ -917,6 +1212,7 @@ fn store_error(error: impl std::fmt::Display) -> SheetahError {
 /// The reserved table name the store owns. Hidden from the session's table
 /// list by [`crate::backend::user_tables`].
 pub const RESERVED_NOTES_TABLE: &str = "_sheetah_notes";
+const RESERVED_NOTES_TRASH_TABLE: &str = "_sheetah_notes_trash";
 
 /// Column order of the reserved table: the store's storage contract.
 const COL_UID: usize = 0;
@@ -1010,6 +1306,28 @@ fn note_row_values(parsed: &ParsedNote, updated: &str) -> Result<Values> {
         .collect())
 }
 
+fn note_row_values_for_trash(
+    uid: &str,
+    name: &str,
+    source: &str,
+    title: &str,
+    tags: &str,
+    deleted_at_ms: &str,
+) -> Result<Values> {
+    let cells = vec![
+        uid.to_owned(),
+        name.to_owned(),
+        source.to_owned(),
+        title.to_owned(),
+        tags.to_owned(),
+        deleted_at_ms.to_owned(),
+    ];
+    Ok(cells
+        .into_iter()
+        .map(|cell| Box::new(cell) as Box<dyn Value>)
+        .collect())
+}
+
 #[derive(Clone, Debug)]
 enum NoteBackend {
     Direct(Arc<RwLock<dyn Backend>>),
@@ -1060,6 +1378,18 @@ impl BackendNoteStore {
 
     fn report(&self) -> Vec<String> {
         self.report.lock().expect("notes report lock").clone()
+    }
+
+    fn trash_name_for(uid: &NoteUid, ms: u128) -> String {
+        format!("{}--{}.md", uid, ms)
+    }
+
+    fn trash_deleted_at_ms(trash_name: &str) -> u128 {
+        trash_name
+            .strip_suffix(".md")
+            .and_then(|s| s.rsplit_once("--"))
+            .and_then(|(_, ms)| ms.parse::<u128>().ok())
+            .unwrap_or(0)
     }
 }
 
@@ -1153,7 +1483,7 @@ impl NoteStore for BackendNoteStore {
         Ok(parsed)
     }
 
-    async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
+    async fn remove_note(&mut self, uid: &NoteUid) -> Result<Option<TrashedNote>> {
         let backend = self.active_backend().await;
         let mut backend = backend.write().await;
         let Some(table) = find_reserved_table(&*backend, RESERVED_NOTES_TABLE).await? else {
@@ -1165,9 +1495,55 @@ impl NoteStore for BackendNoteStore {
             .iter()
             .find(|row| row.uid == wanted)
             .ok_or(SheetahError::NoteNotFound(*uid))?;
+        let ms = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let trash_name = Self::trash_name_for(uid, ms);
+        let trash_table =
+            ensure_reserved_table(&mut *backend, RESERVED_NOTES_TRASH_TABLE, NOTE_COLUMNS).await?;
+        let trash_rows = scan_rows(&*backend, &trash_table, &self.report).await?;
+        let parsed = parse_note(&row.name, &row.source).ok();
+        let title = parsed
+            .as_ref()
+            .and_then(|p| p.frontmatter.title.clone())
+            .or_else(|| {
+                if row.title.is_empty() {
+                    None
+                } else {
+                    Some(row.title.clone())
+                }
+            });
+        let note_name = parsed
+            .as_ref()
+            .map(|p| p.id.name.to_string())
+            .unwrap_or_else(|| row.name.clone());
+        let values = note_row_values_for_trash(
+            &row.uid,
+            &row.name,
+            &row.source,
+            &row.title,
+            &row.tags,
+            &ms.to_string(),
+        )?;
+        let field_id = next_row_field_id(&*backend, &trash_table).await?;
+        backend
+            .add_row(
+                trash_table,
+                field_id,
+                Index::new(trash_rows.len() as u32),
+                values,
+            )
+            .await?;
         backend.remove_row(table, Index::new(row.index)).await?;
         backend.flush().await?;
-        Ok(())
+        Ok(Some(TrashedNote {
+            trash_name,
+            uid: Some(*uid),
+            note_name: Some(note_name),
+            title,
+            deleted_at_ms: ms,
+        }))
     }
 
     async fn bodies_for(&self, uids: &[NoteUid]) -> Vec<(NoteUid, String)> {
@@ -1225,6 +1601,135 @@ impl NoteStore for BackendNoteStore {
     fn identity_report(&self) -> Vec<String> {
         self.report()
     }
+
+    async fn list_trash(&self) -> Result<Vec<TrashedNote>> {
+        let backend = self.active_backend().await;
+        let backend = backend.read().await;
+        let Some(table) = find_reserved_table(&*backend, RESERVED_NOTES_TRASH_TABLE).await? else {
+            return Ok(Vec::new());
+        };
+        let rows = scan_rows(&*backend, &table, &self.report).await?;
+        let mut items = Vec::new();
+        for row in rows {
+            let uid = NoteUid::parse(&row.uid).ok();
+            let parsed = parse_note(&row.name, &row.source).ok();
+            let note_name = parsed
+                .as_ref()
+                .map(|p| p.id.name.to_string())
+                .or_else(|| (!row.name.is_empty()).then(|| row.name.clone()));
+            let title = parsed
+                .as_ref()
+                .and_then(|p| p.frontmatter.title.clone())
+                .or_else(|| (!row.title.is_empty()).then(|| row.title.clone()));
+            let deleted_at_ms = row.updated.parse::<u128>().unwrap_or(0);
+            let uid_for_name = uid.unwrap_or_default();
+            items.push(TrashedNote {
+                trash_name: Self::trash_name_for(&uid_for_name, deleted_at_ms),
+                uid,
+                note_name,
+                title,
+                deleted_at_ms,
+            });
+        }
+        items.sort_by(|a, b| {
+            b.deleted_at_ms
+                .cmp(&a.deleted_at_ms)
+                .then_with(|| a.trash_name.cmp(&b.trash_name))
+        });
+        Ok(items)
+    }
+
+    async fn restore_trashed(&mut self, trash_name: &str) -> Result<ParsedNote> {
+        let backend = self.active_backend().await;
+        let backend = backend.write().await;
+        let Some(trash_table) = find_reserved_table(&*backend, RESERVED_NOTES_TRASH_TABLE).await?
+        else {
+            return Err(SheetahError::NoteStoreError(format!(
+                "trashed note not found: {trash_name}"
+            )));
+        };
+        let rows = scan_rows(&*backend, &trash_table, &self.report).await?;
+        let wanted_ms = Self::trash_deleted_at_ms(trash_name);
+        // Match by synthetic name (uid+ms) or by exact ms+uid prefix.
+        let row = rows
+            .iter()
+            .find(|row| {
+                let uid = NoteUid::parse(&row.uid).ok();
+                if let Some(uid) = uid {
+                    Self::trash_name_for(&uid, row.updated.parse::<u128>().unwrap_or(0))
+                        == trash_name
+                } else {
+                    row.updated.parse::<u128>().unwrap_or(0) == wanted_ms
+                }
+            })
+            .ok_or_else(|| {
+                SheetahError::NoteStoreError(format!("trashed note not found: {trash_name}"))
+            })?;
+        let parsed = parse_note(&row.name, &row.source).map_err(|_| {
+            SheetahError::NoteStoreError(format!("trashed note is invalid: {trash_name}"))
+        })?;
+        let uid = NoteUid::parse(&row.uid).unwrap_or(parsed.id.uid);
+        let id = NoteId::new(uid, parsed.id.as_str())?;
+        // put_note will write to notes table.
+        drop(backend);
+        let restored = self.put_note(&id, row.source.clone()).await?;
+        let backend = self.active_backend().await;
+        let mut backend = backend.write().await;
+        // remove trash row (re-scan to get current index)
+        if let Some(trash_table) =
+            find_reserved_table(&*backend, RESERVED_NOTES_TRASH_TABLE).await?
+        {
+            let rows = scan_rows(&*backend, &trash_table, &self.report).await?;
+            if let Some(current) = rows.iter().find(|r| {
+                let ruid = NoteUid::parse(&r.uid).ok();
+                ruid.map(|u| Self::trash_name_for(&u, r.updated.parse::<u128>().unwrap_or(0)))
+                    == Some(trash_name.to_owned())
+            }) {
+                backend
+                    .remove_row(trash_table, Index::new(current.index))
+                    .await?;
+                backend.flush().await?;
+            }
+        }
+        Ok(restored)
+    }
+
+    async fn purge_trash(&mut self, trash_name: Option<&str>) -> Result<usize> {
+        let backend = self.active_backend().await;
+        let mut backend = backend.write().await;
+        let Some(trash_table) = find_reserved_table(&*backend, RESERVED_NOTES_TRASH_TABLE).await?
+        else {
+            return Ok(0);
+        };
+        let rows = scan_rows(&*backend, &trash_table, &self.report).await?;
+        if let Some(trash_name) = trash_name {
+            let row = rows.iter().find(|row| {
+                let uid = NoteUid::parse(&row.uid).ok();
+                uid.map(|u| Self::trash_name_for(&u, row.updated.parse::<u128>().unwrap_or(0)))
+                    == Some(trash_name.to_owned())
+            });
+            let Some(row) = row else {
+                return Ok(0);
+            };
+            backend
+                .remove_row(trash_table, Index::new(row.index))
+                .await?;
+            backend.flush().await?;
+            return Ok(1);
+        }
+        // purge all: remove rows from end to keep indexes stable
+        let mut removed = 0usize;
+        let mut indexes: Vec<u32> = rows.iter().map(|r| r.index).collect();
+        indexes.sort();
+        for index in indexes.into_iter().rev() {
+            backend.remove_row(trash_table, Index::new(index)).await?;
+            removed += 1;
+        }
+        if removed > 0 {
+            backend.flush().await?;
+        }
+        Ok(removed)
+    }
 }
 
 /// Whether a migration keeps or removes the source notes.
@@ -1278,7 +1783,7 @@ pub async fn migrate_notes(
         report.migrated += 1;
         if mode == MigrationMode::Move {
             match from.remove_note(&note.id.uid).await {
-                Ok(()) => report.removed += 1,
+                Ok(_) => report.removed += 1,
                 Err(error) => report
                     .errors
                     .push(format!("{}: remove failed: {error}", summary.id.as_str())),
@@ -1334,7 +1839,7 @@ impl NoteStore for AnyNoteStore {
         }
     }
 
-    async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
+    async fn remove_note(&mut self, uid: &NoteUid) -> Result<Option<TrashedNote>> {
         match self {
             Self::File(store) => store.remove_note(uid).await,
             Self::Memory(store) => store.remove_note(uid).await,
@@ -1379,6 +1884,30 @@ impl NoteStore for AnyNoteStore {
             Self::File(store) => store.media_root(),
             Self::Memory(store) => store.media_root(),
             Self::Backend(store) => store.media_root(),
+        }
+    }
+
+    async fn list_trash(&self) -> Result<Vec<TrashedNote>> {
+        match self {
+            Self::File(store) => store.list_trash().await,
+            Self::Memory(store) => store.list_trash().await,
+            Self::Backend(store) => store.list_trash().await,
+        }
+    }
+
+    async fn restore_trashed(&mut self, trash_name: &str) -> Result<ParsedNote> {
+        match self {
+            Self::File(store) => store.restore_trashed(trash_name).await,
+            Self::Memory(store) => store.restore_trashed(trash_name).await,
+            Self::Backend(store) => store.restore_trashed(trash_name).await,
+        }
+    }
+
+    async fn purge_trash(&mut self, trash_name: Option<&str>) -> Result<usize> {
+        match self {
+            Self::File(store) => store.purge_trash(trash_name).await,
+            Self::Memory(store) => store.purge_trash(trash_name).await,
+            Self::Backend(store) => store.purge_trash(trash_name).await,
         }
     }
 }

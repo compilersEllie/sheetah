@@ -671,6 +671,73 @@ impl SheetahApp {
         self.run_note_search(cx);
     }
 
+    fn show_notes_trash(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::ShowTrash)
+                .await;
+        });
+    }
+
+    fn hide_notes_trash(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        notes.set_trash_confirm(0);
+        self.spawn_notes_work(cx, async move {
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::HideTrash)
+                .await;
+        });
+    }
+
+    fn restore_selected_trash(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        notes.set_trash_confirm(0);
+        self.spawn_notes_work(cx, async move {
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::RestoreSelectedTrash)
+                .await;
+        });
+    }
+
+    fn purge_selected_trash(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        notes.set_trash_confirm(1);
+        cx.notify();
+    }
+
+    fn purge_all_trash(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        notes.set_trash_confirm(2);
+        cx.notify();
+    }
+
+    fn confirm_trash_purge(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        let confirm = notes.state().trash_confirm;
+        notes.set_trash_confirm(0);
+        match confirm {
+            1 => self.spawn_notes_work(cx, async move {
+                let _ = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::PurgeSelectedTrash)
+                    .await;
+            }),
+            2 => self.spawn_notes_work(cx, async move {
+                let _ = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::PurgeAllTrash)
+                    .await;
+            }),
+            _ => {
+                cx.notify();
+            }
+        }
+    }
+
+    fn cancel_trash_confirm(&mut self, cx: &mut Context<Self>) {
+        self.workspace.notes().set_trash_confirm(0);
+        cx.notify();
+    }
+
     fn run_note_search(&mut self, cx: &mut Context<Self>) {
         let notes = self.workspace.notes().clone();
         self.spawn_notes_work(cx, async move {
@@ -3423,6 +3490,11 @@ impl SheetahApp {
                             .flex_col()
                             .gap_2()
                             .child(self.note_properties_panel(state, &theme, cx))
+                            .child(if state.show_trash {
+                                self.notes_trash_panel(state, &theme, cx)
+                            } else {
+                                div()
+                            })
                             .child(self.live_note_pane(state, &theme, cx))
                             .child(
                                 div()
@@ -3448,6 +3520,14 @@ impl SheetahApp {
                                         Some(IconName::Search),
                                         cx.listener(|this: &mut Self, _, _, cx| {
                                             this.begin_search(cx)
+                                        }),
+                                    ))
+                                    .child(icon_button(
+                                        &theme,
+                                        "Trash",
+                                        Some(IconName::Trash),
+                                        cx.listener(|this: &mut Self, _, _, cx| {
+                                            this.show_notes_trash(cx)
                                         }),
                                     )),
                             ),
@@ -4335,6 +4415,122 @@ fn field_label(theme: &Theme, label: &'static str) -> impl IntoElement {
 /// lines, which show source (see `live_note_pane`). Frontmatter stays in the
 /// properties panel above it.
 impl SheetahApp {
+    fn notes_trash_panel(&self, state: &NotesState, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface);
+        col = col.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(div().child("Trash"))
+                .child(icon_button(
+                    theme,
+                    "Close",
+                    None,
+                    cx.listener(|this: &mut Self, _, _, cx| this.hide_notes_trash(cx)),
+                ))
+                .child(icon_button(
+                    theme,
+                    "Restore",
+                    None,
+                    cx.listener(|this: &mut Self, _, _, cx| this.restore_selected_trash(cx)),
+                ))
+                .child(icon_button(
+                    theme,
+                    "Purge",
+                    None,
+                    cx.listener(|this: &mut Self, _, _, cx| this.purge_selected_trash(cx)),
+                ))
+                .child(icon_button(
+                    theme,
+                    "Purge all",
+                    None,
+                    cx.listener(|this: &mut Self, _, _, cx| this.purge_all_trash(cx)),
+                )),
+        );
+        if state.trash.is_empty() {
+            col = col.child(div().child("Trash is empty."));
+        } else {
+            for (i, entry) in state.trash.iter().enumerate() {
+                let name = entry.note_name.clone().unwrap_or_else(|| "?".to_owned());
+                let title = entry.title.clone().unwrap_or_default();
+                let selected = i == state.trash_selected;
+                let label = format!("{} {}  {}", if selected { ">" } else { " " }, name, title);
+                let mut row = div()
+                    .id(("trash-row", i))
+                    .px_2()
+                    .py_1()
+                    .cursor_pointer()
+                    .child(label)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this: &mut Self, _, _, cx| {
+                            let notes = this.workspace.notes().clone();
+                            this.spawn_notes_work(cx, async move {
+                                let _ = notes
+                                    .dispatch(
+                                        sheetah_model::notes_command::NotesCommand::SelectTrash(i),
+                                    )
+                                    .await;
+                            });
+                        }),
+                    );
+                if selected {
+                    row = row.bg(theme.selected);
+                }
+                col = col.child(row);
+            }
+            if state.trash_confirm == 1 || state.trash_confirm == 2 {
+                let msg = if state.trash_confirm == 1 {
+                    "Permanently delete the selected trashed note? This cannot be undone."
+                } else {
+                    "Permanently delete ALL trashed notes? This cannot be undone."
+                };
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.accent)
+                        .bg(theme.surface)
+                        .child(div().child(msg))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(icon_button(
+                                    theme,
+                                    "Cancel",
+                                    None,
+                                    cx.listener(|this: &mut Self, _, _, cx| {
+                                        this.cancel_trash_confirm(cx)
+                                    }),
+                                ))
+                                .child(icon_button(
+                                    theme,
+                                    "Delete permanently",
+                                    None,
+                                    cx.listener(|this: &mut Self, _, _, cx| {
+                                        this.confirm_trash_purge(cx)
+                                    }),
+                                )),
+                        ),
+                );
+            }
+        }
+        col
+    }
+
     /// Frontmatter as editable property rows; clicking a row starts an inline edit.
     fn note_properties_panel(
         &self,
