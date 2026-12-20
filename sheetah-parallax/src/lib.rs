@@ -4329,6 +4329,207 @@ impl Demo {
             .into_any_element()
     }
 
+    fn notes_trash_section(
+        &self,
+        state: &sheetah_model::frontend::NotesState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use sheetah_model::notes_command::NotesCommand;
+        let colors = cx.theme().colors;
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .mt_2()
+            .pt_2()
+            .border_t_1()
+            .border_color(colors.border);
+        section = section.child(
+            div().flex().items_center().gap_2().child(
+                Button::new("notes-trash-toggle")
+                    .size(ControlSize::Small)
+                    .child(if state.show_trash {
+                        "Hide trash"
+                    } else {
+                        "Trash"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let notes = this.workspace.notes().clone();
+                        let show = !this.workspace.notes().state().show_trash;
+                        this.run_on_worker(
+                            cx,
+                            async move {
+                                let _ = notes
+                                    .dispatch(if show {
+                                        NotesCommand::ShowTrash
+                                    } else {
+                                        NotesCommand::HideTrash
+                                    })
+                                    .await;
+                            },
+                            |_this, cx, _| cx.notify(),
+                        );
+                    })),
+            ),
+        );
+        if state.show_trash {
+            if state.trash.is_empty() {
+                section = section.child(
+                    div()
+                        .text_sm()
+                        .text_color(colors.muted_foreground)
+                        .child("Trash is empty."),
+                );
+            } else {
+                for (ix, entry) in state.trash.iter().enumerate() {
+                    let selected = ix == state.trash_selected;
+                    let label = entry
+                        .title
+                        .clone()
+                        .or_else(|| entry.note_name.clone())
+                        .unwrap_or_else(|| entry.trash_name.clone());
+                    let mut row = div()
+                        .id(ElementId::named_usize("trash-note", ix))
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .child(div().text_sm().child(label));
+                    if selected {
+                        row = row.bg(colors.muted);
+                    }
+                    row = row.on_click(cx.listener(move |this, _, _, cx| {
+                        let notes = this.workspace.notes().clone();
+                        this.run_on_worker(
+                            cx,
+                            async move {
+                                let _ = notes.dispatch(NotesCommand::SelectTrash(ix)).await;
+                            },
+                            |_this, cx, _| cx.notify(),
+                        );
+                    }));
+                    section = section.child(row);
+                }
+                section = section.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("trash-restore")
+                                .size(ControlSize::Small)
+                                .child("Restore")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let notes = this.workspace.notes().clone();
+                                    this.run_on_worker(
+                                        cx,
+                                        async move {
+                                            let _ = notes
+                                                .dispatch(NotesCommand::RestoreSelectedTrash)
+                                                .await;
+                                            let _ = notes.dispatch(NotesCommand::ShowTrash).await;
+                                        },
+                                        |this, cx, _| {
+                                            this.refresh_tree(cx);
+                                            cx.notify();
+                                        },
+                                    );
+                                })),
+                        )
+                        .child(
+                            Button::new("trash-purge")
+                                .size(ControlSize::Small)
+                                .child("Delete permanently")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.workspace.notes().set_trash_confirm(1);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("trash-purge-all")
+                                .size(ControlSize::Small)
+                                .child("Empty trash")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.workspace.notes().set_trash_confirm(2);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+        }
+        if state.trash_confirm == 1 || state.trash_confirm == 2 {
+            let msg = if state.trash_confirm == 1 {
+                "Permanently delete the selected trashed note? This cannot be undone."
+            } else {
+                "Permanently delete ALL trashed notes? This cannot be undone."
+            };
+            let confirm = state.trash_confirm;
+            section = section.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(parallax::gpui::hsla(0.0, 0.0, 0.0, 0.45))
+                    .child(
+                        div()
+                            .id("trash-confirm-modal")
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .p_4()
+                            .max_w(px(480.))
+                            .rounded_md()
+                            .border_1()
+                            .border_color(colors.accent)
+                            .bg(colors.surface)
+                            .child(div().text_lg().child("Confirm permanent delete"))
+                            .child(div().child(msg))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .justify_end()
+                                    .child(
+                                        Button::new("trash-cancel")
+                                            .size(ControlSize::Small)
+                                            .child("Cancel")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.workspace.notes().set_trash_confirm(0);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("trash-confirm")
+                                            .size(ControlSize::Small)
+                                            .child("Delete permanently")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let notes = this.workspace.notes().clone();
+                                                this.workspace.notes().set_trash_confirm(0);
+                                                let cmd = if confirm == 1 {
+                                                    NotesCommand::PurgeSelectedTrash
+                                                } else {
+                                                    NotesCommand::PurgeAllTrash
+                                                };
+                                                this.run_on_worker(
+                                                    cx,
+                                                    async move {
+                                                        let _ = notes.dispatch(cmd).await;
+                                                        let _ = notes
+                                                            .dispatch(NotesCommand::ShowTrash)
+                                                            .await;
+                                                    },
+                                                    |_this, cx, _| cx.notify(),
+                                                );
+                                            })),
+                                    ),
+                            ),
+                    ),
+            );
+        }
+        section.into_any_element()
+    }
+
     fn notes_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // Apply a queued line reseed (split/join) now that a window is at
         // hand for `set_text`.
@@ -4445,6 +4646,7 @@ impl Demo {
                 );
             }
         }
+        rows.push(self.notes_trash_section(&state, cx));
         if source.is_empty() {
             if cursor_line == Some(0) {
                 let colors = cx.theme().colors;

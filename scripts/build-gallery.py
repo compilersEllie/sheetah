@@ -285,6 +285,21 @@ ENTRIES = [
         "detail": "screenshots.md#notes-view",
     },
     {
+        "file": "docs/screenshots/notes-trash.png",
+        "title": "Notes: trash (restore or purge)",
+        "surface": "desktop",
+        "capability": "Notes & PKM",
+        "golden": True,
+        "state": "NotesTrash",
+        "caption": (
+            "The Trash panel lists soft-deleted notes and tables. "
+            "Entries can be restored, or permanently purged after an "
+            "explicit confirmation dialog."
+        ),
+        "trigger": "Open a note and click Trash.",
+        "detail": "screenshots.md#notes-trash",
+    },
+    {
         "file": "docs/screenshots/notes-editing.png",
         "title": "Notes editor: live preview with cursor",
         "surface": "desktop",

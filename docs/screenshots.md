@@ -71,6 +71,17 @@ seeded from a temporary notes directory, never the runtime vault:
 scripts/capture-screenshot.sh notes-view.png --state notes
 ```
 
+## Notes trash
+
+![GPUI notes trash panel with deleted notes and table trash actions](screenshots/notes-trash.png)
+
+The notes view's **Trash** button opens a trash panel listing soft-deleted notes and tables.
+Entries can be restored, or permanently purged after an explicit confirmation dialog.
+
+```bash
+SHEETAH_UPDATE_GOLDENS=1 cargo test -p sheetah-gpui golden_screenshots_match_committed -- --nocapture
+```
+
 ## Notes editor
 
 ![GPUI notes editor with a block cursor and selection](screenshots/notes-editing.png)

@@ -14,8 +14,8 @@ Prefer browsing? The same manifest renders a standalone
 [HTML gallery](gallery.html) — open it directly (relative image
 paths, no build step) and filter by surface.
 
-**39 views** · 40 committed PNGs (one golden is
-committed under two filenames) · 19 CI-golden renders · 19 desktop (verified) · 8 terminal · 11 android · 1 legacy
+**40 views** · 41 committed PNGs (one golden is
+committed under two filenames) · 20 CI-golden renders · 20 desktop (verified) · 8 terminal · 11 android · 1 legacy
 
 ## At a glance
 
@@ -29,13 +29,13 @@ Capability rows link to the shot that shows it on each surface.
 | Formulas & CSV | [Formulas](#formulas)<br>[CSV import prompt](#csv-import-prompt) |  |  |
 | Command palette | [Command palette](#command-palette) | [Command palette in the terminal](#command-palette-in-the-terminal) | [Command palette on Android](#command-palette-on-android) |
 | Validation & editing safety |  | [Invalid drafts stay editable](#invalid-drafts-stay-editable) |  |
-| Notes & PKM | [Notes: rendered Markdown and PKM links](#notes-rendered-markdown-and-pkm-links)<br>[Notes editor: live preview with cursor](#notes-editor-live-preview-with-cursor) |  | [Note editor on Android](#note-editor-on-android)<br>[Rendered guide note on Android](#rendered-guide-note-on-android)<br>[Tappable links and backlinks on Android](#tappable-links-and-backlinks-on-android) |
+| Notes & PKM | [Notes: rendered Markdown and PKM links](#notes-rendered-markdown-and-pkm-links)<br>[Notes: trash (restore or purge)](#notes-trash-restore-or-purge)<br>[Notes editor: live preview with cursor](#notes-editor-live-preview-with-cursor) |  | [Note editor on Android](#note-editor-on-android)<br>[Rendered guide note on Android](#rendered-guide-note-on-android)<br>[Tappable links and backlinks on Android](#tappable-links-and-backlinks-on-android) |
 | Note search & switching | [Notes quick switcher](#notes-quick-switcher)<br>[Full-text note search](#full-text-note-search) |  |  |
 | Settings & storage | [Settings tab](#settings-tab)<br>[Keyboard shortcuts panel](#keyboard-shortcuts-panel)<br>[Rip and Tear theme](#rip-and-tear-theme)<br>[Burgundy theme](#burgundy-theme)<br>[Theme picker dropdown](#theme-picker-dropdown) | [Files and databases in the terminal](#files-and-databases-in-the-terminal) | [Theme picker on Android](#theme-picker-on-android)<br>[Settings on Android](#settings-on-android) |
 
 ## Contents
 
-- [Desktop app, screen by screen](#desktop-app-screen-by-screen) (19 views)
+- [Desktop app, screen by screen](#desktop-app-screen-by-screen) (20 views)
 - [Terminal app](#terminal-app) (8 views)
 - [Android app (experimental)](#android-app-experimental) (11 views)
 - [Where it started](#where-it-started) (1 view)
@@ -155,6 +155,16 @@ Pressing : in the grid (or the Rising Bars button, from any tab) opens the share
 Selecting a note renders frontmatter as editable property rows (Title, Tags, Aliases) above live-preview Markdown: scaled headings, a styled wiki link, strikethrough, clickable task checkboxes, an aligned GFM table, a rendered media embed, and a one-level note transclusion. The drawer carries the note list, its outgoing links, and its backlinks; Save, Delete, Search, Random, Bookmark, Pin, and Trash actions sit under the document.
 
 *Get there:* Select a note in the Files drawer (or create one with the bottom-bar button). [Full caption and regeneration](screenshots.md#notes-view)
+
+### Notes: trash (restore or purge)
+
+![Notes: trash (restore or purge)](screenshots/notes-trash.png)
+
+**Desktop (verified)** · CI golden · `NotesTrash` · capability: Notes & PKM
+
+The Trash panel lists soft-deleted notes and tables. Entries can be restored, or permanently purged after an explicit confirmation dialog.
+
+*Get there:* Open a note and click Trash. [Full caption and regeneration](screenshots.md#notes-trash)
 
 ### Notes editor: live preview with cursor
 

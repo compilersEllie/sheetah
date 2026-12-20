@@ -1909,6 +1909,9 @@ impl Render for SheetahApp {
                     .child(self.note_search_panel(&notes, &theme, cx)),
             );
         }
+        if notes.trash_confirm != 0 {
+            root = root.child(self.trash_confirm_overlay(&notes, &theme, cx));
+        }
         root.bg(theme.background)
     }
 }
@@ -5092,6 +5095,7 @@ enum ScreenshotState {
     NotesEditing,
     NotesQuickSwitch,
     NotesSearch,
+    NotesTrash,
     SortAscending,
     SortDescending,
     FilterDraft,
@@ -5114,6 +5118,7 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "notes-editing" => ScreenshotState::NotesEditing,
         "notes-quick-switch" => ScreenshotState::NotesQuickSwitch,
         "notes-search" => ScreenshotState::NotesSearch,
+        "notes-trash" => ScreenshotState::NotesTrash,
         "sort" => ScreenshotState::SortAscending,
         "sort-desc" => ScreenshotState::SortDescending,
         "filter-draft" => ScreenshotState::FilterDraft,
@@ -5448,54 +5453,68 @@ impl SheetahApp {
                         )),
                 );
             }
-
-            if state.trash_confirm == 1
-                || state.trash_confirm == 2
-                || state.trash_confirm == 3
-                || state.trash_confirm == 4
-            {
-                let msg = match state.trash_confirm {
-                    1 => "Permanently delete the selected trashed note? This cannot be undone.",
-                    2 => "Permanently delete ALL trashed notes? This cannot be undone.",
-                    3 => "Permanently delete the selected trashed table? This cannot be undone.",
-                    _ => "Permanently delete ALL trashed tables? This cannot be undone.",
-                };
-                col = col.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.accent)
-                        .bg(theme.surface)
-                        .child(div().child(msg))
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(icon_button(
-                                    theme,
-                                    "Cancel",
-                                    None,
-                                    cx.listener(|this: &mut Self, _, _, cx| {
-                                        this.cancel_trash_confirm(cx)
-                                    }),
-                                ))
-                                .child(icon_button(
-                                    theme,
-                                    "Delete permanently",
-                                    None,
-                                    cx.listener(|this: &mut Self, _, _, cx| {
-                                        this.confirm_trash_purge(cx)
-                                    }),
-                                )),
-                        ),
-                );
-            }
         }
         col
+    }
+
+    fn trash_confirm_overlay(
+        &self,
+        state: &NotesState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let msg = match state.trash_confirm {
+            1 => "Permanently delete the selected trashed note? This cannot be undone.",
+            2 => "Permanently delete ALL trashed notes? This cannot be undone.",
+            3 => "Permanently delete the selected trashed table? This cannot be undone.",
+            _ => "Permanently delete ALL trashed tables? This cannot be undone.",
+        };
+        div()
+            .id("trash-confirm-overlay")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.45))
+            .child(
+                div()
+                    .id("trash-confirm-modal")
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .max_w(px(520.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.accent)
+                    .bg(theme.surface)
+                    .occlude()
+                    .child(div().text_lg().child("Confirm permanent delete"))
+                    .child(div().child(msg))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(icon_button(
+                                theme,
+                                "Cancel",
+                                None,
+                                cx.listener(|this: &mut Self, _, _, cx| {
+                                    this.cancel_trash_confirm(cx)
+                                }),
+                            ))
+                            .child(icon_button(
+                                theme,
+                                "Delete permanently",
+                                None,
+                                cx.listener(|this: &mut Self, _, _, cx| {
+                                    this.confirm_trash_purge(cx)
+                                }),
+                            )),
+                    ),
+            )
     }
 
     /// Frontmatter as editable property rows; clicking a row starts an inline edit.
@@ -6770,6 +6789,7 @@ mod tests {
                 | ScreenshotState::NotesEditing
                 | ScreenshotState::NotesQuickSwitch
                 | ScreenshotState::NotesSearch
+                | ScreenshotState::NotesTrash
         )
         .then(|| fixture_notes.unwrap_or_else(seed_notes_screenshot_dir));
 
@@ -6919,6 +6939,38 @@ mod tests {
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 assert!(done, "search results did not land for golden capture");
+                for _ in 0..5 {
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+            ScreenshotState::NotesTrash => {
+                select_note_for_capture(&mut cx, &window, &note_name);
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    let notes = this.workspace.notes().clone();
+                    this.spawn_notes_work(cx, async move {
+                        let _ = notes.delete_note().await;
+                        let _ = notes
+                            .dispatch(sheetah_model::notes_command::NotesCommand::ShowTrash)
+                            .await;
+                    });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let mut done = false;
+                for _attempt in 0..600 {
+                    done = app.update(&mut cx, |this, _| {
+                        let state = this.workspace.notes().state();
+                        state.show_trash && !state.trash.is_empty()
+                    });
+                    if done {
+                        break;
+                    }
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert!(done, "trash did not load for golden capture");
                 for _ in 0..5 {
                     cx.run_until_parked();
                     std::thread::sleep(std::time::Duration::from_millis(10));
@@ -7491,6 +7543,7 @@ mod tests {
                 &["notes-quick-switch.png"],
             ),
             (ScreenshotState::NotesSearch, &["notes-search.png"]),
+            (ScreenshotState::NotesTrash, &["notes-trash.png"]),
             (ScreenshotState::SortAscending, &["gpui-sort-ascending.png"]),
             (
                 ScreenshotState::SortDescending,
