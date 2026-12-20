@@ -1167,6 +1167,29 @@ impl SheetahApp {
                     )
                     .detach();
                 }
+                if let Some(vault) = this.workspace.spreadsheet().take_notes_vault_request() {
+                    let vault = vault.trim().to_string();
+                    if !vault.is_empty() {
+                        if let Some(dir) = this.workspace.spreadsheet().workspace_dir() {
+                            let _ = sheetah_model::frontend::WorkspaceConfig::update_at(
+                                &dir,
+                                |settings| {
+                                    settings.notes.vault_path = std::path::PathBuf::from(&vault);
+                                    if vault.starts_with("content://") {
+                                        settings.notes.store =
+                                            sheetah_model::frontend::NoteStoreKind::File;
+                                    }
+                                },
+                            );
+                        }
+                        this.workspace
+                            .spreadsheet()
+                            .set_notes_vault_path(Some(std::path::PathBuf::from(&vault)));
+                        this.workspace.spreadsheet().set_status(
+                            "notes vault saved (reload workspace to apply in GPUI)".to_string(),
+                        );
+                    }
+                }
                 this.sync_notes_workspace(cx);
                 this.sync_table_tab();
                 this.open_path_prompt_dialog(prompt_before, cx);

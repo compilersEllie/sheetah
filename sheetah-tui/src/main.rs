@@ -464,7 +464,29 @@ async fn handle_app_key(
     sync_workspace_notes(app).await;
     sync_theme_request(app);
     sync_notes_migrate_request(app).await;
+    sync_notes_vault_request(app).await;
     result
+}
+
+async fn sync_notes_vault_request(app: &mut App) {
+    let Some(vault) = app.workspace.spreadsheet().take_notes_vault_request() else {
+        return;
+    };
+    let vault = vault.trim().to_string();
+    if vault.is_empty() {
+        return;
+    }
+    if let Some(dir) = app.workspace.spreadsheet().workspace_dir() {
+        let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |settings| {
+            settings.notes.vault_path = PathBuf::from(&vault);
+        });
+    }
+    app.workspace
+        .spreadsheet()
+        .set_notes_vault_path(Some(PathBuf::from(&vault)));
+    app.workspace
+        .spreadsheet()
+        .set_status("notes vault saved (restart TUI to apply)".to_string());
 }
 
 async fn sync_notes_migrate_request(app: &mut App) {
