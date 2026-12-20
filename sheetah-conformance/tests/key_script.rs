@@ -47,3 +47,20 @@ async fn grid_key_script_drives_shared_session() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn rebound_grid_key_resolves_to_same_command() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let mut settings = Settings::default();
+    settings.keybindings.grid.add_row = sheetah_model::frontend::KeyChord::plain("m");
+
+    let trace = run_key_script(&session, &settings, &[Key::char('m')]).await;
+    assert_eq!(trace[0].command, Some(Command::AddRow));
+
+    // Original binding no longer resolves (and is not a vim fallback in default mode).
+    let trace = run_key_script(&session, &settings, &[Key::char('a')]).await;
+    assert_eq!(trace[0].command, None);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
