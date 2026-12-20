@@ -1,0 +1,138 @@
+use sheetah_conformance::key_script::{run_key_script, run_key_script_with_modifiers};
+use sheetah_model::frontend::{
+    Command, CommandOutcome, InputMode, Key, Settings, SpreadsheetSession, local_workspace_at,
+};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+fn temp_dir() -> std::path::PathBuf {
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "sheetah-conformance-keys-{}-{id}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+#[tokio::test]
+async fn grid_key_script_drives_shared_session() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+
+    let keys = sheetah_conformance::key_script::grid_script_keys();
+    let trace = run_key_script(&session, &settings, &keys).await;
+
+    let commands: Vec<Option<Command>> = trace.iter().map(|step| step.command.clone()).collect();
+    let expected: Vec<Option<Command>> =
+        sheetah_conformance::key_script::grid_script_expected_commands()
+            .into_iter()
+            .map(Some)
+            .collect();
+    assert_eq!(commands, expected);
+    assert!(
+        trace
+            .iter()
+            .all(|step| step.outcome == Some(CommandOutcome::Continue))
+    );
+
+    let state = session.state();
+    assert_eq!(state.tables.len(), 2); // default table + one created by 'n'
+    assert_eq!(state.input_mode(), InputMode::Grid);
+    assert!(!state.editing);
+    assert!(state.command_palette.is_none());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn rebound_modifier_chord_resolves_to_same_command() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let mut settings = Settings::default();
+    settings.keybindings.grid.undo = sheetah_model::frontend::KeyChord::ctrl("u");
+
+    let trace = run_key_script_with_modifiers(
+        &session,
+        &settings,
+        &[Key::char('u')],
+        sheetah_model::frontend::KeyModifiers {
+            ctrl: true,
+            shift: false,
+            alt: false,
+        },
+    )
+    .await;
+    assert_eq!(trace[0].command, Some(Command::Undo));
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn rebound_grid_key_resolves_to_same_command() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let mut settings = Settings::default();
+    settings.keybindings.grid.add_row = sheetah_model::frontend::KeyChord::plain("m");
+
+    let trace = run_key_script(&session, &settings, &[Key::char('m')]).await;
+    assert_eq!(trace[0].command, Some(Command::AddRow));
+
+    // Original binding no longer resolves (and is not a vim fallback in default mode).
+    let trace = run_key_script(&session, &settings, &[Key::char('a')]).await;
+    assert_eq!(trace[0].command, None);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn cell_edit_script_drives_shared_session() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+
+    let keys = sheetah_conformance::key_script::cell_edit_script_keys();
+    let trace = run_key_script(&session, &settings, &keys).await;
+    let commands: Vec<Option<Command>> = trace.iter().map(|step| step.command.clone()).collect();
+    let expected: Vec<Option<Command>> =
+        sheetah_conformance::key_script::cell_edit_script_expected_commands()
+            .into_iter()
+            .map(Some)
+            .collect();
+    assert_eq!(commands, expected);
+
+    let state = session.state();
+    assert_eq!(state.input_mode(), InputMode::Grid);
+    assert!(!state.editing);
+    assert_eq!(state.cells[0][0], "1"); // committed
+    assert_eq!(state.cells[0][1], "0"); // cancelled edit left default unchanged
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn rename_table_script_drives_shared_session() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+
+    let keys = sheetah_conformance::key_script::rename_table_script_keys();
+    let trace = run_key_script(&session, &settings, &keys).await;
+    let commands: Vec<Option<Command>> = trace.iter().map(|step| step.command.clone()).collect();
+    let expected: Vec<Option<Command>> =
+        sheetah_conformance::key_script::rename_table_script_expected_commands()
+            .into_iter()
+            .map(Some)
+            .collect();
+    assert_eq!(commands, expected);
+
+    let state = session.state();
+    assert_eq!(state.input_mode(), InputMode::Grid);
+    assert!(!state.renaming);
+    assert!(state.active_table_name().ends_with("B2"));
+
+    let _ = std::fs::remove_dir_all(dir);
+}

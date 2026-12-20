@@ -1,0 +1,36 @@
+Usage: sheetah-tui [COMMAND]
+
+Without a command, opens the interactive spreadsheet TUI.
+
+Global options (before the command):
+  --workspace DIR       Workspace directory (default: the settings choice or
+                        the current directory; SHEETAH_WORKSPACE_DIR also works)
+  --vault DIR           Notes vault directory for the interactive TUI
+                        (default: notes.vault_path from settings, resolved
+                        in the workspace)
+
+Commands:
+  commands              List the commands shared by the palette and the CLI
+  workspace [show]      Show the active workspace and recent workspaces
+  workspace create DIR  Create a workspace directory and its config
+  workspace switch DIR  Switch the active workspace (records it globally)
+  backends              List workspace backends with table counts
+  backends add KIND NAME [PATH]
+                      Add a backend (persisted to the workspace config)
+  backends remove NAME [--destroy] --yes
+                      Remove a backend (confirmation required)
+  tables                List stored tables
+  show [TABLE]          Print a table as CSV (the active table by default)
+  new                   Create a table and make it active
+  delete TABLE          Delete a table
+  import CSV            Import a CSV file as a new table
+  export TABLE CSV      Export a table to a CSV file
+  undo                  Undo the last spreadsheet change in this session
+  redo                  Redo the last undone spreadsheet change in this session
+  notes [list]          List vault notes (slug, title, tags)
+  notes show NAME       Print a note's Markdown source
+  notes search QUERY    Full-text search notes (slug, line, snippet)
+  notes links NAME      List a note's outgoing links (target, kind, label)
+  notes backlinks NAME  List notes linking to NAME (slug, title, tags)
+  completions SHELL     Print shell completion (bash, zsh, fish, powershell)
+  help                  Show this help

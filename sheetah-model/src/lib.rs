@@ -81,6 +81,8 @@ mod theme;
 mod theme_test;
 
 pub mod cached_remote;
+#[cfg(test)]
+mod cached_remote_test;
 mod shape;
 #[cfg(test)]
 mod shape_test;
