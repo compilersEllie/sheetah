@@ -568,6 +568,42 @@ async fn deleting_the_last_table_reseeds_sheet1() -> Result<()> {
 }
 
 #[tokio::test]
+async fn table_trash_list_restore_and_purge() -> Result<()> {
+    let session = SpreadsheetSession::opened(backend()).await?;
+    let original = session.state().table_id.expect("opened table");
+    session.create_table().await?;
+    assert_eq!(session.state().tables.len(), 2);
+
+    session.select_table(original).await?;
+    session.delete_table().await?;
+    assert_eq!(session.state().tables.len(), 1);
+    assert!(session.state().tables.iter().all(|t| t.id != original));
+
+    let trashed = session.list_table_trash().await?;
+    assert_eq!(trashed.len(), 1);
+    assert_eq!(trashed[0].id, original);
+    assert_eq!(trashed[0].table_name, "Sheet1");
+
+    session.restore_table_trash(&trashed[0].trash_name).await?;
+    let state = session.state();
+    assert!(state.tables.iter().any(|t| t.id == original));
+    assert_eq!(state.table_id, Some(original));
+    assert!(session.list_table_trash().await?.is_empty());
+
+    // Trash again, then purge permanently.
+    session.delete_table().await?;
+    let trashed = session.list_table_trash().await?;
+    assert_eq!(trashed.len(), 1);
+    let removed = session
+        .purge_table_trash(Some(&trashed[0].trash_name))
+        .await?;
+    assert_eq!(removed, 1);
+    assert!(session.list_table_trash().await?.is_empty());
+    assert!(session.state().tables.iter().all(|t| t.id != original));
+    Ok(())
+}
+
+#[tokio::test]
 async fn blank_rename_keeps_the_draft_and_reports_an_error() -> Result<()> {
     let session = SpreadsheetSession::opened(backend()).await?;
     session.begin_rename();
