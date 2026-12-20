@@ -87,8 +87,11 @@ Detail: [`contract_plan.md`](contract_plan.md),
       groups (matrix ⏳): table management, column schema, views, CSV,
       command palette, native file dialog, clipboard, async task
       spawning, quit.
-- [ ] Notes keymap into the model (`notes_key_action` / `NotesKeyAction`
-      still shell-side; GPUI/TUI/Parallax each map notes keys).
+- [~] Notes keymap into the model (`notes_key_action` / `NotesKeyAction`
+      still shell-side; GPUI/TUI/Parallax each map notes keys). GPUI now
+      delegates to `sheetah_model::notes_command::notes_key_action` (local
+      dispatch adapter remains for shell-specific side effects); TUI/Parallax
+      still own their mappings.
 
 ## 3. Notes & PKM
 
