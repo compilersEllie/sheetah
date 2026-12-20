@@ -25,35 +25,166 @@ pub struct SafDoc {
     pub name: String,
 }
 
-/// Platform bridge for SAF document-tree operations. Implementations run on
-/// Android (JNI/ContentResolver); tests use an in-memory mock.
 #[async_trait]
-pub trait SafBridge: Debug + Send + Sync {
+trait SafOps: Debug + Send + Sync {
     async fn list_markdown_docs(&self, tree_uri: &str) -> Result<Vec<SafDoc>>;
     async fn read_doc(&self, doc_uri: &str) -> Result<String>;
     async fn write_doc(&self, doc_uri: &str, content: &str) -> Result<()>;
-    async fn create_doc(&self, tree_uri: &str, display_name: &str, content: &str) -> Result<SafDoc>;
+    async fn create_doc(&self, tree_uri: &str, display_name: &str, content: &str)
+    -> Result<SafDoc>;
     async fn remove_doc(&self, doc_uri: &str) -> Result<()>;
-    /// Rename/move a document; returns the resulting document (URI may change).
     async fn rename_doc(&self, doc_uri: &str, new_display_name: &str) -> Result<SafDoc>;
-    /// Persist read/write access to a tree URI across launches (no-op on mock).
-    async fn persist_tree_permission(&self, _tree_uri: &str) -> Result<()> {
+}
+
+#[derive(Debug, Default)]
+struct MemorySaf {
+    docs: Mutex<BTreeMap<String, (String, String)>>,
+    counter: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl SafOps for MemorySaf {
+    async fn list_markdown_docs(&self, _tree_uri: &str) -> Result<Vec<SafDoc>> {
+        let mut out: Vec<_> = self
+            .docs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(uri, (name, _))| SafDoc {
+                uri: uri.clone(),
+                name: name.clone(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+    async fn read_doc(&self, doc_uri: &str) -> Result<String> {
+        self.docs
+            .lock()
+            .unwrap()
+            .get(doc_uri)
+            .map(|(_, c)| c.clone())
+            .ok_or_else(|| SheetahError::NoteStoreError("missing".into()))
+    }
+    async fn write_doc(&self, doc_uri: &str, content: &str) -> Result<()> {
+        let mut g = self.docs.lock().unwrap();
+        let e = g
+            .get_mut(doc_uri)
+            .ok_or_else(|| SheetahError::NoteStoreError("missing".into()))?;
+        e.1 = content.to_string();
         Ok(())
+    }
+    async fn create_doc(
+        &self,
+        _tree_uri: &str,
+        display_name: &str,
+        content: &str,
+    ) -> Result<SafDoc> {
+        let uri = format!(
+            "content://tree/doc{}",
+            self.counter
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        self.docs
+            .lock()
+            .unwrap()
+            .insert(uri.clone(), (display_name.to_string(), content.to_string()));
+        Ok(SafDoc {
+            uri,
+            name: display_name.to_string(),
+        })
+    }
+    async fn remove_doc(&self, doc_uri: &str) -> Result<()> {
+        self.docs.lock().unwrap().remove(doc_uri);
+        Ok(())
+    }
+    async fn rename_doc(&self, doc_uri: &str, new_display_name: &str) -> Result<SafDoc> {
+        let mut g = self.docs.lock().unwrap();
+        let e = g
+            .get_mut(doc_uri)
+            .ok_or_else(|| SheetahError::NoteStoreError("missing".into()))?;
+        e.0 = new_display_name.to_string();
+        Ok(SafDoc {
+            uri: doc_uri.to_string(),
+            name: new_display_name.to_string(),
+        })
+    }
+}
+
+#[cfg(target_os = "android")]
+#[derive(Debug, Default)]
+struct AndroidSaf;
+
+#[cfg(target_os = "android")]
+#[async_trait]
+impl SafOps for AndroidSaf {
+    async fn list_markdown_docs(&self, _tree_uri: &str) -> Result<Vec<SafDoc>> {
+        Err(SheetahError::NoteStoreError(
+            "SAF JNI bridge not wired yet".into(),
+        ))
+    }
+    async fn read_doc(&self, _doc_uri: &str) -> Result<String> {
+        Err(SheetahError::NoteStoreError(
+            "SAF JNI bridge not wired yet".into(),
+        ))
+    }
+    async fn write_doc(&self, _doc_uri: &str, _content: &str) -> Result<()> {
+        Err(SheetahError::NoteStoreError(
+            "SAF JNI bridge not wired yet".into(),
+        ))
+    }
+    async fn create_doc(
+        &self,
+        _tree_uri: &str,
+        _display_name: &str,
+        _content: &str,
+    ) -> Result<SafDoc> {
+        Err(SheetahError::NoteStoreError(
+            "SAF JNI bridge not wired yet".into(),
+        ))
+    }
+    async fn remove_doc(&self, _doc_uri: &str) -> Result<()> {
+        Err(SheetahError::NoteStoreError(
+            "SAF JNI bridge not wired yet".into(),
+        ))
+    }
+    async fn rename_doc(&self, _doc_uri: &str, _new_display_name: &str) -> Result<SafDoc> {
+        Err(SheetahError::NoteStoreError(
+            "SAF JNI bridge not wired yet".into(),
+        ))
     }
 }
 
 #[derive(Debug)]
 pub struct SafNoteStore {
     tree_uri: String,
-    bridge: Arc<dyn SafBridge>,
+    store: Arc<dyn SafOps>,
     report: Arc<Mutex<Vec<String>>>,
 }
 
 impl SafNoteStore {
-    pub fn new(tree_uri: impl Into<String>, bridge: Arc<dyn SafBridge>) -> Self {
+    pub fn new_memory(tree_uri: impl Into<String>) -> Self {
         Self {
             tree_uri: tree_uri.into(),
-            bridge,
+            store: Arc::new(MemorySaf::default()),
+            report: Arc::default(),
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn new_android(tree_uri: impl Into<String>) -> Self {
+        Self {
+            tree_uri: tree_uri.into(),
+            store: Arc::new(AndroidSaf),
+            report: Arc::default(),
+        }
+    }
+
+    #[cfg(test)]
+    fn new_memory_with_docs(tree_uri: impl Into<String>, mem: Arc<MemorySaf>) -> Self {
+        Self {
+            tree_uri: tree_uri.into(),
+            store: mem,
             report: Arc::default(),
         }
     }
@@ -94,14 +225,17 @@ impl NoteStore for SafNoteStore {
         // A fresh view of the tree (external edits / other apps).
         // Clone self state via a read-only scan through a temporary? We need &self.
         // For &self we can't mutate cache; do a one-shot listing.
-        let mut docs = self.bridge.list_markdown_docs(&self.tree_uri).await?;
+        let mut docs = self.store.list_markdown_docs(&self.tree_uri).await?;
         docs.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.uri.cmp(&b.uri)));
         let mut by_uid: BTreeMap<NoteUid, NoteSummary> = BTreeMap::new();
         let mut report = Vec::new();
         for doc in &docs {
-            let source = match self.bridge.read_doc(&doc.uri).await {
+            let source = match self.store.read_doc(&doc.uri).await {
                 Ok(s) => s,
-                Err(e) => { report.push(format!("{}: {e}", doc.name)); continue; }
+                Err(e) => {
+                    report.push(format!("{}: {e}", doc.name));
+                    continue;
+                }
             };
             let name = Self::note_name_from_doc(&doc.name);
             let status = frontmatter_uid_status(&source);
@@ -115,32 +249,44 @@ impl NoteStore for SafNoteStore {
                         (uid, source.clone(), false)
                     }
                 }
-                UidStatus::Missing => { let uid = NoteUid::new(); (uid, ensure_note_uid(&source, &uid), true) }
-                UidStatus::Invalid(raw) => { let uid = NoteUid::new(); report.push(format!("{}: invalid uid '{raw}', reassigned", doc.name)); (uid, ensure_note_uid(&source, &uid), true) }
+                UidStatus::Missing => {
+                    let uid = NoteUid::new();
+                    (uid, ensure_note_uid(&source, &uid), true)
+                }
+                UidStatus::Invalid(raw) => {
+                    let uid = NoteUid::new();
+                    report.push(format!("{}: invalid uid '{raw}', reassigned", doc.name));
+                    (uid, ensure_note_uid(&source, &uid), true)
+                }
             };
-            if changed
-                && let Err(e) = self.bridge.write_doc(&doc.uri, &final_source).await
-            {
+            if changed && let Err(e) = self.store.write_doc(&doc.uri, &final_source).await {
                 report.push(format!("{}: {e}", doc.name));
             }
             let mut parsed = match parse_note(&name, &final_source) {
                 Ok(p) => p,
-                Err(e) => { report.push(format!("{}: {e}", doc.name)); continue; }
+                Err(e) => {
+                    report.push(format!("{}: {e}", doc.name));
+                    continue;
+                }
             };
             parsed.bind_uid(uid);
             by_uid.insert(uid, parsed.summary());
         }
         *self.report.lock().expect("saf notes report lock") = report;
         let mut out: Vec<_> = by_uid.into_values().collect();
-        out.sort_by(|l, r| l.id.name.cmp(&r.id.name).then_with(|| l.id.uid.cmp(&r.id.uid)));
+        out.sort_by(|l, r| {
+            l.id.name
+                .cmp(&r.id.name)
+                .then_with(|| l.id.uid.cmp(&r.id.uid))
+        });
         Ok(out)
     }
 
     async fn get_note(&self, uid: &NoteUid) -> Result<ParsedNote> {
         // Read from tree by scanning (stateless-safe).
-        let docs = self.bridge.list_markdown_docs(&self.tree_uri).await?;
+        let docs = self.store.list_markdown_docs(&self.tree_uri).await?;
         for doc in docs {
-            let source = self.bridge.read_doc(&doc.uri).await?;
+            let source = self.store.read_doc(&doc.uri).await?;
             let name = Self::note_name_from_doc(&doc.name);
             let status = frontmatter_uid_status(&source);
             let found_uid = match status {
@@ -163,11 +309,16 @@ impl NoteStore for SafNoteStore {
         // Find existing doc by uid.
         let mut existing_doc: Option<SafDoc> = None;
         let mut name_conflict: Option<SafDoc> = None;
-        let docs = self.bridge.list_markdown_docs(&self.tree_uri).await?;
+        let docs = self.store.list_markdown_docs(&self.tree_uri).await?;
         for doc in docs {
-            let src = match self.bridge.read_doc(&doc.uri).await { Ok(s) => s, Err(_) => continue };
+            let src = match self.store.read_doc(&doc.uri).await {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
             match frontmatter_uid_status(&src) {
-                UidStatus::Present(u) if u == id.uid => { existing_doc = Some(doc.clone()); }
+                UidStatus::Present(u) if u == id.uid => {
+                    existing_doc = Some(doc.clone());
+                }
                 _ => {
                     let n = Self::note_name_from_doc(&doc.name);
                     if n == id.name.as_str() {
@@ -180,35 +331,40 @@ impl NoteStore for SafNoteStore {
         let doc = if let Some(existing) = existing_doc {
             // rename if name changed
             let doc = if Self::note_name_from_doc(&existing.name) != id.name.as_str() {
-                self.bridge.rename_doc(&existing.uri, &target_name).await?
+                self.store.rename_doc(&existing.uri, &target_name).await?
             } else {
                 existing
             };
-            self.bridge.write_doc(&doc.uri, &ensured).await?;
+            self.store.write_doc(&doc.uri, &ensured).await?;
             // remove conflicting different-uid doc holding this name
             if let Some(conflict) = name_conflict
                 && conflict.uri != doc.uri
             {
-                let _ = self.bridge.remove_doc(&conflict.uri).await;
+                let _ = self.store.remove_doc(&conflict.uri).await;
             }
             doc
         } else {
             // remove conflicting name holder
             if let Some(conflict) = name_conflict {
-                let _ = self.bridge.remove_doc(&conflict.uri).await;
+                let _ = self.store.remove_doc(&conflict.uri).await;
             }
-            self.bridge.create_doc(&self.tree_uri, &target_name, &ensured).await?
+            self.store
+                .create_doc(&self.tree_uri, &target_name, &ensured)
+                .await?
         };
         let _ = doc;
         Ok(parsed)
     }
 
     async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
-        let docs = self.bridge.list_markdown_docs(&self.tree_uri).await?;
+        let docs = self.store.list_markdown_docs(&self.tree_uri).await?;
         for doc in docs {
-            let src = match self.bridge.read_doc(&doc.uri).await { Ok(s) => s, Err(_) => continue };
+            let src = match self.store.read_doc(&doc.uri).await {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
             if matches!(frontmatter_uid_status(&src), UidStatus::Present(u) if u == *uid) {
-                self.bridge.remove_doc(&doc.uri).await?;
+                self.store.remove_doc(&doc.uri).await?;
                 return Ok(());
             }
         }
@@ -218,12 +374,18 @@ impl NoteStore for SafNoteStore {
     async fn backlinks(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
         let summaries = self.list_notes().await?;
         // Need full notes to inspect links. Build name set for target.
-        let docs = self.bridge.list_markdown_docs(&self.tree_uri).await?;
+        let docs = self.store.list_markdown_docs(&self.tree_uri).await?;
         let mut parsed_notes: Vec<ParsedNote> = Vec::new();
         for doc in docs {
-            let source = match self.bridge.read_doc(&doc.uri).await { Ok(s) => s, Err(_) => continue };
+            let source = match self.store.read_doc(&doc.uri).await {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
             let name = Self::note_name_from_doc(&doc.name);
-            let mut parsed = match parse_note(&name, &source) { Ok(p) => p, Err(_) => continue };
+            let mut parsed = match parse_note(&name, &source) {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
             let note_uid = match frontmatter_uid_status(&source) {
                 UidStatus::Present(u) => u,
                 _ => continue,
@@ -231,24 +393,42 @@ impl NoteStore for SafNoteStore {
             parsed.bind_uid(note_uid);
             parsed_notes.push(parsed);
         }
-        let names = parsed_notes.iter().find(|n| n.id.uid == *uid).map(Self::names_for).unwrap_or_default();
+        let names = parsed_notes
+            .iter()
+            .find(|n| n.id.uid == *uid)
+            .map(Self::names_for)
+            .unwrap_or_default();
         let mut out: Vec<NoteSummary> = parsed_notes
             .iter()
-            .filter(|n| n.links.iter().any(|l| l.kind == LinkKind::Note && names.contains(&l.target)))
+            .filter(|n| {
+                n.links
+                    .iter()
+                    .any(|l| l.kind == LinkKind::Note && names.contains(&l.target))
+            })
             .map(|n| n.summary())
             .collect();
-        out.sort_by(|l, r| l.id.name.cmp(&r.id.name).then_with(|| l.id.uid.cmp(&r.id.uid)));
+        out.sort_by(|l, r| {
+            l.id.name
+                .cmp(&r.id.name)
+                .then_with(|| l.id.uid.cmp(&r.id.uid))
+        });
         let _ = summaries;
         Ok(out)
     }
 
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
-        let docs = self.bridge.list_markdown_docs(&self.tree_uri).await?;
+        let docs = self.store.list_markdown_docs(&self.tree_uri).await?;
         let mut parsed_notes: Vec<ParsedNote> = Vec::new();
         for doc in docs {
-            let source = match self.bridge.read_doc(&doc.uri).await { Ok(s) => s, Err(_) => continue };
+            let source = match self.store.read_doc(&doc.uri).await {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
             let name = Self::note_name_from_doc(&doc.name);
-            let mut parsed = match parse_note(&name, &source) { Ok(p) => p, Err(_) => continue };
+            let mut parsed = match parse_note(&name, &source) {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
             let note_uid = match frontmatter_uid_status(&source) {
                 UidStatus::Present(u) => u,
                 _ => continue,
@@ -261,8 +441,13 @@ impl NoteStore for SafNoteStore {
         {
             return Ok(Some(n.id.clone()));
         }
-        let Some(slug) = normalize_note_id(target) else { return Ok(None); };
-        Ok(parsed_notes.iter().find(|n| Self::names_for(n).iter().any(|name| name == &slug)).map(|n| n.id.clone()))
+        let Some(slug) = normalize_note_id(target) else {
+            return Ok(None);
+        };
+        Ok(parsed_notes
+            .iter()
+            .find(|n| Self::names_for(n).iter().any(|name| name == &slug))
+            .map(|n| n.id.clone()))
     }
 
     fn identity_report(&self) -> Vec<String> {
@@ -277,106 +462,69 @@ impl NoteStore for SafNoteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[derive(Debug, Default)]
-    struct MockBridge {
-        docs: Mutex<BTreeMap<String, (String, String)>>, // uri -> (name, content)
-        counter: AtomicUsize,
+    fn seeded(name: &str, content: &str) -> (Arc<MemorySaf>, String) {
+        let mem = Arc::new(MemorySaf::default());
+        mem.docs
+            .lock()
+            .unwrap()
+            .insert("content://tree/doc0".into(), (name.into(), content.into()));
+        (mem, "content://tree/root".to_string())
     }
 
-    impl MockBridge {
-        fn seed(&self, name: &str, content: &str) -> String {
-            let uri = format!("content://tree/doc{}", self.counter.fetch_add(1, Ordering::Relaxed));
-            self.docs.lock().unwrap().insert(uri.clone(), (name.to_string(), content.to_string()));
-            uri
-        }
+    #[tokio::test]
+    async fn list_get_put_round_trip() {
+        let (mem, root) = seeded("inbox.md", "---\ntitle: Inbox\n---\n\n# Inbox\n");
+        let mut store = SafNoteStore::new_memory_with_docs(root, mem.clone());
+        let notes = store.list_notes().await.unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "Inbox");
+        let uid = notes[0].id.uid;
+        let got = store.get_note(&uid).await.unwrap();
+        assert_eq!(got.title(), "Inbox");
+        let id = notes[0].id.clone();
+        let saved = store
+            .put_note(
+                &id,
+                format!("---\nuid: {uid}\ntitle: Renamed\n---\n\n# Renamed\n"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(saved.title(), "Renamed");
+        let got = store.get_note(&uid).await.unwrap();
+        assert_eq!(got.title(), "Renamed");
     }
 
-    #[async_trait]
-    impl SafBridge for MockBridge {
-        async fn list_markdown_docs(&self, _tree_uri: &str) -> Result<Vec<SafDoc>> {
-            let mut out: Vec<_> = self.docs.lock().unwrap().iter().map(|(uri,(name,_))| SafDoc { uri: uri.clone(), name: name.clone() }).collect();
-            out.sort_by(|a,b| a.name.cmp(&b.name));
-            Ok(out)
-        }
-        async fn read_doc(&self, doc_uri: &str) -> Result<String> {
-            self.docs.lock().unwrap().get(doc_uri).map(|(_,c)| c.clone()).ok_or_else(|| SheetahError::NoteStoreError("missing".into()))
-        }
-        async fn write_doc(&self, doc_uri: &str, content: &str) -> Result<()> {
-            let mut g = self.docs.lock().unwrap();
-            let e = g.get_mut(doc_uri).ok_or_else(|| SheetahError::NoteStoreError("missing".into()))?;
-            e.1 = content.to_string();
-            Ok(())
-        }
-        async fn create_doc(&self, _tree_uri: &str, display_name: &str, content: &str) -> Result<SafDoc> {
-            let uri = format!("content://tree/doc{}", self.counter.fetch_add(1, Ordering::Relaxed));
-            self.docs.lock().unwrap().insert(uri.clone(), (display_name.to_string(), content.to_string()));
-            Ok(SafDoc { uri, name: display_name.to_string() })
-        }
-        async fn remove_doc(&self, doc_uri: &str) -> Result<()> {
-            self.docs.lock().unwrap().remove(doc_uri);
-            Ok(())
-        }
-        async fn rename_doc(&self, doc_uri: &str, new_display_name: &str) -> Result<SafDoc> {
-            let mut g = self.docs.lock().unwrap();
-            let e = g.get_mut(doc_uri).ok_or_else(|| SheetahError::NoteStoreError("missing".into()))?;
-            e.0 = new_display_name.to_string();
-            Ok(SafDoc { uri: doc_uri.to_string(), name: new_display_name.to_string() })
-        }
+    #[tokio::test]
+    async fn create_resolve_backlinks_remove() {
+        let mut store = SafNoteStore::new_memory("content://tree/root");
+        let a = store
+            .create_note("alpha", "---\ntitle: Alpha\n---\n\n# Alpha\n".to_string())
+            .await
+            .unwrap();
+        let _b = store
+            .create_note(
+                "beta",
+                "---\ntitle: Beta\n---\n\nSee [[alpha]]\n".to_string(),
+            )
+            .await
+            .unwrap();
+        let resolved = store.resolve_link("alpha").await.unwrap().unwrap();
+        assert_eq!(resolved.uid, a.id.uid);
+        let bl = store.backlinks(&a.id.uid).await.unwrap();
+        assert_eq!(bl.len(), 1);
+        assert_eq!(bl[0].id.as_str(), "beta");
+        store.remove_note(&a.id.uid).await.unwrap();
+        assert!(store.get_note(&a.id.uid).await.is_err());
     }
 
-    fn rt() -> tokio::runtime::Runtime { tokio::runtime::Runtime::new().unwrap() }
-
-    #[test]
-    fn list_get_put_round_trip() {
-        rt().block_on(async {
-            let bridge = Arc::new(MockBridge::default());
-            let uid = NoteUid::new();
-            bridge.seed("inbox.md", &format!("---\nuid: {uid}\ntitle: Inbox\n---\n\n# Inbox\n"));
-            let mut store = SafNoteStore::new("content://tree/root", bridge);
-            let notes = store.list_notes().await.unwrap();
-            assert_eq!(notes.len(), 1);
-            assert_eq!(notes[0].title, "Inbox");
-            let got = store.get_note(&uid).await.unwrap();
-            assert_eq!(got.title(), "Inbox");
-
-            let id = notes[0].id.clone();
-            let saved = store.put_note(&id, format!("---\nuid: {uid}\ntitle: Renamed\n---\n\n# Renamed\n")).await.unwrap();
-            assert_eq!(saved.title(), "Renamed");
-            let got = store.get_note(&uid).await.unwrap();
-            assert_eq!(got.title(), "Renamed");
-        });
-    }
-
-    #[test]
-    fn create_resolve_backlinks_remove() {
-        rt().block_on(async {
-            let bridge = Arc::new(MockBridge::default());
-            let mut store = SafNoteStore::new("content://tree/root", bridge);
-            let a = store.create_note("alpha", "---\ntitle: Alpha\n---\n\n# Alpha\n".to_string()).await.unwrap();
-            let _b = store.create_note("beta", "---\ntitle: Beta\n---\n\nSee [[alpha]]\n".to_string()).await.unwrap();
-            let resolved = store.resolve_link("alpha").await.unwrap().unwrap();
-            assert_eq!(resolved.uid, a.id.uid);
-            let bl = store.backlinks(&a.id.uid).await.unwrap();
-            assert_eq!(bl.len(), 1);
-            assert_eq!(bl[0].id.as_str(), "beta");
-            store.remove_note(&a.id.uid).await.unwrap();
-            assert!(store.get_note(&a.id.uid).await.is_err());
-        });
-    }
-
-    #[test]
-    fn missing_uid_is_adopted() {
-        rt().block_on(async {
-            let bridge = Arc::new(MockBridge::default());
-            bridge.seed("old.md", "---\ntitle: Old\n---\n\n# Old\n");
-            let store = SafNoteStore::new("content://tree/root", bridge.clone());
-            let notes = store.list_notes().await.unwrap();
-            assert_eq!(notes.len(), 1);
-            // adopted uid was written back
-            let content = bridge.docs.lock().unwrap().values().next().unwrap().1.clone();
-            assert!(content.contains("uid:"));
-        });
+    #[tokio::test]
+    async fn missing_uid_is_adopted() {
+        let (mem, root) = seeded("old.md", "---\ntitle: Old\n---\n\n# Old\n");
+        let store = SafNoteStore::new_memory_with_docs(root, mem.clone());
+        let notes = store.list_notes().await.unwrap();
+        assert_eq!(notes.len(), 1);
+        let content = mem.docs.lock().unwrap().values().next().unwrap().1.clone();
+        assert!(content.contains("uid:"));
     }
 }

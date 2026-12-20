@@ -215,6 +215,12 @@ slices close what still blocks primary, multi-device, attachment-rich use.
        (§1.1, §3 vault row). Backup of shell-local or launch-volatile state
        does not count. Landed so far: `BackendNoteStore` (§5) and tree persistence
        (§4 slice 8); the Parallax vault choice remains.
+
+       _Follow-up (deferred):_ consider unifying note/table store abstractions so
+       notes and tables both "encapsulate any backend" where semantics allow
+       (tables already do via `Backend`; notes already do for DBs via
+       `BackendNoteStore`). File/SAF vaults remain external document stores
+       (not row/cell backends) unless a deliberate VFS/adapter layer is designed.
 2. [ ] **Backup/restore (Borg, encrypted repos).** Data safety before
        primary use; also the prerequisite for trusting any later sync.
        Depends on slice 1: back up the persisted, uniform state, not

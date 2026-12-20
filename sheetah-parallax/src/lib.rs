@@ -48,6 +48,21 @@ fn build_any_note_store(
             frontend::BackendNoteStore::new(session.active_backend_sync()),
         ),
         frontend::NoteStoreKind::File => {
+            let vault_str = vault.to_string_lossy();
+            if vault_str.starts_with("content://") {
+                #[cfg(target_os = "android")]
+                {
+                    return frontend::AnyNoteStore::Saf(frontend::SafNoteStore::new_android(
+                        vault_str.into_owned(),
+                    ));
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    return frontend::AnyNoteStore::Saf(frontend::SafNoteStore::new_memory(
+                        vault_str.into_owned(),
+                    ));
+                }
+            }
             frontend::AnyNoteStore::File(frontend::FileNoteStore::new(vault))
         }
     }
