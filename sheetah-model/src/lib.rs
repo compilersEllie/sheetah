@@ -103,6 +103,8 @@ mod view;
 #[cfg(test)]
 mod view_test;
 mod workspace;
+#[cfg(all(test, feature = "backend-memory"))]
+mod workspace_command_context_test;
 mod workspace_session;
 #[cfg(test)]
 mod workspace_session_test;
