@@ -1020,3 +1020,68 @@ proptest::proptest! {
         });
     }
 }
+
+#[tokio::test]
+async fn direct_commands_have_observable_outcomes() -> Result<()> {
+    // Covers non-palette/direct command variants in a state where they are meaningful.
+    let session = multi_table_session().await?;
+    let table_id = session.state().table_id.expect("active table");
+    let view_id = session.state().active_view;
+
+    let cases: Vec<Command> = vec![
+        Command::MoveSelection {
+            columns: 1,
+            rows: 0,
+        },
+        Command::SelectCell { column: 0, row: 0 },
+        Command::InsertRowAt,
+        Command::InsertColumnAt,
+        Command::MoveColumn(1),
+        Command::MoveColumn(-1),
+        Command::DeleteRow,
+        Command::DeleteColumn,
+        Command::SelectAdjacentView(1),
+        Command::SelectAdjacentView(-1),
+        Command::SelectView(view_id),
+        Command::CreateView("Second".into()),
+        Command::BeginViewRename,
+        Command::Cancel,
+        Command::CycleSortAt(0),
+        Command::BeginFilterAt(0),
+        Command::Cancel,
+        Command::BeginColumnEditorAt(0),
+        Command::SelectColumnEditorKindAt(0),
+        Command::Cancel,
+        Command::BeginMultiStep("table.switch"),
+        Command::RunCommandStepOptionAt(0),
+        Command::BeginCommandPalette,
+        Command::SetDraftText("save".into()),
+        Command::RunPaletteEntryAt(0),
+        Command::DeleteForward,
+        Command::SelectTable(table_id),
+    ];
+
+    for cmd in cases {
+        let session = multi_table_session().await?;
+        // ensure view rename/cycle sort has a second view where needed
+        if matches!(cmd, Command::SelectView(_) | Command::BeginViewRename) {
+            session
+                .dispatch(Command::CreateView("Second".into()))
+                .await?;
+        }
+        let before = snapshot(&session.state());
+        let (result, _, after) = dispatch_obs(&session, cmd.clone()).await;
+        if let Err(err) = &result {
+            assert!(
+                is_error_status(&after.status),
+                "{cmd:?} errored without error status: {err}; status={}",
+                after.status
+            );
+        }
+        assert!(
+            observable(&before, &after) || is_documented_status(&after.status),
+            "{cmd:?} had no observable outcome\nbefore={before:?}\nafter={after:?}"
+        );
+    }
+    Ok(())
+}
