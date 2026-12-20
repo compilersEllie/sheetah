@@ -497,6 +497,12 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             context: Always,
         },
         PaletteEntry {
+            id: "notes.choose_vault",
+            label: "Choose notes vault…",
+            command: Command::BeginMultiStep("notes.choose_vault"),
+            context: Always,
+        },
+        PaletteEntry {
             id: "tag.filter",
             label: "Filter by tag",
             command: Command::BeginTagFilter,
@@ -847,6 +853,13 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
                 },
             ],
             false,
+        )),
+        "notes.choose_vault" => Some(step(
+            "notes.choose_vault",
+            "Choose notes vault",
+            "Vault path or content:// URI",
+            Vec::new(),
+            true,
         )),
         "appearance.theme" => {
             // The shipped (embedded) themes, in settings display order.

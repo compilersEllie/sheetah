@@ -264,7 +264,8 @@ fn palette_entries_follow_the_active_table() {
             "keybindings.lookup",
             "keybindings.set",
             "keybindings.conflicts",
-            "notes.migrate"
+            "notes.migrate",
+            "notes.choose_vault"
         ]
     );
 
@@ -353,6 +354,19 @@ fn workspace_create_flow_prompts_for_directory() {
     assert_eq!(step.title, "Create workspace");
     assert_eq!(step.prompt, "Workspace directory");
     assert!(next_command_step(&step, "/tmp/new-ws".to_string(), &state).is_none());
+}
+
+#[test]
+fn notes_choose_vault_flow_prompts_for_path() {
+    let state = crate::session::SpreadsheetState::default();
+    let step =
+        multi_step_flow("notes.choose_vault", &state).expect("notes choose vault flow exists");
+    assert!(step.free_text);
+    assert_eq!(step.title, "Choose notes vault");
+    assert_eq!(step.prompt, "Vault path or content:// URI");
+    assert!(
+        next_command_step(&step, "content://com.example/tree/abc".to_string(), &state,).is_none()
+    );
 }
 
 #[test]
@@ -465,7 +479,10 @@ fn palette_query_filters_and_ranks_entries() {
         .into_iter()
         .map(|entry| entry.id)
         .collect();
-    assert_eq!(csv, vec!["table.import-csv", "table.export-csv"]);
+    assert_eq!(
+        csv,
+        vec!["table.import-csv", "table.export-csv", "notes.choose_vault"]
+    );
 
     assert!(matching_palette_entries("zzz", &state).is_empty());
 }
