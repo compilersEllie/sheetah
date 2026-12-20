@@ -41,6 +41,8 @@ pub struct Settings {
     pub files: FilesSettings,
     pub editor: EditorSettings,
     pub keybindings: Keybindings,
+    pub replace: ReplaceSettings,
+    pub debug: DebugSettings,
     /// Workspace directory chosen in settings, if any. The
     /// `SHEETAH_WORKSPACE_DIR` environment variable overrides it; with
     /// neither set, the working directory is the workspace.
@@ -478,6 +480,31 @@ pub struct FilesSettings {
     pub file_picker: FilePickerMode,
 }
 
+/// Find/replace defaults shared by the frontends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReplaceSettings {
+    /// Expand capture groups in regex replacements (`$1`, `${name}`).
+    /// Default is enabled (Perl-style replacement semantics on Rust regex).
+    pub regex_capture_groups: bool,
+}
+
+impl Default for ReplaceSettings {
+    fn default() -> Self {
+        Self {
+            regex_capture_groups: true,
+        }
+    }
+}
+
+/// Debug/developer settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DebugSettings {
+    /// Show advanced/debug-only commands in palettes.
+    pub show_advanced_commands: bool,
+}
+
 /// How a frontend asks the user for a file or folder path.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -781,6 +808,304 @@ impl NotesKeybindings {
         Ok(())
     }
 }
+
+/// Stable identifier for one remappable grid binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridBindingId {
+    Quit,
+    Save,
+    EditCell,
+    ColumnEditor,
+    CycleSort,
+    Filter,
+    TagFilter,
+    ImportCsv,
+    ExportCsv,
+    NewTable,
+    RenameTable,
+    DeleteTable,
+    AddRow,
+    AddColumn,
+    NextTable,
+    PreviousTable,
+    NextView,
+    DeleteRow,
+    DeleteColumn,
+    InsertRow,
+    InsertColumn,
+    MoveColumnLeft,
+    MoveColumnRight,
+    CommandPalette,
+    Undo,
+    Redo,
+}
+
+impl GridBindingId {
+    pub const ALL: [Self; 26] = [
+        Self::Quit,
+        Self::Save,
+        Self::EditCell,
+        Self::ColumnEditor,
+        Self::CycleSort,
+        Self::Filter,
+        Self::TagFilter,
+        Self::ImportCsv,
+        Self::ExportCsv,
+        Self::NewTable,
+        Self::RenameTable,
+        Self::DeleteTable,
+        Self::AddRow,
+        Self::AddColumn,
+        Self::NextTable,
+        Self::PreviousTable,
+        Self::NextView,
+        Self::DeleteRow,
+        Self::DeleteColumn,
+        Self::InsertRow,
+        Self::InsertColumn,
+        Self::MoveColumnLeft,
+        Self::MoveColumnRight,
+        Self::CommandPalette,
+        Self::Undo,
+        Self::Redo,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Quit => "Quit",
+            Self::Save => "Save",
+            Self::EditCell => "Edit cell",
+            Self::ColumnEditor => "Column editor",
+            Self::CycleSort => "Cycle sort",
+            Self::Filter => "Filter",
+            Self::TagFilter => "Tag filter",
+            Self::ImportCsv => "Import CSV",
+            Self::ExportCsv => "Export CSV",
+            Self::NewTable => "New table",
+            Self::RenameTable => "Rename table",
+            Self::DeleteTable => "Delete table",
+            Self::AddRow => "Add row",
+            Self::AddColumn => "Add column",
+            Self::NextTable => "Next table",
+            Self::PreviousTable => "Previous table",
+            Self::NextView => "Next view",
+            Self::DeleteRow => "Delete row",
+            Self::DeleteColumn => "Delete column",
+            Self::InsertRow => "Insert row",
+            Self::InsertColumn => "Insert column",
+            Self::MoveColumnLeft => "Move column left",
+            Self::MoveColumnRight => "Move column right",
+            Self::CommandPalette => "Command palette",
+            Self::Undo => "Undo",
+            Self::Redo => "Redo",
+        }
+    }
+
+    pub fn command_id(self) -> Option<&'static str> {
+        match self {
+            Self::Quit => Some("app.quit"),
+            Self::Save => Some("file.save"),
+            Self::EditCell => Some("cell.edit"),
+            Self::ColumnEditor => Some("column.edit"),
+            Self::CycleSort => Some("column.sort"),
+            Self::Filter => Some("column.filter"),
+            Self::TagFilter => None,
+            Self::ImportCsv => Some("file.import_csv"),
+            Self::ExportCsv => Some("file.export_csv"),
+            Self::NewTable => Some("table.new"),
+            Self::RenameTable => Some("table.rename"),
+            Self::DeleteTable => Some("table.delete"),
+            Self::AddRow => Some("row.add"),
+            Self::AddColumn => Some("column.add"),
+            Self::NextTable => Some("table.next"),
+            Self::PreviousTable => Some("table.previous"),
+            Self::NextView => Some("view.next"),
+            Self::DeleteRow => Some("row.delete"),
+            Self::DeleteColumn => Some("column.delete"),
+            Self::InsertRow => Some("row.insert"),
+            Self::InsertColumn => Some("column.insert"),
+            Self::MoveColumnLeft => Some("column.move_left"),
+            Self::MoveColumnRight => Some("column.move_right"),
+            Self::CommandPalette => Some("app.command_palette"),
+            Self::Undo => Some("edit.undo"),
+            Self::Redo => Some("edit.redo"),
+        }
+    }
+}
+
+/// Stable identifier for one remappable notes binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotesBindingId {
+    Save,
+    QuickSwitch,
+    FullTextSearch,
+    NewNote,
+}
+
+impl NotesBindingId {
+    pub const ALL: [Self; 4] = [
+        Self::Save,
+        Self::QuickSwitch,
+        Self::FullTextSearch,
+        Self::NewNote,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Save => "Save note",
+            Self::QuickSwitch => "Quick switch",
+            Self::FullTextSearch => "Full-text search",
+            Self::NewNote => "New note",
+        }
+    }
+
+    pub fn command_id(self) -> &'static str {
+        match self {
+            Self::Save => "notes.save",
+            Self::QuickSwitch => "notes.quick_switch",
+            Self::FullTextSearch => "notes.search",
+            Self::NewNote => "notes.new",
+        }
+    }
+}
+
+/// One remappable binding (grid or notes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BindingId {
+    Grid(GridBindingId),
+    Notes(NotesBindingId),
+}
+
+impl BindingId {
+    pub fn scope(self) -> &'static str {
+        match self {
+            Self::Grid(_) => "grid",
+            Self::Notes(_) => "notes",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Grid(id) => id.name(),
+            Self::Notes(id) => id.name(),
+        }
+    }
+
+    pub fn command_id(self) -> Option<&'static str> {
+        match self {
+            Self::Grid(id) => id.command_id(),
+            Self::Notes(id) => Some(id.command_id()),
+        }
+    }
+}
+
+/// A resolved keybinding row, used by settings UIs and shortcut references.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BindingRow {
+    pub id: BindingId,
+    pub scope: &'static str,
+    pub action: &'static str,
+    pub chord: KeyChord,
+    pub default_chord: KeyChord,
+    pub command_id: Option<&'static str>,
+}
+
+impl GridKeybindings {
+    pub fn chord(&self, id: GridBindingId) -> &KeyChord {
+        match id {
+            GridBindingId::Quit => &self.quit,
+            GridBindingId::Save => &self.save,
+            GridBindingId::EditCell => &self.edit_cell,
+            GridBindingId::ColumnEditor => &self.column_editor,
+            GridBindingId::CycleSort => &self.cycle_sort,
+            GridBindingId::Filter => &self.filter,
+            GridBindingId::TagFilter => &self.tag_filter,
+            GridBindingId::ImportCsv => &self.import_csv,
+            GridBindingId::ExportCsv => &self.export_csv,
+            GridBindingId::NewTable => &self.new_table,
+            GridBindingId::RenameTable => &self.rename_table,
+            GridBindingId::DeleteTable => &self.delete_table,
+            GridBindingId::AddRow => &self.add_row,
+            GridBindingId::AddColumn => &self.add_column,
+            GridBindingId::NextTable => &self.next_table,
+            GridBindingId::PreviousTable => &self.previous_table,
+            GridBindingId::NextView => &self.next_view,
+            GridBindingId::DeleteRow => &self.delete_row,
+            GridBindingId::DeleteColumn => &self.delete_column,
+            GridBindingId::InsertRow => &self.insert_row,
+            GridBindingId::InsertColumn => &self.insert_column,
+            GridBindingId::MoveColumnLeft => &self.move_column_left,
+            GridBindingId::MoveColumnRight => &self.move_column_right,
+            GridBindingId::CommandPalette => &self.command_palette,
+            GridBindingId::Undo => &self.undo,
+            GridBindingId::Redo => &self.redo,
+        }
+    }
+
+    pub fn set_chord(&mut self, id: GridBindingId, chord: KeyChord) {
+        match id {
+            GridBindingId::Quit => self.quit = chord,
+            GridBindingId::Save => self.save = chord,
+            GridBindingId::EditCell => self.edit_cell = chord,
+            GridBindingId::ColumnEditor => self.column_editor = chord,
+            GridBindingId::CycleSort => self.cycle_sort = chord,
+            GridBindingId::Filter => self.filter = chord,
+            GridBindingId::TagFilter => self.tag_filter = chord,
+            GridBindingId::ImportCsv => self.import_csv = chord,
+            GridBindingId::ExportCsv => self.export_csv = chord,
+            GridBindingId::NewTable => self.new_table = chord,
+            GridBindingId::RenameTable => self.rename_table = chord,
+            GridBindingId::DeleteTable => self.delete_table = chord,
+            GridBindingId::AddRow => self.add_row = chord,
+            GridBindingId::AddColumn => self.add_column = chord,
+            GridBindingId::NextTable => self.next_table = chord,
+            GridBindingId::PreviousTable => self.previous_table = chord,
+            GridBindingId::NextView => self.next_view = chord,
+            GridBindingId::DeleteRow => self.delete_row = chord,
+            GridBindingId::DeleteColumn => self.delete_column = chord,
+            GridBindingId::InsertRow => self.insert_row = chord,
+            GridBindingId::InsertColumn => self.insert_column = chord,
+            GridBindingId::MoveColumnLeft => self.move_column_left = chord,
+            GridBindingId::MoveColumnRight => self.move_column_right = chord,
+            GridBindingId::CommandPalette => self.command_palette = chord,
+            GridBindingId::Undo => self.undo = chord,
+            GridBindingId::Redo => self.redo = chord,
+        }
+    }
+
+    pub fn reset_chord(&mut self, id: GridBindingId) {
+        let defaults = Self::default();
+        self.set_chord(id, defaults.chord(id).clone());
+    }
+}
+
+impl NotesKeybindings {
+    pub fn chord(&self, id: NotesBindingId) -> &KeyChord {
+        match id {
+            NotesBindingId::Save => &self.save,
+            NotesBindingId::QuickSwitch => &self.quick_switch,
+            NotesBindingId::FullTextSearch => &self.full_text_search,
+            NotesBindingId::NewNote => &self.new_note,
+        }
+    }
+
+    pub fn set_chord(&mut self, id: NotesBindingId, chord: KeyChord) {
+        match id {
+            NotesBindingId::Save => self.save = chord,
+            NotesBindingId::QuickSwitch => self.quick_switch = chord,
+            NotesBindingId::FullTextSearch => self.full_text_search = chord,
+            NotesBindingId::NewNote => self.new_note = chord,
+        }
+    }
+
+    pub fn reset_chord(&mut self, id: NotesBindingId) {
+        let defaults = Self::default();
+        self.set_chord(id, defaults.chord(id).clone());
+    }
+}
+
 /// All remappable keys, grouped by the view that owns them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -794,6 +1119,40 @@ pub struct Keybindings {
     /// them. User-rebound grid chords win over the vim fallback.
     #[serde(default)]
     pub vim_mode: bool,
+}
+
+/// Where a settings change should be persisted by the frontend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Used by frontend wiring (command-driven settings persistence) in follow-up.
+pub enum SettingsScope {
+    /// Write to the global settings file.
+    Global,
+    /// Write to the workspace settings overlay/config.
+    Workspace,
+}
+
+/// Settings mutation command. Applied by frontends; intentionally not recorded in
+/// spreadsheet undo/redo history and not sent to peers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsCommand {
+    SetBinding { id: BindingId, chord: KeyChord },
+    ResetBinding { id: BindingId },
+    ResetAllBindings,
+}
+
+impl Settings {
+    /// Apply a settings command in-memory. Persistence is the caller's
+    /// responsibility (global/workspace file) and is intentionally outside the
+    /// spreadsheet undo/redo history.
+    pub fn apply_settings_command(&mut self, command: SettingsCommand) {
+        match command {
+            SettingsCommand::SetBinding { id, chord } => {
+                self.keybindings.set_binding_by_id(id, chord)
+            }
+            SettingsCommand::ResetBinding { id } => self.keybindings.reset_binding_by_id(id),
+            SettingsCommand::ResetAllBindings => self.keybindings = Keybindings::default(),
+        }
+    }
 }
 
 impl Keybindings {
@@ -887,6 +1246,64 @@ impl Keybindings {
             .map(|entry| entry.action)
             .collect()
     }
+
+    pub fn binding_rows(&self) -> Vec<BindingRow> {
+        let mut rows = Vec::new();
+        let grid_defaults = GridKeybindings::default();
+        for id in GridBindingId::ALL {
+            let chord = self.grid.chord(id).clone();
+            rows.push(BindingRow {
+                id: BindingId::Grid(id),
+                scope: "grid",
+                action: id.name(),
+                chord: chord.clone(),
+                default_chord: grid_defaults.chord(id).clone(),
+                command_id: id.command_id(),
+            });
+        }
+        let notes_defaults = NotesKeybindings::default();
+        for id in NotesBindingId::ALL {
+            let chord = self.notes.chord(id).clone();
+            rows.push(BindingRow {
+                id: BindingId::Notes(id),
+                scope: "notes",
+                action: id.name(),
+                chord: chord.clone(),
+                default_chord: notes_defaults.chord(id).clone(),
+                command_id: Some(id.command_id()),
+            });
+        }
+        rows
+    }
+
+    pub fn lookup_by_command_id(&self, command_id: &str) -> Vec<BindingRow> {
+        self.binding_rows()
+            .into_iter()
+            .filter(|row| row.command_id == Some(command_id))
+            .collect()
+    }
+
+    pub fn lookup_by_chord(&self, chord: &KeyChord) -> Vec<BindingRow> {
+        self.binding_rows()
+            .into_iter()
+            .filter(|row| &row.chord == chord)
+            .collect()
+    }
+
+    pub fn set_binding_by_id(&mut self, id: BindingId, chord: KeyChord) {
+        match id {
+            BindingId::Grid(id) => self.grid.set_chord(id, chord),
+            BindingId::Notes(id) => self.notes.set_chord(id, chord),
+        }
+    }
+
+    pub fn reset_binding_by_id(&mut self, id: BindingId) {
+        match id {
+            BindingId::Grid(id) => self.grid.reset_chord(id),
+            BindingId::Notes(id) => self.notes.reset_chord(id),
+        }
+    }
+
     /// Resolve a key press to a command. In the grid's command mode the configured bindings are
     /// authoritative (so rebinding a command frees its old key); navigation keys and every other
     /// mode keep the shared default keymap. Modified keys outside the grid's command mode are

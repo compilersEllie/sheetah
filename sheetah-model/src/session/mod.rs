@@ -159,6 +159,8 @@ pub struct SpreadsheetState {
     /// Whether an undone spreadsheet mutation can be redone. Mirrors the redo
     /// stack, like `can_undo`.
     pub can_redo: bool,
+    /// Show advanced/debug-only commands in palettes.
+    pub show_advanced_commands: bool,
 }
 
 /// One table in one workspace backend.
@@ -541,6 +543,7 @@ impl SpreadsheetSession {
                 workspace_tables: Vec::new(),
                 can_undo: false,
                 can_redo: false,
+                show_advanced_commands: false,
             })),
             epochs: Arc::new(Mutex::new(Epochs::default())),
             workspace: Arc::new(Mutex::new(None)),

@@ -819,3 +819,43 @@ fn keybinding_overrides_apply_from_global_and_workspace_layers() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn keybinding_lookup_and_settings_command() {
+    use crate::settings::{
+        BindingId, GridBindingId, NotesBindingId, NotesKeybindings, SettingsCommand,
+    };
+
+    let mut settings = Settings::default();
+    let save_rows = settings.keybindings.lookup_by_command_id("file.save");
+    assert_eq!(save_rows.len(), 1);
+    assert_eq!(save_rows[0].action, "Save");
+    assert_eq!(save_rows[0].chord, KeyChord::plain("s"));
+
+    let by_chord = settings.keybindings.lookup_by_chord(&KeyChord::ctrl("p"));
+    assert!(by_chord.iter().any(|row| row.action == "Quick switch"));
+
+    settings.apply_settings_command(SettingsCommand::SetBinding {
+        id: BindingId::Grid(GridBindingId::Save),
+        chord: KeyChord::ctrl("s"),
+    });
+    let save_rows = settings.keybindings.lookup_by_command_id("file.save");
+    assert_eq!(save_rows[0].chord, KeyChord::ctrl("s"));
+    assert_eq!(save_rows[0].default_chord, KeyChord::plain("s"));
+
+    settings.apply_settings_command(SettingsCommand::ResetBinding {
+        id: BindingId::Grid(GridBindingId::Save),
+    });
+    let save_rows = settings.keybindings.lookup_by_command_id("file.save");
+    assert_eq!(save_rows[0].chord, KeyChord::plain("s"));
+
+    settings.apply_settings_command(SettingsCommand::SetBinding {
+        id: BindingId::Notes(NotesBindingId::Save),
+        chord: KeyChord::ctrl("shift+s"),
+    });
+    settings.apply_settings_command(SettingsCommand::ResetAllBindings);
+    assert_eq!(
+        settings.keybindings.notes.save,
+        NotesKeybindings::default().save
+    );
+}

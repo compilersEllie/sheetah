@@ -209,6 +209,9 @@ pub enum CommandContext {
     RedoAvailable,
     /// A table tag filter is active.
     TagFilterActive,
+    /// Advanced/debug command: only shown when debug commands are enabled and
+    /// an active table with columns is selected.
+    DebugActiveTableWithColumns,
 }
 
 impl CommandContext {
@@ -228,6 +231,11 @@ impl CommandContext {
             Self::UndoAvailable => state.can_undo,
             Self::RedoAvailable => state.can_redo,
             Self::TagFilterActive => state.tag_filter.is_some(),
+            Self::DebugActiveTableWithColumns => {
+                state.show_advanced_commands
+                    && state.table_id.is_some()
+                    && (state.selected.column.raw() as usize) < state.column_names.len()
+            }
         }
     }
 }
@@ -1151,6 +1159,231 @@ pub fn next_command_step(
         )),
         _ => None,
     }
+}
+
+/// One row in the keyboard-shortcut reference, generated from the command
+/// registry and the active keymap.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ShortcutRef {
+    /// Where the shortcut applies (`grid`, `notes`, or a shared mode name).
+    pub scope: &'static str,
+    /// Human-readable action name.
+    pub action: String,
+    /// The active key chord as configured (for remappable bindings) or the
+    /// fixed key name.
+    pub chord: String,
+    /// Command-registry id when this row corresponds to a palette entry.
+    pub command_id: Option<&'static str>,
+}
+
+/// Generate a keyboard-shortcut reference from the active keymap and the
+/// command registry.
+///
+/// Remappable grid/notes bindings reflect the active [`Keybindings`]; fixed
+/// navigation/editing keys are listed explicitly so the reference documents the
+/// full built-in map. Palette command ids are attached where a binding runs a
+/// registered command.
+pub fn shortcut_reference(keybindings: &crate::settings::Keybindings) -> Vec<ShortcutRef> {
+    let mut rows = Vec::new();
+
+    let mut push =
+        |scope: &'static str, action: &str, chord: String, command_id: Option<&'static str>| {
+            rows.push(ShortcutRef {
+                scope,
+                action: action.to_string(),
+                chord,
+                command_id,
+            });
+        };
+
+    // Remappable grid bindings (active keymap).
+    let grid = &keybindings.grid;
+    let grid_bindings: [(&str, &crate::settings::KeyChord, &str, Option<&'static str>); 24] = [
+        ("Quit", &grid.quit, "Quit", Some("app.quit")),
+        ("Save", &grid.save, "Save", Some("file.save")),
+        (
+            "Edit cell",
+            &grid.edit_cell,
+            "Start cell edit",
+            Some("cell.edit"),
+        ),
+        (
+            "Column editor",
+            &grid.column_editor,
+            "Open column editor",
+            Some("column.edit"),
+        ),
+        (
+            "Cycle sort",
+            &grid.cycle_sort,
+            "Cycle sort",
+            Some("column.sort"),
+        ),
+        (
+            "Filter",
+            &grid.filter,
+            "Filter column",
+            Some("column.filter"),
+        ),
+        ("Tag filter", &grid.tag_filter, "Filter by tag", None),
+        (
+            "Import CSV",
+            &grid.import_csv,
+            "Import CSV",
+            Some("file.import_csv"),
+        ),
+        (
+            "Export CSV",
+            &grid.export_csv,
+            "Export CSV",
+            Some("file.export_csv"),
+        ),
+        ("New table", &grid.new_table, "New table", Some("table.new")),
+        (
+            "Rename table",
+            &grid.rename_table,
+            "Rename table",
+            Some("table.rename"),
+        ),
+        (
+            "Delete table",
+            &grid.delete_table,
+            "Delete table",
+            Some("table.delete"),
+        ),
+        ("Add row", &grid.add_row, "Add row", Some("row.add")),
+        (
+            "Add column",
+            &grid.add_column,
+            "Add column",
+            Some("column.add"),
+        ),
+        (
+            "Next table",
+            &grid.next_table,
+            "Next table",
+            Some("table.next"),
+        ),
+        (
+            "Previous table",
+            &grid.previous_table,
+            "Previous table",
+            Some("table.previous"),
+        ),
+        ("Next view", &grid.next_view, "Next view", Some("view.next")),
+        (
+            "Delete row",
+            &grid.delete_row,
+            "Delete row",
+            Some("row.delete"),
+        ),
+        (
+            "Delete column",
+            &grid.delete_column,
+            "Delete column",
+            Some("column.delete"),
+        ),
+        (
+            "Insert row",
+            &grid.insert_row,
+            "Insert row at selection",
+            Some("row.insert"),
+        ),
+        (
+            "Insert column",
+            &grid.insert_column,
+            "Insert column at selection",
+            Some("column.insert"),
+        ),
+        (
+            "Move column left",
+            &grid.move_column_left,
+            "Move column left",
+            Some("column.move_left"),
+        ),
+        (
+            "Move column right",
+            &grid.move_column_right,
+            "Move column right",
+            Some("column.move_right"),
+        ),
+        (
+            "Command palette",
+            &grid.command_palette,
+            "Open command palette",
+            Some("app.command_palette"),
+        ),
+    ];
+    // undo/redo are remappable too but listed separately to keep the array simple.
+    for (action, chord, _label, command_id) in grid_bindings {
+        push("grid", action, chord.to_string(), command_id);
+    }
+    push("grid", "Undo", grid.undo.to_string(), Some("edit.undo"));
+    push("grid", "Redo", grid.redo.to_string(), Some("edit.redo"));
+
+    // Fixed grid/navigation keys (not remappable).
+    for (action, chord) in [
+        ("Move up", "up"),
+        ("Move down", "down"),
+        ("Move left", "left"),
+        ("Move right", "right"),
+        ("Edit selected cell", "enter"),
+        ("Cancel / close editor", "escape"),
+    ] {
+        push("grid", action, chord.to_string(), None);
+    }
+
+    if keybindings.vim_mode {
+        for (action, chord) in [
+            ("Move left (vim)", "h"),
+            ("Move down (vim)", "j"),
+            ("Move up (vim)", "k"),
+            ("Move right (vim)", "l"),
+            ("First row (vim)", "g"),
+            ("Last row (vim)", "G"),
+        ] {
+            push("grid", action, chord.to_string(), None);
+        }
+    }
+
+    // Remappable notes bindings (active keymap).
+    let notes = &keybindings.notes;
+    push(
+        "notes",
+        "Save note",
+        notes.save.to_string(),
+        Some("notes.save"),
+    );
+    push(
+        "notes",
+        "Quick switch",
+        notes.quick_switch.to_string(),
+        Some("notes.quick_switch"),
+    );
+    push(
+        "notes",
+        "Full-text search",
+        notes.full_text_search.to_string(),
+        Some("notes.search"),
+    );
+    push(
+        "notes",
+        "New note",
+        notes.new_note.to_string(),
+        Some("notes.new"),
+    );
+
+    // Draft/prompt editing keys shared by modes.
+    for (action, chord) in [
+        ("Confirm draft / run selection", "enter"),
+        ("Cancel draft / close", "escape"),
+        ("Delete previous character", "backspace"),
+        ("Delete next character", "delete"),
+    ] {
+        push("editing", action, chord.to_string(), None);
+    }
+
+    rows
 }
 
 /// The default keymap: what a platform-neutral key means in the session's current mode. `None`
