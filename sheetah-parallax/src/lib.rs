@@ -3324,6 +3324,7 @@ impl Demo {
     /// editor), switch to that table's tab and flag the field for seeding
     /// in render; otherwise resync the cell field on the next render.
     fn finish_palette_run(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "backend-sqlite")]
         self.sync_notes_workspace(cx);
         self.refresh_tree(cx);
         let (renaming, has_column_editor, active_table) =
