@@ -2560,7 +2560,7 @@ impl Demo {
                 );
                 this.files = startup.files;
                 this.rebuild_tree();
-                this.workspace_tree = startup.workspace_tree;
+                *this.workspace.tree_mut() = startup.workspace_tree;
                 let st = this.workspace.spreadsheet().state();
                 let backend_name = st
                     .selected_backend
@@ -3365,14 +3365,14 @@ impl Demo {
                 loaded
             },
             |this, cx, loaded| {
-                this.workspace_tree = loaded;
+                *this.workspace.tree_mut() = loaded;
                 let st = this.workspace.spreadsheet().state();
                 let backend_name = st
                     .selected_backend
                     .clone()
                     .unwrap_or_else(|| "local".to_string());
-                let _ = this.workspace_tree.sync_tables(&backend_name, &st.tables);
-                this.tree_view = TreeView::new(&this.workspace_tree);
+                let _ = this.workspace.sync_tables(&backend_name, &st.tables);
+                this.tree_view = TreeView::new(this.workspace.tree());
                 if let Some(id) = st.table_id {
                     this.tree_view
                         .select(&sheetah_model::frontend::NodeId::Table(id));

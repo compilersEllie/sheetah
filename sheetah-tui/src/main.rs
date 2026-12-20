@@ -10,9 +10,9 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 use sheetah_model::frontend::{
-    AnyNoteStore, AppearanceSettings, Command, CommandOutcome, CursorMovement, FileNoteStore,
-    InputMode, Key, KeyModifiers as ChordModifiers, NodeId, NotesInputMode, Settings,
-    SpreadsheetSession, ThemePalette, TreeView, WorkspaceSession, is_markdown_path,
+    AnyNoteStore, AppearanceSettings, Command, CommandOutcome, CursorMovement, InputMode, Key,
+    KeyModifiers as ChordModifiers, NodeId, NotesInputMode, Settings, SpreadsheetSession,
+    ThemePalette, TreeView, WorkspaceSession, is_markdown_path,
 };
 #[cfg(test)]
 use sheetah_model::frontend::{NotesSession, WorkspaceTree};
