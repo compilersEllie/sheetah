@@ -142,26 +142,23 @@ pub async fn apply_snapshot_keep_both<C: Backend>(
                     let conflict_row = next_field_id;
                     next_field_id = next_field_id.saturating_add(1);
                     let at = Index::new(local_len);
-                    if cache.add_row(id, conflict_row, at, values).await.is_ok() {
-                        report.rows_applied += 1;
-                        report.conflicts.push(RowConflict {
-                            table: id,
-                            row_field_id: Some(row_id),
-                            resolution: ConflictResolution::KeptBoth {
-                                original_row: row_id,
-                                conflict_row,
-                            },
-                            note:
-                                "row conflict: kept local row and appended incoming conflict copy"
-                                    .to_string(),
-                        });
-                    }
+                    cache.add_row(id, conflict_row, at, values).await?;
+                    report.rows_applied += 1;
+                    report.conflicts.push(RowConflict {
+                        table: id,
+                        row_field_id: Some(row_id),
+                        resolution: ConflictResolution::KeptBoth {
+                            original_row: row_id,
+                            conflict_row,
+                        },
+                        note: "row conflict: kept local row and appended incoming conflict copy"
+                            .to_string(),
+                    });
                 } else {
                     // Row exists only remotely: append safely (no overwrite).
                     let at = Index::new(local_len);
-                    if cache.add_row(id, row_id, at, values).await.is_ok() {
-                        report.rows_applied += 1;
-                    }
+                    cache.add_row(id, row_id, at, values).await?;
+                    report.rows_applied += 1;
                 }
             }
             continue;
@@ -196,70 +193,4 @@ pub async fn apply_snapshot_keep_both<C: Backend>(
         let _ = cache.set_active_table(Some(active)).await;
     }
     Ok(report)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::backend::BackendOptions;
-    use crate::backends::in_memory::InMemoryBackend;
-    use crate::table::{Table, TableName};
-    use crate::value::Values2D;
-
-    #[tokio::test]
-    async fn apply_snapshot_inserts_missing_table() {
-        let mut cache = InMemoryBackend::new(BackendOptions::local_sqlite());
-        let table = Table::named(TableName {
-            name: Some("Remote".to_string()),
-            clash: 0,
-        });
-        let id = table.id();
-        let snapshot = BackendSnapshot {
-            cursor: None,
-            tables: vec![crate::sync::TableSnapshot {
-                table,
-                data: Values2D::default(),
-            }],
-            tags: vec![],
-            views: vec![],
-            active_table: None,
-        };
-        let report = apply_snapshot_keep_both(&mut cache, snapshot)
-            .await
-            .unwrap();
-        assert_eq!(report.tables_applied, 1);
-        assert!(report.conflicts.is_empty());
-        let listed = cache.list_tables().await.unwrap();
-        assert!(listed.iter().any(|t| t.id == id));
-    }
-
-    #[tokio::test]
-    async fn apply_snapshot_keeps_local_on_table_id_conflict() {
-        let mut cache = InMemoryBackend::new(BackendOptions::local_sqlite());
-        let table = Table::named(TableName {
-            name: Some("Same".to_string()),
-            clash: 0,
-        });
-        let id = table.id();
-        cache.insert(id, table.clone()).await.unwrap();
-
-        let snapshot = BackendSnapshot {
-            cursor: None,
-            tables: vec![crate::sync::TableSnapshot {
-                table,
-                data: Values2D::default(),
-            }],
-            tags: vec![],
-            views: vec![],
-            active_table: None,
-        };
-        let report = apply_snapshot_keep_both(&mut cache, snapshot)
-            .await
-            .unwrap();
-        assert_eq!(report.tables_applied, 0);
-        // Empty-shape table: no row ids to conflict on; local copy is kept.
-        assert!(report.conflicts.is_empty());
-        let listed = cache.list_tables().await.unwrap();
-        assert_eq!(listed.len(), 1);
-    }
 }

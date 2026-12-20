@@ -5016,6 +5016,38 @@ mod tests {
     }
 
     #[test]
+    fn key_script_translation_matches_shared_script_keys() {
+        // Same canonical key scripts as sheetah-conformance: GPUI native key names/chars must
+        // translate to the same platform-neutral Keys.
+        let scripts = [
+            sheetah_conformance::key_script::grid_script_keys(),
+            sheetah_conformance::key_script::cell_edit_script_keys(),
+            sheetah_conformance::key_script::rename_table_script_keys(),
+        ];
+        for script in scripts {
+            for expected in script {
+                let (key, key_char): (&str, Option<&str>) = match &expected {
+                    Key::Text(text) if text == ":" => (":", Some(":")),
+                    Key::Text(text) if text == " " => ("space", Some(" ")),
+                    Key::Text(text) => (text.as_str(), None),
+                    Key::Enter => ("enter", None),
+                    Key::Escape => ("escape", None),
+                    Key::Backspace => ("backspace", None),
+                    Key::Delete => ("delete", None),
+                    Key::Up => ("up", None),
+                    Key::Down => ("down", None),
+                    Key::Left => ("left", None),
+                    Key::Right => ("right", None),
+                    Key::Home => ("home", None),
+                    Key::End => ("end", None),
+                    Key::Tab => ("tab", None),
+                };
+                assert_eq!(translate_key(false, key, key_char), Some(expected));
+            }
+        }
+    }
+
+    #[test]
     fn translate_key_maps_gpui_keystrokes_to_platform_neutral_keys() {
         assert_eq!(translate_key(false, "enter", None), Some(Key::Enter));
         assert_eq!(translate_key(false, "escape", None), Some(Key::Escape));

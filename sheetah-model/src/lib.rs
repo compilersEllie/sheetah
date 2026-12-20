@@ -9,10 +9,13 @@ pub mod notes_command;
 mod backend;
 mod backends;
 mod command;
+#[cfg(all(test, feature = "backend-memory"))]
+mod command_context_test;
 #[cfg(test)]
 mod command_test;
 
 pub use command::{ShortcutRef, shortcut_reference};
+
 mod content;
 #[cfg(test)]
 mod content_test;
@@ -81,6 +84,8 @@ mod theme;
 mod theme_test;
 
 pub mod cached_remote;
+#[cfg(test)]
+mod cached_remote_test;
 mod shape;
 #[cfg(test)]
 mod shape_test;
@@ -101,6 +106,8 @@ mod view;
 #[cfg(test)]
 mod view_test;
 mod workspace;
+#[cfg(all(test, feature = "backend-memory"))]
+mod workspace_command_context_test;
 mod workspace_session;
 #[cfg(test)]
 mod workspace_session_test;

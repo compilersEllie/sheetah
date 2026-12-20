@@ -1020,6 +1020,103 @@ mod tests {
         Ok(())
     }
 
+    fn native_key_for_script(script_key: &sheetah_model::frontend::Key) -> KeyEvent {
+        match script_key {
+            sheetah_model::frontend::Key::Text(text) => {
+                let ch = text.chars().next().expect("script text key");
+                key(KeyCode::Char(ch))
+            }
+            sheetah_model::frontend::Key::Enter => key(KeyCode::Enter),
+            sheetah_model::frontend::Key::Escape => key(KeyCode::Esc),
+            sheetah_model::frontend::Key::Backspace => key(KeyCode::Backspace),
+            sheetah_model::frontend::Key::Delete => key(KeyCode::Delete),
+            sheetah_model::frontend::Key::Up => key(KeyCode::Up),
+            sheetah_model::frontend::Key::Down => key(KeyCode::Down),
+            sheetah_model::frontend::Key::Left => key(KeyCode::Left),
+            sheetah_model::frontend::Key::Right => key(KeyCode::Right),
+            sheetah_model::frontend::Key::Home => key(KeyCode::Home),
+            sheetah_model::frontend::Key::End => key(KeyCode::End),
+            sheetah_model::frontend::Key::Tab => key(KeyCode::Tab),
+        }
+    }
+
+    #[tokio::test]
+    async fn key_script_matches_shared_model_trace() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let settings = Settings::default();
+        // Same canonical key script as sheetah-conformance: TUI translates native keys to the
+        // same platform-neutral Keys, then resolves+dispatches through the shared path.
+        for expected_key in sheetah_conformance::key_script::grid_script_keys() {
+            let native = native_key_for_script(&expected_key);
+            assert_eq!(translate_key(native).as_ref(), Some(&expected_key));
+            assert!(!super::handle_key(&session, native, &settings).await?);
+        }
+        let state = session.state();
+        assert_eq!(state.tables.len(), 2); // default table + one created by 'n'
+        assert_eq!(state.input_mode(), InputMode::Grid);
+        assert!(!state.editing);
+        assert!(state.command_palette.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cell_edit_key_script_matches_shared_model_trace() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let settings = Settings::default();
+        for expected_key in sheetah_conformance::key_script::cell_edit_script_keys() {
+            let native = native_key_for_script(&expected_key);
+            assert_eq!(translate_key(native).as_ref(), Some(&expected_key));
+            assert!(!super::handle_key(&session, native, &settings).await?);
+        }
+        let state = session.state();
+        assert_eq!(state.input_mode(), InputMode::Grid);
+        assert!(!state.editing);
+        assert_eq!(state.cells[0][0], "1"); // committed
+        assert_eq!(state.cells[0][1], "0"); // cancelled edit left default unchanged
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rename_table_key_script_matches_shared_model_trace() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let settings = Settings::default();
+        for expected_key in sheetah_conformance::key_script::rename_table_script_keys() {
+            let native = native_key_for_script(&expected_key);
+            assert_eq!(translate_key(native).as_ref(), Some(&expected_key));
+            assert!(!super::handle_key(&session, native, &settings).await?);
+        }
+        let state = session.state();
+        assert_eq!(state.input_mode(), InputMode::Grid);
+        assert!(!state.renaming);
+        assert!(state.active_table_name().ends_with("B2"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rebound_key_script_matches_shared_model_trace() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let mut settings = Settings::default();
+        settings.keybindings.grid.add_row = sheetah_model::frontend::KeyChord::plain("m");
+
+        let rebound = key(KeyCode::Char('m'));
+        assert_eq!(
+            translate_key(rebound),
+            Some(sheetah_model::frontend::Key::char('m'))
+        );
+        assert!(!super::handle_key(&session, rebound, &settings).await?);
+        let rows_after_rebound = session.state().cells.len();
+
+        // Original key no longer triggers AddRow under the rebound settings.
+        let original = key(KeyCode::Char('a'));
+        assert_eq!(
+            translate_key(original),
+            Some(sheetah_model::frontend::Key::char('a'))
+        );
+        assert!(!super::handle_key(&session, original, &settings).await?);
+        assert_eq!(session.state().cells.len(), rows_after_rebound);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn grid_keys_drive_the_shared_session() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;

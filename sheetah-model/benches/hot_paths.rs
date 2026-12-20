@@ -507,6 +507,146 @@ fn hot_paths(c: &mut Criterion) {
         });
     });
     let _ = std::fs::remove_dir_all(&vault_dir);
+
+    // Command dispatch to ready-state (docs/performance.md: command->ready).
+    // These measure end-to-end dispatch on a seeded session: key-equivalent
+    // command in, session settled out.
+    let dispatch_session = runtime.block_on(async {
+        let session = memory();
+        session.open().await.expect("memory session opens");
+        for _ in 0..ROWS {
+            session.dispatch(Command::AddRow).await.expect("add row");
+        }
+        session
+    });
+    let mut down = true;
+    c.bench_function("command dispatch MoveSelection (1k rows)", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                let cmd = if down {
+                    Command::MoveSelection {
+                        columns: 0,
+                        rows: 1,
+                    }
+                } else {
+                    Command::MoveSelection {
+                        columns: 0,
+                        rows: -1,
+                    }
+                };
+                down = !down;
+                dispatch_session.dispatch(cmd).await.expect("move");
+            });
+        });
+    });
+    c.bench_function("command dispatch edit cycle to ready (1k rows)", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                dispatch_session
+                    .dispatch(Command::SelectCell { column: 0, row: 0 })
+                    .await
+                    .expect("select");
+                dispatch_session
+                    .dispatch(Command::StartEdit)
+                    .await
+                    .expect("start edit");
+                dispatch_session
+                    .dispatch(Command::SetDraftText("42".to_string()))
+                    .await
+                    .expect("set draft");
+                dispatch_session
+                    .dispatch(Command::Commit)
+                    .await
+                    .expect("commit");
+            });
+        });
+    });
+    c.bench_function("command dispatch StartEdit (1k rows)", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                dispatch_session
+                    .dispatch(Command::SelectCell { column: 0, row: 0 })
+                    .await
+                    .expect("select");
+                dispatch_session
+                    .dispatch(Command::StartEdit)
+                    .await
+                    .expect("start edit");
+                dispatch_session
+                    .dispatch(Command::Cancel)
+                    .await
+                    .expect("cancel");
+            });
+        });
+    });
+    c.bench_function("command dispatch AddRow (1k rows)", |b| {
+        b.iter_batched(
+            || {
+                runtime.block_on(async {
+                    let session = memory();
+                    session.open().await.expect("memory session opens");
+                    for _ in 0..ROWS {
+                        session.dispatch(Command::AddRow).await.expect("add row");
+                    }
+                    session
+                })
+            },
+            |session| {
+                runtime.block_on(async {
+                    session.dispatch(Command::AddRow).await.expect("add row");
+                });
+            },
+            BatchSize::SmallInput,
+        );
+    });
+    c.bench_function("command dispatch palette open+type+cancel (1k rows)", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                dispatch_session
+                    .dispatch(Command::BeginCommandPalette)
+                    .await
+                    .expect("open palette");
+                dispatch_session
+                    .dispatch(Command::InsertText("save".to_string()))
+                    .await
+                    .expect("query");
+                dispatch_session
+                    .dispatch(Command::Cancel)
+                    .await
+                    .expect("cancel");
+            });
+        });
+    });
+    c.bench_function("command dispatch Undo/Redo (1k rows)", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                dispatch_session
+                    .dispatch(Command::SelectCell { column: 0, row: 0 })
+                    .await
+                    .expect("select");
+                dispatch_session
+                    .dispatch(Command::StartEdit)
+                    .await
+                    .expect("start");
+                dispatch_session
+                    .dispatch(Command::SetDraftText("99".to_string()))
+                    .await
+                    .expect("draft");
+                dispatch_session
+                    .dispatch(Command::Commit)
+                    .await
+                    .expect("commit");
+                dispatch_session
+                    .dispatch(Command::Undo)
+                    .await
+                    .expect("undo");
+                dispatch_session
+                    .dispatch(Command::Redo)
+                    .await
+                    .expect("redo");
+            });
+        });
+    });
 }
 
 criterion_group!(benches, hot_paths);

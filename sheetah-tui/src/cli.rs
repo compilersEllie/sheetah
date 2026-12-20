@@ -4,12 +4,13 @@
 //! `SpreadsheetSession`; the CLI takes its arguments from `argv` instead of a terminal or a
 //! window. Without a command, `main` opens the interactive TUI.
 
+#[cfg(test)]
+use sheetah_model::frontend::TableId;
 use sheetah_model::frontend::{
     self, Command, LinkKind, Settings, WORKSPACE_CONFIG_FILE, Workspace, WorkspaceConfig, csv,
     palette_entries,
 };
-#[cfg(test)]
-use sheetah_model::frontend::{TableId, TableSummary};
+use sheetah_model::frontend::{SpreadsheetState, TableSummary};
 use std::{error::Error, io, path::PathBuf};
 
 pub const HELP: &str = "\
@@ -142,6 +143,24 @@ impl CompletionShell {
 
 /// Parse `args` (everything after the binary name). Pure so the grammar is testable without a
 /// database.
+/// Format the command palette entries for the current state as stable CLI output.
+pub fn format_commands(state: &SpreadsheetState) -> String {
+    let mut out = String::new();
+    for entry in palette_entries(state) {
+        out.push_str(&format!("{:<20} {}\n", entry.id, entry.label));
+    }
+    out
+}
+
+/// Format table summaries as stable CLI output (`id<TAB>name` per line).
+pub fn format_tables(tables: &[TableSummary]) -> String {
+    let mut out = String::new();
+    for table in tables {
+        out.push_str(&format!("{}\t{}\n", table.id.raw(), table.name));
+    }
+    out
+}
+
 pub fn parse(args: &[String]) -> Result<CliCommand, String> {
     let Some((command, rest)) = args.split_first() else {
         return Err("missing command".to_string());
@@ -392,9 +411,7 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
             unreachable!("handled above")
         }
         CliCommand::Commands => {
-            for entry in palette_entries(&session.state()) {
-                println!("{:<20} {}", entry.id, entry.label);
-            }
+            print!("{}", format_commands(&session.state()));
         }
         CliCommand::Keybindings => {
             let settings = sheetah_model::frontend::Settings::load().unwrap_or_default();
@@ -422,9 +439,7 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
             }
         }
         CliCommand::Tables => {
-            for table in session.state().tables {
-                println!("{}\t{}", table.id.raw(), table.name);
-            }
+            print!("{}", format_tables(&session.state().tables));
         }
         CliCommand::Show { table } => {
             select(&session, table.as_deref()).await?;
@@ -1029,5 +1044,68 @@ mod tests {
             parse(&args(&["frobnicate"])),
             Err("unknown command 'frobnicate'".to_string())
         );
+    }
+
+    fn assert_golden(name: &str, actual: &str) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden")
+            .join(name);
+        if std::env::var_os("SHEETAH_UPDATE_GOLDENS").is_some() {
+            std::fs::create_dir_all(path.parent().expect("golden parent")).expect("mkdir");
+            std::fs::write(&path, actual).expect("write golden");
+            return;
+        }
+        let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "missing golden {} ({error}); run with SHEETAH_UPDATE_GOLDENS=1 to create it",
+                path.display()
+            )
+        });
+        assert_eq!(
+            actual,
+            expected,
+            "golden snapshot mismatch: {} (run with SHEETAH_UPDATE_GOLDENS=1 to accept)",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn golden_help_text() {
+        assert_golden("cli_help.txt", HELP);
+    }
+
+    #[test]
+    fn golden_commands_empty_state() {
+        let state = SpreadsheetState::default();
+        assert_golden("cli_commands_empty.txt", &format_commands(&state));
+    }
+
+    #[test]
+    fn golden_commands_active_table_state() {
+        let mut state = SpreadsheetState::default();
+        state.tables = vec![TableSummary {
+            id: TableId::new(1),
+            name: "Budget".to_string(),
+        }];
+        state.table_id = Some(TableId::new(1));
+        state.column_names = vec!["A".to_string()];
+        state.cells = vec![vec![String::new()]];
+        state.row_order = vec![0];
+        assert_golden("cli_commands_active_table.txt", &format_commands(&state));
+    }
+
+    #[test]
+    fn golden_tables_format() {
+        let tables = vec![
+            TableSummary {
+                id: TableId::new(1),
+                name: "Budget".to_string(),
+            },
+            TableSummary {
+                id: TableId::new(2),
+                name: "Notes".to_string(),
+            },
+        ];
+        assert_golden("cli_tables.txt", &format_tables(&tables));
     }
 }

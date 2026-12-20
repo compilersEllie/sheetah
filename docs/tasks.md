@@ -75,9 +75,13 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 Detail: [`contract_plan.md`](contract_plan.md),
 [`frontend_backend_traits.md`](frontend_backend_traits.md).
 
-- [ ] Phase 3: shared key-script conformance (same `Key` scripts drive
-      GPUI/TUI/CLI; Parallax adapter when wired).
-- [ ] Phase 4: golden output snapshots (TUI `TestBackend` goldens first,
+- [~] Phase 3: shared key-script conformance (same `Key` scripts drive
+      GPUI/TUI/CLI; Parallax adapter when wired). Model-level canonical
+      key-script runner + fixture landed in `sheetah-conformance`; TUI drives
+      the same script via native key translation + `handle_key`, GPUI asserts
+      native translation for the same script. CLI/Parallax adapter and a
+      shared command-trace fixture format across all shells remain open.
+- [x] Phase 4: golden output snapshots (TUI `TestBackend` goldens first,
       then CLI).
 - [ ] Parallax `Frontend`-trait migration for the remaining capability
       groups (matrix ⏳): table management, column schema, views, CSV,
