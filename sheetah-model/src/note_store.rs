@@ -1298,6 +1298,8 @@ pub enum AnyNoteStore {
     Memory(InMemoryNoteStore),
     /// Notes stored in the active backend's reserved table.
     Backend(BackendNoteStore),
+    /// Notes in an Android SAF document tree.
+    Saf(crate::saf_note_store::SafNoteStore),
 }
 
 #[async_trait]
@@ -1307,6 +1309,7 @@ impl NoteStore for AnyNoteStore {
             Self::File(store) => store.list_notes().await,
             Self::Memory(store) => store.list_notes().await,
             Self::Backend(store) => store.list_notes().await,
+            Self::Saf(store) => store.list_notes().await,
         }
     }
 
@@ -1315,6 +1318,7 @@ impl NoteStore for AnyNoteStore {
             Self::File(store) => store.get_note(uid).await,
             Self::Memory(store) => store.get_note(uid).await,
             Self::Backend(store) => store.get_note(uid).await,
+            Self::Saf(store) => store.get_note(uid).await,
         }
     }
 
@@ -1323,6 +1327,7 @@ impl NoteStore for AnyNoteStore {
             Self::File(store) => store.put_note(id, source).await,
             Self::Memory(store) => store.put_note(id, source).await,
             Self::Backend(store) => store.put_note(id, source).await,
+            Self::Saf(store) => store.put_note(id, source).await,
         }
     }
 
@@ -1331,6 +1336,7 @@ impl NoteStore for AnyNoteStore {
             Self::File(store) => store.create_note(name, source).await,
             Self::Memory(store) => store.create_note(name, source).await,
             Self::Backend(store) => store.create_note(name, source).await,
+            Self::Saf(store) => store.create_note(name, source).await,
         }
     }
 
@@ -1339,6 +1345,7 @@ impl NoteStore for AnyNoteStore {
             Self::File(store) => store.remove_note(uid).await,
             Self::Memory(store) => store.remove_note(uid).await,
             Self::Backend(store) => store.remove_note(uid).await,
+            Self::Saf(store) => store.remove_note(uid).await,
         }
     }
 
@@ -1347,6 +1354,7 @@ impl NoteStore for AnyNoteStore {
             Self::File(store) => store.bodies_for(uids).await,
             Self::Memory(store) => store.bodies_for(uids).await,
             Self::Backend(store) => store.bodies_for(uids).await,
+            Self::Saf(store) => store.bodies_for(uids).await,
         }
     }
 
@@ -1355,6 +1363,7 @@ impl NoteStore for AnyNoteStore {
             Self::File(store) => store.backlinks(uid).await,
             Self::Memory(store) => store.backlinks(uid).await,
             Self::Backend(store) => store.backlinks(uid).await,
+            Self::Saf(store) => store.backlinks(uid).await,
         }
     }
 
@@ -1363,6 +1372,7 @@ impl NoteStore for AnyNoteStore {
             Self::File(store) => store.resolve_link(target).await,
             Self::Memory(store) => store.resolve_link(target).await,
             Self::Backend(store) => store.resolve_link(target).await,
+            Self::Saf(store) => store.resolve_link(target).await,
         }
     }
 
@@ -1371,6 +1381,7 @@ impl NoteStore for AnyNoteStore {
             Self::File(store) => store.identity_report(),
             Self::Memory(store) => store.identity_report(),
             Self::Backend(store) => store.identity_report(),
+            Self::Saf(store) => store.identity_report(),
         }
     }
 
@@ -1379,6 +1390,7 @@ impl NoteStore for AnyNoteStore {
             Self::File(store) => store.media_root(),
             Self::Memory(store) => store.media_root(),
             Self::Backend(store) => store.media_root(),
+            Self::Saf(store) => store.media_root(),
         }
     }
 }

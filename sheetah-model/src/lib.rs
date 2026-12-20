@@ -42,6 +42,7 @@ mod note_search;
 #[cfg(test)]
 mod note_search_test;
 mod note_store;
+pub mod saf_note_store;
 #[cfg(test)]
 mod note_store_test;
 #[cfg(test)]
