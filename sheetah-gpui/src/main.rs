@@ -4,30 +4,31 @@ mod frontend;
 mod icons;
 mod theme;
 
-use crate::icons::{Assets, IconName, app_icon, icon};
+use crate::icons::{app_icon, icon, Assets, IconName};
 use crate::theme::{ActiveTheme, Theme};
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Decorations, Div, FocusHandle, Focusable,
-    FontWeight, HighlightStyle, KeyDownEvent, MAX_BUTTONS_PER_SIDE, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Render, ScrollStrategy, Stateful, StyledText, TitlebarOptions,
-    UniformListScrollHandle, Window, WindowBounds, WindowButton, WindowButtonLayout,
-    WindowControlArea, WindowControls, WindowDecorations, WindowOptions, div, img, prelude::*, px,
-    size, uniform_list,
+    div, img, prelude::*, px, size, uniform_list, AnyElement, App, Bounds, ClickEvent, Context,
+    Decorations, Div, FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, ScrollStrategy, Stateful,
+    StyledText, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowButton,
+    WindowButtonLayout, WindowControlArea, WindowControls, WindowDecorations, WindowOptions,
+    MAX_BUTTONS_PER_SIDE,
 };
 use gpui_platform::application;
 use notify::Watcher as _;
 use sheetah_model::frontend::{
-    ColorMode, ColumnAlignment, ColumnKind, Command, CommandPalette, CommandStep, CursorMovement,
-    FilePickerMode, FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers, Keybindings,
-    LinkKind, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId, NodeKind,
-    NoteId, NoteTransclusion, NotesInputMode, NotesState, PathPrompt, ReplaceMode, ReplaceScope, Settings, SpreadsheetSession,
-    SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition, ViewId, WorkspaceTree,
     byte_offset, close_tab, column_editor_heading, column_type_dropdown_label,
     command_step_signature, csv_file_name_for_table, filter_draft_line, frontmatter_panel_value,
     is_markdown_path, note_link_label, notes_status_line, open_or_activate_tab,
     ordered_entry_indexes, record_recent, render_markdown_cached, search_empty_message,
     search_hit_detail, search_placeholder, selected_cell_address, selection_range,
-    spreadsheet_status_line, strip_task_marker, task_indent, toggle_pin,
+    spreadsheet_status_line, strip_task_marker, task_indent, toggle_pin, ColorMode,
+    ColumnAlignment, ColumnKind, Command, CommandPalette, CommandStep,
+    FilePickerMode, FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers,
+    LinkKind, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId, NodeKind,
+    NoteId, NoteTransclusion, NotesState, PathPrompt, ReplaceMode, ReplaceScope,
+    Settings, SpreadsheetSession, SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition,
+    ViewId, WorkspaceTree,
 };
 #[cfg(test)]
 use sheetah_model::frontend::{ColumnEditor, NoteLink, NoteSummary, NotesSearchMode};
@@ -35,7 +36,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::app::{AppView, OpenTab, tab_title};
+use crate::app::{tab_title, AppView, OpenTab};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReplaceField {
@@ -128,7 +129,7 @@ fn closes_column_dropdown(command: &Command, mode: InputMode) -> bool {
 
 /// Notes key mapping lives in the model (`sheetah_model::notes_command::notes_key_action`).
 /// This shell only interprets the resulting model action (dispatch vs. frontend-owned effects).
-use sheetah_model::notes_command::{NotesCommand, NotesKeyAction, notes_key_action};
+use sheetah_model::notes_command::{notes_key_action, NotesCommand, NotesKeyAction};
 
 #[cfg(test)]
 fn note_id(name: &str) -> NoteId {
@@ -2275,229 +2276,231 @@ impl SheetahApp {
         }
         let tag_chips =
             (state.tag_filter.is_some() || notes.tag_filter.is_some()).then_some(tag_chips);
-        drawer =
-            drawer
-                .child(
-                    div()
-                        .id("tag-filter")
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(theme.border)
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.surface_hover))
-                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                            if matches!(this.tabs.get(this.active_tab), Some(OpenTab::Note(_))) {
-                                this.workspace.notes().begin_tag_filter();
+        drawer = drawer
+            .child(
+                div()
+                    .id("tag-filter")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.surface_hover))
+                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                        if matches!(this.tabs.get(this.active_tab), Some(OpenTab::Note(_))) {
+                            this.workspace.notes().begin_tag_filter();
+                            cx.notify();
+                        } else {
+                            this.run_command(Command::BeginTagFilter, cx);
+                        }
+                    }))
+                    .child(icon(IconName::Search, theme.muted_foreground, 12.0))
+                    .child(tag_label),
+            )
+            .children(tag_chips)
+            .child(section_label(&theme, IconName::Table, "Tables"))
+            .children(tree_view.rows().iter().filter_map(|row| {
+                let node = tree.node(&row.id)?;
+                let expanded = tree_view.is_expanded(&row.id);
+                let selected = tree_view.selected() == Some(&row.id);
+                let active = matches!(row.id, NodeId::Table(id) if Some(id) == state.table_id);
+                let marker = match node.kind {
+                    NodeKind::Backend | NodeKind::Vault | NodeKind::Directory => {
+                        if expanded {
+                            "▾"
+                        } else {
+                            "▸"
+                        }
+                    }
+                    NodeKind::Table | NodeKind::Note | NodeKind::File(_) => "·",
+                };
+                let node_id = node.id.clone();
+                let node_id_for_buttons = node_id.clone();
+                let label = node.name.clone();
+                let main_area = div()
+                    .id(format!("node-{node_id}"))
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .on_click(
+                        cx.listener(move |this: &mut Self, _, _, cx| match node_id.clone() {
+                            NodeId::Table(id) => this.select_table(id, cx),
+                            other => {
+                                this.tree_view.toggle(this.workspace.tree(), other);
                                 cx.notify();
-                            } else {
-                                this.run_command(Command::BeginTagFilter, cx);
                             }
-                        }))
-                        .child(icon(IconName::Search, theme.muted_foreground, 12.0))
-                        .child(tag_label),
-                )
-                .children(tag_chips)
-                .child(section_label(&theme, IconName::Table, "Tables"))
-                .children(tree_view.rows().iter().filter_map(|row| {
-                    let node = tree.node(&row.id)?;
-                    let expanded = tree_view.is_expanded(&row.id);
-                    let selected = tree_view.selected() == Some(&row.id);
-                    let active = matches!(row.id, NodeId::Table(id) if Some(id) == state.table_id);
-                    let marker =
-                        match node.kind {
-                            NodeKind::Backend | NodeKind::Vault | NodeKind::Directory => {
-                                if expanded { "▾" } else { "▸" }
-                            }
-                            NodeKind::Table | NodeKind::Note | NodeKind::File(_) => "·",
-                        };
-                    let node_id = node.id.clone();
-                    let node_id_for_buttons = node_id.clone();
-                    let label = node.name.clone();
-                    let main_area = div()
-                        .id(format!("node-{node_id}"))
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap_2()
-                        .cursor_pointer()
-                        .on_click(cx.listener(
-                            move |this: &mut Self, _, _, cx| match node_id.clone() {
-                                NodeId::Table(id) => this.select_table(id, cx),
-                                other => {
-                                    this.tree_view.toggle(this.workspace.tree(), other);
-                                    cx.notify();
-                                }
-                            },
-                        ))
-                        .child(div().text_sm().child(marker))
+                        }),
+                    )
+                    .child(div().text_sm().child(marker))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_sm()
+                            .child(label),
+                    );
+                let mut item = div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .pl(px(4.0 + row.depth as f32 * 16.0))
+                    .pr_1()
+                    .py_1()
+                    .child(main_area);
+                item = if selected {
+                    item.bg(theme.foreground).text_color(theme.background)
+                } else if active {
+                    item.bg(theme.surface_hover)
+                } else {
+                    item.hover(|style| style.bg(theme.surface_hover))
+                };
+                if active {
+                    item = item
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
+                                .id(format!("node-rename-{node_id_for_buttons}"))
+                                .px_1()
                                 .text_sm()
-                                .child(label),
-                        );
-                    let mut item = div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .pl(px(4.0 + row.depth as f32 * 16.0))
-                        .pr_1()
-                        .py_1()
-                        .child(main_area);
-                    item = if selected {
-                        item.bg(theme.foreground).text_color(theme.background)
-                    } else if active {
-                        item.bg(theme.surface_hover)
-                    } else {
-                        item.hover(|style| style.bg(theme.surface_hover))
-                    };
-                    if active {
-                        item = item
-                            .child(
-                                div()
-                                    .id(format!("node-rename-{node_id_for_buttons}"))
-                                    .px_1()
-                                    .text_sm()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(Self::begin_rename))
-                                    .child("✎"),
-                            )
-                            .child(
-                                div()
-                                    .id(format!("node-delete-{node_id_for_buttons}"))
-                                    .px_1()
-                                    .text_sm()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this: &mut Self, _, _, cx| {
-                                        this.delete_active_table(cx);
-                                    }))
-                                    .child("✕"),
-                            );
-                    }
-                    // The active table lists its views beneath it, in the same row style.
-                    if active {
-                        let mut column = div().flex().flex_col().child(item);
-                        for view in &state.views {
-                            let view_id = view.id;
-                            let (row_id, label, is_active) = view_row(state, view);
-                            let mut row = div()
-                                .id(row_id)
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .pl(px(4.0 + (row.depth + 1) as f32 * 16.0))
-                                .pr_1()
-                                .py_1()
                                 .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.select_view(view_id, cx);
+                                .on_click(cx.listener(Self::begin_rename))
+                                .child("✎"),
+                        )
+                        .child(
+                            div()
+                                .id(format!("node-delete-{node_id_for_buttons}"))
+                                .px_1()
+                                .text_sm()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this: &mut Self, _, _, cx| {
+                                    this.delete_active_table(cx);
                                 }))
-                                .child(div().text_sm().child("·"))
+                                .child("✕"),
+                        );
+                }
+                // The active table lists its views beneath it, in the same row style.
+                if active {
+                    let mut column = div().flex().flex_col().child(item);
+                    for view in &state.views {
+                        let view_id = view.id;
+                        let (row_id, label, is_active) = view_row(state, view);
+                        let mut row = div()
+                            .id(row_id)
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .pl(px(4.0 + (row.depth + 1) as f32 * 16.0))
+                            .pr_1()
+                            .py_1()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_view(view_id, cx);
+                            }))
+                            .child(div().text_sm().child("·"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_sm()
+                                    .child(label),
+                            );
+                        // The active view carries its rename/delete actions on its own
+                        // row (like the active table's ✎/✕), instead of a loose text row.
+                        if is_active {
+                            row = row
                                 .child(
                                     div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
+                                        .id("view-rename")
+                                        .px_1()
                                         .text_sm()
-                                        .child(label),
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(
+                                            |this: &mut Self, event, window, cx| {
+                                                cx.stop_propagation();
+                                                this.begin_view_rename(event, window, cx);
+                                            },
+                                        ))
+                                        .child("✎"),
+                                )
+                                .child(
+                                    div()
+                                        .id("view-delete")
+                                        .px_1()
+                                        .text_sm()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(
+                                            |this: &mut Self, event, window, cx| {
+                                                cx.stop_propagation();
+                                                this.delete_view(event, window, cx);
+                                            },
+                                        ))
+                                        .child("✕"),
                                 );
-                            // The active view carries its rename/delete actions on its own
-                            // row (like the active table's ✎/✕), instead of a loose text row.
-                            if is_active {
-                                row = row
-                                    .child(
-                                        div()
-                                            .id("view-rename")
-                                            .px_1()
-                                            .text_sm()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(
-                                                |this: &mut Self, event, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.begin_view_rename(event, window, cx);
-                                                },
-                                            ))
-                                            .child("✎"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("view-delete")
-                                            .px_1()
-                                            .text_sm()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(
-                                                |this: &mut Self, event, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.delete_view(event, window, cx);
-                                                },
-                                            ))
-                                            .child("✕"),
-                                    );
-                            }
-                            row = if is_active {
-                                row.bg(theme.foreground).text_color(theme.background)
-                            } else {
-                                row.hover(|style| style.bg(theme.surface_hover))
-                            };
-                            column = column.child(row);
                         }
+                        row = if is_active {
+                            row.bg(theme.foreground).text_color(theme.background)
+                        } else {
+                            row.hover(|style| style.bg(theme.surface_hover))
+                        };
+                        column = column.child(row);
+                    }
+                    column = column.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .pl(px(20.0 + row.depth as f32 * 16.0))
+                            .py_1()
+                            .child(
+                                div()
+                                    .id("view-new")
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_1()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(theme.surface_hover))
+                                    .on_click(cx.listener(Self::create_view))
+                                    .child(icon(IconName::Plus, theme.muted_foreground, 12.0))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child("New view"),
+                                    ),
+                            ),
+                    );
+                    if state.renaming_view {
                         column = column.child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .pl(px(20.0 + row.depth as f32 * 16.0))
+                                .id("view-rename-draft")
+                                .mx_2()
+                                .my_1()
+                                .px_2()
                                 .py_1()
-                                .child(
-                                    div()
-                                        .id("view-new")
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .px_1()
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .hover(|style| style.bg(theme.surface_hover))
-                                        .on_click(cx.listener(Self::create_view))
-                                        .child(icon(IconName::Plus, theme.muted_foreground, 12.0))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child("New view"),
-                                        ),
-                                ),
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(state.view_rename_draft.clone()),
                         );
-                        if state.renaming_view {
-                            column = column.child(
-                                div()
-                                    .id("view-rename-draft")
-                                    .mx_2()
-                                    .my_1()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .child(state.view_rename_draft.clone()),
-                            );
-                        }
-                        return Some(column.into_any_element());
                     }
-                    Some(item.into_any_element())
-                }))
-                .children(
-                    (!state.tag_results.is_empty() || state.tag_filter.is_some())
-                        .then(|| div().text_sm().child("Tag results")),
-                );
+                    return Some(column.into_any_element());
+                }
+                Some(item.into_any_element())
+            }))
+            .children(
+                (!state.tag_results.is_empty() || state.tag_filter.is_some())
+                    .then(|| div().text_sm().child("Tag results")),
+            );
         for table in &state.tag_results {
             let id = table.id;
             drawer = drawer.child(
