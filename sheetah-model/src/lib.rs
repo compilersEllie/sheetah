@@ -46,6 +46,8 @@ mod note_store;
 mod note_store_test;
 #[cfg(test)]
 mod note_test;
+#[cfg(all(test, feature = "backend-memory"))]
+mod notes_command_context_test;
 mod notes_session;
 #[cfg(test)]
 mod notes_session_test;

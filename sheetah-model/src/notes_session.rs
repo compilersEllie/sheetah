@@ -307,6 +307,8 @@ impl NotesState {
         self.transclusions.clear();
         self.media_root = None;
         self.editing = false;
+        self.cursor = Cursor::default();
+        self.selection_anchor = None;
     }
 }
 
