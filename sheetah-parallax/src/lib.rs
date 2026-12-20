@@ -6697,60 +6697,73 @@ impl Demo {
 
         // Ctrl/cmd shortcuts (keyboard support for Parallax).
         if ctrl {
+            if note_active {
+                let notes_state = self.workspace.notes().state();
+                let settings = sheetah_model::frontend::Settings::load().unwrap_or_default();
+                let action = sheetah_model::notes_command::notes_key_action(
+                    &notes_state,
+                    false,
+                    true,
+                    modifiers.shift,
+                    &key.to_ascii_lowercase(),
+                    key_char,
+                    &settings.keybindings,
+                );
+                match action {
+                    sheetah_model::notes_command::NotesKeyAction::Command(command) => {
+                        use sheetah_model::notes_command::NotesCommand as MC;
+                        match command {
+                            MC::BeginFullTextSearch => {
+                                self.open_note_search(cx);
+                                return;
+                            }
+                            MC::Save | MC::CommitEdit => {
+                                let notes = self.workspace.notes().clone();
+                                self.run_on_worker(
+                                    cx,
+                                    async move {
+                                        let _ = notes.dispatch(MC::CommitEdit).await;
+                                    },
+                                    |_, cx, ()| cx.notify(),
+                                );
+                                return;
+                            }
+                            MC::Undo => {
+                                let notes = self.workspace.notes().clone();
+                                self.run_on_worker(
+                                    cx,
+                                    async move {
+                                        let _ = notes.dispatch(MC::Undo).await;
+                                    },
+                                    |_, cx, ()| cx.notify(),
+                                );
+                                return;
+                            }
+                            MC::Redo => {
+                                let notes = self.workspace.notes().clone();
+                                self.run_on_worker(
+                                    cx,
+                                    async move {
+                                        let _ = notes.dispatch(MC::Redo).await;
+                                    },
+                                    |_, cx, ()| cx.notify(),
+                                );
+                                return;
+                            }
+                            // Other model-resolved note commands: fall through so
+                            // spreadsheet/global handling is unchanged for now.
+                            _ => {}
+                        }
+                    }
+                    sheetah_model::notes_command::NotesKeyAction::Ignore
+                    | sheetah_model::notes_command::NotesKeyAction::Notify
+                    | sheetah_model::notes_command::NotesKeyAction::Paste => {}
+                }
+            }
             let Some(ch) = key_char.or(Some(key)).and_then(|s| s.chars().next()) else {
                 return;
             };
             let lower = ch.to_ascii_lowercase();
-            if note_active {
-                match lower {
-                    's' => {
-                        let notes = self.workspace.notes().clone();
-                        self.run_on_worker(
-                            cx,
-                            async move {
-                                let _ = notes
-                                    .dispatch(
-                                        sheetah_model::notes_command::NotesCommand::CommitEdit,
-                                    )
-                                    .await;
-                            },
-                            |_, cx, ()| cx.notify(),
-                        );
-                        return;
-                    }
-                    'f' => {
-                        self.open_note_search(cx);
-                        return;
-                    }
-                    'z' => {
-                        let notes = self.workspace.notes().clone();
-                        self.run_on_worker(
-                            cx,
-                            async move {
-                                let _ = notes
-                                    .dispatch(sheetah_model::notes_command::NotesCommand::Undo)
-                                    .await;
-                            },
-                            |_, cx, ()| cx.notify(),
-                        );
-                        return;
-                    }
-                    'y' => {
-                        let notes = self.workspace.notes().clone();
-                        self.run_on_worker(
-                            cx,
-                            async move {
-                                let _ = notes
-                                    .dispatch(sheetah_model::notes_command::NotesCommand::Redo)
-                                    .await;
-                            },
-                            |_, cx, ()| cx.notify(),
-                        );
-                        return;
-                    }
-                    _ => {}
-                }
-            }
             if sheet_active || palette_open {
                 let k = sheetah_model::frontend::Key::char(lower);
                 let mods = sheetah_model::frontend::KeyModifiers {
