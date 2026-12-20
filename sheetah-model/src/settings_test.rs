@@ -235,12 +235,18 @@ fn workspace_config_roundtrips_through_one_file() {
             kind: "SQLite".to_string(),
             version: "0".to_string(),
             relative_path: PathBuf::from("sheetah.sqlite"),
+            connection: None,
+            sync: None,
+            cache: None,
         },
         BackendConfig {
             name: "scratch".to_string(),
             kind: "In Memory (volatile)".to_string(),
             version: "0".to_string(),
             relative_path: PathBuf::from("scratch"),
+            connection: None,
+            sync: None,
+            cache: None,
         },
     ];
 
@@ -249,6 +255,50 @@ fn workspace_config_roundtrips_through_one_file() {
     assert_eq!(loaded, config);
     assert_eq!(loaded.backends.len(), 2);
     assert_eq!(loaded.backends[1].options().name, "scratch");
+}
+
+#[test]
+fn workspace_config_roundtrips_remote_backend_config() {
+    let dir = TempDir::new("workspace-config-remote");
+    let path = dir.path().join(WORKSPACE_CONFIG_FILE);
+    let mut config = WorkspaceConfig::default();
+    config.backends.push(BackendConfig {
+        name: "team".to_string(),
+        kind: "postgres".to_string(),
+        version: "0".to_string(),
+        relative_path: PathBuf::from(".sheetah/cache/team.sqlite"),
+        connection: Some(crate::settings::RemoteConnectionConfig {
+            host: "db.example.internal".to_string(),
+            port: 5432,
+            database: "sheetah".to_string(),
+            user: "sheetah_app".to_string(),
+            password_env: Some("SHEETAH_TEAM_DB_PASSWORD".to_string()),
+            ssl_mode: Some("prefer".to_string()),
+            params: std::collections::BTreeMap::new(),
+        }),
+        sync: Some(crate::settings::SyncPolicy {
+            mode: crate::settings::SyncMode::Cached,
+            pull_on_open: true,
+            push_on_flush: false,
+            conflict: crate::settings::ConflictPolicy::KeepBoth,
+        }),
+        cache: Some(crate::settings::CacheConfig {
+            mode: crate::settings::CacheMode::Sqlite,
+            path: Some(PathBuf::from(".sheetah/cache/team.sqlite")),
+        }),
+    });
+
+    config.write_to(&path).expect("write workspace config");
+    let loaded = WorkspaceConfig::load_from(&path).expect("load workspace config");
+    assert_eq!(loaded, config);
+    let json = std::fs::read_to_string(&path).expect("read config");
+    // The config stores an env-var *name* (reference), never a secret value.
+    assert!(json.contains("\"password_env\""));
+    assert!(
+        !json.contains("\"password\":"),
+        "no secret-bearing password field: {json}"
+    );
+    assert!(!json.contains("\"dsn\""), "no inline dsn field: {json}");
 }
 
 #[test]
