@@ -9,6 +9,7 @@ use crate::tags::{TagSummary, TaggedItem, normalize_tag};
 use crate::value::ValueInfo;
 use crate::value::{Value, Values, Values2D, Values2DRef};
 use crate::view::{ViewDefinition, ViewId};
+use crate::sync::{BackendSnapshot, ReplicationSync, SyncReport, TableSnapshot};
 use async_trait::async_trait;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Debug;
