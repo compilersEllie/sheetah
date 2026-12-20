@@ -72,6 +72,13 @@ mod session;
 mod settings;
 #[cfg(test)]
 mod settings_test;
+
+mod theme;
+
+#[cfg(test)]
+mod theme_test;
+
+pub mod cached_remote;
 mod shape;
 #[cfg(test)]
 mod shape_test;
@@ -82,9 +89,6 @@ mod table_test;
 mod tags;
 #[cfg(test)]
 mod tags_test;
-mod theme;
-#[cfg(test)]
-mod theme_test;
 mod tree;
 #[cfg(test)]
 mod tree_test;
