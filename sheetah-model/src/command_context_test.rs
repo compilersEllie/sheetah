@@ -694,6 +694,7 @@ fn assert_state_invariants(state: &SpreadsheetState) {
     }
 }
 
+#[cfg(feature = "backend-sqlite")]
 async fn opened_sqlite(path: &std::path::Path) -> Result<SpreadsheetSession> {
     use crate::backends::sqlite::SqliteBackend;
     SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(BackendOptions {
