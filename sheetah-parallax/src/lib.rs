@@ -3374,7 +3374,8 @@ impl Demo {
                 let _ = this.workspace_tree.sync_tables(&backend_name, &st.tables);
                 this.tree_view = TreeView::new(&this.workspace_tree);
                 if let Some(id) = st.table_id {
-                    this.tree_view.select(&sheetah_model::frontend::NodeId::Table(id));
+                    this.tree_view
+                        .select(&sheetah_model::frontend::NodeId::Table(id));
                 }
                 this.refresh_tree(cx);
                 cx.notify();
