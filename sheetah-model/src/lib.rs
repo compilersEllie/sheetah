@@ -9,7 +9,7 @@ pub mod notes_command;
 mod backend;
 mod backends;
 mod command;
-#[cfg(test)]
+#[cfg(all(test, feature = "backend-memory"))]
 mod command_context_test;
 #[cfg(test)]
 mod command_test;
