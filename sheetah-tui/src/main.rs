@@ -64,6 +64,11 @@ struct App {
     notes_pending_g: bool,
     /// Pending destructive trash confirmation in notes view.
     notes_trash_confirm: Option<NotesTrashConfirm>,
+    /// Table trash panel state.
+    show_table_trash: bool,
+    table_trash: Vec<sheetah_model::frontend::TrashedTable>,
+    table_trash_selected: usize,
+    table_trash_confirm: Option<NotesTrashConfirm>,
     tree_view: TreeView,
     /// Inline tree CRUD/link prompt (workspace pane).
     tree_prompt: Option<TreePrompt>,
@@ -187,6 +192,10 @@ async fn run_tui(
         notes_scroll: 0,
         notes_pending_g: false,
         notes_trash_confirm: None,
+        show_table_trash: false,
+        table_trash: Vec::new(),
+        table_trash_selected: 0,
+        table_trash_confirm: None,
         // The workspace was already attached above, so seed the synced
         // directory: leaving it `None` would make the first keypress look
         // like a workspace switch and re-root notes at the spreadsheet
@@ -330,15 +339,31 @@ async fn run_loop(
             ),
         });
         terminal.draw(|frame| match app.view {
-            View::Tables => ui::draw(
-                frame,
-                &app.workspace.spreadsheet().state(),
-                app.workspace.tree(),
-                &app.tree_view,
-                app.pane == Pane::Tree,
-                tree_prompt.as_deref(),
-                app.palette,
-            ),
+            View::Tables => {
+                ui::draw(
+                    frame,
+                    &app.workspace.spreadsheet().state(),
+                    app.workspace.tree(),
+                    &app.tree_view,
+                    app.pane == Pane::Tree,
+                    tree_prompt.as_deref(),
+                    app.palette,
+                );
+                if app.show_table_trash {
+                    let confirm = match app.table_trash_confirm {
+                        Some(NotesTrashConfirm::PurgeSelected) => 1,
+                        Some(NotesTrashConfirm::PurgeAll) => 2,
+                        None => 0,
+                    };
+                    ui::draw_table_trash(
+                        frame,
+                        &app.table_trash,
+                        app.table_trash_selected,
+                        confirm,
+                        app.palette,
+                    );
+                }
+            }
             View::Notes => ui::draw_notes(
                 frame,
                 &app.workspace.notes().state(),
@@ -401,7 +426,22 @@ async fn handle_app_key(
     }
     let result = match app.view {
         View::Tables => {
+            if app.show_table_trash {
+                return handle_table_trash_key(app, key).await;
+            }
             let spreadsheet_modal = app.workspace.spreadsheet().input_mode() != InputMode::Grid;
+            if !spreadsheet_modal && key.code == KeyCode::Char('T') {
+                app.table_trash = app
+                    .workspace
+                    .spreadsheet()
+                    .list_table_trash()
+                    .await
+                    .unwrap_or_default();
+                app.show_table_trash = true;
+                app.table_trash_selected = 0;
+                app.table_trash_confirm = None;
+                return Ok(false);
+            }
             match app.pane {
                 // Command steps/palette/path prompts opened from the tree pane
                 // (e.g. workspace switch/create) need the spreadsheet handler.
@@ -709,6 +749,81 @@ async fn select_visible_note_at(app: &mut App, index: usize) -> Result<(), Box<d
 }
 
 /// Map a key press onto the shared notes session while the notes tab is active.
+async fn handle_table_trash_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn Error>> {
+    if let Some(confirm) = app.table_trash_confirm {
+        match key.code {
+            KeyCode::Char('y') => {
+                match confirm {
+                    NotesTrashConfirm::PurgeSelected => {
+                        if let Some(entry) = app.table_trash.get(app.table_trash_selected) {
+                            let name = entry.trash_name.clone();
+                            let _ = app
+                                .workspace
+                                .spreadsheet()
+                                .purge_table_trash(Some(&name))
+                                .await;
+                        }
+                    }
+                    NotesTrashConfirm::PurgeAll => {
+                        let _ = app.workspace.spreadsheet().purge_table_trash(None).await;
+                    }
+                }
+                app.table_trash_confirm = None;
+                app.table_trash = app
+                    .workspace
+                    .spreadsheet()
+                    .list_table_trash()
+                    .await
+                    .unwrap_or_default();
+                app.table_trash_selected = app
+                    .table_trash_selected
+                    .min(app.table_trash.len().saturating_sub(1));
+            }
+            KeyCode::Esc | KeyCode::Char('n') => {
+                app.table_trash_confirm = None;
+            }
+            _ => {}
+        }
+        return Ok(false);
+    }
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('T') => {
+            app.show_table_trash = false;
+            app.table_trash_confirm = None;
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.table_trash_selected = app.table_trash_selected.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            let max = app.table_trash.len().saturating_sub(1);
+            app.table_trash_selected = (app.table_trash_selected + 1).min(max);
+        }
+        KeyCode::Char('r') => {
+            if let Some(entry) = app.table_trash.get(app.table_trash_selected) {
+                let name = entry.trash_name.clone();
+                let _ = app.workspace.spreadsheet().restore_table_trash(&name).await;
+                app.table_trash = app
+                    .workspace
+                    .spreadsheet()
+                    .list_table_trash()
+                    .await
+                    .unwrap_or_default();
+                app.table_trash_selected = app
+                    .table_trash_selected
+                    .min(app.table_trash.len().saturating_sub(1));
+            }
+        }
+        KeyCode::Char('x') if !app.table_trash.is_empty() => {
+            app.table_trash_confirm = Some(NotesTrashConfirm::PurgeSelected);
+        }
+        KeyCode::Char('X') if !app.table_trash.is_empty() => {
+            app.table_trash_confirm = Some(NotesTrashConfirm::PurgeAll);
+        }
+        _ => {}
+    }
+    Ok(false)
+}
+
 async fn handle_notes_key(
     app: &mut App,
     key: KeyEvent,
@@ -1697,6 +1812,10 @@ mod tests {
                 notes_scroll: 0,
                 notes_pending_g: false,
                 notes_trash_confirm: None,
+                show_table_trash: false,
+                table_trash: Vec::new(),
+                table_trash_selected: 0,
+                table_trash_confirm: None,
                 workspace_dir: None,
                 vault_watch: None,
                 tree_view,
@@ -1800,6 +1919,10 @@ mod tests {
             notes_scroll: 0,
             notes_pending_g: false,
             notes_trash_confirm: None,
+            show_table_trash: false,
+            table_trash: Vec::new(),
+            table_trash_selected: 0,
+            table_trash_confirm: None,
             workspace_dir: None,
             vault_watch: None,
             tree_view: TreeView::new(&WorkspaceTree::new()),
