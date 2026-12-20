@@ -758,7 +758,7 @@ pub fn notes_help_line(state: &NotesState) -> &'static str {
         NotesInputMode::TagFilter => "type #tag  Enter apply  Esc cancel",
         NotesInputMode::Search => "type to search  ↑↓ move  Enter open  Esc close",
         _ => {
-            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  f follow  d delete  Ctrl+Z undo  Tab tables  q quit"
+            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  b bookmark  p pin  r random  f follow  d delete  Ctrl+Z undo  Tab tables  q quit"
         }
     }
 }
@@ -817,7 +817,15 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
         .iter()
         .map(|note| {
             let selected = state.selected.as_ref() == Some(&note.id);
-            ListItem::new(note.title.clone()).style(if selected {
+            let bookmarked = state.is_bookmarked(&note.id.uid);
+            let pinned = state.is_pinned(&note.id.uid);
+            let marker = match (bookmarked, pinned) {
+                (true, true) => "★ ",
+                (true, false) => "☆ ",
+                (false, true) => "↑ ",
+                (false, false) => "  ",
+            };
+            ListItem::new(format!("{marker}{}", note.title)).style(if selected {
                 Style::default()
                     .fg(palette.background)
                     .bg(palette.foreground)

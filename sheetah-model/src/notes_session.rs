@@ -115,6 +115,12 @@ pub struct NotesState {
     pub trash_selected: usize,
     /// Trash confirmation: 0 none, 1 purge selected, 2 purge all.
     pub trash_confirm: u8,
+    /// User-specific bookmarked note uids (not stored in note files).
+    pub bookmarked: BTreeSet<NoteUid>,
+    /// User-specific pinned note uids.
+    pub pinned: BTreeSet<NoteUid>,
+    /// Bookmarked uids explicitly unpinned on this device.
+    pub unpinned_bookmarks: BTreeSet<NoteUid>,
 }
 
 impl NotesState {
@@ -227,6 +233,18 @@ impl NotesState {
                 .collect(),
             None => self.notes.clone(),
         }
+    }
+
+    /// Whether a note is bookmarked (user-specific, workspace-level).
+    pub fn is_bookmarked(&self, uid: &NoteUid) -> bool {
+        self.bookmarked.contains(uid)
+    }
+
+    /// Whether a note is pinned on this device. Bookmarked notes default to
+    /// pinned unless the user explicitly unpinned them.
+    pub fn is_pinned(&self, uid: &NoteUid) -> bool {
+        self.pinned.contains(uid)
+            || (self.bookmarked.contains(uid) && !self.unpinned_bookmarks.contains(uid))
     }
 
     pub fn input_mode(&self) -> NotesInputMode {
@@ -841,6 +859,145 @@ impl<S: NoteStore> NotesSession<S> {
                 self.apply_error(expected, &error);
                 Err(error)
             }
+        }
+    }
+
+    /// Open a random visible note (respecting active tag filter), excluding
+    /// the given note uids (e.g. open tabs/panes). Prefers a different note.
+    pub async fn random_note(&self) -> Result<()> {
+        self.random_note_excluding(&[]).await
+    }
+
+    /// Open a random visible note excluding `exclude` (open tabs/panes).
+    pub async fn random_note_excluding(&self, exclude: &[NoteUid]) -> Result<()> {
+        let next = {
+            let state = self.state.lock().expect("notes state lock");
+            let visible = state.visible_notes();
+            if visible.is_empty() {
+                return Ok(());
+            }
+            let excluded: std::collections::BTreeSet<NoteUid> = exclude.iter().copied().collect();
+            let mut candidates: Vec<_> = visible
+                .iter()
+                .filter(|note| !excluded.contains(&note.id.uid))
+                .collect();
+            if candidates.is_empty() {
+                return Ok(());
+            }
+            let current = state.selected.as_ref().map(|id| id.uid);
+            if candidates.len() > 1
+                && let Some(current) = current
+            {
+                let without_current: Vec<_> = candidates
+                    .iter()
+                    .copied()
+                    .filter(|note| note.id.uid != current)
+                    .collect();
+                if !without_current.is_empty() {
+                    candidates = without_current;
+                }
+            }
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos() as usize ^ (d.as_secs() as usize).wrapping_mul(31))
+                .unwrap_or(0);
+            candidates[seed % candidates.len()].id.clone()
+        };
+        self.select_note(next).await
+    }
+
+    /// Toggle bookmark for the selected note. Bookmarked notes default to
+    /// pinned on this device unless explicitly unpinned. No note file change.
+    pub fn toggle_bookmark(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        let Some(selected) = state.selected.as_ref().map(|id| id.uid) else {
+            return;
+        };
+        if state.bookmarked.contains(&selected) {
+            state.bookmarked.remove(&selected);
+            state.unpinned_bookmarks.remove(&selected);
+            state.status = "bookmark removed".to_owned();
+        } else {
+            state.bookmarked.insert(selected);
+            state.unpinned_bookmarks.remove(&selected);
+            state.status = "bookmarked".to_owned();
+        }
+    }
+
+    /// Toggle pin for the selected note on this device. Unpinning a bookmarked
+    /// note keeps the bookmark but marks it explicitly unpinned.
+    pub fn toggle_pin(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        let Some(selected) = state.selected.as_ref().map(|id| id.uid) else {
+            return;
+        };
+        if state.is_pinned(&selected) {
+            state.pinned.remove(&selected);
+            if state.bookmarked.contains(&selected) {
+                state.unpinned_bookmarks.insert(selected);
+            }
+            state.status = "unpinned".to_owned();
+        } else {
+            state.pinned.insert(selected);
+            state.unpinned_bookmarks.remove(&selected);
+            state.status = "pinned".to_owned();
+        }
+    }
+
+    /// Load user-specific bookmark/pin preferences (workspace-level effect).
+    pub fn set_note_preferences(
+        &self,
+        bookmarked: impl IntoIterator<Item = NoteUid>,
+        pinned: impl IntoIterator<Item = NoteUid>,
+        unpinned_bookmarks: impl IntoIterator<Item = NoteUid>,
+    ) {
+        let mut state = self.state.lock().expect("notes state lock");
+        state.bookmarked = bookmarked.into_iter().collect();
+        state.pinned = pinned.into_iter().collect();
+        state.unpinned_bookmarks = unpinned_bookmarks.into_iter().collect();
+    }
+
+    pub fn bookmark_uids(&self) -> Vec<String> {
+        let state = self.state.lock().expect("notes state lock");
+        state.bookmarked.iter().map(|uid| uid.to_string()).collect()
+    }
+
+    pub fn pinned_uids(&self) -> Vec<String> {
+        let state = self.state.lock().expect("notes state lock");
+        state.pinned.iter().map(|uid| uid.to_string()).collect()
+    }
+
+    pub fn unpinned_bookmark_uids(&self) -> Vec<String> {
+        let state = self.state.lock().expect("notes state lock");
+        state
+            .unpinned_bookmarks
+            .iter()
+            .map(|uid| uid.to_string())
+            .collect()
+    }
+
+    /// Load bookmark/pin preferences from persisted workspace settings.
+    pub fn load_preferences_from_settings(&self, notes: &crate::settings::NotesSettings) {
+        let user = crate::settings::NotesSettings::local_user_key();
+        let prefs = notes.note_user_state(&user);
+        let parse = |values: &[String]| {
+            values
+                .iter()
+                .filter_map(|v| NoteUid::parse(v).ok())
+                .collect::<Vec<_>>()
+        };
+        self.set_note_preferences(
+            parse(&prefs.bookmarked),
+            parse(&prefs.pinned),
+            parse(&prefs.unpinned_bookmarks),
+        );
+    }
+
+    pub fn note_user_state(&self) -> crate::settings::NoteUserState {
+        crate::settings::NoteUserState {
+            bookmarked: self.bookmark_uids(),
+            pinned: self.pinned_uids(),
+            unpinned_bookmarks: self.unpinned_bookmark_uids(),
         }
     }
 
@@ -1473,6 +1630,9 @@ impl<S: NoteStore> NotesSession<S> {
                 self.create_note(&name, source).await?;
             }
             NotesCommand::DeleteNote => self.delete_note().await?,
+            NotesCommand::RandomNote { exclude } => self.random_note_excluding(&exclude).await?,
+            NotesCommand::ToggleBookmark => self.toggle_bookmark(),
+            NotesCommand::TogglePin => self.toggle_pin(),
             NotesCommand::BeginTagFilter => self.begin_tag_filter(),
             NotesCommand::SetTagFilterDraft(text) => self.set_tag_filter_draft(text),
             NotesCommand::PushTagFilterChar(ch) => self.push_tag_filter_char(ch),

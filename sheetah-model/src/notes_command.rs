@@ -75,6 +75,14 @@ pub enum NotesCommand {
     PurgeAllTrash,
     /// Select a trash row by index.
     SelectTrash(usize),
+    /// Open a random visible note, excluding the given note uids (e.g. open tabs/panes).
+    RandomNote {
+        exclude: Vec<crate::note::NoteUid>,
+    },
+    /// Toggle bookmark for the selected note (workspace-level, user-specific; no file change).
+    ToggleBookmark,
+    /// Toggle pin for the selected note on this device.
+    TogglePin,
 }
 
 /// What a frontend should do after resolving a notes key.
@@ -199,6 +207,17 @@ pub fn notes_key_action(
         NotesInputMode::List => {
             if keys.notes.new_note.matches(key, false, shift, false) {
                 return NotesKeyAction::Command(NotesCommand::NewNote);
+            }
+            if keys.notes.random_note.matches(key, false, shift, false) {
+                return NotesKeyAction::Command(NotesCommand::RandomNote {
+                    exclude: Vec::new(),
+                });
+            }
+            if keys.notes.toggle_bookmark.matches(key, false, shift, false) {
+                return NotesKeyAction::Command(NotesCommand::ToggleBookmark);
+            }
+            if keys.notes.toggle_pin.matches(key, false, shift, false) {
+                return NotesKeyAction::Command(NotesCommand::TogglePin);
             }
             match key {
                 "enter" => NotesKeyAction::Command(NotesCommand::StartEdit),

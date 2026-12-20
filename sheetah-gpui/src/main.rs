@@ -129,6 +129,9 @@ enum NotesKeyAction {
     InsertEdit(String),
     StartEdit,
     NewNote,
+    RandomNote,
+    ToggleBookmark,
+    TogglePin,
     ApplyTagFilter,
     CancelTagFilter,
     PopTagFilterChar,
@@ -214,6 +217,9 @@ fn notes_key_action(
             ModelNotesCommand::CancelProperty => NotesKeyAction::CancelProperty,
             ModelNotesCommand::PopPropertyChar => NotesKeyAction::PopPropertyChar,
             ModelNotesCommand::PushPropertyChar(text) => NotesKeyAction::InsertPropertyChar(text),
+            ModelNotesCommand::RandomNote { .. } => NotesKeyAction::RandomNote,
+            ModelNotesCommand::ToggleBookmark => NotesKeyAction::ToggleBookmark,
+            ModelNotesCommand::TogglePin => NotesKeyAction::TogglePin,
             // Commands not produced by key mapping today.
             _ => NotesKeyAction::Ignore,
         },
@@ -291,6 +297,9 @@ impl SheetahApp {
             grid_scroll_handle: UniformListScrollHandle::default(),
             focus_handle: cx.focus_handle(),
         };
+        this.workspace
+            .notes()
+            .load_preferences_from_settings(&this.settings.notes);
         let first_backend = sheetah_model::frontend::BackendConfig {
             name: "local".to_string(),
             kind: "sqlite".to_string(),
@@ -592,6 +601,53 @@ impl SheetahApp {
             .ok();
         })
         .detach();
+    }
+
+    fn open_random_note(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        let exclude: Vec<sheetah_model::frontend::NoteUid> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                OpenTab::Note(id) => Some(id.uid),
+                _ => None,
+            })
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let _ = notes.random_note_excluding(&exclude).await;
+            this.update(cx, |this, cx| {
+                this.view = AppView::Notes;
+                if let Some(id) = this.workspace.notes().selected_note() {
+                    open_or_activate_tab(&mut this.tabs, &mut this.active_tab, OpenTab::Note(id));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
+        self.workspace.notes().toggle_bookmark();
+        self.persist_note_preferences();
+        cx.notify();
+    }
+
+    fn toggle_pin(&mut self, cx: &mut Context<Self>) {
+        self.workspace.notes().toggle_pin();
+        self.persist_note_preferences();
+        cx.notify();
+    }
+
+    fn persist_note_preferences(&self) {
+        let state = self.workspace.notes().note_user_state();
+        let dir = self.settings.workspace_dir();
+        std::thread::spawn(move || {
+            let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |s| {
+                let user = sheetah_model::frontend::NotesSettings::local_user_key();
+                s.notes.set_note_user_state(user, state);
+            });
+        });
     }
 
     fn save_note(&mut self, cx: &mut Context<Self>) {
@@ -933,6 +989,18 @@ impl SheetahApp {
                     }
                     NotesKeyAction::NewNote => {
                         self.create_note(cx);
+                        return;
+                    }
+                    NotesKeyAction::RandomNote => {
+                        self.open_random_note(cx);
+                        return;
+                    }
+                    NotesKeyAction::ToggleBookmark => {
+                        self.toggle_bookmark(cx);
+                        return;
+                    }
+                    NotesKeyAction::TogglePin => {
+                        self.toggle_pin(cx);
                         return;
                     }
                     NotesKeyAction::ApplyTagFilter => {
@@ -3643,6 +3711,30 @@ impl SheetahApp {
                                         Some(IconName::Search),
                                         cx.listener(|this: &mut Self, _, _, cx| {
                                             this.begin_search(cx)
+                                        }),
+                                    ))
+                                    .child(icon_button(
+                                        &theme,
+                                        "Random",
+                                        Some(IconName::Dice),
+                                        cx.listener(|this: &mut Self, _, _, cx| {
+                                            this.open_random_note(cx)
+                                        }),
+                                    ))
+                                    .child(icon_button(
+                                        &theme,
+                                        "Bookmark",
+                                        Some(IconName::Bookmark),
+                                        cx.listener(|this: &mut Self, _, _, cx| {
+                                            this.toggle_bookmark(cx);
+                                        }),
+                                    ))
+                                    .child(icon_button(
+                                        &theme,
+                                        "Pin",
+                                        Some(IconName::Pin),
+                                        cx.listener(|this: &mut Self, _, _, cx| {
+                                            this.toggle_pin(cx);
                                         }),
                                     ))
                                     .child(icon_button(

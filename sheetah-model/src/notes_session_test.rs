@@ -2051,3 +2051,135 @@ async fn duplicate_uid_report_surfaces_in_session_state() {
 
     let _ = tokio::fs::remove_dir_all(root).await;
 }
+
+#[tokio::test]
+async fn random_note_selects_a_visible_note() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    let session = NotesSession::opened(store).await.expect("session opens");
+    session
+        .create_note("alpha", "---\ntitle: Alpha\n---\n\nA")
+        .await
+        .unwrap();
+    session
+        .create_note("beta", "---\ntitle: Beta\n---\n\nB")
+        .await
+        .unwrap();
+    session
+        .create_note("gamma", "---\ntitle: Gamma\n---\n\nC")
+        .await
+        .unwrap();
+    let before = session.state().selected.clone();
+    session.random_note().await.unwrap();
+    let state = session.state();
+    let visible = state.visible_notes();
+    assert!(
+        visible
+            .iter()
+            .any(|note| Some(&note.id) == state.selected.as_ref())
+    );
+    assert_ne!(state.selected, before);
+}
+
+#[tokio::test]
+async fn random_note_avoids_excluded_open_notes() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    let session = NotesSession::opened(store).await.expect("session opens");
+    session
+        .create_note("alpha", "---\ntitle: Alpha\n---\n\nA")
+        .await
+        .unwrap();
+    session
+        .create_note("beta", "---\ntitle: Beta\n---\n\nB")
+        .await
+        .unwrap();
+    let state = session.state();
+    let beta = state
+        .notes
+        .iter()
+        .find(|n| n.title == "Beta")
+        .unwrap()
+        .id
+        .uid;
+    let alpha = state
+        .notes
+        .iter()
+        .find(|n| n.title == "Alpha")
+        .unwrap()
+        .id
+        .uid;
+    // Exclude beta (open) and current selection may be beta; should pick alpha.
+    session.random_note_excluding(&[beta]).await.unwrap();
+    assert_eq!(
+        session.state().selected.as_ref().map(|id| id.uid),
+        Some(alpha)
+    );
+    // If all excluded, no-op.
+    session.random_note_excluding(&[alpha, beta]).await.unwrap();
+    assert_eq!(
+        session.state().selected.as_ref().map(|id| id.uid),
+        Some(alpha)
+    );
+}
+
+#[tokio::test]
+async fn toggle_bookmark_and_pin_are_user_state_not_file_changes() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    let session = NotesSession::opened(store).await.expect("session opens");
+    session
+        .create_note("alpha", "---\ntitle: Alpha\n---\n\nA")
+        .await
+        .unwrap();
+    let uid = session.state().selected.as_ref().unwrap().uid;
+    let source_before = session.state().source.clone();
+
+    session.toggle_bookmark();
+    let state = session.state();
+    assert!(state.is_bookmarked(&uid));
+    assert!(state.is_pinned(&uid), "bookmarked defaults to pinned");
+    assert_eq!(state.source, source_before, "no note file change");
+
+    session.toggle_pin();
+    let state = session.state();
+    assert!(state.is_bookmarked(&uid));
+    assert!(!state.is_pinned(&uid), "explicit unpin keeps bookmark");
+    assert_eq!(state.source, source_before);
+
+    session.toggle_bookmark();
+    let state = session.state();
+    assert!(!state.is_bookmarked(&uid));
+    assert!(!state.is_pinned(&uid));
+}
+
+#[tokio::test]
+async fn random_note_and_bookmark_commands_dispatch() {
+    use crate::notes_command::NotesCommand;
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    let session = NotesSession::opened(store).await.expect("session opens");
+    session
+        .create_note("alpha", "---\ntitle: Alpha\n---\n\nA")
+        .await
+        .unwrap();
+    session
+        .create_note("beta", "---\ntitle: Beta\n---\n\nB")
+        .await
+        .unwrap();
+
+    session
+        .dispatch(NotesCommand::ToggleBookmark)
+        .await
+        .unwrap();
+    let uid = session.state().selected.as_ref().unwrap().uid;
+    assert!(session.state().is_bookmarked(&uid));
+
+    session.dispatch(NotesCommand::TogglePin).await.unwrap();
+    assert!(!session.state().is_pinned(&uid));
+
+    let before = session.state().selected.clone();
+    session
+        .dispatch(NotesCommand::RandomNote { exclude: vec![] })
+        .await
+        .unwrap();
+    let after = session.state().selected.clone();
+    assert!(after.is_some());
+    assert_ne!(before, after);
+}

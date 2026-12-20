@@ -499,6 +499,15 @@ impl NoteStoreKind {
     }
 }
 
+/// Per-user bookmark/pin state stored in the workspace config file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NoteUserState {
+    pub bookmarked: Vec<String>,
+    pub pinned: Vec<String>,
+    pub unpinned_bookmarks: Vec<String>,
+}
+
 /// Notes vault location and the last-opened note within it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -511,6 +520,10 @@ pub struct NotesSettings {
     /// Uid (hyphenated UUID string) of the last selected note, restored on
     /// launch when it still exists in the vault. `None` until a note is opened.
     pub last_opened: Option<String>,
+    /// Per-user note bookmark/pin state keyed by local user name. Stored in
+    /// the workspace config file so bookmark state syncs across devices.
+    #[serde(default)]
+    pub user_state: std::collections::BTreeMap<String, NoteUserState>,
 }
 
 impl Default for NotesSettings {
@@ -519,6 +532,31 @@ impl Default for NotesSettings {
             store: NoteStoreKind::default(),
             vault_path: PathBuf::from(DEFAULT_NOTES_ROOT),
             last_opened: None,
+            user_state: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl NotesSettings {
+    /// Local user key for per-user workspace note state.
+    pub fn local_user_key() -> String {
+        std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "user".to_owned())
+    }
+
+    pub fn note_user_state(&self, user: &str) -> NoteUserState {
+        self.user_state.get(user).cloned().unwrap_or_default()
+    }
+
+    pub fn set_note_user_state(&mut self, user: String, state: NoteUserState) {
+        if state.bookmarked.is_empty()
+            && state.pinned.is_empty()
+            && state.unpinned_bookmarks.is_empty()
+        {
+            self.user_state.remove(&user);
+        } else {
+            self.user_state.insert(user, state);
         }
     }
 }
@@ -860,6 +898,29 @@ pub struct NotesKeybindings {
     pub quick_switch: KeyChord,
     pub full_text_search: KeyChord,
     pub new_note: KeyChord,
+    /// Open a random visible note (notes list mode).
+    #[serde(default = "NotesKeybindings::default_random_note")]
+    pub random_note: KeyChord,
+    /// Toggle the bookmarked tag on the selected note (notes list mode).
+    #[serde(default = "NotesKeybindings::default_toggle_bookmark")]
+    pub toggle_bookmark: KeyChord,
+    /// Toggle pin for the selected note on this device (notes list mode).
+    #[serde(default = "NotesKeybindings::default_toggle_pin")]
+    pub toggle_pin: KeyChord,
+}
+
+impl NotesKeybindings {
+    fn default_random_note() -> KeyChord {
+        KeyChord::plain("r")
+    }
+
+    fn default_toggle_bookmark() -> KeyChord {
+        KeyChord::plain("b")
+    }
+
+    fn default_toggle_pin() -> KeyChord {
+        KeyChord::plain("p")
+    }
 }
 
 impl Default for NotesKeybindings {
@@ -869,6 +930,9 @@ impl Default for NotesKeybindings {
             quick_switch: KeyChord::ctrl("p"),
             full_text_search: KeyChord::ctrl("f"),
             new_note: KeyChord::plain("n"),
+            random_note: Self::default_random_note(),
+            toggle_bookmark: Self::default_toggle_bookmark(),
+            toggle_pin: Self::default_toggle_pin(),
         }
     }
 }
