@@ -64,3 +64,28 @@ async fn rebound_grid_key_resolves_to_same_command() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn cell_edit_script_drives_shared_session() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+
+    let keys = sheetah_conformance::key_script::cell_edit_script_keys();
+    let trace = run_key_script(&session, &settings, &keys).await;
+    let commands: Vec<Option<Command>> = trace.iter().map(|step| step.command.clone()).collect();
+    let expected: Vec<Option<Command>> =
+        sheetah_conformance::key_script::cell_edit_script_expected_commands()
+            .into_iter()
+            .map(Some)
+            .collect();
+    assert_eq!(commands, expected);
+
+    let state = session.state();
+    assert_eq!(state.input_mode(), InputMode::Grid);
+    assert!(!state.editing);
+    assert_eq!(state.cells[0][0], "1"); // committed
+    assert_eq!(state.cells[0][1], "0"); // cancelled edit left default unchanged
+
+    let _ = std::fs::remove_dir_all(dir);
+}

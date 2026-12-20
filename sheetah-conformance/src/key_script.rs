@@ -42,6 +42,35 @@ pub fn grid_script_expected_commands() -> Vec<Command> {
     ]
 }
 
+/// Canonical edit script: start edit, type, commit, move, start edit, type, cancel.
+pub fn cell_edit_script_keys() -> Vec<Key> {
+    vec![
+        Key::Enter,
+        Key::char('1'),
+        Key::Enter,
+        Key::Right,
+        Key::Enter,
+        Key::char('x'),
+        Key::Escape,
+    ]
+}
+
+/// Expected commands for [`cell_edit_script_keys`] from grid mode.
+pub fn cell_edit_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::StartEdit,
+        Command::InsertText("1".to_string()),
+        Command::Commit,
+        Command::MoveSelection {
+            columns: 1,
+            rows: 0,
+        },
+        Command::StartEdit,
+        Command::InsertText("x".to_string()),
+        Command::Cancel,
+    ]
+}
+
 /// One observed step when a key is applied.
 #[derive(Clone, Debug)]
 pub struct KeyStepTrace {
