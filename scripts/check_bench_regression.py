@@ -56,6 +56,12 @@ EXPECTED = [
     "sqlite flush after set_data one cell (1 table x 1k rows)",
     "vault list_notes (200 notes, warm cache)",
     "vault list_notes after one put_note (200 notes)",
+    # Command->ready dispatch (docs/performance.md: command->ready).
+    "command dispatch MoveSelection (1k rows)",
+    "command dispatch edit cycle to ready (1k rows)",
+    "command dispatch StartEdit (1k rows)",
+    "command dispatch AddRow (1k rows)",
+    "command dispatch palette open+type+cancel (1k rows)",
 ]
 
 # A round trip or a 1k-node flatten should never take anywhere near this long.
@@ -90,6 +96,12 @@ CEILINGS_NS = {
     # to full rescan-and-reparse after a single own write costs far more.
     "vault list_notes (200 notes, warm cache)": 10e6,
     "vault list_notes after one put_note (200 notes)": 10e6,
+    # Dev-profile dispatch ceilings (generous; catch blowups, not noise).
+    "command dispatch MoveSelection (1k rows)": 50e6,
+    "command dispatch edit cycle to ready (1k rows)": 100e6,
+    "command dispatch StartEdit (1k rows)": 50e6,
+    "command dispatch AddRow (1k rows)": 100e6,
+    "command dispatch palette open+type+cancel (1k rows)": 100e6,
 }
 
 # (faster, slower, max_ratio): the first must stay below the second by at

@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 58b936507a3b6036093f14346e89377cdbbe198a122ba7a5054c3a780e6ed960 # shrinks to commands = [SelectCell { column: 0, row: 4 }]
+cc 36d1f585575ba2ed3041513dc8d4a26b1693df61981a484bd024cae570354aac # shrinks to commands = [BeginFilterAt(0), InsertText("A"), Commit]

@@ -1564,10 +1564,11 @@ async fn stale_and_out_of_range_inputs_are_ignored() -> Result<()> {
 
     session.cancel_column_editor();
     session.select_cell(99, 0);
-    session.start_edit();
-    session.push_edit_char('x');
-    session.commit_edit().await?;
-    assert_eq!(session.state().status, "ready");
+    let state = session.state();
+    let max_col = state.cells.first().map_or(0, |r| r.len().saturating_sub(1)) as u32;
+    assert_eq!(state.selected.column.raw(), max_col);
+    assert_eq!(state.selected.row.raw(), 0);
+    assert_eq!(state.status, "ready");
 
     session
         .set_column_schema(99, ColumnSchema::manual(ColumnKind::Text))
