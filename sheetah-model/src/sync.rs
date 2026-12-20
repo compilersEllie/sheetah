@@ -37,13 +37,16 @@ pub struct BackendSnapshot {
 /// Snapshot of one table: definition/shape plus cell data.
 #[derive(Clone, Debug)]
 pub struct TableSnapshot {
+    /// Stable stored table id (backend key). This is the identity used for sync
+    /// matching; it may differ from `table.id()` which is a content hash.
+    pub id: TableId,
     pub table: Table,
     pub data: Values2D,
 }
 
 impl TableSnapshot {
     pub fn id(&self) -> TableId {
-        self.table.id()
+        self.id
     }
 }
 
