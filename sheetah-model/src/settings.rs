@@ -308,6 +308,106 @@ fn default_postgres_port() -> u16 {
     5432
 }
 
+impl RemoteConnectionConfig {
+    /// Validate that the connection config contains no inline secrets.
+    ///
+    /// Credentials must be referenced indirectly (e.g. `password_env` naming an
+    /// environment variable). Secret-like parameter keys are rejected.
+    pub fn validate_no_secrets(&self) -> Result<()> {
+        if self.host.trim().is_empty() {
+            return Err(settings_error(
+                "remote connection host must not be empty".to_string(),
+            ));
+        }
+        if self.database.trim().is_empty() {
+            return Err(settings_error(
+                "remote connection database must not be empty".to_string(),
+            ));
+        }
+        if self.user.trim().is_empty() {
+            return Err(settings_error(
+                "remote connection user must not be empty".to_string(),
+            ));
+        }
+        if let Some(env) = &self.password_env {
+            validate_env_name(env, "password_env")?;
+        }
+        if let Some(ssl_mode) = &self.ssl_mode {
+            if ssl_mode.trim().is_empty() {
+                return Err(settings_error(
+                    "remote connection ssl_mode must not be empty".to_string(),
+                ));
+            }
+            if ssl_mode.chars().any(|c| c.is_control() || c == '=') {
+                return Err(settings_error(
+                    "remote connection ssl_mode contains invalid characters".to_string(),
+                ));
+            }
+        }
+        for (key, value) in &self.params {
+            let lowered = key.trim().to_ascii_lowercase();
+            if is_secret_param_key(&lowered) {
+                return Err(settings_error(format!(
+                    "remote connection param '{key}' is not allowed; secrets must not be stored in workspace config (use an env var reference)"
+                )));
+            }
+            if value.chars().any(char::is_control) {
+                return Err(settings_error(format!(
+                    "remote connection param '{key}' contains control characters"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_env_name(value: &str, field: &str) -> Result<()> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(settings_error(format!(
+            "remote connection {field} must not be empty"
+        )));
+    }
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return Err(settings_error(format!(
+            "remote connection {field} must not be empty"
+        )));
+    };
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(settings_error(format!(
+            "remote connection {field} must be a valid environment variable name"
+        )));
+    }
+    Ok(())
+}
+
+fn is_secret_param_key(lowered: &str) -> bool {
+    matches!(
+        lowered,
+        "password"
+            | "pass"
+            | "secret"
+            | "token"
+            | "api_key"
+            | "apikey"
+            | "access_token"
+            | "refresh_token"
+            | "private_key"
+            | "credential"
+            | "credentials"
+            | "bearer"
+            | "auth"
+            | "authorization"
+    ) || lowered.contains("password")
+        || lowered.contains("secret")
+        || lowered.contains("token")
+        || lowered.contains("credential")
+        || lowered.contains("private_key")
+}
+
 /// How a remote backend synchronizes with its local cache.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -364,6 +464,53 @@ pub enum CacheMode {
     Sqlite,
 }
 
+impl CacheConfig {
+    /// Default cache file for a remote backend, relative to the workspace dir.
+    pub fn default_path_for(backend_name: &str) -> PathBuf {
+        let safe = sanitize_backend_name(backend_name);
+        PathBuf::from(format!(".sheetah/cache/{safe}.sqlite"))
+    }
+
+    /// The configured cache path, or the default derived from `backend_name`.
+    pub fn resolved_path(&self, backend_name: &str) -> PathBuf {
+        self.path
+            .clone()
+            .unwrap_or_else(|| Self::default_path_for(backend_name))
+    }
+
+    pub fn validate(&self, backend_name: &str) -> Result<()> {
+        if !matches!(self.mode, CacheMode::Sqlite) {
+            return Err(settings_error(format!(
+                "backend '{backend_name}': unsupported cache mode (only sqlite is supported)"
+            )));
+        }
+        let path = self.resolved_path(backend_name);
+        if path.as_os_str().is_empty() {
+            return Err(settings_error(format!(
+                "backend '{backend_name}': cache path must not be empty"
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn sanitize_backend_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    let trimmed = out.trim_matches('_');
+    if trimmed.is_empty() {
+        "remote".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn default_backend_version() -> String {
     "0".to_string()
 }
@@ -395,6 +542,91 @@ impl BackendConfig {
             version: self.version.clone(),
             relative_path: self.relative_path.clone(),
         }
+    }
+
+    /// Whether this config describes a remote/cached backend mount.
+    pub fn is_remote(&self) -> bool {
+        self.connection.is_some() || self.sync.is_some() || self.cache.is_some()
+    }
+
+    /// Default local cache path for this backend when used as a cached remote.
+    pub fn default_cache_path(&self) -> PathBuf {
+        CacheConfig::default_path_for(&self.name)
+    }
+
+    /// Resolved local cache path for this backend.
+    ///
+    /// For remote configs, a missing cache path defaults to
+    /// `.sheetah/cache/<backend-name>.sqlite`.
+    pub fn resolved_cache_path(&self) -> Option<PathBuf> {
+        if !self.is_remote() {
+            return None;
+        }
+        Some(
+            self.cache
+                .as_ref()
+                .and_then(|cache| cache.path.clone())
+                .unwrap_or_else(|| self.default_cache_path()),
+        )
+    }
+
+    /// Validate backend config invariants.
+    ///
+    /// Remote configs must not contain inline secrets and must declare a local
+    /// SQLite cache (path may be omitted to use the default).
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            return Err(settings_error("backend name must not be empty".to_string()));
+        }
+        if self.kind.trim().is_empty() {
+            return Err(settings_error(format!(
+                "backend '{}': kind must not be empty",
+                self.name
+            )));
+        }
+        if self.version.trim().is_empty() {
+            return Err(settings_error(format!(
+                "backend '{}': version must not be empty",
+                self.name
+            )));
+        }
+
+        if self.is_remote() {
+            let connection = self.connection.as_ref().ok_or_else(|| {
+                settings_error(format!(
+                    "backend '{}': remote backend config requires a connection",
+                    self.name
+                ))
+            })?;
+            connection.validate_no_secrets()?;
+
+            let cache = self.cache.as_ref().ok_or_else(|| {
+                settings_error(format!(
+                    "backend '{}': cached remote requires a cache config (mode=sqlite)",
+                    self.name
+                ))
+            })?;
+            cache.validate(&self.name)?;
+        }
+        Ok(())
+    }
+
+    /// Validate and normalize defaults for remote configs.
+    ///
+    /// Fills in a default cache path when omitted so mounted remotes always have
+    /// an explicit local cache location after normalization.
+    pub fn normalized(mut self) -> Result<Self> {
+        self.validate()?;
+        if self.is_remote() {
+            let cache = self.cache.get_or_insert(CacheConfig {
+                mode: CacheMode::Sqlite,
+                path: None,
+            });
+            if cache.path.is_none() {
+                cache.path = Some(CacheConfig::default_path_for(&self.name));
+            }
+        }
+        Ok(self)
     }
 }
 
