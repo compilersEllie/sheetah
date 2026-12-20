@@ -103,6 +103,8 @@ pub use crate::note_store::{
 pub use crate::notes_session::{
     NoteTransclusion, NotesInputMode, NotesSearchMode, NotesSession, NotesState, PropertyEdit,
 };
+pub use crate::saf_note_store::SafOps;
+pub use crate::saf_note_store::{SafDoc, SafNoteStore};
 
 /// The spreadsheet session every shipped frontend drives.
 #[cfg(feature = "backend-sqlite")]

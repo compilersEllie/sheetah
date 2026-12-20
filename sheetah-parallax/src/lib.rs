@@ -9,6 +9,9 @@
 
 mod capability;
 
+#[cfg(target_os = "android")]
+mod android_saf;
+
 use markdown_editor::{cell_plain, invalid_cells_for_kind, is_table_divider};
 use parallax::gpui::{
     Autocapitalize, FontWeight, InteractiveElement, KeyDownEvent, PathPromptOptions, Subscription,
@@ -48,9 +51,35 @@ fn build_any_note_store(
             frontend::BackendNoteStore::new(session.active_backend_sync()),
         ),
         frontend::NoteStoreKind::File => {
-            frontend::AnyNoteStore::File(frontend::FileNoteStore::new(vault))
+            let vault_str = vault.to_string_lossy();
+            if vault_str.starts_with("content://") {
+                #[cfg(target_os = "android")]
+                {
+                    frontend::AnyNoteStore::Saf(frontend::SafNoteStore::new(
+                        vault_str.into_owned(),
+                        std::sync::Arc::new(crate::android_saf::AndroidSafBridge),
+                    ))
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    let _ = vault_str;
+                    frontend::AnyNoteStore::Memory(frontend::InMemoryNoteStore::new())
+                }
+            } else {
+                frontend::AnyNoteStore::File(frontend::FileNoteStore::new(vault))
+            }
         }
     }
+}
+
+fn build_notes_handle(
+    kind: frontend::NoteStoreKind,
+    session: &SpreadsheetSession,
+    vault: std::path::PathBuf,
+) -> NotesHandle {
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+    frontend::NotesSession::new(Arc::new(RwLock::new(build_any_note_store(kind, session, vault))))
 }
 
 /// Open the column editor for `column` and return the name to seed the field
@@ -3337,14 +3366,20 @@ impl Demo {
             let _ = Settings::record_workspace_in_global(dir);
         }
         let notes = match self.note_store_kind {
-            frontend::NoteStoreKind::Backend => {
-                frontend::backend_notes(self.workspace.spreadsheet().active_backend_sync())
-            }
+            frontend::NoteStoreKind::Backend => build_notes_handle(
+                frontend::NoteStoreKind::Backend,
+                self.workspace.spreadsheet(),
+                std::path::PathBuf::new(),
+            ),
             frontend::NoteStoreKind::File => {
                 let Some(vault) = notes_vault_path else {
                     return;
                 };
-                frontend::shared_local_notes(vault)
+                build_notes_handle(
+                    frontend::NoteStoreKind::File,
+                    self.workspace.spreadsheet(),
+                    vault,
+                )
             }
         };
         let notes_for_open = notes.clone();
