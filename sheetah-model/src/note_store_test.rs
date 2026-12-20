@@ -893,3 +893,73 @@ mod backend_note_store {
         }
     }
 }
+
+#[tokio::test]
+async fn file_store_soft_deletes_to_trash_and_can_restore_and_purge() {
+    let root = temp_dir("notes-trash");
+    let mut store = FileNoteStore::new(root.clone());
+    let id = note_id("Trip");
+    store
+        .put_note(&id, "---\ntitle: Trip\n---\n\nBody.\n".to_owned())
+        .await
+        .expect("note should be stored");
+
+    let trashed = store
+        .remove_note(&id.uid)
+        .await
+        .expect("note should trash")
+        .expect("file store returns trash entry");
+
+    assert!(store.list_notes().await.unwrap().is_empty());
+    assert!(!root.join("trip.md").exists());
+    let trash = store.list_trash().await.unwrap();
+    assert_eq!(trash.len(), 1);
+    let entry = &trash[0];
+    assert_eq!(entry.note_name.as_deref(), Some("trip"));
+    assert_eq!(entry.title.as_deref(), Some("Trip"));
+    assert_eq!(entry.uid, Some(id.uid));
+    assert_eq!(entry.trash_name, trashed.trash_name);
+    assert!(root.join(".sheetah-trash").join(&entry.trash_name).exists());
+
+    let restored = store
+        .restore_trashed(&entry.trash_name)
+        .await
+        .expect("restore should work");
+    assert_eq!(restored.id.uid, id.uid);
+    assert_eq!(restored.id.as_str(), "trip");
+    let notes = store.list_notes().await.unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].id.uid, id.uid);
+    assert!(store.list_trash().await.unwrap().is_empty());
+
+    store.remove_note(&id.uid).await.unwrap();
+    let trash = store.list_trash().await.unwrap();
+    assert_eq!(trash.len(), 1);
+    let removed = store.purge_trash(Some(&trash[0].trash_name)).await.unwrap();
+    assert_eq!(removed, 1);
+    assert!(store.list_trash().await.unwrap().is_empty());
+
+    let removed = store.purge_trash(None).await.unwrap();
+    assert_eq!(removed, 0);
+
+    let _ = tokio::fs::remove_dir_all(&root).await;
+}
+
+#[tokio::test]
+async fn file_store_purge_all_trash() {
+    let root = temp_dir("notes-trash-purge");
+    let mut store = FileNoteStore::new(root.clone());
+    for name in ["A", "B"] {
+        let id = note_id(name);
+        store
+            .put_note(&id, format!("---\ntitle: {name}\n---\n\nx\n"))
+            .await
+            .unwrap();
+        store.remove_note(&id.uid).await.unwrap();
+    }
+    assert_eq!(store.list_trash().await.unwrap().len(), 2);
+    let removed = store.purge_trash(None).await.unwrap();
+    assert_eq!(removed, 2);
+    assert!(store.list_trash().await.unwrap().is_empty());
+    let _ = tokio::fs::remove_dir_all(&root).await;
+}

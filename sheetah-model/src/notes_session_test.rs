@@ -429,7 +429,10 @@ impl NoteStore for GatedStore {
         self.inner.put_note(id, source).await
     }
 
-    async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
+    async fn remove_note(
+        &mut self,
+        uid: &NoteUid,
+    ) -> Result<Option<crate::note_store::TrashedNote>> {
         self.inner.remove_note(uid).await
     }
 
@@ -465,7 +468,10 @@ impl NoteStore for CountingStore {
         self.inner.put_note(id, source).await
     }
 
-    async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
+    async fn remove_note(
+        &mut self,
+        uid: &NoteUid,
+    ) -> Result<Option<crate::note_store::TrashedNote>> {
         self.inner.remove_note(uid).await
     }
 

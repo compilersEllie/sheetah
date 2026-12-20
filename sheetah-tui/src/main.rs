@@ -45,6 +45,12 @@ enum TreePromptKind {
     Link { from: NodeId },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NotesTrashConfirm {
+    PurgeSelected,
+    PurgeAll,
+}
+
 struct App {
     view: View,
     pane: Pane,
@@ -56,6 +62,8 @@ struct App {
     notes_scroll: u16,
     /// Vim-mode `g` prefix pending in the notes list (`gg`/`gf` sequences).
     notes_pending_g: bool,
+    /// Pending destructive trash confirmation in notes view.
+    notes_trash_confirm: Option<NotesTrashConfirm>,
     tree_view: TreeView,
     /// Inline tree CRUD/link prompt (workspace pane).
     tree_prompt: Option<TreePrompt>,
@@ -178,6 +186,7 @@ async fn run_tui(
         workspace,
         notes_scroll: 0,
         notes_pending_g: false,
+        notes_trash_confirm: None,
         // The workspace was already attached above, so seed the synced
         // directory: leaving it `None` would make the first keypress look
         // like a workspace switch and re-root notes at the spreadsheet
@@ -770,6 +779,88 @@ async fn handle_notes_key(
         }
     }
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    if mode == NotesInputMode::List {
+        let show_trash = app.workspace.notes().state().show_trash;
+        if show_trash {
+            if let Some(confirm) = app.notes_trash_confirm {
+                match key.code {
+                    KeyCode::Char('y') => {
+                        match confirm {
+                            NotesTrashConfirm::PurgeSelected => {
+                                app.workspace
+                                    .notes()
+                                    .dispatch(sheetah_model::notes_command::NotesCommand::PurgeSelectedTrash)
+                                    .await?;
+                            }
+                            NotesTrashConfirm::PurgeAll => {
+                                app.workspace
+                                    .notes()
+                                    .dispatch(
+                                        sheetah_model::notes_command::NotesCommand::PurgeAllTrash,
+                                    )
+                                    .await?;
+                            }
+                        }
+                        app.notes_trash_confirm = None;
+                        app.workspace.notes().set_trash_confirm(0);
+                    }
+                    KeyCode::Esc | KeyCode::Char('n') => {
+                        app.notes_trash_confirm = None;
+                        app.workspace.notes().set_trash_confirm(0);
+                    }
+                    _ => {}
+                }
+                return Ok(false);
+            }
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('T') => {
+                    app.notes_trash_confirm = None;
+                    app.workspace.notes().set_trash_confirm(0);
+                    app.workspace
+                        .notes()
+                        .dispatch(sheetah_model::notes_command::NotesCommand::HideTrash)
+                        .await?;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.workspace
+                        .notes()
+                        .dispatch(
+                            sheetah_model::notes_command::NotesCommand::MoveTrashSelection(-1),
+                        )
+                        .await?;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    app.workspace
+                        .notes()
+                        .dispatch(sheetah_model::notes_command::NotesCommand::MoveTrashSelection(1))
+                        .await?;
+                }
+                KeyCode::Char('r') => {
+                    app.workspace
+                        .notes()
+                        .dispatch(sheetah_model::notes_command::NotesCommand::RestoreSelectedTrash)
+                        .await?;
+                }
+                KeyCode::Char('x') if !app.workspace.notes().state().trash.is_empty() => {
+                    app.notes_trash_confirm = Some(NotesTrashConfirm::PurgeSelected);
+                    app.workspace.notes().set_trash_confirm(1);
+                }
+                KeyCode::Char('X') if !app.workspace.notes().state().trash.is_empty() => {
+                    app.notes_trash_confirm = Some(NotesTrashConfirm::PurgeAll);
+                    app.workspace.notes().set_trash_confirm(2);
+                }
+                _ => {}
+            }
+            return Ok(false);
+        }
+        if let KeyCode::Char('T') = key.code {
+            app.workspace
+                .notes()
+                .dispatch(sheetah_model::notes_command::NotesCommand::ShowTrash)
+                .await?;
+            return Ok(false);
+        }
+    }
     match mode {
         NotesInputMode::TagFilter => match key.code {
             KeyCode::Enter => app.workspace.notes().apply_tag_filter().await?,
@@ -1605,6 +1696,7 @@ mod tests {
                 workspace,
                 notes_scroll: 0,
                 notes_pending_g: false,
+                notes_trash_confirm: None,
                 workspace_dir: None,
                 vault_watch: None,
                 tree_view,
@@ -1707,6 +1799,7 @@ mod tests {
             workspace,
             notes_scroll: 0,
             notes_pending_g: false,
+            notes_trash_confirm: None,
             workspace_dir: None,
             vault_watch: None,
             tree_view: TreeView::new(&WorkspaceTree::new()),
