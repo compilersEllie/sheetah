@@ -1096,34 +1096,41 @@ pub struct Keybindings {
 
 /// Where a settings change should be persisted by the frontend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Used by frontend wiring (command-driven settings persistence) in follow-up.
 pub enum SettingsScope {
-    /// Write to the global settings file.
+    /// Global (user) settings: separate small local undo stack, not backed up,
+    /// not collaborator-synced; may sync across the same user's devices.
     Global,
-    /// Write to the workspace settings overlay/config.
+    /// Workspace settings: recorded in workspace undo history and shared/synced
+    /// as part of the workspace.
     Workspace,
 }
 
-/// Settings mutation command. Applied by frontends; intentionally not recorded in
-/// spreadsheet undo/redo history and not sent to peers.
+/// A settings mutation. The scope controls persistence/undo/sync routing.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SettingsCommand {
+pub struct SettingsCommand {
+    pub scope: SettingsScope,
+    pub action: SettingsAction,
+}
+
+/// Settings mutation action (scope is carried by [`SettingsCommand`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsAction {
     SetBinding { id: BindingId, chord: KeyChord },
     ResetBinding { id: BindingId },
     ResetAllBindings,
 }
 
 impl Settings {
-    /// Apply a settings command in-memory. Persistence is the caller's
-    /// responsibility (global/workspace file) and is intentionally outside the
-    /// spreadsheet undo/redo history.
-    pub fn apply_settings_command(&mut self, command: SettingsCommand) {
-        match command {
-            SettingsCommand::SetBinding { id, chord } => {
-                self.keybindings.set_binding_by_id(id, chord)
+    /// Apply a settings mutation in-memory. Routing/persistence/undo is decided
+    /// by the caller from `command.scope` (workspace => workspace history/sync;
+    /// global => local global settings undo stack, user-device sync only).
+    pub fn apply_settings_command(&mut self, command: &SettingsCommand) {
+        match &command.action {
+            SettingsAction::SetBinding { id, chord } => {
+                self.keybindings.set_binding_by_id(*id, chord.clone())
             }
-            SettingsCommand::ResetBinding { id } => self.keybindings.reset_binding_by_id(id),
-            SettingsCommand::ResetAllBindings => self.keybindings = Keybindings::default(),
+            SettingsAction::ResetBinding { id } => self.keybindings.reset_binding_by_id(*id),
+            SettingsAction::ResetAllBindings => self.keybindings = Keybindings::default(),
         }
     }
 }

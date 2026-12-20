@@ -182,6 +182,17 @@ pub enum CommandOutcome {
     Quit,
 }
 
+/// Top-level command envelope: all command families go through one dispatch
+/// surface. Routing/recording is per variant and scope (e.g. workspace settings
+/// participate in workspace history/sync; global settings use a separate local
+/// undo stack and user-device sync only).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AppCommand {
+    Spreadsheet(Command),
+    Notes(crate::notes_command::NotesCommand),
+    Settings(crate::settings::SettingsCommand),
+}
+
 /// When a palette entry may be offered: the precondition on the session state
 /// that makes its command meaningful. The palette only shows entries whose
 /// context allows the current state, so it never offers a no-op.
@@ -1313,31 +1324,6 @@ pub fn shortcut_reference(keybindings: &crate::settings::Keybindings) -> Vec<Sho
     push("grid", "Undo", grid.undo.to_string(), Some("edit.undo"));
     push("grid", "Redo", grid.redo.to_string(), Some("edit.redo"));
 
-    // Fixed grid/navigation keys (not remappable).
-    for (action, chord) in [
-        ("Move up", "up"),
-        ("Move down", "down"),
-        ("Move left", "left"),
-        ("Move right", "right"),
-        ("Edit selected cell", "enter"),
-        ("Cancel / close editor", "escape"),
-    ] {
-        push("grid", action, chord.to_string(), None);
-    }
-
-    if keybindings.vim_mode {
-        for (action, chord) in [
-            ("Move left (vim)", "h"),
-            ("Move down (vim)", "j"),
-            ("Move up (vim)", "k"),
-            ("Move right (vim)", "l"),
-            ("First row (vim)", "g"),
-            ("Last row (vim)", "G"),
-        ] {
-            push("grid", action, chord.to_string(), None);
-        }
-    }
-
     // Remappable notes bindings (active keymap).
     let notes = &keybindings.notes;
     push(
@@ -1364,16 +1350,6 @@ pub fn shortcut_reference(keybindings: &crate::settings::Keybindings) -> Vec<Sho
         notes.new_note.to_string(),
         Some("notes.new"),
     );
-
-    // Draft/prompt editing keys shared by modes.
-    for (action, chord) in [
-        ("Confirm draft / run selection", "enter"),
-        ("Cancel draft / close", "escape"),
-        ("Delete previous character", "backspace"),
-        ("Delete next character", "delete"),
-    ] {
-        push("editing", action, chord.to_string(), None);
-    }
 
     rows
 }

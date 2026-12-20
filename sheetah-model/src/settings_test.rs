@@ -823,7 +823,8 @@ fn keybinding_overrides_apply_from_global_and_workspace_layers() {
 #[test]
 fn keybinding_lookup_and_settings_command() {
     use crate::settings::{
-        BindingId, GridBindingId, NotesBindingId, NotesKeybindings, SettingsCommand,
+        BindingId, GridBindingId, NotesBindingId, NotesKeybindings, SettingsAction,
+        SettingsCommand, SettingsScope,
     };
 
     let mut settings = Settings::default();
@@ -835,25 +836,37 @@ fn keybinding_lookup_and_settings_command() {
     let by_chord = settings.keybindings.lookup_by_chord(&KeyChord::ctrl("p"));
     assert!(by_chord.iter().any(|row| row.action == "Quick switch"));
 
-    settings.apply_settings_command(SettingsCommand::SetBinding {
-        id: BindingId::Grid(GridBindingId::Save),
-        chord: KeyChord::ctrl("s"),
+    settings.apply_settings_command(&SettingsCommand {
+        scope: SettingsScope::Global,
+        action: SettingsAction::SetBinding {
+            id: BindingId::Grid(GridBindingId::Save),
+            chord: KeyChord::ctrl("s"),
+        },
     });
     let save_rows = settings.keybindings.lookup_by_command_id("file.save");
     assert_eq!(save_rows[0].chord, KeyChord::ctrl("s"));
     assert_eq!(save_rows[0].default_chord, KeyChord::plain("s"));
 
-    settings.apply_settings_command(SettingsCommand::ResetBinding {
-        id: BindingId::Grid(GridBindingId::Save),
+    settings.apply_settings_command(&SettingsCommand {
+        scope: SettingsScope::Workspace,
+        action: SettingsAction::ResetBinding {
+            id: BindingId::Grid(GridBindingId::Save),
+        },
     });
     let save_rows = settings.keybindings.lookup_by_command_id("file.save");
     assert_eq!(save_rows[0].chord, KeyChord::plain("s"));
 
-    settings.apply_settings_command(SettingsCommand::SetBinding {
-        id: BindingId::Notes(NotesBindingId::Save),
-        chord: KeyChord::ctrl("shift+s"),
+    settings.apply_settings_command(&SettingsCommand {
+        scope: SettingsScope::Global,
+        action: SettingsAction::SetBinding {
+            id: BindingId::Notes(NotesBindingId::Save),
+            chord: KeyChord::ctrl("shift+s"),
+        },
     });
-    settings.apply_settings_command(SettingsCommand::ResetAllBindings);
+    settings.apply_settings_command(&SettingsCommand {
+        scope: SettingsScope::Global,
+        action: SettingsAction::ResetAllBindings,
+    });
     assert_eq!(
         settings.keybindings.notes.save,
         NotesKeybindings::default().save
