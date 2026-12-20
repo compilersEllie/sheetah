@@ -1898,6 +1898,34 @@ async fn a_stored_sort_for_a_missing_column_is_ignored_on_load() -> Result<()> {
 }
 
 #[tokio::test]
+async fn trashed_table_can_be_restored_and_purged() -> Result<()> {
+    let store = backend();
+    let session = SpreadsheetSession::opened(store.clone()).await?;
+    session.create_table().await?;
+    let removed = session.state().table_id.expect("created table");
+    session.delete_table().await?;
+
+    let trash = session.list_table_trash().await?;
+    assert!(trash.iter().any(|t| t.id == removed));
+
+    session.restore_table_trash(&trash[0].trash_name).await?;
+    assert!(session.list_table_trash().await?.is_empty());
+    assert!(session.state().tables.iter().any(|t| t.id == removed));
+
+    // delete again then purge
+    session.select_table(removed).await?;
+    session.delete_table().await?;
+    let trash = session.list_table_trash().await?;
+    assert_eq!(trash.len(), 1);
+    let removed_count = session
+        .purge_table_trash(Some(&trash[0].trash_name))
+        .await?;
+    assert_eq!(removed_count, 1);
+    assert!(session.list_table_trash().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn removing_a_table_drops_its_stored_views() -> Result<()> {
     let store = backend();
     let session = SpreadsheetSession::opened(store.clone()).await?;

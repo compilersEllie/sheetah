@@ -174,3 +174,11 @@ compensation, not just UI state:
   frontends reach them through `Keybindings::command_for` and dispatch), and the CLI
   `undo`/`redo` subcommands. The notes editor keeps its own `ctrl+z`/`ctrl+y` handling in the
   notes view, untouched by the grid chords.
+
+## Trash (soft-delete)
+
+- Notes: `FileNoteStore` and `BackendNoteStore` soft-delete into trash (file vault `.sheetah-trash/` or reserved backend trash table). `NotesSession` exposes `list_trash`/`restore_trashed`/`purge_trash` and `NotesCommand::ShowTrash`/`RestoreSelectedTrash`/`PurgeSelectedTrash`/`PurgeAllTrash` for UI wiring. In-app note delete remains undoable.
+- Tables: `SpreadsheetSession::delete_table()` soft-deletes by renaming the table to a reserved trash entry (`_sheetah_trash_table__*`) so data/views remain restorable. Session exposes `list_table_trash`/`restore_table_trash`/`purge_table_trash`.
+- CLI: `notes trash|restore|purge` and `tables trash|restore|purge`.
+- TUI: Notes view `Shift+T` opens notes trash; Tables view `Shift+T` opens table trash (`r` restore, `x/X` purge with `y/n` confirm).
+- GPUI: Notes trash button opens a trash panel with note/table trash sections and confirm dialog for permanent delete.
