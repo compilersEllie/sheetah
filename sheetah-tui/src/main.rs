@@ -142,6 +142,9 @@ async fn run_tui(
         kind: "sqlite".to_string(),
         version: "0".to_string(),
         relative_path: settings.database.path.clone(),
+        connection: None,
+        sync: None,
+        cache: None,
     };
     if let Err(error) =
         sheetah_model::frontend::attach_local_workspace(&spreadsheet, &workspace_dir, first_backend)
