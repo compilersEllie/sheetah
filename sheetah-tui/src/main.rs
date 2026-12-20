@@ -460,7 +460,15 @@ async fn handle_app_key(
                 }
             }
         }
-        View::Notes => handle_notes_key(app, key, settings.keybindings.vim_mode).await,
+        View::Notes => {
+            handle_notes_key(
+                app,
+                key,
+                settings.keybindings.vim_mode,
+                &settings.keybindings,
+            )
+            .await
+        }
     };
     sync_workspace_notes(app).await;
     sync_theme_request(app);
@@ -863,6 +871,7 @@ async fn handle_notes_key(
     app: &mut App,
     key: KeyEvent,
     vim_mode: bool,
+    keybindings: &sheetah_model::frontend::Keybindings,
 ) -> Result<bool, Box<dyn Error>> {
     use sheetah_model::notes_command::{self, NotesCommand as ModelNotesCommand};
 
@@ -1004,7 +1013,7 @@ async fn handle_notes_key(
             shift,
             &key_name,
             key_char.as_deref(),
-            &sheetah_model::frontend::Settings::default().keybindings,
+            keybindings,
         )
     });
 
