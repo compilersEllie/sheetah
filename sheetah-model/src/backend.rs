@@ -23,6 +23,10 @@ pub struct BackendOptions {
     pub version: String,
     // Do not store the absolute filepath in the backend itself.
     pub relative_path: PathBuf,
+    /// Optional remote connection reference (no secrets). Used by remote
+    /// backend kinds such as Postgres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<crate::settings::RemoteConnectionConfig>,
 }
 
 impl BackendOptions {
@@ -37,6 +41,7 @@ impl BackendOptions {
             name: "local".to_string(),
             version: "0".to_string(),
             relative_path: path.into(),
+            connection: None,
         }
     }
 }
@@ -488,6 +493,7 @@ mod tests {
                 name: "local".to_string(),
                 version: "0".to_string(),
                 relative_path: PathBuf::from("sheetah.sqlite"),
+                connection: None,
             }
         );
     }

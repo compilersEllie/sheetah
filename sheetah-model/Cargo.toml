@@ -15,9 +15,9 @@ backend-memory = []
 # The SQLite backend wraps the in-memory store, so it implies memory.
 backend-sqlite = ["dep:rusqlite", "backend-memory"]
 backend-csv = []
-# Wave 0 spike: registers the postgres remote backend kind. The data path is
-# intentionally unimplemented; see docs/remote_backends_and_blob_sync.md.
-backend-postgres = []
+# Wave 0 spike: registers the postgres remote backend kind and (when enabled)
+# the minimal sqlx/Postgres connect+snapshot round-trip path.
+backend-postgres = ["dep:sqlx"]
 # Re-export internal modules for the conformance crate (test builds only).
 test-support = []
 
@@ -39,6 +39,7 @@ time = { version = "0.3.55", default-features = false, features = ["std", "serde
 regex = "1"
 regex-syntax = "0.8"
 rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres"], optional = true }
 pulldown-cmark = "0.13.6"
 saphyr = "0.4"
 uuid = { version = "1", features = ["v4", "serde"] }

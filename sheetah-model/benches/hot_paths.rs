@@ -112,6 +112,7 @@ fn seed_flush_backend(path: &std::path::Path, tables: u32) -> (SqliteBackend, Ta
         name: "bench".to_string(),
         version: "0".to_string(),
         relative_path: path.to_path_buf(),
+        connection: None,
     });
     let first_id = futures::executor::block_on(async {
         backend.setup().await.expect("bench backend setup");
@@ -285,6 +286,7 @@ fn hot_paths(c: &mut Criterion) {
             name: "bench".to_string(),
             version: "0".to_string(),
             relative_path: std::path::PathBuf::from(":memory:"),
+            connection: None,
         });
         let table = bench_table("Bench", 4, ROWS);
         let id = table.id();

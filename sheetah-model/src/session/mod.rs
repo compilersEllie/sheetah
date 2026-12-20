@@ -957,6 +957,7 @@ impl SpreadsheetSession {
                     name: name.to_string(),
                     version: "0".to_string(),
                     relative_path,
+                    connection: None,
                 },
             )
             .await?;

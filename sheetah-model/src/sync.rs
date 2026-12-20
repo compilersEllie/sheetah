@@ -172,7 +172,6 @@ pub async fn export_backend_snapshot(backend: &dyn Backend) -> Result<BackendSna
         active_table: backend.active_table().await?,
     })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
