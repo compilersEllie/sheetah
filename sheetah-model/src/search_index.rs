@@ -243,6 +243,45 @@ fn contains_chars(haystack: &[char], needle_chars: &[char]) -> bool {
         .any(|window| window == needle_chars)
 }
 
+/// Count and perform replacements for a parsed query in `haystack`.
+/// Literal matches case-insensitively (consistent with search). Regex uses
+/// the pattern as written. When `expand_captures` is true, regex
+/// replacements expand `$1`/`${name}` capture references.
+pub fn replace_matches(
+    query: &SearchQuery,
+    haystack: &str,
+    replacement: &str,
+    expand_captures: bool,
+) -> Result<(String, usize), String> {
+    if matches!(query, SearchQuery::Literal(n) if n.is_empty()) {
+        return Ok((haystack.to_string(), 0));
+    }
+    let regex = match query {
+        SearchQuery::Regex(pattern) => regex::Regex::new(pattern).map_err(|e| e.to_string())?,
+        SearchQuery::Literal(needle) => {
+            regex::Regex::new(&format!("(?i){}", regex::escape(needle)))
+                .map_err(|e| e.to_string())?
+        }
+    };
+    if regex.find(haystack).is_none() {
+        return Ok((haystack.to_string(), 0));
+    }
+    let mut count = 0usize;
+    let new = if expand_captures && matches!(query, SearchQuery::Regex(_)) {
+        let out = regex.replace_all(haystack, replacement).into_owned();
+        count = regex.find_iter(haystack).count();
+        out
+    } else {
+        regex
+            .replace_all(haystack, |_caps: &regex::Captures<'_>| {
+                count += 1;
+                replacement.to_string()
+            })
+            .into_owned()
+    };
+    Ok((new, count))
+}
+
 /// A literal substring that every match of `pattern` must contain, if the
 /// pattern has an obvious one. Walks the Hir: concatenation children and
 /// min-≥1 repetitions are mandatory, captures are transparent, alternations

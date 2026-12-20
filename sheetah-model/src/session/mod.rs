@@ -161,6 +161,8 @@ pub struct SpreadsheetState {
     pub can_redo: bool,
     /// Show advanced/debug-only commands in palettes.
     pub show_advanced_commands: bool,
+    /// Active specialised replace session, if open.
+    pub replace: Option<ReplaceSession>,
 }
 
 /// One table in one workspace backend.
@@ -169,6 +171,19 @@ pub struct WorkspaceTable {
     pub backend: String,
     pub table_id: TableId,
     pub name: String,
+}
+
+/// State for the specialised find/replace UI.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReplaceSession {
+    pub query: String,
+    pub replacement: String,
+    pub scope: crate::command::ReplaceScope,
+    pub mode: crate::command::ReplaceMode,
+    pub regex_capture_groups: bool,
+    pub current: Option<CellHit>,
+    pub match_count: usize,
+    pub status: String,
 }
 
 /// One cell matching a `search_cells` query. `row` is a stored row index
@@ -439,6 +454,116 @@ pub(super) enum Guard {
     Rename,
 }
 
+fn count_replace_matches_in_state(state: &SpreadsheetState, replace: &ReplaceSession) -> usize {
+    use crate::search_index::{parse_search_query, replace_matches};
+    if replace.query.is_empty() {
+        return 0;
+    }
+    let query = parse_search_query(&replace.query);
+    let mut count = 0usize;
+    for (row, row_cells) in state.cells.iter().enumerate() {
+        for (column, text) in row_cells.iter().enumerate() {
+            let is_formula = state.formulas.contains_key(&(column as u32, row as u32));
+            let include = match replace.mode {
+                crate::command::ReplaceMode::Values => !is_formula,
+                crate::command::ReplaceMode::Formulas => is_formula,
+                crate::command::ReplaceMode::Both => true,
+            };
+            if !include {
+                continue;
+            }
+            let source = if is_formula {
+                state
+                    .formulas
+                    .get(&(column as u32, row as u32))
+                    .cloned()
+                    .unwrap_or_else(|| text.clone())
+            } else {
+                text.clone()
+            };
+            if let Ok((_new, n)) = replace_matches(&query, &source, "", false) {
+                if n > 0 {
+                    count += 1;
+                }
+            }
+        }
+    }
+    count
+}
+
+fn find_next_replace_match(
+    state: &SpreadsheetState,
+    replace: &ReplaceSession,
+    start: Option<(u32, u32)>,
+    wrap: bool,
+) -> Option<CellHit> {
+    use crate::search_index::{parse_search_query, replace_matches};
+    if replace.query.is_empty() {
+        return None;
+    }
+    let query = parse_search_query(&replace.query);
+    let mut positions: Vec<(u32, u32, String)> = Vec::new();
+    for (row, row_cells) in state.cells.iter().enumerate() {
+        for (column, text) in row_cells.iter().enumerate() {
+            let is_formula = state.formulas.contains_key(&(column as u32, row as u32));
+            let include = match replace.mode {
+                crate::command::ReplaceMode::Values => !is_formula,
+                crate::command::ReplaceMode::Formulas => is_formula,
+                crate::command::ReplaceMode::Both => true,
+            };
+            if !include {
+                continue;
+            }
+            let source = if is_formula {
+                state
+                    .formulas
+                    .get(&(column as u32, row as u32))
+                    .cloned()
+                    .unwrap_or_else(|| text.clone())
+            } else {
+                text.clone()
+            };
+            if let Ok((_new, n)) = replace_matches(&query, &source, "", false) {
+                if n > 0 {
+                    positions.push((column as u32, row as u32, source));
+                }
+            }
+        }
+    }
+    if positions.is_empty() {
+        return None;
+    }
+    let start_index = if let Some((c, r)) = start {
+        positions
+            .iter()
+            .position(|(cc, rr, _)| *cc == c && *rr == r)
+            .map(|i| i + 1)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    if start_index < positions.len() {
+        let (column, row, text) = positions[start_index].clone();
+        return Some(CellHit { column, row, text });
+    }
+    if wrap {
+        let (column, row, text) = positions[0].clone();
+        return Some(CellHit { column, row, text });
+    }
+    None
+}
+
+fn select_replace_hit(state: &mut SpreadsheetState, hit: &CellHit) {
+    if let Some(display_row) = state.row_order.iter().position(|row| *row == hit.row) {
+        state.selected = Pos {
+            column: Index::new(hit.column),
+            row: Index::new(display_row as u32),
+        };
+        state.editing = false;
+        state.draft.clear();
+    }
+}
+
 /// A workspace attached to a session for backend switching and management:
 /// the shared multi-backend workspace plus its directory (where the
 /// workspace config file persists, when the frontend has one).
@@ -544,6 +669,7 @@ impl SpreadsheetSession {
                 can_undo: false,
                 can_redo: false,
                 show_advanced_commands: false,
+                replace: None,
             })),
             epochs: Arc::new(Mutex::new(Epochs::default())),
             workspace: Arc::new(Mutex::new(None)),
@@ -3400,6 +3526,424 @@ impl SpreadsheetSession {
         hits
     }
 
+    fn begin_replace(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        state.replace = Some(ReplaceSession {
+            query: String::new(),
+            replacement: String::new(),
+            scope: crate::command::ReplaceScope::Next,
+            mode: crate::command::ReplaceMode::Values,
+            regex_capture_groups: true,
+            current: None,
+            match_count: 0,
+            status: "replace: ready".to_string(),
+        });
+    }
+
+    fn close_replace(&self) {
+        self.state.lock().expect("session state lock").replace = None;
+    }
+
+    fn set_replace_query(&self, text: String) {
+        let mut state = self.state.lock().expect("session state lock");
+        if let Some(replace) = state.replace.as_mut() {
+            replace.query = text;
+            replace.current = None;
+        }
+        let count = state
+            .replace
+            .as_ref()
+            .map(|r| count_replace_matches_in_state(&state, r))
+            .unwrap_or(0);
+        if let Some(r) = state.replace.as_mut() {
+            r.match_count = count;
+            r.status = format!("replace: {count} match(es)");
+        }
+    }
+
+    fn set_replace_replacement(&self, text: String) {
+        let mut state = self.state.lock().expect("session state lock");
+        if let Some(replace) = state.replace.as_mut() {
+            replace.replacement = text;
+        }
+    }
+
+    fn set_replace_scope(&self, scope: crate::command::ReplaceScope) {
+        let mut state = self.state.lock().expect("session state lock");
+        if let Some(replace) = state.replace.as_mut() {
+            replace.scope = scope;
+        }
+        let count = state
+            .replace
+            .as_ref()
+            .map(|r| count_replace_matches_in_state(&state, r))
+            .unwrap_or(0);
+        if let Some(r) = state.replace.as_mut() {
+            r.match_count = count;
+            r.status = format!("replace: {count} match(es)");
+        }
+    }
+
+    fn set_replace_mode(&self, mode: crate::command::ReplaceMode) {
+        let mut state = self.state.lock().expect("session state lock");
+        if let Some(replace) = state.replace.as_mut() {
+            replace.mode = mode;
+            replace.current = None;
+        }
+        let count = state
+            .replace
+            .as_ref()
+            .map(|r| count_replace_matches_in_state(&state, r))
+            .unwrap_or(0);
+        if let Some(r) = state.replace.as_mut() {
+            r.match_count = count;
+            r.status = format!("replace: {count} match(es)");
+        }
+    }
+
+    fn toggle_replace_capture_groups(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        if let Some(replace) = state.replace.as_mut() {
+            replace.regex_capture_groups = !replace.regex_capture_groups;
+        }
+    }
+
+    fn replace_find_next(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        let Some(replace) = state.replace.clone() else {
+            return;
+        };
+        let start = replace.current.as_ref().map(|hit| (hit.column, hit.row));
+        let found = find_next_replace_match(&state, &replace, start, true);
+        if let Some(hit) = found {
+            select_replace_hit(&mut state, &hit);
+            if let Some(r) = state.replace.as_mut() {
+                r.current = Some(hit);
+                r.status = "replace: match selected".to_string();
+            }
+        } else if let Some(r) = state.replace.as_mut() {
+            r.current = None;
+            r.status = "replace: no matches".to_string();
+        }
+    }
+
+    fn replace_skip(&self) {
+        let mut state = self.state.lock().expect("session state lock");
+        let Some(replace) = state.replace.clone() else {
+            return;
+        };
+        let start = replace.current.as_ref().map(|hit| (hit.column, hit.row));
+        let found = find_next_replace_match(&state, &replace, start, true);
+        if let Some(hit) = found {
+            select_replace_hit(&mut state, &hit);
+            if let Some(r) = state.replace.as_mut() {
+                r.current = Some(hit);
+            }
+        } else if let Some(r) = state.replace.as_mut() {
+            r.current = None;
+            r.status = "replace: no more matches".to_string();
+        }
+    }
+
+    async fn replace_current(&self) -> Result<()> {
+        let (replace, hit) = {
+            let state = self.state.lock().expect("session state lock");
+            let Some(replace) = state.replace.clone() else {
+                return Ok(());
+            };
+            let Some(hit) = replace.current.clone() else {
+                return Ok(());
+            };
+            (replace, hit)
+        };
+        self.replace_one_hit(&replace, &hit).await?;
+        self.replace_find_next();
+        Ok(())
+    }
+
+    async fn replace_all(&self) -> Result<()> {
+        let replace = {
+            let state = self.state.lock().expect("session state lock");
+            let Some(replace) = state.replace.clone() else {
+                return Ok(());
+            };
+            replace
+        };
+        // Workspace scope is deferred to a follow-up; apply on active table for now.
+        let status = self.replace_all_in_active_table(&replace).await?;
+        let mut state = self.state.lock().expect("session state lock");
+        let count = state
+            .replace
+            .as_ref()
+            .map(|r| count_replace_matches_in_state(&state, r))
+            .unwrap_or(0);
+        if let Some(r) = state.replace.as_mut() {
+            r.current = None;
+            r.match_count = count;
+            r.status = status;
+        }
+        Ok(())
+    }
+
+    async fn replace_one_hit(&self, replace: &ReplaceSession, hit: &CellHit) -> Result<()> {
+        let (id, rows, new_text) = {
+            let state = self.state.lock().expect("session state lock");
+            let Some(id) = state.table_id else {
+                return Ok(());
+            };
+            let rows = state.cells.len() as u32;
+            let Some(text) = state
+                .cells
+                .get(hit.row as usize)
+                .and_then(|r| r.get(hit.column as usize))
+            else {
+                return Ok(());
+            };
+            let query = crate::search_index::parse_search_query(&replace.query);
+            let (new_text, n) = crate::search_index::replace_matches(
+                &query,
+                text,
+                &replace.replacement,
+                replace.regex_capture_groups,
+            )
+            .map_err(|e| SheetahError::BackendError(e))?;
+            if n == 0 || new_text == *text {
+                return Ok(());
+            }
+            (id, rows, new_text)
+        };
+        let expected = self.bump(Guard::Data);
+        let backend = self.backend().await;
+        let mut guard = backend.write().await;
+        let schemas = current_column_schemas(&*guard, id).await?;
+        let schema = schemas
+            .get(hit.column as usize)
+            .copied()
+            .ok_or_else(|| SheetahError::BackendError("missing schema".to_string()))?;
+        let is_formula = new_text.starts_with('=');
+        let needs_column = is_formula
+            || (!new_text.is_empty()
+                && schema.source == crate::schema::SchemaSource::Inferred
+                && matches!(
+                    schema.kind,
+                    crate::schema::ColumnKind::Text | crate::schema::ColumnKind::Number(_)
+                ));
+        let column_values_vec: Vec<Box<dyn Value>> = if needs_column {
+            column_values(&*guard, id, hit.column, rows).await?
+        } else {
+            Vec::new()
+        };
+        let value = if is_formula {
+            formula_for_edit(&*guard, id, schema, &new_text, &column_values_vec).await?
+        } else {
+            value_for_edit(schema, &new_text, &column_values_vec)?
+        };
+        let pos = Pos {
+            column: Index::new(hit.column),
+            row: Index::new(hit.row),
+        };
+        guard.set_cell(id, &pos, value).await?;
+        let _report = recalculate(&mut *guard, id).await?;
+        guard.flush().await?;
+        let loaded = load_table(&mut *guard, id).await?;
+        drop(guard);
+        self.try_apply(Guard::Data, expected, |state| {
+            if state.table_id != Some(id) {
+                return;
+            }
+            let selected_stored = state.stored_row(state.selected.row.raw());
+            let selected_column = state.selected.column;
+            state.cells = loaded.cells;
+            state.cells_version += 1;
+            state.cell_search_hits.clear();
+            state.formulas = loaded.formulas;
+            state.column_field_ids = loaded.column_field_ids;
+            state.column_names = loaded.column_names;
+            state.column_schemas = loaded.column_schemas;
+            state.views = loaded.views;
+            state.active_view = loaded.active_view;
+            state.next_field_id = loaded.next_field_id;
+            state.sort = state
+                .active_view_definition()
+                .and_then(|view| restored_sort(view, &state.column_field_ids));
+            state.filters = state
+                .active_view_definition()
+                .map(|view| restored_filters(view, &state.column_field_ids))
+                .unwrap_or_default();
+            state.row_order = (0..state.cells.len() as u32).collect();
+            recompute_row_order(state);
+            let cols = state.cells.first().map_or(0, Vec::len) as u32;
+            let rows = state.row_order.len() as u32;
+            let display_row = state
+                .row_order
+                .iter()
+                .position(|row| *row == selected_stored)
+                .unwrap_or(0) as u32;
+            state.selected = Pos {
+                column: Index::new(selected_column.raw().min(cols.saturating_sub(1))),
+                row: Index::new(display_row.min(rows.saturating_sub(1))),
+            };
+            state.editing = false;
+            state.draft.clear();
+        });
+        Ok(())
+    }
+
+    async fn replace_all_in_active_table(&self, replace: &ReplaceSession) -> Result<String> {
+        let query = crate::search_index::parse_search_query(&replace.query);
+        let (id, rows, candidates) = {
+            let state = self.state.lock().expect("session state lock");
+            let Some(id) = state.table_id else {
+                return Ok("replace: no table".to_string());
+            };
+            let rows = state.cells.len() as u32;
+            let mut out = Vec::new();
+            for (row, row_cells) in state.cells.iter().enumerate() {
+                for (column, text) in row_cells.iter().enumerate() {
+                    let is_formula = state.formulas.contains_key(&(column as u32, row as u32));
+                    let include = match replace.mode {
+                        crate::command::ReplaceMode::Values => !is_formula,
+                        crate::command::ReplaceMode::Formulas => is_formula,
+                        crate::command::ReplaceMode::Both => true,
+                    };
+                    if !include {
+                        continue;
+                    }
+                    let source = if is_formula {
+                        state
+                            .formulas
+                            .get(&(column as u32, row as u32))
+                            .cloned()
+                            .unwrap_or_else(|| text.clone())
+                    } else {
+                        text.clone()
+                    };
+                    match crate::search_index::replace_matches(
+                        &query,
+                        &source,
+                        &replace.replacement,
+                        replace.regex_capture_groups,
+                    ) {
+                        Ok((new_text, n)) if n > 0 && new_text != source => {
+                            out.push((column as u32, row as u32, is_formula, new_text, n))
+                        }
+                        Ok(_) => {}
+                        Err(e) => return Ok(format!("error: invalid regex: {e}")),
+                    }
+                }
+            }
+            (id, rows, out)
+        };
+        if candidates.is_empty() {
+            return Ok("replace: no matches".to_string());
+        }
+        let expected = self.bump(Guard::Data);
+        let backend = self.backend().await;
+        let mut guard = backend.write().await;
+        let schemas = current_column_schemas(&*guard, id).await?;
+        let mut replaced_cells = 0usize;
+        let mut replaced_occurrences = 0usize;
+        let mut skipped = 0usize;
+        let mut first_error: Option<String> = None;
+        let mut column_cache: std::collections::HashMap<u32, Vec<Box<dyn Value>>> =
+            std::collections::HashMap::new();
+        for (column, row, _is_formula, new_text, n) in &candidates {
+            let Some(schema) = schemas.get(*column as usize).copied() else {
+                skipped += 1;
+                continue;
+            };
+            let is_formula_text = new_text.starts_with('=');
+            let needs_column = is_formula_text
+                || (!new_text.is_empty()
+                    && schema.source == crate::schema::SchemaSource::Inferred
+                    && matches!(
+                        schema.kind,
+                        crate::schema::ColumnKind::Text | crate::schema::ColumnKind::Number(_)
+                    ));
+            if needs_column && !column_cache.contains_key(column) {
+                column_cache.insert(*column, column_values(&*guard, id, *column, rows).await?);
+            }
+            let column_values_vec: &[Box<dyn Value>] =
+                column_cache.get(column).map(Vec::as_slice).unwrap_or(&[]);
+            let value_result = if is_formula_text {
+                formula_for_edit(&*guard, id, schema, new_text, column_values_vec).await
+            } else {
+                value_for_edit(schema, new_text, column_values_vec)
+            };
+            match value_result {
+                Ok(value) => {
+                    guard
+                        .set_cell(
+                            id,
+                            &Pos {
+                                column: Index::new(*column),
+                                row: Index::new(*row),
+                            },
+                            value,
+                        )
+                        .await?;
+                    replaced_cells += 1;
+                    replaced_occurrences += n;
+                }
+                Err(err) => {
+                    skipped += 1;
+                    if first_error.is_none() {
+                        first_error = Some(error_status(&err));
+                    }
+                }
+            }
+        }
+        let _report = recalculate(&mut *guard, id).await?;
+        guard.flush().await?;
+        let loaded = load_table(&mut *guard, id).await?;
+        drop(guard);
+        self.try_apply(Guard::Data, expected, |state| {
+            if state.table_id != Some(id) {
+                return;
+            }
+            let selected_stored = state.stored_row(state.selected.row.raw());
+            let selected_column = state.selected.column;
+            state.cells = loaded.cells;
+            state.cells_version += 1;
+            state.cell_search_hits.clear();
+            state.formulas = loaded.formulas;
+            state.column_field_ids = loaded.column_field_ids;
+            state.column_names = loaded.column_names;
+            state.column_schemas = loaded.column_schemas;
+            state.views = loaded.views;
+            state.active_view = loaded.active_view;
+            state.next_field_id = loaded.next_field_id;
+            state.sort = state
+                .active_view_definition()
+                .and_then(|view| restored_sort(view, &state.column_field_ids));
+            state.filters = state
+                .active_view_definition()
+                .map(|view| restored_filters(view, &state.column_field_ids))
+                .unwrap_or_default();
+            state.row_order = (0..state.cells.len() as u32).collect();
+            recompute_row_order(state);
+            let cols = state.cells.first().map_or(0, Vec::len) as u32;
+            let rows_len = state.row_order.len() as u32;
+            let display_row = state
+                .row_order
+                .iter()
+                .position(|row| *row == selected_stored)
+                .unwrap_or(0) as u32;
+            state.selected = Pos {
+                column: Index::new(selected_column.raw().min(cols.saturating_sub(1))),
+                row: Index::new(display_row.min(rows_len.saturating_sub(1))),
+            };
+        });
+        Ok(if skipped == 0 {
+            format!("replaced {replaced_occurrences} occurrence(s) in {replaced_cells} cell(s)")
+        } else {
+            format!(
+                "replaced {replaced_occurrences} occurrence(s) in {replaced_cells} cell(s), skipped {skipped}: {}",
+                first_error.unwrap_or_else(|| "validation error".to_string())
+            )
+        })
+    }
+
     /// Capture the full restore point of `table_id` from the active backend:
     /// table metadata, typed cells over the full rect, stored views and the
     /// active view, tags, and the backend's active table id. `None` when the
@@ -4200,6 +4744,17 @@ impl SpreadsheetSession {
                     return Ok(Some(Command::Commit));
                 }
             }
+            Command::BeginReplace => self.begin_replace(),
+            Command::ReplaceClose => self.close_replace(),
+            Command::ReplaceSetQuery(text) => self.set_replace_query(text),
+            Command::ReplaceSetReplacement(text) => self.set_replace_replacement(text),
+            Command::ReplaceSetScope(scope) => self.set_replace_scope(scope),
+            Command::ReplaceSetMode(mode) => self.set_replace_mode(mode),
+            Command::ReplaceToggleCaptureGroups => self.toggle_replace_capture_groups(),
+            Command::ReplaceFindNext => self.replace_find_next(),
+            Command::ReplaceCurrent => self.replace_current().await?,
+            Command::ReplaceSkip => self.replace_skip(),
+            Command::ReplaceAll => self.replace_all().await?,
             // `dispatch` handles Quit before a command reaches this point.
             Command::Quit => {}
             Command::Tree(_) => {
