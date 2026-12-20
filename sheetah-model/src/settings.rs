@@ -41,6 +41,8 @@ pub struct Settings {
     pub files: FilesSettings,
     pub editor: EditorSettings,
     pub keybindings: Keybindings,
+    pub replace: ReplaceSettings,
+    pub debug: DebugSettings,
     /// Workspace directory chosen in settings, if any. The
     /// `SHEETAH_WORKSPACE_DIR` environment variable overrides it; with
     /// neither set, the working directory is the workspace.
@@ -476,6 +478,31 @@ impl ColorMode {
 pub struct FilesSettings {
     /// How path answers (workspace directory, CSV import/export) are picked.
     pub file_picker: FilePickerMode,
+}
+
+/// Find/replace defaults shared by the frontends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReplaceSettings {
+    /// Expand capture groups in regex replacements (`$1`, `${name}`).
+    /// Default is enabled (Perl-style replacement semantics on Rust regex).
+    pub regex_capture_groups: bool,
+}
+
+impl Default for ReplaceSettings {
+    fn default() -> Self {
+        Self {
+            regex_capture_groups: true,
+        }
+    }
+}
+
+/// Debug/developer settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DebugSettings {
+    /// Show advanced/debug-only commands in palettes.
+    pub show_advanced_commands: bool,
 }
 
 /// How a frontend asks the user for a file or folder path.
