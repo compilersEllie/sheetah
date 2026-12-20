@@ -511,6 +511,17 @@ pub struct NotesSettings {
     /// Uid (hyphenated UUID string) of the last selected note, restored on
     /// launch when it still exists in the vault. `None` until a note is opened.
     pub last_opened: Option<String>,
+    /// User-specific bookmarked note uids (workspace-level in effect: uids are
+    /// vault-local). Stored outside note files.
+    #[serde(default)]
+    pub bookmarked: Vec<String>,
+    /// User-specific pinned note uids (device-local preference). Bookmarked
+    /// notes default to pinned unless explicitly unpinned.
+    #[serde(default)]
+    pub pinned: Vec<String>,
+    /// Bookmarked note uids the user explicitly unpinned on this device.
+    #[serde(default)]
+    pub unpinned_bookmarks: Vec<String>,
 }
 
 impl Default for NotesSettings {
@@ -519,6 +530,9 @@ impl Default for NotesSettings {
             store: NoteStoreKind::default(),
             vault_path: PathBuf::from(DEFAULT_NOTES_ROOT),
             last_opened: None,
+            bookmarked: Vec::new(),
+            pinned: Vec::new(),
+            unpinned_bookmarks: Vec::new(),
         }
     }
 }
@@ -860,6 +874,29 @@ pub struct NotesKeybindings {
     pub quick_switch: KeyChord,
     pub full_text_search: KeyChord,
     pub new_note: KeyChord,
+    /// Open a random visible note (notes list mode).
+    #[serde(default = "NotesKeybindings::default_random_note")]
+    pub random_note: KeyChord,
+    /// Toggle the bookmarked tag on the selected note (notes list mode).
+    #[serde(default = "NotesKeybindings::default_toggle_bookmark")]
+    pub toggle_bookmark: KeyChord,
+    /// Toggle pin for the selected note on this device (notes list mode).
+    #[serde(default = "NotesKeybindings::default_toggle_pin")]
+    pub toggle_pin: KeyChord,
+}
+
+impl NotesKeybindings {
+    fn default_random_note() -> KeyChord {
+        KeyChord::plain("r")
+    }
+
+    fn default_toggle_bookmark() -> KeyChord {
+        KeyChord::plain("b")
+    }
+
+    fn default_toggle_pin() -> KeyChord {
+        KeyChord::plain("p")
+    }
 }
 
 impl Default for NotesKeybindings {
@@ -869,6 +906,9 @@ impl Default for NotesKeybindings {
             quick_switch: KeyChord::ctrl("p"),
             full_text_search: KeyChord::ctrl("f"),
             new_note: KeyChord::plain("n"),
+            random_note: Self::default_random_note(),
+            toggle_bookmark: Self::default_toggle_bookmark(),
+            toggle_pin: Self::default_toggle_pin(),
         }
     }
 }
