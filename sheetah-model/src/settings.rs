@@ -499,6 +499,15 @@ impl NoteStoreKind {
     }
 }
 
+/// Per-user bookmark/pin state stored in the workspace config file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NoteUserState {
+    pub bookmarked: Vec<String>,
+    pub pinned: Vec<String>,
+    pub unpinned_bookmarks: Vec<String>,
+}
+
 /// Notes vault location and the last-opened note within it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -511,17 +520,10 @@ pub struct NotesSettings {
     /// Uid (hyphenated UUID string) of the last selected note, restored on
     /// launch when it still exists in the vault. `None` until a note is opened.
     pub last_opened: Option<String>,
-    /// User-specific bookmarked note uids (workspace-level in effect: uids are
-    /// vault-local). Stored outside note files.
+    /// Per-user note bookmark/pin state keyed by local user name. Stored in
+    /// the workspace config file so bookmark state syncs across devices.
     #[serde(default)]
-    pub bookmarked: Vec<String>,
-    /// User-specific pinned note uids (device-local preference). Bookmarked
-    /// notes default to pinned unless explicitly unpinned.
-    #[serde(default)]
-    pub pinned: Vec<String>,
-    /// Bookmarked note uids the user explicitly unpinned on this device.
-    #[serde(default)]
-    pub unpinned_bookmarks: Vec<String>,
+    pub user_state: std::collections::BTreeMap<String, NoteUserState>,
 }
 
 impl Default for NotesSettings {
@@ -530,9 +532,31 @@ impl Default for NotesSettings {
             store: NoteStoreKind::default(),
             vault_path: PathBuf::from(DEFAULT_NOTES_ROOT),
             last_opened: None,
-            bookmarked: Vec::new(),
-            pinned: Vec::new(),
-            unpinned_bookmarks: Vec::new(),
+            user_state: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl NotesSettings {
+    /// Local user key for per-user workspace note state.
+    pub fn local_user_key() -> String {
+        std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "user".to_owned())
+    }
+
+    pub fn note_user_state(&self, user: &str) -> NoteUserState {
+        self.user_state.get(user).cloned().unwrap_or_default()
+    }
+
+    pub fn set_note_user_state(&mut self, user: String, state: NoteUserState) {
+        if state.bookmarked.is_empty()
+            && state.pinned.is_empty()
+            && state.unpinned_bookmarks.is_empty()
+        {
+            self.user_state.remove(&user);
+        } else {
+            self.user_state.insert(user, state);
         }
     }
 }

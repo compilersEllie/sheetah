@@ -1095,24 +1095,26 @@ async fn handle_notes_key(
             }
             KeyCode::Char('b') => {
                 app.workspace.notes().toggle_bookmark();
-                let bookmarked = app.workspace.notes().bookmark_uids();
-                let pinned = app.workspace.notes().pinned_uids();
-                let unpinned = app.workspace.notes().unpinned_bookmark_uids();
-                sheetah_model::frontend::Settings::update_global(|s| {
-                    s.notes.bookmarked = bookmarked;
-                    s.notes.pinned = pinned;
-                    s.notes.unpinned_bookmarks = unpinned;
+                let state = app.workspace.notes().note_user_state();
+                let dir = app
+                    .workspace_dir
+                    .clone()
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |s| {
+                    let user = sheetah_model::frontend::NotesSettings::local_user_key();
+                    s.notes.set_note_user_state(user, state);
                 });
             }
             KeyCode::Char('p') => {
                 app.workspace.notes().toggle_pin();
-                let bookmarked = app.workspace.notes().bookmark_uids();
-                let pinned = app.workspace.notes().pinned_uids();
-                let unpinned = app.workspace.notes().unpinned_bookmark_uids();
-                sheetah_model::frontend::Settings::update_global(|s| {
-                    s.notes.bookmarked = bookmarked;
-                    s.notes.pinned = pinned;
-                    s.notes.unpinned_bookmarks = unpinned;
+                let state = app.workspace.notes().note_user_state();
+                let dir = app
+                    .workspace_dir
+                    .clone()
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |s| {
+                    let user = sheetah_model::frontend::NotesSettings::local_user_key();
+                    s.notes.set_note_user_state(user, state);
                 });
             }
             KeyCode::Char('r') => {
