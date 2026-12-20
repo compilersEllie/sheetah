@@ -156,9 +156,19 @@ impl Workspace {
     /// Open a workspace containing exactly the backends listed in `config`,
     /// each created through the registered backend kinds and set up before the
     /// workspace is returned. An unknown kind or duplicate name is an error.
+    ///
+    /// Remote backend configs are validated (no secrets, cache path/mode
+    /// required) but cannot be mounted without a remote driver in this build.
     pub async fn open_config(config: &WorkspaceConfig) -> Result<Self> {
         let mut workspace = Self::new();
         for backend in &config.backends {
+            let backend = backend.clone().normalized()?;
+            if backend.is_remote() {
+                return Err(SheetahError::SettingsError(format!(
+                    "backend '{}': remote backend kind '{}' is configured but cannot be mounted in this build (remote driver unavailable)",
+                    backend.name, backend.kind
+                )));
+            }
             workspace
                 .create_backend(backend.kind.clone(), backend.options())
                 .await?;

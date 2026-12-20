@@ -816,3 +816,88 @@ async fn config_round_trips_live_backends() -> Result<()> {
     assert!(backends.contains_key("beta"));
     Ok(())
 }
+
+#[tokio::test]
+async fn open_config_rejects_remote_config_without_driver_safely() {
+    use crate::settings::{CacheConfig, CacheMode, RemoteConnectionConfig, SyncPolicy};
+    let config = crate::settings::WorkspaceConfig {
+        settings: Default::default(),
+        backends: vec![crate::settings::BackendConfig {
+            name: "remote".to_string(),
+            kind: "postgres".to_string(),
+            version: "0".to_string(),
+            relative_path: PathBuf::from("remote.sqlite"),
+            connection: Some(RemoteConnectionConfig {
+                host: "localhost".to_string(),
+                port: 5432,
+                database: "sheetah".to_string(),
+                user: "sheetah".to_string(),
+                password_env: Some("SHEETAH_DB_PASSWORD".to_string()),
+                ssl_mode: None,
+                params: std::collections::BTreeMap::new(),
+            }),
+            sync: Some(SyncPolicy {
+                mode: Default::default(),
+                pull_on_open: false,
+                push_on_flush: false,
+                conflict: Default::default(),
+            }),
+            cache: Some(CacheConfig {
+                mode: CacheMode::Sqlite,
+                path: None,
+            }),
+        }],
+    };
+
+    let err = match Workspace::open_config(&config).await {
+        Ok(_) => panic!("remote config should not mount without a driver"),
+        Err(err) => err,
+    };
+    assert!(matches!(err, SheetahError::SettingsError(_)));
+    let msg = err.to_string();
+    assert!(msg.contains("cannot be mounted"));
+    assert!(msg.contains("postgres"));
+}
+
+#[tokio::test]
+async fn open_config_rejects_invalid_remote_config() {
+    use crate::settings::{CacheConfig, CacheMode, RemoteConnectionConfig, SyncPolicy};
+    let config = crate::settings::WorkspaceConfig {
+        settings: Default::default(),
+        backends: vec![crate::settings::BackendConfig {
+            name: "remote".to_string(),
+            kind: "postgres".to_string(),
+            version: "0".to_string(),
+            relative_path: PathBuf::from("remote.sqlite"),
+            connection: Some(RemoteConnectionConfig {
+                host: "localhost".to_string(),
+                port: 5432,
+                database: "sheetah".to_string(),
+                user: "sheetah".to_string(),
+                password_env: Some("SHEETAH_DB_PASSWORD".to_string()),
+                ssl_mode: None,
+                params: std::collections::BTreeMap::from([(
+                    "password".to_string(),
+                    "secret".to_string(),
+                )]),
+            }),
+            sync: Some(SyncPolicy {
+                mode: Default::default(),
+                pull_on_open: false,
+                push_on_flush: false,
+                conflict: Default::default(),
+            }),
+            cache: Some(CacheConfig {
+                mode: CacheMode::Sqlite,
+                path: None,
+            }),
+        }],
+    };
+
+    let err = match Workspace::open_config(&config).await {
+        Ok(_) => panic!("invalid remote config should be rejected"),
+        Err(err) => err,
+    };
+    let msg = err.to_string();
+    assert!(msg.contains("secrets must not be stored"));
+}
