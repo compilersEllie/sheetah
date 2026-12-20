@@ -10,7 +10,7 @@
 use crate::note_search::fuzzy_score;
 use crate::session::SpreadsheetState;
 use crate::table::TableId;
-use crate::tree::TreeCommand;
+use crate::tree::{NodeId, TreeCommand};
 use crate::view::ViewId;
 
 /// A platform-neutral key press. Frontends translate their native event into this so the keymap
@@ -111,6 +111,10 @@ pub enum Command {
     /// Switch to a table by its persisted id (a sidebar/tree click); the
     /// keyboard `SelectAdjacentTable` cycles instead.
     SelectTable(TableId),
+    /// Switch to a random table, preferring one other than the active table.
+    RandomTable {
+        exclude: Vec<TableId>,
+    },
     /// Switch to the next or previous view of the active table, wrapping.
     SelectAdjacentView(i32),
     /// Switch to a stored view of the active table by id (a view-list click).
@@ -216,6 +220,10 @@ pub enum Command {
     OpenKeybindingsPanel,
     /// Ask the frontend to exit. GUI frontends may ignore this.
     Quit,
+    /// Select a random file node in the workspace tree.
+    RandomFile {
+        exclude: Vec<NodeId>,
+    },
     /// Run a workspace-tree action. `WorkspaceSession` dispatches these; the spreadsheet
     /// session rejects them.
     Tree(TreeCommand),
@@ -444,6 +452,14 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             context: MultipleTables,
         },
         PaletteEntry {
+            id: "table.random",
+            label: "Random table",
+            command: Command::RandomTable {
+                exclude: Vec::new(),
+            },
+            context: MultipleTables,
+        },
+        PaletteEntry {
             id: "table.switch",
             label: "Switch table…",
             command: Command::BeginMultiStep("table.switch"),
@@ -519,6 +535,14 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             id: "notes.choose_vault",
             label: "Choose notes vault…",
             command: Command::BeginMultiStep("notes.choose_vault"),
+            context: Always,
+        },
+        PaletteEntry {
+            id: "file.random",
+            label: "Random file",
+            command: Command::RandomFile {
+                exclude: Vec::new(),
+            },
             context: Always,
         },
         PaletteEntry {

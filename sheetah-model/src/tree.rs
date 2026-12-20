@@ -201,6 +201,15 @@ impl WorkspaceTree {
         self.backlinks.get(target).into_iter().flatten()
     }
 
+    /// File nodes in stable id order (candidates for random file selection).
+    pub fn file_node_candidates(&self) -> Vec<NodeId> {
+        self.nodes
+            .values()
+            .filter(|node| matches!(node.kind, NodeKind::File(_)))
+            .map(|node| node.id.clone())
+            .collect()
+    }
+
     /// Reconcile the tree with the workspace's live backends and tables.
     ///
     /// Each backend is read once; the tree then receives the minimal set of [`TreeCommand`]s.

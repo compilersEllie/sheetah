@@ -55,6 +55,14 @@ the same commands with the same semantics.
     with `SpreadsheetSession::take_theme_request` after dispatch, swap its palette, and
     persist it — the palette is shell-global rendering state, so, like the Settings
     pickers, the session only records the choice). `InputMode::CommandStep` outranks every editor but the palette.
+  - Random pick commands: `Command::RandomTable { exclude }` (palette `table.random`,
+    "Random table", `MultipleTables`, no default grid key) picks a random table,
+    preferring one other than the active table, respecting excludes, and doing nothing
+    when none remain (no history). `Command::RandomFile { exclude }` (palette
+    `file.random`, "Random file", no default key) is intercepted by `WorkspaceSession`,
+    which picks a file node candidate and stores a pending tree selection for the
+    frontend to consume after dispatch (the spreadsheet session also records a request
+    so the palette follow-up path can be resolved).
 
 ## Rules
 

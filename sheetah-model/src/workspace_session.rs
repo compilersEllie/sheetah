@@ -10,7 +10,7 @@ use crate::note_store::NoteStore;
 use crate::notes_command::NotesCommand;
 use crate::notes_session::NotesSession;
 use crate::session::SpreadsheetSession;
-use crate::tree::{TreeDelta, TreePersistence, WorkspaceTree};
+use crate::tree::{NodeId, TreeDelta, TreePersistence, WorkspaceTree};
 use crate::workspace::Workspace;
 use std::path::Path;
 use std::sync::Arc;
@@ -24,6 +24,8 @@ pub struct WorkspaceSession<N: NoteStore> {
     /// Reserved-table persistence for the tree, when the platform backs the
     /// workspace with a [`Backend`]. `None` keeps the tree in memory.
     tree_store: Option<TreePersistence>,
+    /// A tree node the frontend should select next (e.g. a random file pick).
+    pending_tree_selection: Option<NodeId>,
 }
 
 impl<N: NoteStore> WorkspaceSession<N> {
@@ -34,6 +36,7 @@ impl<N: NoteStore> WorkspaceSession<N> {
             tree: WorkspaceTree::new(),
             pending_tree_deltas: Vec::new(),
             tree_store: None,
+            pending_tree_selection: None,
         }
     }
 
@@ -102,6 +105,21 @@ impl<N: NoteStore> WorkspaceSession<N> {
         std::mem::take(&mut self.pending_tree_deltas)
     }
 
+    /// Take a pending tree-node selection requested by a command (e.g. random file).
+    pub fn take_pending_tree_selection(&mut self) -> Option<NodeId> {
+        self.pending_tree_selection.take()
+    }
+
+    /// Pick a random file node (respecting exclusions) and store it as the pending tree selection.
+    pub fn pick_random_file(&mut self, exclude: &[NodeId]) {
+        let mut candidates = self.tree.file_node_candidates();
+        candidates.retain(|id| !exclude.contains(id));
+        if !candidates.is_empty() {
+            let index = random_index(candidates.len());
+            self.pending_tree_selection = Some(candidates[index].clone());
+        }
+    }
+
     /// Reconcile the local backend's tables into the tree and queue the delta for the UI.
     pub fn sync_tables(&mut self, backend: &str, tables: &[TableSummary]) -> Result<()> {
         let delta = self.tree.sync_tables(backend, tables)?;
@@ -143,6 +161,10 @@ impl<N: NoteStore> WorkspaceSession<N> {
                 }
                 Ok(CommandOutcome::Continue)
             }
+            Command::RandomFile { exclude } => {
+                self.pick_random_file(&exclude);
+                Ok(CommandOutcome::Continue)
+            }
             other => self.spreadsheet.dispatch(other).await,
         }
     }
@@ -172,4 +194,20 @@ impl<N: NoteStore> WorkspaceSession<N> {
         self.notes = notes;
         self.reset_tree();
     }
+}
+
+fn random_index(len: usize) -> usize {
+    if len <= 1 {
+        return 0;
+    }
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64,
+    );
+    (hasher.finish() as usize) % len
 }
