@@ -73,9 +73,9 @@ mod settings;
 #[cfg(test)]
 mod settings_test;
 mod shape;
-pub mod sync;
 #[cfg(test)]
 mod shape_test;
+pub mod sync;
 mod table;
 #[cfg(test)]
 mod table_test;
