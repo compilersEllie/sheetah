@@ -720,11 +720,10 @@ proptest::proptest! {
                 if state.path_prompt.is_some() {
                     let _ = session.dispatch(Command::Cancel).await;
                 }
-                if let Some(step) = &session.state().command_step {
-                    if matches!(step.flow_id, "table.export" | "table.import" | "backend.add" | "workspace.switch" | "workspace.create") {
+                if let Some(step) = &session.state().command_step
+                    && matches!(step.flow_id, "table.export" | "table.import" | "backend.add" | "workspace.switch" | "workspace.create") {
                         let _ = session.dispatch(Command::Cancel).await;
                     }
-                }
                 let state = session.state();
                 assert_state_invariants(&state);
             }
@@ -752,8 +751,8 @@ proptest::proptest! {
                 if state.path_prompt.is_some() {
                     let _ = session.dispatch(Command::Cancel).await;
                 }
-                if let Some(step) = &session.state().command_step {
-                    if matches!(
+                if let Some(step) = &session.state().command_step
+                    && matches!(
                         step.flow_id,
                         "table.export"
                             | "table.import"
@@ -763,7 +762,6 @@ proptest::proptest! {
                     ) {
                         let _ = session.dispatch(Command::Cancel).await;
                     }
-                }
                 assert_state_invariants(&session.state());
             }
             let _ = session.dispatch(Command::Cancel).await;
@@ -998,8 +996,8 @@ proptest::proptest! {
                 if state.path_prompt.is_some() {
                     let _ = session.dispatch(Command::Cancel).await;
                 }
-                if let Some(step) = &session.state().command_step {
-                    if matches!(
+                if let Some(step) = &session.state().command_step
+                    && matches!(
                         step.flow_id,
                         "table.export"
                             | "table.import"
@@ -1009,7 +1007,6 @@ proptest::proptest! {
                     ) {
                         let _ = session.dispatch(Command::Cancel).await;
                     }
-                }
                 assert_state_invariants(&session.state());
             }
             let _ = session.dispatch(Command::Cancel).await;
