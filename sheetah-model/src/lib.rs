@@ -17,156 +17,8 @@ mod content;
 #[cfg(test)]
 mod content_test;
 #[cfg(test)]
-<<<<<<< HEAD
 mod contract_docs_test;
 mod csv;
-||||||| parent of 16ae3f4 (feat(notes): add SAF note store impl and wire Android vault selection)
-mod cursor_test;
-
-mod editor;
-mod error;
-mod executor;
-
-#[cfg(test)]
-mod executor_test;
-pub mod frontend;
-
-#[cfg(test)]
-mod frontend_test;
-
-#[cfg(test)]
-mod editor_test;
-
-mod formula;
-
-#[cfg(test)]
-mod formula_test;
-
-mod optic;
-
-#[cfg(test)]
-mod optic_test;
-
-mod presentation;
-
-#[cfg(test)]
-mod presentation_test;
-
-mod markdown;
-
-#[cfg(test)]
-mod markdown_test;
-
-mod note;
-
-#[cfg(test)]
-mod note_test;
-
-mod note_search;
-
-#[cfg(test)]
-mod note_search_test;
-
-mod note_store;
-pub mod saf_note_store;
-pub mod notes_command;
-mod reference;
-
-#[cfg(test)]
-mod reference_test;
-
-#[cfg(test)]
-mod note_store_test;
-
-mod notes_session;
-
-#[cfg(test)]
-mod notes_session_test;
-
-mod search_index;
-
-#[cfg(test)]
-mod search_index_test;
-
-mod optic_store;
-
-#[cfg(test)]
-mod optic_store_test;
-
-=======
-mod cursor_test;
-
-mod editor;
-mod error;
-mod executor;
-
-#[cfg(test)]
-mod executor_test;
-pub mod frontend;
-
-#[cfg(test)]
-mod frontend_test;
-
-#[cfg(test)]
-mod editor_test;
-
-mod formula;
-
-#[cfg(test)]
-mod formula_test;
-
-mod optic;
-
-#[cfg(test)]
-mod optic_test;
-
-mod presentation;
-
-#[cfg(test)]
-mod presentation_test;
-
-mod markdown;
-
-#[cfg(test)]
-mod markdown_test;
-
-mod note;
-
-#[cfg(test)]
-mod note_test;
-
-mod note_search;
-
-#[cfg(test)]
-mod note_search_test;
-
-mod note_store;
-pub mod notes_command;
-mod reference;
-pub mod saf_note_store;
-
-#[cfg(test)]
-mod reference_test;
-
-#[cfg(test)]
-mod note_store_test;
-
-mod notes_session;
-
-#[cfg(test)]
-mod notes_session_test;
-
-mod search_index;
-
-#[cfg(test)]
-mod search_index_test;
-
-mod optic_store;
-
-#[cfg(test)]
-mod optic_store_test;
-
->>>>>>> 16ae3f4 (feat(notes): add SAF note store impl and wire Android vault selection)
 #[cfg(test)]
 mod csv_test;
 mod cursor;
@@ -190,7 +42,6 @@ mod note_search;
 #[cfg(test)]
 mod note_search_test;
 mod note_store;
-pub mod saf_note_store;
 #[cfg(test)]
 mod note_store_test;
 #[cfg(test)]
@@ -211,6 +62,7 @@ mod presentation_test;
 mod reference;
 #[cfg(test)]
 mod reference_test;
+pub mod saf_note_store;
 mod schema;
 #[cfg(test)]
 mod schema_test;
