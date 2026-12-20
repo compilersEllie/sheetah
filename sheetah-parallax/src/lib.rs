@@ -1219,6 +1219,13 @@ struct Demo {
     rename_target: Option<RenameTarget>,
     /// Last tapped tree entry (file or folder), by index path.
     selected_entry: Option<Vec<usize>>,
+    /// Trash panel visible.
+    show_trash: bool,
+    /// Trash confirm (0 none, 1 purge selected note, 2 purge all notes, 3 purge selected table, 4 purge all tables).
+    trash_confirm: u8,
+    /// Trashed tables snapshot for the trash panel.
+    table_trash: Vec<sheetah_model::frontend::TrashedTable>,
+    table_trash_selected: usize,
     /// Multi-step question + answer command-palette flow, when active.
     palette_flow: Option<PaletteFlow>,
     /// In-flight type conversions with invalid cells (shared error list).
@@ -2263,6 +2270,10 @@ impl Demo {
             show_rename_form: false,
             rename_target: None,
             selected_entry: None,
+            show_trash: false,
+            trash_confirm: 0,
+            table_trash: Vec::new(),
+            table_trash_selected: 0,
             palette_flow: None,
             conversions: Vec::new(),
             next_conversion_id: 0,
@@ -3894,6 +3905,136 @@ impl Demo {
         cx.notify();
     }
 
+    fn open_trash_panel(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        let session = self.workspace.spreadsheet().clone();
+        self.run_on_worker(
+            cx,
+            async move {
+                let _ = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::ShowTrash)
+                    .await;
+                session.list_table_trash().await.unwrap_or_default()
+            },
+            move |this, cx, table_trash| {
+                this.show_trash = true;
+                this.trash_confirm = 0;
+                this.table_trash = table_trash;
+                this.table_trash_selected = 0;
+                cx.notify();
+            },
+        );
+    }
+
+    fn close_trash_panel(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        self.show_trash = false;
+        self.trash_confirm = 0;
+        self.run_on_worker(
+            cx,
+            async move {
+                let _ = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::HideTrash)
+                    .await;
+            },
+            move |_this, cx, ()| {
+                cx.notify();
+            },
+        );
+    }
+
+    fn restore_selected_note_trash(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        let session = self.workspace.spreadsheet().clone();
+        self.run_on_worker(
+            cx,
+            async move {
+                let _ = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::RestoreSelectedTrash)
+                    .await;
+                session.list_table_trash().await.unwrap_or_default()
+            },
+            move |this, cx, table_trash| {
+                this.table_trash = table_trash;
+                this.trash_confirm = 0;
+                cx.notify();
+            },
+        );
+    }
+
+    fn restore_selected_table_trash(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.table_trash.get(self.table_trash_selected) else {
+            return;
+        };
+        let name = entry.trash_name.clone();
+        let session = self.workspace.spreadsheet().clone();
+        self.run_on_worker(
+            cx,
+            async move {
+                let _ = session.restore_table_trash(&name).await;
+                session.list_table_trash().await.unwrap_or_default()
+            },
+            move |this, cx, table_trash| {
+                this.table_trash = table_trash;
+                this.table_trash_selected = this
+                    .table_trash_selected
+                    .min(this.table_trash.len().saturating_sub(1));
+                this.trash_confirm = 0;
+                cx.notify();
+            },
+        );
+    }
+
+    fn confirm_trash_action(&mut self, cx: &mut Context<Self>) {
+        let confirm = self.trash_confirm;
+        self.trash_confirm = 0;
+        let notes = self.workspace.notes().clone();
+        let session = self.workspace.spreadsheet().clone();
+        let table_name = if confirm == 3 {
+            self.table_trash
+                .get(self.table_trash_selected)
+                .map(|t| t.trash_name.clone())
+        } else {
+            None
+        };
+        self.run_on_worker(
+            cx,
+            async move {
+                match confirm {
+                    1 => {
+                        let _ = notes
+                            .dispatch(
+                                sheetah_model::notes_command::NotesCommand::PurgeSelectedTrash,
+                            )
+                            .await;
+                    }
+                    2 => {
+                        let _ = notes
+                            .dispatch(sheetah_model::notes_command::NotesCommand::PurgeAllTrash)
+                            .await;
+                    }
+                    3 => {
+                        if let Some(name) = table_name {
+                            let _ = session.purge_table_trash(Some(&name)).await;
+                        }
+                    }
+                    4 => {
+                        let _ = session.purge_table_trash(None).await;
+                    }
+                    _ => {}
+                }
+                session.list_table_trash().await.unwrap_or_default()
+            },
+            move |this, cx, table_trash| {
+                this.table_trash = table_trash;
+                this.table_trash_selected = this
+                    .table_trash_selected
+                    .min(this.table_trash.len().saturating_sub(1));
+                cx.notify();
+            },
+        );
+    }
+
     /// Delete a drawer target, shared across kinds (notes/sheets/dirs/
     /// files); one click, no separate confirmation panel.
     fn delete_target(&mut self, target: RenameTarget, cx: &mut Context<Self>) {
@@ -4147,6 +4288,253 @@ impl Demo {
         // and unfilled; no offset hack is needed.
         let cursor_line = self.editing_line;
         let mut rows: Vec<AnyElement> = Vec::new();
+        // Trash controls
+        rows.push(
+            div()
+                .flex()
+                .gap_2()
+                .p_2()
+                .child(
+                    div()
+                        .id("open-trash")
+                        .px_3()
+                        .py_1()
+                        .border_1()
+                        .rounded_md()
+                        .child("Trash")
+                        .on_click(cx.listener(|this, _, _, cx| this.open_trash_panel(cx))),
+                )
+                .into_any_element(),
+        );
+        if self.show_trash {
+            let notes_state = self.workspace.notes().state();
+            let mut panel = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .border_1()
+                .rounded_md();
+            panel = panel.child(
+                div().flex().gap_2().child(div().child("Trash")).child(
+                    div()
+                        .id("close-trash")
+                        .px_2()
+                        .py_1()
+                        .border_1()
+                        .rounded_md()
+                        .child("Close")
+                        .on_click(cx.listener(|this, _, _, cx| this.close_trash_panel(cx))),
+                ),
+            );
+            panel = panel.child(div().child("Notes"));
+            if notes_state.trash.is_empty() {
+                panel = panel.child(div().child("(empty)"));
+            } else {
+                for (i, entry) in notes_state.trash.iter().enumerate() {
+                    let selected = i == notes_state.trash_selected;
+                    let label = format!(
+                        "{} {} {}",
+                        if selected { ">" } else { " " },
+                        entry.note_name.clone().unwrap_or_else(|| "?".to_owned()),
+                        entry.title.clone().unwrap_or_default()
+                    );
+                    let mut row = div()
+                        .id(ElementId::named_usize("trash-note", i))
+                        .px_2()
+                        .py_1()
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let notes = this.workspace.notes().clone();
+                            this.run_on_worker(
+                                cx,
+                                async move {
+                                    let _ = notes
+                                        .dispatch(
+                                            sheetah_model::notes_command::NotesCommand::SelectTrash(
+                                                i,
+                                            ),
+                                        )
+                                        .await;
+                                },
+                                move |_this, cx, ()| {
+                                    cx.notify();
+                                },
+                            );
+                        }));
+                    if selected {
+                        row = row
+                            .bg(cx.theme().colors.primary)
+                            .text_color(cx.theme().colors.primary_foreground);
+                    }
+                    panel = panel.child(row);
+                }
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("restore-note-trash")
+                                .px_2()
+                                .py_1()
+                                .border_1()
+                                .rounded_md()
+                                .child("Restore")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.restore_selected_note_trash(cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("purge-note-trash")
+                                .px_2()
+                                .py_1()
+                                .border_1()
+                                .rounded_md()
+                                .child("Purge")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.trash_confirm = 1;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("purge-all-note-trash")
+                                .px_2()
+                                .py_1()
+                                .border_1()
+                                .rounded_md()
+                                .child("Purge all")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.trash_confirm = 2;
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+            panel = panel.child(div().mt_2().child("Tables"));
+            if self.table_trash.is_empty() {
+                panel = panel.child(div().child("(empty)"));
+            } else {
+                for (i, entry) in self.table_trash.iter().enumerate() {
+                    let selected = i == self.table_trash_selected;
+                    let label = format!(
+                        "{} {} {}",
+                        if selected { ">" } else { " " },
+                        entry.table_name,
+                        entry.trash_name
+                    );
+                    let mut row = div()
+                        .id(ElementId::named_usize("trash-table", i))
+                        .px_2()
+                        .py_1()
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.table_trash_selected = i;
+                            cx.notify();
+                        }));
+                    if selected {
+                        row = row
+                            .bg(cx.theme().colors.primary)
+                            .text_color(cx.theme().colors.primary_foreground);
+                    }
+                    panel = panel.child(row);
+                }
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("restore-table-trash")
+                                .px_2()
+                                .py_1()
+                                .border_1()
+                                .rounded_md()
+                                .child("Restore table")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.restore_selected_table_trash(cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("purge-table-trash")
+                                .px_2()
+                                .py_1()
+                                .border_1()
+                                .rounded_md()
+                                .child("Purge table")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.trash_confirm = 3;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("purge-all-table-trash")
+                                .px_2()
+                                .py_1()
+                                .border_1()
+                                .rounded_md()
+                                .child("Purge all tables")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.trash_confirm = 4;
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+            if self.trash_confirm != 0 {
+                let msg = match self.trash_confirm {
+                    1 => "Permanently delete selected trashed note?",
+                    2 => "Permanently delete ALL trashed notes?",
+                    3 => "Permanently delete selected trashed table?",
+                    _ => "Permanently delete ALL trashed tables?",
+                };
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .border_1()
+                        .rounded_md()
+                        .child(div().child(msg))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("trash-cancel")
+                                        .px_2()
+                                        .py_1()
+                                        .border_1()
+                                        .rounded_md()
+                                        .child("Cancel")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.trash_confirm = 0;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("trash-confirm")
+                                        .px_2()
+                                        .py_1()
+                                        .border_1()
+                                        .rounded_md()
+                                        .child("Delete permanently")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm_trash_action(cx)
+                                        })),
+                                ),
+                        ),
+                );
+            }
+            rows.push(panel.into_any_element());
+        }
         let source_lines: Vec<&str> = source.lines().collect();
         let mut ix = 0;
         while ix < source_lines.len() {

@@ -182,3 +182,4 @@ compensation, not just UI state:
 - CLI: `notes trash|restore|purge` and `tables trash|restore|purge`.
 - TUI: Notes view `Shift+T` opens notes trash; Tables view `Shift+T` opens table trash (`r` restore, `x/X` purge with `y/n` confirm).
 - GPUI: Notes trash button opens a trash panel with note/table trash sections and confirm dialog for permanent delete.
+- Parallax: Notes view Trash button opens a trash panel with note/table trash sections and confirm dialog for permanent delete.
