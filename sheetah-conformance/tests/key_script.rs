@@ -183,6 +183,44 @@ async fn sort_script_drives_shared_session() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+fn assert_trace_golden(name: &str, actual: &str) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("golden")
+        .join(name);
+    if std::env::var_os("SHEETAH_UPDATE_GOLDENS").is_some() {
+        std::fs::create_dir_all(path.parent().expect("golden parent")).expect("create golden dir");
+        std::fs::write(&path, actual).expect("write golden");
+        return;
+    }
+    let expected = std::fs::read_to_string(&path).unwrap_or_else(|err| {
+        panic!(
+            "missing golden {} ({err}); run with SHEETAH_UPDATE_GOLDENS=1 to create it",
+            path.display()
+        )
+    });
+    assert_eq!(
+        actual,
+        expected,
+        "golden {} mismatch; run with SHEETAH_UPDATE_GOLDENS=1 to update",
+        path.display()
+    );
+}
+
+#[tokio::test]
+async fn grid_key_script_trace_matches_golden() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+
+    let keys = sheetah_conformance::key_script::grid_script_keys();
+    let trace = run_key_script(&session, &settings, &keys).await;
+    let actual = sheetah_conformance::key_script::format_trace(&trace);
+    assert_trace_golden("grid_key_script_trace.txt", &actual);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn undo_redo_modifier_script_drives_shared_session() {
     let dir = temp_dir();
