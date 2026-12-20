@@ -1119,7 +1119,10 @@ mod tests {
         assert_eq!(parse(&[]), Err("missing command".to_string()));
         assert_eq!(
             parse(&args(&["tables", "extra"])),
-            Err("unknown tables subcommand 'extra'; expected list, trash, restore, or purge".to_string())
+            Err(
+                "unknown tables subcommand 'extra'; expected list, trash, restore, or purge"
+                    .to_string()
+            )
         );
         assert_eq!(
             parse(&args(&["delete"])),
