@@ -1,0 +1,7 @@
+00 key=enter ctrl=false shift=false char=None action=Command(StartEdit) mode=Editing editing=true notes=1 selected=true search=false query=""
+01 key=! ctrl=false shift=false char=Some("!") action=Command(InsertText("!")) mode=Editing editing=true notes=1 selected=true search=false query=""
+02 key=s ctrl=true shift=false char=None action=Command(Save) mode=List editing=false notes=1 selected=true search=false query=""
+03 key=p ctrl=true shift=false char=None action=Command(BeginQuickSwitch) mode=Search editing=false notes=1 selected=true search=true query=""
+04 key=A ctrl=false shift=false char=Some("A") action=Command(PushSearchChar('A')) mode=Search editing=false notes=1 selected=true search=true query="A"
+05 key=escape ctrl=false shift=false char=None action=Command(CancelSearch) mode=List editing=false notes=1 selected=true search=false query=""
+06 key=n ctrl=false shift=false char=None action=Command(NewNote) mode=List editing=false notes=2 selected=true search=false query=""
