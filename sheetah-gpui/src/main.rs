@@ -4,31 +4,30 @@ mod frontend;
 mod icons;
 mod theme;
 
-use crate::icons::{app_icon, icon, Assets, IconName};
+use crate::icons::{Assets, IconName, app_icon, icon};
 use crate::theme::{ActiveTheme, Theme};
 use gpui::{
-    div, img, prelude::*, px, size, uniform_list, AnyElement, App, Bounds, ClickEvent, Context,
-    Decorations, Div, FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, ScrollStrategy, Stateful,
-    StyledText, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowButton,
-    WindowButtonLayout, WindowControlArea, WindowControls, WindowDecorations, WindowOptions,
-    MAX_BUTTONS_PER_SIDE,
+    AnyElement, App, Bounds, ClickEvent, Context, Decorations, Div, FocusHandle, Focusable,
+    FontWeight, HighlightStyle, KeyDownEvent, MAX_BUTTONS_PER_SIDE, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Render, ScrollStrategy, Stateful, StyledText, TitlebarOptions,
+    UniformListScrollHandle, Window, WindowBounds, WindowButton, WindowButtonLayout,
+    WindowControlArea, WindowControls, WindowDecorations, WindowOptions, div, img, prelude::*, px,
+    size, uniform_list,
 };
 use gpui_platform::application;
 use notify::Watcher as _;
 use sheetah_model::frontend::{
+    ColorMode, ColumnAlignment, ColumnKind, Command, CommandPalette, CommandStep, CursorMovement,
+    FilePickerMode, FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers, Keybindings,
+    LinkKind, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId, NodeKind,
+    NoteId, NoteTransclusion, NotesInputMode, NotesState, PathPrompt, ReplaceMode, ReplaceScope, Settings, SpreadsheetSession,
+    SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition, ViewId, WorkspaceTree,
     byte_offset, close_tab, column_editor_heading, column_type_dropdown_label,
     command_step_signature, csv_file_name_for_table, filter_draft_line, frontmatter_panel_value,
     is_markdown_path, note_link_label, notes_status_line, open_or_activate_tab,
     ordered_entry_indexes, record_recent, render_markdown_cached, search_empty_message,
     search_hit_detail, search_placeholder, selected_cell_address, selection_range,
-    spreadsheet_status_line, strip_task_marker, task_indent, toggle_pin, ColorMode,
-    ColumnAlignment, ColumnKind, Command, CommandPalette, CommandStep, CursorMovement,
-    FilePickerMode, FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers, Keybindings,
-    LinkKind, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId, NodeKind,
-    NoteId, NoteTransclusion, NotesInputMode, NotesState, PathPrompt, ReplaceMode, ReplaceScope,
-    Settings, SpreadsheetSession, SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition,
-    ViewId, WorkspaceTree,
+    spreadsheet_status_line, strip_task_marker, task_indent, toggle_pin,
 };
 #[cfg(test)]
 use sheetah_model::frontend::{ColumnEditor, NoteLink, NoteSummary, NotesSearchMode};
@@ -36,7 +35,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::app::{tab_title, AppView, OpenTab};
+use crate::app::{AppView, OpenTab, tab_title};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReplaceField {
@@ -90,7 +89,7 @@ struct SheetahApp {
     focus_handle: FocusHandle,
 }
 
-/// A key press reduced to the platform-neutral key the shared keymap understands.
+
 /// Translate a GPUI keystroke into the platform-neutral [`Key`]. `blocked` marks modifiers the
 /// tables view does not bind, so modified combos never reach the shared keymap as text.
 fn translate_key(blocked: bool, key: &str, key_char: Option<&str>) -> Option<Key> {
@@ -127,117 +126,9 @@ fn closes_column_dropdown(command: &Command, mode: InputMode) -> bool {
         || (matches!(command, Command::Commit | Command::Cancel) && mode == InputMode::ColumnEditor)
 }
 
-/// A key press in the notes view reduced to the session command it means. Same purity contract as
-/// [`KeyAction`]: the GPUI event handler stays a thin dispatcher and every mode is testable.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum NotesKeyAction {
-    /// No state change and no repaint.
-    Ignore,
-    /// A state change that still needs the generic repaint at the end of `handle_key`.
-    Notify,
-    CommitEdit,
-    CancelEdit,
-    Backspace,
-    DeleteForward,
-    InsertEdit(String),
-    StartEdit,
-    NewNote,
-    RandomNote,
-    ToggleBookmark,
-    TogglePin,
-    ApplyTagFilter,
-    CancelTagFilter,
-    PopTagFilterChar,
-    InsertTagFilter(String),
-    BeginQuickSwitch,
-    BeginFullTextSearch,
-    OpenSearchResult,
-    CancelSearch,
-    MoveSearchSelection(i32),
-    PopSearchChar,
-    InsertSearchChar(String),
-    /// One cursor movement; the flag extends the selection instead of moving it.
-    MoveCursor(CursorMovement, bool),
-    SelectAll,
-    Undo,
-    Redo,
-    Paste,
-    MoveNoteSelection(i32),
-    CommitProperty,
-    CancelProperty,
-    PopPropertyChar,
-    InsertPropertyChar(String),
-}
-
-fn notes_key_action(
-    state: &NotesState,
-    blocked: bool,
-    ctrl: bool,
-    shift: bool,
-    key: &str,
-    key_char: Option<&str>,
-    keys: &Keybindings,
-) -> NotesKeyAction {
-    use sheetah_model::notes_command::{self, NotesCommand as ModelNotesCommand};
-    match notes_command::notes_key_action(state, blocked, ctrl, shift, key, key_char, keys) {
-        notes_command::NotesKeyAction::Ignore => NotesKeyAction::Ignore,
-        notes_command::NotesKeyAction::Notify => NotesKeyAction::Notify,
-        notes_command::NotesKeyAction::Paste => NotesKeyAction::Paste,
-        notes_command::NotesKeyAction::Command(command) => match command {
-            ModelNotesCommand::CommitEdit | ModelNotesCommand::Save => NotesKeyAction::CommitEdit,
-            ModelNotesCommand::CancelEdit => NotesKeyAction::CancelEdit,
-            ModelNotesCommand::Backspace => NotesKeyAction::Backspace,
-            ModelNotesCommand::DeleteForward => NotesKeyAction::DeleteForward,
-            ModelNotesCommand::InsertText(text) => {
-                // Model emits InsertText for editing, and char-push commands for
-                // search/tag/property. Keep this arm for editing text.
-                match state.input_mode() {
-                    NotesInputMode::Search => NotesKeyAction::InsertSearchChar(text),
-                    NotesInputMode::TagFilter => NotesKeyAction::InsertTagFilter(text),
-                    NotesInputMode::Property => NotesKeyAction::InsertPropertyChar(text),
-                    _ => NotesKeyAction::InsertEdit(text),
-                }
-            }
-            ModelNotesCommand::StartEdit => NotesKeyAction::StartEdit,
-            ModelNotesCommand::NewNote => NotesKeyAction::NewNote,
-            ModelNotesCommand::ApplyTagFilter => NotesKeyAction::ApplyTagFilter,
-            ModelNotesCommand::CancelTagFilter => NotesKeyAction::CancelTagFilter,
-            ModelNotesCommand::PopTagFilterChar => NotesKeyAction::PopTagFilterChar,
-            ModelNotesCommand::PushTagFilterChar(ch) => {
-                NotesKeyAction::InsertTagFilter(ch.to_string())
-            }
-            ModelNotesCommand::BeginQuickSwitch => NotesKeyAction::BeginQuickSwitch,
-            ModelNotesCommand::BeginFullTextSearch => NotesKeyAction::BeginFullTextSearch,
-            ModelNotesCommand::OpenSearchResult => NotesKeyAction::OpenSearchResult,
-            ModelNotesCommand::CancelSearch => NotesKeyAction::CancelSearch,
-            ModelNotesCommand::MoveSearchSelection(direction) => {
-                NotesKeyAction::MoveSearchSelection(direction)
-            }
-            ModelNotesCommand::PopSearchChar => NotesKeyAction::PopSearchChar,
-            ModelNotesCommand::PushSearchChar(ch) => {
-                NotesKeyAction::InsertSearchChar(ch.to_string())
-            }
-            ModelNotesCommand::MoveCursor { movement, extend } => {
-                NotesKeyAction::MoveCursor(movement, extend)
-            }
-            ModelNotesCommand::SelectAll => NotesKeyAction::SelectAll,
-            ModelNotesCommand::Undo => NotesKeyAction::Undo,
-            ModelNotesCommand::Redo => NotesKeyAction::Redo,
-            ModelNotesCommand::MoveNoteSelection(direction) => {
-                NotesKeyAction::MoveNoteSelection(direction)
-            }
-            ModelNotesCommand::CommitProperty => NotesKeyAction::CommitProperty,
-            ModelNotesCommand::CancelProperty => NotesKeyAction::CancelProperty,
-            ModelNotesCommand::PopPropertyChar => NotesKeyAction::PopPropertyChar,
-            ModelNotesCommand::PushPropertyChar(text) => NotesKeyAction::InsertPropertyChar(text),
-            ModelNotesCommand::RandomNote { .. } => NotesKeyAction::RandomNote,
-            ModelNotesCommand::ToggleBookmark => NotesKeyAction::ToggleBookmark,
-            ModelNotesCommand::TogglePin => NotesKeyAction::TogglePin,
-            // Commands not produced by key mapping today.
-            _ => NotesKeyAction::Ignore,
-        },
-    }
-}
+/// Notes key mapping lives in the model (`sheetah_model::notes_command::notes_key_action`).
+/// This shell only interprets the resulting model action (dispatch vs. frontend-owned effects).
+use sheetah_model::notes_command::{NotesCommand, NotesKeyAction, notes_key_action};
 
 #[cfg(test)]
 fn note_id(name: &str) -> NoteId {
@@ -1255,93 +1146,7 @@ impl SheetahApp {
                 match action {
                     NotesKeyAction::Ignore => return,
                     NotesKeyAction::Notify => {}
-                    NotesKeyAction::CommitEdit => {
-                        self.save_note(cx);
-                        return;
-                    }
-                    NotesKeyAction::CancelEdit => self.workspace.notes().cancel_edit(),
-                    NotesKeyAction::Backspace => self.workspace.notes().backspace(),
-                    NotesKeyAction::DeleteForward => self.workspace.notes().delete_forward(),
-                    NotesKeyAction::InsertEdit(text) => self.workspace.notes().insert_text(&text),
-                    NotesKeyAction::StartEdit => {
-                        // Live preview: entering the document keeps the
-                        // cursor where it is (first body line after load)
-                        // instead of resetting to the top of the draft.
-                        self.workspace.notes().ensure_editing();
-                        let line = self.workspace.notes().body_line_offset();
-                        self.workspace.notes().cursor_to_line(line);
-                    }
-                    NotesKeyAction::NewNote => {
-                        self.create_note(cx);
-                        return;
-                    }
-                    NotesKeyAction::RandomNote => {
-                        self.open_random_note(cx);
-                        return;
-                    }
-                    NotesKeyAction::ToggleBookmark => {
-                        self.toggle_bookmark(cx);
-                        return;
-                    }
-                    NotesKeyAction::TogglePin => {
-                        self.toggle_pin(cx);
-                        return;
-                    }
-                    NotesKeyAction::ApplyTagFilter => {
-                        self.apply_note_tag_filter(cx);
-                        return;
-                    }
-                    NotesKeyAction::CancelTagFilter => self.workspace.notes().cancel_tag_filter(),
-                    NotesKeyAction::PopTagFilterChar => {
-                        self.workspace.notes().pop_tag_filter_char()
-                    }
-                    NotesKeyAction::InsertTagFilter(text) => {
-                        for character in text.chars() {
-                            self.workspace.notes().push_tag_filter_char(character);
-                        }
-                    }
-                    NotesKeyAction::BeginQuickSwitch | NotesKeyAction::BeginFullTextSearch => {
-                        self.begin_search(cx);
-                        return;
-                    }
-                    NotesKeyAction::OpenSearchResult => {
-                        self.open_note_search_result(cx);
-                        return;
-                    }
-                    NotesKeyAction::CancelSearch => self.workspace.notes().cancel_search(),
-                    NotesKeyAction::MoveSearchSelection(direction) => {
-                        self.workspace.notes().move_search_selection(direction)
-                    }
-                    NotesKeyAction::PopSearchChar => {
-                        self.workspace.notes().pop_search_char();
-                        self.run_note_search(cx);
-                        return;
-                    }
-                    NotesKeyAction::InsertSearchChar(text) => {
-                        for character in text.chars() {
-                            self.workspace.notes().push_search_char(character);
-                        }
-                        self.run_note_search(cx);
-                        return;
-                    }
-                    NotesKeyAction::MoveCursor(movement, extend) => {
-                        self.workspace.notes().move_cursor(movement, extend)
-                    }
-                    NotesKeyAction::SelectAll => self.workspace.notes().select_all(),
-                    NotesKeyAction::Undo => {
-                        let notes = self.workspace.notes().clone();
-                        self.spawn_notes_work(cx, async move {
-                            notes.undo().await;
-                        });
-                        return;
-                    }
-                    NotesKeyAction::Redo => {
-                        let notes = self.workspace.notes().clone();
-                        self.spawn_notes_work(cx, async move {
-                            notes.redo().await;
-                        });
-                        return;
-                    }
+
                     NotesKeyAction::Paste => {
                         if let Some(item) = cx.read_from_clipboard() {
                             if let Some(text) = item.text() {
@@ -1349,18 +1154,110 @@ impl SheetahApp {
                             }
                         }
                     }
-                    NotesKeyAction::MoveNoteSelection(direction) => {
-                        self.move_note_selection(direction, cx)
-                    }
-                    NotesKeyAction::CommitProperty => {
-                        self.commit_property(cx);
-                        return;
-                    }
-                    NotesKeyAction::CancelProperty => self.workspace.notes().cancel_property_edit(),
-                    NotesKeyAction::PopPropertyChar => self.workspace.notes().pop_property_char(),
-                    NotesKeyAction::InsertPropertyChar(text) => {
-                        self.workspace.notes().push_property_text(&text)
-                    }
+                    NotesKeyAction::Command(cmd) => match cmd {
+                        // These need GPUI-side effects (tab selection / follow-up async work).
+                        NotesCommand::Save | NotesCommand::CommitEdit => {
+                            self.save_note(cx);
+                            return;
+                        }
+                        NotesCommand::NewNote => {
+                            self.create_note(cx);
+                            return;
+                        }
+                        NotesCommand::RandomNote { .. } => {
+                            self.open_random_note(cx);
+                            return;
+                        }
+                        NotesCommand::ApplyTagFilter => {
+                            self.apply_note_tag_filter(cx);
+                            return;
+                        }
+                        NotesCommand::BeginQuickSwitch
+                        | NotesCommand::BeginFullTextSearch
+                        | NotesCommand::BeginSearch => {
+                            self.begin_search(cx);
+                            return;
+                        }
+                        NotesCommand::OpenSearchResult => {
+                            self.open_note_search_result(cx);
+                            return;
+                        }
+                        NotesCommand::MoveNoteSelection(direction) => {
+                            self.move_note_selection(direction, cx);
+                        }
+                        NotesCommand::CommitProperty => {
+                            self.commit_property(cx);
+                            return;
+                        }
+                        // Search text edits run the search after mutating the query.
+                        cmd @ (NotesCommand::PushSearchChar(_)
+                        | NotesCommand::PopSearchChar
+                        | NotesCommand::RunSearch) => {
+                            let notes = self.workspace.notes().clone();
+                            self.spawn_notes_work(cx, async move {
+                                let _ = notes.dispatch(cmd).await;
+                            });
+                            return;
+                        }
+                        cmd @ (NotesCommand::Undo | NotesCommand::Redo) => {
+                            let notes = self.workspace.notes().clone();
+                            self.spawn_notes_work(cx, async move {
+                                let _ = notes.dispatch(cmd).await;
+                            });
+                            return;
+                        }
+                        // Everything else is a plain model command (sync or async) with no
+                        // extra GPUI-side effect beyond the repaint below.
+                        other => match other {
+                            NotesCommand::CancelEdit => self.workspace.notes().cancel_edit(),
+                            NotesCommand::Backspace => self.workspace.notes().backspace(),
+                            NotesCommand::DeleteForward => self.workspace.notes().delete_forward(),
+                            NotesCommand::InsertText(text) => {
+                                self.workspace.notes().insert_text(&text)
+                            }
+                            NotesCommand::StartEdit => {
+                                // Live preview: entering the document keeps the
+                                // cursor where it is (first body line after load)
+                                // instead of resetting to the top of the draft.
+                                self.workspace.notes().ensure_editing();
+                                let line = self.workspace.notes().body_line_offset();
+                                self.workspace.notes().cursor_to_line(line);
+                            }
+                            NotesCommand::CancelTagFilter => {
+                                self.workspace.notes().cancel_tag_filter()
+                            }
+                            NotesCommand::PopTagFilterChar => {
+                                self.workspace.notes().pop_tag_filter_char()
+                            }
+                            NotesCommand::PushTagFilterChar(ch) => {
+                                self.workspace.notes().push_tag_filter_char(ch)
+                            }
+                            NotesCommand::CancelSearch => self.workspace.notes().cancel_search(),
+                            NotesCommand::MoveSearchSelection(direction) => {
+                                self.workspace.notes().move_search_selection(direction)
+                            }
+                            NotesCommand::MoveCursor { movement, extend } => {
+                                self.workspace.notes().move_cursor(movement, extend)
+                            }
+                            NotesCommand::SelectAll => self.workspace.notes().select_all(),
+                            NotesCommand::CancelProperty => {
+                                self.workspace.notes().cancel_property_edit()
+                            }
+                            NotesCommand::PopPropertyChar => {
+                                self.workspace.notes().pop_property_char()
+                            }
+                            NotesCommand::PushPropertyChar(text) => {
+                                self.workspace.notes().push_property_text(&text)
+                            }
+                            async_cmd => {
+                                let notes = self.workspace.notes().clone();
+                                self.spawn_notes_work(cx, async move {
+                                    let _ = notes.dispatch(async_cmd).await;
+                                });
+                                return;
+                            }
+                        },
+                    },
                 }
             }
             AppView::Tables => {
@@ -2378,231 +2275,229 @@ impl SheetahApp {
         }
         let tag_chips =
             (state.tag_filter.is_some() || notes.tag_filter.is_some()).then_some(tag_chips);
-        drawer = drawer
-            .child(
-                div()
-                    .id("tag-filter")
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(theme.border)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.surface_hover))
-                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                        if matches!(this.tabs.get(this.active_tab), Some(OpenTab::Note(_))) {
-                            this.workspace.notes().begin_tag_filter();
-                            cx.notify();
-                        } else {
-                            this.run_command(Command::BeginTagFilter, cx);
-                        }
-                    }))
-                    .child(icon(IconName::Search, theme.muted_foreground, 12.0))
-                    .child(tag_label),
-            )
-            .children(tag_chips)
-            .child(section_label(&theme, IconName::Table, "Tables"))
-            .children(tree_view.rows().iter().filter_map(|row| {
-                let node = tree.node(&row.id)?;
-                let expanded = tree_view.is_expanded(&row.id);
-                let selected = tree_view.selected() == Some(&row.id);
-                let active = matches!(row.id, NodeId::Table(id) if Some(id) == state.table_id);
-                let marker = match node.kind {
-                    NodeKind::Backend | NodeKind::Vault | NodeKind::Directory => {
-                        if expanded {
-                            "▾"
-                        } else {
-                            "▸"
-                        }
-                    }
-                    NodeKind::Table | NodeKind::Note | NodeKind::File(_) => "·",
-                };
-                let node_id = node.id.clone();
-                let node_id_for_buttons = node_id.clone();
-                let label = node.name.clone();
-                let main_area = div()
-                    .id(format!("node-{node_id}"))
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |this: &mut Self, _, _, cx| match node_id.clone() {
-                            NodeId::Table(id) => this.select_table(id, cx),
-                            other => {
-                                this.tree_view.toggle(this.workspace.tree(), other);
+        drawer =
+            drawer
+                .child(
+                    div()
+                        .id("tag-filter")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(theme.border)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_hover))
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            if matches!(this.tabs.get(this.active_tab), Some(OpenTab::Note(_))) {
+                                this.workspace.notes().begin_tag_filter();
                                 cx.notify();
+                            } else {
+                                this.run_command(Command::BeginTagFilter, cx);
                             }
-                        }),
-                    )
-                    .child(div().text_sm().child(marker))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_sm()
-                            .child(label),
-                    );
-                let mut item = div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .pl(px(4.0 + row.depth as f32 * 16.0))
-                    .pr_1()
-                    .py_1()
-                    .child(main_area);
-                item = if selected {
-                    item.bg(theme.foreground).text_color(theme.background)
-                } else if active {
-                    item.bg(theme.surface_hover)
-                } else {
-                    item.hover(|style| style.bg(theme.surface_hover))
-                };
-                if active {
-                    item = item
-                        .child(
-                            div()
-                                .id(format!("node-rename-{node_id_for_buttons}"))
-                                .px_1()
-                                .text_sm()
-                                .cursor_pointer()
-                                .on_click(cx.listener(Self::begin_rename))
-                                .child("✎"),
-                        )
-                        .child(
-                            div()
-                                .id(format!("node-delete-{node_id_for_buttons}"))
-                                .px_1()
-                                .text_sm()
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this: &mut Self, _, _, cx| {
-                                    this.delete_active_table(cx);
-                                }))
-                                .child("✕"),
-                        );
-                }
-                // The active table lists its views beneath it, in the same row style.
-                if active {
-                    let mut column = div().flex().flex_col().child(item);
-                    for view in &state.views {
-                        let view_id = view.id;
-                        let (row_id, label, is_active) = view_row(state, view);
-                        let mut row = div()
-                            .id(row_id)
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .pl(px(4.0 + (row.depth + 1) as f32 * 16.0))
-                            .pr_1()
-                            .py_1()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_view(view_id, cx);
-                            }))
-                            .child(div().text_sm().child("·"))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_sm()
-                                    .child(label),
-                            );
-                        // The active view carries its rename/delete actions on its own
-                        // row (like the active table's ✎/✕), instead of a loose text row.
-                        if is_active {
-                            row = row
-                                .child(
-                                    div()
-                                        .id("view-rename")
-                                        .px_1()
-                                        .text_sm()
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(
-                                            |this: &mut Self, event, window, cx| {
-                                                cx.stop_propagation();
-                                                this.begin_view_rename(event, window, cx);
-                                            },
-                                        ))
-                                        .child("✎"),
-                                )
-                                .child(
-                                    div()
-                                        .id("view-delete")
-                                        .px_1()
-                                        .text_sm()
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(
-                                            |this: &mut Self, event, window, cx| {
-                                                cx.stop_propagation();
-                                                this.delete_view(event, window, cx);
-                                            },
-                                        ))
-                                        .child("✕"),
-                                );
-                        }
-                        row = if is_active {
-                            row.bg(theme.foreground).text_color(theme.background)
-                        } else {
-                            row.hover(|style| style.bg(theme.surface_hover))
+                        }))
+                        .child(icon(IconName::Search, theme.muted_foreground, 12.0))
+                        .child(tag_label),
+                )
+                .children(tag_chips)
+                .child(section_label(&theme, IconName::Table, "Tables"))
+                .children(tree_view.rows().iter().filter_map(|row| {
+                    let node = tree.node(&row.id)?;
+                    let expanded = tree_view.is_expanded(&row.id);
+                    let selected = tree_view.selected() == Some(&row.id);
+                    let active = matches!(row.id, NodeId::Table(id) if Some(id) == state.table_id);
+                    let marker =
+                        match node.kind {
+                            NodeKind::Backend | NodeKind::Vault | NodeKind::Directory => {
+                                if expanded { "▾" } else { "▸" }
+                            }
+                            NodeKind::Table | NodeKind::Note | NodeKind::File(_) => "·",
                         };
-                        column = column.child(row);
-                    }
-                    column = column.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .pl(px(20.0 + row.depth as f32 * 16.0))
-                            .py_1()
+                    let node_id = node.id.clone();
+                    let node_id_for_buttons = node_id.clone();
+                    let label = node.name.clone();
+                    let main_area = div()
+                        .id(format!("node-{node_id}"))
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2()
+                        .cursor_pointer()
+                        .on_click(cx.listener(
+                            move |this: &mut Self, _, _, cx| match node_id.clone() {
+                                NodeId::Table(id) => this.select_table(id, cx),
+                                other => {
+                                    this.tree_view.toggle(this.workspace.tree(), other);
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .child(div().text_sm().child(marker))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_sm()
+                                .child(label),
+                        );
+                    let mut item = div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .pl(px(4.0 + row.depth as f32 * 16.0))
+                        .pr_1()
+                        .py_1()
+                        .child(main_area);
+                    item = if selected {
+                        item.bg(theme.foreground).text_color(theme.background)
+                    } else if active {
+                        item.bg(theme.surface_hover)
+                    } else {
+                        item.hover(|style| style.bg(theme.surface_hover))
+                    };
+                    if active {
+                        item = item
                             .child(
                                 div()
-                                    .id("view-new")
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
+                                    .id(format!("node-rename-{node_id_for_buttons}"))
                                     .px_1()
-                                    .rounded_sm()
+                                    .text_sm()
                                     .cursor_pointer()
-                                    .hover(|style| style.bg(theme.surface_hover))
-                                    .on_click(cx.listener(Self::create_view))
-                                    .child(icon(IconName::Plus, theme.muted_foreground, 12.0))
+                                    .on_click(cx.listener(Self::begin_rename))
+                                    .child("✎"),
+                            )
+                            .child(
+                                div()
+                                    .id(format!("node-delete-{node_id_for_buttons}"))
+                                    .px_1()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this: &mut Self, _, _, cx| {
+                                        this.delete_active_table(cx);
+                                    }))
+                                    .child("✕"),
+                            );
+                    }
+                    // The active table lists its views beneath it, in the same row style.
+                    if active {
+                        let mut column = div().flex().flex_col().child(item);
+                        for view in &state.views {
+                            let view_id = view.id;
+                            let (row_id, label, is_active) = view_row(state, view);
+                            let mut row = div()
+                                .id(row_id)
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .pl(px(4.0 + (row.depth + 1) as f32 * 16.0))
+                                .pr_1()
+                                .py_1()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.select_view(view_id, cx);
+                                }))
+                                .child(div().text_sm().child("·"))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_sm()
+                                        .child(label),
+                                );
+                            // The active view carries its rename/delete actions on its own
+                            // row (like the active table's ✎/✕), instead of a loose text row.
+                            if is_active {
+                                row = row
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child("New view"),
-                                    ),
-                            ),
-                    );
-                    if state.renaming_view {
+                                            .id("view-rename")
+                                            .px_1()
+                                            .text_sm()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(
+                                                |this: &mut Self, event, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.begin_view_rename(event, window, cx);
+                                                },
+                                            ))
+                                            .child("✎"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("view-delete")
+                                            .px_1()
+                                            .text_sm()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(
+                                                |this: &mut Self, event, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.delete_view(event, window, cx);
+                                                },
+                                            ))
+                                            .child("✕"),
+                                    );
+                            }
+                            row = if is_active {
+                                row.bg(theme.foreground).text_color(theme.background)
+                            } else {
+                                row.hover(|style| style.bg(theme.surface_hover))
+                            };
+                            column = column.child(row);
+                        }
                         column = column.child(
                             div()
-                                .id("view-rename-draft")
-                                .mx_2()
-                                .my_1()
-                                .px_2()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .pl(px(20.0 + row.depth as f32 * 16.0))
                                 .py_1()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(theme.border)
-                                .child(state.view_rename_draft.clone()),
+                                .child(
+                                    div()
+                                        .id("view-new")
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .px_1()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(theme.surface_hover))
+                                        .on_click(cx.listener(Self::create_view))
+                                        .child(icon(IconName::Plus, theme.muted_foreground, 12.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child("New view"),
+                                        ),
+                                ),
                         );
+                        if state.renaming_view {
+                            column = column.child(
+                                div()
+                                    .id("view-rename-draft")
+                                    .mx_2()
+                                    .my_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(state.view_rename_draft.clone()),
+                            );
+                        }
+                        return Some(column.into_any_element());
                     }
-                    return Some(column.into_any_element());
-                }
-                Some(item.into_any_element())
-            }))
-            .children(
-                (!state.tag_results.is_empty() || state.tag_filter.is_some())
-                    .then(|| div().text_sm().child("Tag results")),
-            );
+                    Some(item.into_any_element())
+                }))
+                .children(
+                    (!state.tag_results.is_empty() || state.tag_filter.is_some())
+                        .then(|| div().text_sm().child("Tag results")),
+                );
         for table in &state.tag_results {
             let id = table.id;
             drawer = drawer.child(
@@ -6082,6 +5977,8 @@ mod tests {
     use sheetah_model::frontend::render_markdown;
     use sheetah_model::{
         frontend::ColumnFilterDraft,
+        frontend::CursorMovement,
+        frontend::Keybindings,
         frontend::PropertyEdit,
         frontend::TableSummary,
         frontend::ViewSpec,
@@ -7650,19 +7547,19 @@ mod tests {
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "enter", None),
-            NotesKeyAction::StartEdit
+            NotesKeyAction::Command(NotesCommand::StartEdit)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "n", None),
-            NotesKeyAction::NewNote
+            NotesKeyAction::Command(NotesCommand::NewNote)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "up", None),
-            NotesKeyAction::MoveNoteSelection(-1)
+            NotesKeyAction::Command(NotesCommand::MoveNoteSelection(-1))
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "down", None),
-            NotesKeyAction::MoveNoteSelection(1)
+            NotesKeyAction::Command(NotesCommand::MoveNoteSelection(1))
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "x", None),
@@ -7673,39 +7570,51 @@ mod tests {
         state.editing = true;
         assert_eq!(
             notes_key_action(&state, false, false, false, "enter", None),
-            NotesKeyAction::InsertEdit("\n".to_string())
+            NotesKeyAction::Command(NotesCommand::InsertText("\n".to_owned()))
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "escape", None),
-            NotesKeyAction::CancelEdit
+            NotesKeyAction::Command(NotesCommand::CancelEdit)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "backspace", None),
-            NotesKeyAction::Backspace
+            NotesKeyAction::Command(NotesCommand::Backspace)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "delete", None),
-            NotesKeyAction::DeleteForward
+            NotesKeyAction::Command(NotesCommand::DeleteForward)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "left", None),
-            NotesKeyAction::MoveCursor(CursorMovement::Left, false)
+            NotesKeyAction::Command(NotesCommand::MoveCursor {
+                movement: CursorMovement::Left,
+                extend: false
+            })
         );
         assert_eq!(
             notes_key_action(&state, false, false, true, "right", None),
-            NotesKeyAction::MoveCursor(CursorMovement::Right, true)
+            NotesKeyAction::Command(NotesCommand::MoveCursor {
+                movement: CursorMovement::Right,
+                extend: true
+            })
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "home", None),
-            NotesKeyAction::MoveCursor(CursorMovement::LineStart, false)
+            NotesKeyAction::Command(NotesCommand::MoveCursor {
+                movement: CursorMovement::LineStart,
+                extend: false
+            })
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "end", None),
-            NotesKeyAction::MoveCursor(CursorMovement::LineEnd, false)
+            NotesKeyAction::Command(NotesCommand::MoveCursor {
+                movement: CursorMovement::LineEnd,
+                extend: false
+            })
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "7", None),
-            NotesKeyAction::InsertEdit("7".to_string())
+            NotesKeyAction::Command(NotesCommand::InsertText("7".to_owned()))
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "tab", None),
@@ -7716,15 +7625,15 @@ mod tests {
         state.tag_filter_editing = true;
         assert_eq!(
             notes_key_action(&state, false, false, false, "enter", None),
-            NotesKeyAction::ApplyTagFilter
+            NotesKeyAction::Command(NotesCommand::ApplyTagFilter)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "escape", None),
-            NotesKeyAction::CancelTagFilter
+            NotesKeyAction::Command(NotesCommand::CancelTagFilter)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "backspace", None),
-            NotesKeyAction::PopTagFilterChar
+            NotesKeyAction::Command(NotesCommand::PopTagFilterChar)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "delete", None),
@@ -7736,7 +7645,7 @@ mod tests {
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "t", Some("t")),
-            NotesKeyAction::InsertTagFilter("t".to_string())
+            NotesKeyAction::Command(NotesCommand::PushTagFilterChar('t'))
         );
     }
 
@@ -7751,17 +7660,26 @@ mod tests {
             notes_key_action(&state, false, false, false, key, key_char)
         };
 
-        assert_eq!(action("enter", None), NotesKeyAction::CommitProperty);
-        assert_eq!(action("escape", None), NotesKeyAction::CancelProperty);
-        assert_eq!(action("backspace", None), NotesKeyAction::PopPropertyChar);
+        assert_eq!(
+            action("enter", None),
+            NotesKeyAction::Command(NotesCommand::CommitProperty)
+        );
+        assert_eq!(
+            action("escape", None),
+            NotesKeyAction::Command(NotesCommand::CancelProperty)
+        );
+        assert_eq!(
+            action("backspace", None),
+            NotesKeyAction::Command(NotesCommand::PopPropertyChar)
+        );
         assert_eq!(action("delete", None), NotesKeyAction::Ignore);
         assert_eq!(
             action("a", Some("a")),
-            NotesKeyAction::InsertPropertyChar("a".to_string())
+            NotesKeyAction::Command(NotesCommand::PushPropertyChar("a".to_owned()))
         );
         assert_eq!(
             notes_key_action(&state, false, true, false, "s", None),
-            NotesKeyAction::CommitProperty
+            NotesKeyAction::Command(NotesCommand::CommitProperty)
         );
     }
 
@@ -7770,34 +7688,34 @@ mod tests {
         let state = notes_state();
         assert_eq!(
             notes_key_action(&state, false, true, false, "p", None),
-            NotesKeyAction::BeginQuickSwitch
+            NotesKeyAction::Command(NotesCommand::BeginQuickSwitch)
         );
         assert_eq!(
             notes_key_action(&state, false, true, false, "f", None),
-            NotesKeyAction::BeginFullTextSearch
+            NotesKeyAction::Command(NotesCommand::BeginFullTextSearch)
         );
 
         let mut state = notes_state();
         state.search_mode = Some(NotesSearchMode::Search);
         assert_eq!(
             notes_key_action(&state, false, false, false, "enter", None),
-            NotesKeyAction::OpenSearchResult
+            NotesKeyAction::Command(NotesCommand::OpenSearchResult)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "escape", None),
-            NotesKeyAction::CancelSearch
+            NotesKeyAction::Command(NotesCommand::CancelSearch)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "up", None),
-            NotesKeyAction::MoveSearchSelection(-1)
+            NotesKeyAction::Command(NotesCommand::MoveSearchSelection(-1))
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "down", None),
-            NotesKeyAction::MoveSearchSelection(1)
+            NotesKeyAction::Command(NotesCommand::MoveSearchSelection(1))
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "backspace", None),
-            NotesKeyAction::PopSearchChar
+            NotesKeyAction::Command(NotesCommand::PopSearchChar)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "delete", None),
@@ -7805,7 +7723,7 @@ mod tests {
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "a", Some("a")),
-            NotesKeyAction::InsertSearchChar("a".to_string())
+            NotesKeyAction::Command(NotesCommand::PushSearchChar('a'))
         );
         // Navigation keys have no character, so they must not be typed into the query.
         assert_eq!(
@@ -7824,14 +7742,14 @@ mod tests {
         let list = notes_state();
         assert_eq!(
             notes_key_action(&list, false, true, false, "s", None),
-            NotesKeyAction::CommitEdit
+            NotesKeyAction::Command(NotesCommand::Save)
         );
 
         let mut editing = notes_state();
         editing.editing = true;
         assert_eq!(
             notes_key_action(&editing, false, true, false, "s", None),
-            NotesKeyAction::CommitEdit
+            NotesKeyAction::Command(NotesCommand::Save)
         );
         assert_eq!(
             notes_key_action(&editing, false, true, false, "v", None),
@@ -7839,19 +7757,19 @@ mod tests {
         );
         assert_eq!(
             notes_key_action(&editing, false, true, false, "a", None),
-            NotesKeyAction::SelectAll
+            NotesKeyAction::Command(NotesCommand::SelectAll)
         );
         assert_eq!(
             notes_key_action(&editing, false, true, false, "z", None),
-            NotesKeyAction::Undo
+            NotesKeyAction::Command(NotesCommand::Undo)
         );
         assert_eq!(
             notes_key_action(&editing, false, true, true, "z", None),
-            NotesKeyAction::Redo
+            NotesKeyAction::Command(NotesCommand::Redo)
         );
         assert_eq!(
             notes_key_action(&editing, false, true, false, "y", None),
-            NotesKeyAction::Redo
+            NotesKeyAction::Command(NotesCommand::Redo)
         );
         // Shortcuts outside the editor are ignored, and unknown combos never type.
         assert_eq!(
