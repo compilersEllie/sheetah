@@ -694,6 +694,15 @@ fn assert_state_invariants(state: &SpreadsheetState) {
     }
 }
 
+async fn opened_sqlite(path: &std::path::Path) -> Result<SpreadsheetSession> {
+    use crate::backends::sqlite::SqliteBackend;
+    SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(BackendOptions {
+        name: "ctx-sqlite".to_string(),
+        version: "1".to_string(),
+        relative_path: path.to_path_buf(),
+    }))))
+    .await
+}
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(24))]
 
@@ -724,6 +733,49 @@ proptest::proptest! {
             let _ = session.dispatch(Command::Save).await;
             let state = session.state();
             assert_state_invariants(&state);
+        });
+    }
+
+    #[test]
+    fn random_command_sequences_preserve_invariants_sqlite(commands in proptest::collection::vec(arb_command(), 1..30)) {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        rt.block_on(async move {
+            let mut path = std::env::temp_dir();
+            path.push(format!(
+                "sheetah-fuzz-{}-{}.sqlite",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let _ = std::fs::remove_file(&path);
+            let session = opened_sqlite(&path).await.expect("open sqlite");
+            for cmd in commands {
+                let _ = session.dispatch(cmd).await;
+                let state = session.state();
+                if state.path_prompt.is_some() {
+                    let _ = session.dispatch(Command::Cancel).await;
+                }
+                if let Some(step) = &session.state().command_step {
+                    if matches!(
+                        step.flow_id,
+                        "table.export"
+                            | "table.import"
+                            | "backend.add"
+                            | "workspace.switch"
+                            | "workspace.create"
+                    ) {
+                        let _ = session.dispatch(Command::Cancel).await;
+                    }
+                }
+                assert_state_invariants(&session.state());
+            }
+            let _ = session.dispatch(Command::Cancel).await;
+            let _ = session.dispatch(Command::Cancel).await;
+            let _ = session.dispatch(Command::Save).await;
+            assert_state_invariants(&session.state());
+            let _ = std::fs::remove_file(&path);
         });
     }
 }
