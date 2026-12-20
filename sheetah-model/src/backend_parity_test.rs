@@ -61,9 +61,9 @@ async fn run_contract<B: Backend>(mut backend: B) -> Result<()> {
     // tags
     let owner = TaggedItem::Table(id);
     backend
-        .set_tags(owner.clone(), vec!["sales".to_string(), "q3".to_string()])
+        .set_tags(owner, vec!["sales".to_string(), "q3".to_string()])
         .await?;
-    let mut tags = backend.tags_for(owner.clone()).await?;
+    let mut tags = backend.tags_for(owner).await?;
     tags.sort();
     assert_eq!(tags, vec!["q3".to_string(), "sales".to_string()]);
     let summaries = backend.list_tags().await?;

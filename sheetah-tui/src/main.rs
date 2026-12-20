@@ -10,9 +10,9 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 use sheetah_model::frontend::{
-    AppearanceSettings, Command, CommandOutcome, CursorMovement, FileNoteStore, InputMode, Key,
-    KeyModifiers as ChordModifiers, NodeId, NotesInputMode, Settings, SpreadsheetSession,
-    ThemePalette, TreeView, WorkspaceSession, is_markdown_path,
+    AnyNoteStore, AppearanceSettings, Command, CommandOutcome, CursorMovement, FileNoteStore,
+    InputMode, Key, KeyModifiers as ChordModifiers, NodeId, NotesInputMode, Settings,
+    SpreadsheetSession, ThemePalette, TreeView, WorkspaceSession, is_markdown_path,
 };
 #[cfg(test)]
 use sheetah_model::frontend::{NotesSession, WorkspaceTree};
@@ -54,9 +54,11 @@ enum NotesTrashConfirm {
 struct App {
     view: View,
     pane: Pane,
-    workspace: WorkspaceSession<FileNoteStore>,
+    workspace: WorkspaceSession<AnyNoteStore>,
     /// Workspace directory the notes session is currently rooted in.
     workspace_dir: Option<PathBuf>,
+    /// Active note-store choice (respected when re-rooting notes).
+    note_store_kind: sheetah_model::frontend::NoteStoreKind,
     /// Control channel for the vault watcher thread (re-watch on switch).
     vault_watch: Option<std::sync::mpsc::Sender<WatchCommand>>,
     notes_scroll: u16,
@@ -168,7 +170,12 @@ async fn run_tui(
     let _ = Settings::record_workspace_in_global(&workspace_dir);
     spreadsheet.open().await?;
     let vault_path = settings.resolve_in_workspace(&settings.notes.vault_path);
-    let notes = sheetah_model::frontend::local_notes(vault_path.clone());
+    let note_store_kind = settings.notes.store;
+    let notes = sheetah_model::frontend::notes_for(
+        note_store_kind,
+        vault_path.clone(),
+        spreadsheet.active_backend_sync(),
+    );
     notes.open().await?;
     if let Some(uid) = &settings.notes.last_opened {
         let _ = notes.restore_by_uid(uid).await;
@@ -201,6 +208,7 @@ async fn run_tui(
         // like a workspace switch and re-root notes at the spreadsheet
         // session's vault, discarding a `--vault` override's session.
         workspace_dir: Some(workspace_dir.clone()),
+        note_store_kind,
         vault_watch: None,
         tree_view,
         tree_prompt: None,
@@ -468,25 +476,24 @@ async fn sync_notes_migrate_request(app: &mut App) {
         .spreadsheet()
         .with_state(|s| s.notes_vault_path.clone())
         .unwrap_or_else(|| PathBuf::from("notes"));
-    let mut target: sheetah_model::frontend::AnyNoteStore = match target_kind {
-        sheetah_model::frontend::NoteStoreKind::Backend => {
-            sheetah_model::frontend::AnyNoteStore::Backend(
-                sheetah_model::frontend::BackendNoteStore::new(
-                    app.workspace.spreadsheet().active_backend_sync(),
-                ),
-            )
+    let target = sheetah_model::frontend::note_store_for(
+        target_kind,
+        vault,
+        app.workspace.spreadsheet().active_backend_sync(),
+    );
+    match app.workspace.notes().migrate_into(target, mode).await {
+        Ok(report) => {
+            if let Some(dir) = app.workspace.spreadsheet().workspace_dir() {
+                let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |settings| {
+                    settings.notes.store = target_kind;
+                });
+            }
+            app.note_store_kind = target_kind;
+            app.workspace.spreadsheet().set_status(format!(
+                "notes migrated: {} (skipped {}, removed {})",
+                report.migrated, report.skipped, report.removed
+            ));
         }
-        sheetah_model::frontend::NoteStoreKind::File => {
-            sheetah_model::frontend::AnyNoteStore::File(
-                sheetah_model::frontend::FileNoteStore::new(vault),
-            )
-        }
-    };
-    match app.workspace.notes().migrate_to(&mut target, mode).await {
-        Ok(report) => app.workspace.spreadsheet().set_status(format!(
-            "notes migrated: {} (skipped {}, removed {})",
-            report.migrated, report.skipped, report.removed
-        )),
         Err(error) => app
             .workspace
             .spreadsheet()
@@ -538,8 +545,13 @@ async fn sync_workspace_notes(app: &mut App) {
         let _ = Settings::record_workspace_in_global(dir);
     }
     if let Some(vault) = notes_vault_path.clone() {
-        app.workspace
-            .rebind_notes(sheetah_model::frontend::local_notes(vault.clone()));
+        let note_store_kind = app.note_store_kind;
+        let notes = sheetah_model::frontend::notes_for(
+            note_store_kind,
+            vault.clone(),
+            app.workspace.spreadsheet().active_backend_sync(),
+        );
+        app.workspace.rebind_notes(notes);
         let _ = app.workspace.notes().open().await;
         if let Some(tx) = &app.vault_watch {
             let _ = tx.send(WatchCommand::Watch(vault));
@@ -1797,7 +1809,10 @@ mod tests {
     ) -> Result<(App, TempDb), Box<dyn Error>> {
         let (spreadsheet, mut db) = opened_session().await?;
         db.0.push(notes_root);
-        let notes = NotesSession::opened(Arc::new(RwLock::new(store))).await?;
+        let notes = NotesSession::opened(Arc::new(RwLock::new(
+            sheetah_model::frontend::AnyNoteStore::File(store),
+        )))
+        .await?;
         let mut workspace = sheetah_model::frontend::WorkspaceSession::new(spreadsheet, notes);
         workspace.sync_tables("local", &workspace.spreadsheet().state().tables)?;
         let mut tree_view = TreeView::new(workspace.tree());
@@ -1817,6 +1832,7 @@ mod tests {
                 table_trash_selected: 0,
                 table_trash_confirm: None,
                 workspace_dir: None,
+                note_store_kind: sheetah_model::frontend::NoteStoreKind::File,
                 vault_watch: None,
                 tree_view,
                 tree_prompt: None,
@@ -1908,7 +1924,9 @@ mod tests {
                 "---\ntitle: Alpha\n---\n\n# Alpha\n".to_owned(),
             )
             .await?;
-        let store_arc = Arc::new(RwLock::new(store));
+        let store_arc = Arc::new(RwLock::new(sheetah_model::frontend::AnyNoteStore::File(
+            store,
+        )));
         let notes = NotesSession::opened(Arc::clone(&store_arc)).await?;
         let (spreadsheet, _db) = opened_session().await?;
         let workspace = sheetah_model::frontend::WorkspaceSession::new(spreadsheet, notes);
@@ -1924,6 +1942,7 @@ mod tests {
             table_trash_selected: 0,
             table_trash_confirm: None,
             workspace_dir: None,
+            note_store_kind: sheetah_model::frontend::NoteStoreKind::File,
             vault_watch: None,
             tree_view: TreeView::new(&WorkspaceTree::new()),
             tree_prompt: None,
