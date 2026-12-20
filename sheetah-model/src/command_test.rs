@@ -267,7 +267,8 @@ fn palette_entries_follow_the_active_table() {
             "keybindings.conflicts",
             "keybindings.panel",
             "notes.migrate",
-            "notes.choose_vault"
+            "notes.choose_vault",
+            "file.random",
         ]
     );
 
@@ -2523,4 +2524,57 @@ fn shortcut_reference_reflects_active_keybindings() {
     );
     // Vim fallback keys are not remappable bindings.
     assert!(!rows.iter().any(|row| row.action == "Move left (vim)"));
+}
+
+#[test]
+fn random_palette_entries_are_contextual() {
+    let empty = crate::session::SpreadsheetState::default();
+    let ids: Vec<_> = palette_entries(&empty)
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert!(ids.contains(&"file.random"));
+    assert!(!ids.contains(&"table.random"));
+
+    let two_tables = crate::session::SpreadsheetState {
+        table_id: Some(crate::table::TableId::new(1)),
+        selected: crate::editor::Pos {
+            column: crate::editor::Index::new(0),
+            row: crate::editor::Index::new(0),
+        },
+        tables: vec![
+            crate::backend::TableSummary {
+                id: crate::table::TableId::new(1),
+                name: "A".to_string(),
+            },
+            crate::backend::TableSummary {
+                id: crate::table::TableId::new(2),
+                name: "B".to_string(),
+            },
+        ],
+        ..crate::session::SpreadsheetState::default()
+    };
+    let entries = palette_entries(&two_tables);
+    let random_table = entries
+        .iter()
+        .find(|entry| entry.id == "table.random")
+        .expect("table.random present");
+    assert_eq!(random_table.label, "Random table");
+    assert_eq!(
+        random_table.command,
+        Command::RandomTable {
+            exclude: Vec::new()
+        }
+    );
+    let random_file = entries
+        .iter()
+        .find(|entry| entry.id == "file.random")
+        .expect("file.random present");
+    assert_eq!(random_file.label, "Random file");
+    assert_eq!(
+        random_file.command,
+        Command::RandomFile {
+            exclude: Vec::new()
+        }
+    );
 }

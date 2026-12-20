@@ -474,6 +474,7 @@ async fn handle_app_key(
     sync_theme_request(app);
     sync_notes_migrate_request(app).await;
     sync_notes_vault_request(app).await;
+    sync_random_file_request(app);
     result
 }
 
@@ -549,6 +550,15 @@ async fn sync_notes_migrate_request(app: &mut App) {
             .workspace
             .spreadsheet()
             .set_status(format!("error: {error}")),
+    }
+}
+
+fn sync_random_file_request(app: &mut App) {
+    if let Some(exclude) = app.workspace.spreadsheet().take_random_file_request() {
+        app.workspace.pick_random_file(&exclude);
+    }
+    if let Some(node) = app.workspace.take_pending_tree_selection() {
+        let _ = app.tree_view.select(&node);
     }
 }
 
@@ -676,6 +686,9 @@ async fn handle_tree_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn E
                         for delta in app.workspace.take_tree_deltas() {
                             app.tree_view.apply(app.workspace.tree(), &delta);
                         }
+                        if let Some(node) = app.workspace.take_pending_tree_selection() {
+                            let _ = app.tree_view.select(&node);
+                        }
                     }
                 }
             }
@@ -764,6 +777,9 @@ async fn handle_tree_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn E
                     .await;
                 for delta in app.workspace.take_tree_deltas() {
                     app.tree_view.apply(app.workspace.tree(), &delta);
+                }
+                if let Some(node) = app.workspace.take_pending_tree_selection() {
+                    let _ = app.tree_view.select(&node);
                 }
             }
         }

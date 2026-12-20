@@ -1302,9 +1302,21 @@ impl SheetahApp {
     /// platform file dialog instead of relying on typed paths (see
     /// `open_path_prompt_dialog` and `open_step_path_dialog`); cancelling
     /// the dialog leaves the typed prompt/step open as the fallback.
+    fn apply_pending_tree_selection(&mut self) {
+        if let Some(node) = self.workspace.take_pending_tree_selection() {
+            let _ = self.tree_view.select(&node);
+        }
+    }
+
     fn run_command(&mut self, command: Command, cx: &mut Context<Self>) {
         if matches!(command, Command::OpenKeybindingsPanel) {
             self.open_keybindings_panel(cx);
+            return;
+        }
+        if let Command::RandomFile { exclude } = &command {
+            self.workspace.pick_random_file(exclude);
+            self.apply_pending_tree_selection();
+            cx.notify();
             return;
         }
         // The type dropdown is window chrome, not session state: close it whenever a key begins,
@@ -1344,6 +1356,10 @@ impl SheetahApp {
         cx.spawn(async move |this, cx| {
             let _ = session.dispatch(command).await;
             this.update(cx, |this, cx| {
+                if let Some(exclude) = this.workspace.spreadsheet().take_random_file_request() {
+                    this.workspace.pick_random_file(&exclude);
+                }
+                this.apply_pending_tree_selection();
                 // Pick up keybinding changes saved by the keybindings flow.
                 if let Ok(s) = Settings::load() {
                     this.settings.keybindings = s.keybindings;
@@ -2135,7 +2151,21 @@ impl SheetahApp {
                     .items_center()
                     .gap_2()
                     .child(app_icon(28.0))
-                    .child(div().flex_1().text_sm().child("Files")),
+                    .child(div().flex_1().text_sm().child("Files"))
+                    .child(ghost_icon_button(
+                        &theme,
+                        "random-file",
+                        "Random file",
+                        Some(IconName::Dice),
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(
+                                Command::RandomFile {
+                                    exclude: Vec::new(),
+                                },
+                                cx,
+                            );
+                        }),
+                    )),
             );
         {
             // Middle-elide long paths so both ends (volume and folder) stay visible.
@@ -3814,6 +3844,20 @@ impl SheetahApp {
                         "Export CSV",
                         Some(IconName::Upload),
                         cx.listener(Self::begin_export_csv),
+                    ))
+                    .child(ghost_icon_button(
+                        &theme,
+                        "random-table",
+                        "Random table",
+                        Some(IconName::Dice),
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(
+                                Command::RandomTable {
+                                    exclude: Vec::new(),
+                                },
+                                cx,
+                            );
+                        }),
                     )),
             );
 

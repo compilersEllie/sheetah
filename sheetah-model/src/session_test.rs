@@ -4669,3 +4669,40 @@ async fn reserved_table_names_are_rejected_for_create_and_rename() -> Result<()>
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn random_table_prefers_non_active_respects_exclude_and_records_no_history() -> Result<()> {
+    let session = SpreadsheetSession::opened(backend()).await?;
+    let first = session.state().table_id.expect("first table");
+    session.create_table().await?;
+    let second = session.state().table_id.expect("second table");
+    assert_ne!(first, second);
+
+    let active = session.state().table_id.expect("active");
+    let other = if active == first { second } else { first };
+
+    session
+        .dispatch(crate::command::Command::RandomTable {
+            exclude: Vec::new(),
+        })
+        .await?;
+    assert_eq!(session.state().table_id, Some(other));
+    assert!(!session.state().can_undo);
+
+    // Excluding the only other candidate leaves only the active table -> no-op.
+    session
+        .dispatch(crate::command::Command::RandomTable {
+            exclude: vec![active],
+        })
+        .await?;
+    assert_eq!(session.state().table_id, Some(other));
+
+    // Excluding everything -> no-op.
+    session
+        .dispatch(crate::command::Command::RandomTable {
+            exclude: vec![first, second],
+        })
+        .await?;
+    assert_eq!(session.state().table_id, Some(other));
+    Ok(())
+}

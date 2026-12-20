@@ -93,6 +93,9 @@ pub struct SpreadsheetState {
     /// the palette is shell-global rendering state, so the session records
     /// the choice and the shell applies + persists it after dispatch.
     pub theme_request: Option<String>,
+    /// Random file selection requested by the `file.random` command, awaiting
+    /// frontend pickup (exclude list of node ids).
+    pub random_file_request: Option<Vec<crate::tree::NodeId>>,
     /// Notes migration requested by the `notes.migrate` command flow.
     /// Frontend takes it and runs the migration on the notes session.
     pub notes_migrate_request: Option<(
@@ -640,6 +643,7 @@ impl SpreadsheetSession {
                 command_palette: None,
                 command_step: None,
                 theme_request: None,
+                random_file_request: None,
                 notes_migrate_request: None,
                 notes_vault_request: None,
                 status: "loading".to_string(),
@@ -1495,6 +1499,31 @@ impl SpreadsheetSession {
             Err(error) => self.apply_error(Guard::All, expected, error),
         }
         Ok(())
+    }
+
+    async fn random_table(&self, exclude: &[TableId]) -> Result<()> {
+        let (active, tables) = {
+            let state = self.state.lock().expect("session state lock");
+            (state.table_id, state.tables.clone())
+        };
+        let mut candidates: Vec<TableId> = tables
+            .iter()
+            .map(|table| table.id)
+            .filter(|id| !exclude.contains(id))
+            .collect();
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let preferred: Vec<TableId> = candidates
+            .iter()
+            .copied()
+            .filter(|id| Some(*id) != active)
+            .collect();
+        if !preferred.is_empty() {
+            candidates = preferred;
+        }
+        let index = random_index(candidates.len());
+        self.select_table(candidates[index]).await
     }
 
     pub async fn create_table(&self) -> Result<()> {
@@ -4796,6 +4825,15 @@ impl SpreadsheetSession {
             .take()
     }
 
+    /// Take a pending random-file request recorded by the `file.random` command.
+    pub fn take_random_file_request(&self) -> Option<Vec<crate::tree::NodeId>> {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .random_file_request
+            .take()
+    }
+
     /// Take a pending notes migration requested by the `notes.migrate` flow.
     pub fn take_notes_migrate_request(
         &self,
@@ -4966,6 +5004,13 @@ impl SpreadsheetSession {
                 self.select_adjacent_table(direction).await?
             }
             Command::SelectTable(id) => self.select_table(id).await?,
+            Command::RandomTable { exclude } => self.random_table(&exclude).await?,
+            Command::RandomFile { exclude } => {
+                self.state
+                    .lock()
+                    .expect("session state lock")
+                    .random_file_request = Some(exclude);
+            }
             Command::SelectAdjacentView(direction) => {
                 self.select_adjacent_view(direction).await;
             }
@@ -6181,6 +6226,22 @@ pub fn tag_results_from_items(items: &[TaggedItem], tables: &[TableSummary]) -> 
     });
     results.dedup_by_key(|table| table.id);
     results
+}
+
+fn random_index(len: usize) -> usize {
+    if len <= 1 {
+        return 0;
+    }
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64,
+    );
+    (hasher.finish() as usize) % len
 }
 
 fn available_tags_from_summaries(summaries: &[crate::tags::TagSummary]) -> Vec<String> {

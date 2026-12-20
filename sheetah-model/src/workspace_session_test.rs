@@ -196,3 +196,44 @@ async fn rebind_notes_replaces_store_and_resets_tree() {
     assert!(session.tree().roots().is_empty());
     assert!(session.notes().state().notes.is_empty());
 }
+
+#[tokio::test]
+async fn random_file_command_sets_pending_tree_selection() {
+    let mut session = workspace().await;
+    session
+        .dispatch(Command::Tree(TreeCommand::AddBackend {
+            name: "local".to_string(),
+        }))
+        .await
+        .expect("add backend");
+    let backend = NodeId::Backend("local".to_string());
+    session
+        .dispatch(Command::Tree(TreeCommand::AttachFile {
+            parent: backend.clone(),
+            name: "a.csv".to_string(),
+            kind: crate::tree::FileKind::Csv,
+            content: crate::tree::ContentRef::File("a.csv".into()),
+        }))
+        .await
+        .expect("attach file");
+    let files = session.tree().file_node_candidates();
+    assert_eq!(files.len(), 1);
+    let only = files[0].clone();
+
+    session
+        .dispatch(Command::RandomFile {
+            exclude: vec![only.clone()],
+        })
+        .await
+        .expect("random file excluded");
+    assert_eq!(session.take_pending_tree_selection(), None);
+
+    session
+        .dispatch(Command::RandomFile {
+            exclude: Vec::new(),
+        })
+        .await
+        .expect("random file");
+    assert_eq!(session.take_pending_tree_selection(), Some(only.clone()));
+    assert_eq!(session.take_pending_tree_selection(), None);
+}
