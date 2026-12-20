@@ -1904,6 +1904,7 @@ impl NoteStore for AnyNoteStore {
             Self::File(store) => store.list_trash().await,
             Self::Memory(store) => store.list_trash().await,
             Self::Backend(store) => store.list_trash().await,
+            Self::Saf(store) => store.list_trash().await,
         }
     }
 
@@ -1912,6 +1913,7 @@ impl NoteStore for AnyNoteStore {
             Self::File(store) => store.restore_trashed(trash_name).await,
             Self::Memory(store) => store.restore_trashed(trash_name).await,
             Self::Backend(store) => store.restore_trashed(trash_name).await,
+            Self::Saf(store) => store.restore_trashed(trash_name).await,
         }
     }
 
@@ -1920,6 +1922,7 @@ impl NoteStore for AnyNoteStore {
             Self::File(store) => store.purge_trash(trash_name).await,
             Self::Memory(store) => store.purge_trash(trash_name).await,
             Self::Backend(store) => store.purge_trash(trash_name).await,
+            Self::Saf(store) => store.purge_trash(trash_name).await,
         }
     }
 }

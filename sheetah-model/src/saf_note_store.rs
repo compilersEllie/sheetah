@@ -364,7 +364,10 @@ impl NoteStore for SafNoteStore {
         Ok(parsed)
     }
 
-    async fn remove_note(&mut self, uid: &NoteUid) -> Result<()> {
+    async fn remove_note(
+        &mut self,
+        uid: &NoteUid,
+    ) -> Result<Option<crate::note_store::TrashedNote>> {
         let docs = self.store.list_markdown_docs(&self.tree_uri).await?;
         for doc in docs {
             let src = match self.store.read_doc(&doc.uri).await {
@@ -373,7 +376,7 @@ impl NoteStore for SafNoteStore {
             };
             if matches!(frontmatter_uid_status(&src), UidStatus::Present(u) if u == *uid) {
                 self.store.remove_doc(&doc.uri).await?;
-                return Ok(());
+                return Ok(None);
             }
         }
         Err(SheetahError::NoteNotFound(*uid))
