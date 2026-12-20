@@ -617,6 +617,36 @@ fn hot_paths(c: &mut Criterion) {
             });
         });
     });
+    c.bench_function("command dispatch Undo/Redo (1k rows)", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                dispatch_session
+                    .dispatch(Command::SelectCell { column: 0, row: 0 })
+                    .await
+                    .expect("select");
+                dispatch_session
+                    .dispatch(Command::StartEdit)
+                    .await
+                    .expect("start");
+                dispatch_session
+                    .dispatch(Command::SetDraftText("99".to_string()))
+                    .await
+                    .expect("draft");
+                dispatch_session
+                    .dispatch(Command::Commit)
+                    .await
+                    .expect("commit");
+                dispatch_session
+                    .dispatch(Command::Undo)
+                    .await
+                    .expect("undo");
+                dispatch_session
+                    .dispatch(Command::Redo)
+                    .await
+                    .expect("redo");
+            });
+        });
+    });
 }
 
 criterion_group!(benches, hot_paths);
