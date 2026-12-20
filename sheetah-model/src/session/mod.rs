@@ -99,6 +99,9 @@ pub struct SpreadsheetState {
         crate::note_store::MigrationMode,
         crate::settings::NoteStoreKind,
     )>,
+    /// Notes vault path/URI requested by the `notes.choose_vault` flow.
+    /// Frontend takes it, persists config, and reloads the notes store.
+    pub notes_vault_request: Option<String>,
     /// User-visible command result: `loading`, `ready`, `saved`, or `error: ...`. Frontends render
     /// this instead of interpreting command `Result`s.
     pub status: String,
@@ -638,6 +641,7 @@ impl SpreadsheetSession {
                 command_step: None,
                 theme_request: None,
                 notes_migrate_request: None,
+                notes_vault_request: None,
                 status: "loading".to_string(),
                 available_tags: Vec::new(),
                 selected_table_tags: Vec::new(),
@@ -3511,6 +3515,20 @@ impl SpreadsheetSession {
                 state.status = "notes migration requested".to_string();
                 Ok(())
             }
+            "notes.choose_vault" => {
+                let value = answers
+                    .first()
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                let mut state = self.state.lock().expect("session state lock");
+                if value.is_empty() {
+                    state.status = "notes vault unchanged".to_string();
+                } else {
+                    state.notes_vault_request = Some(value);
+                    state.status = "notes vault requested".to_string();
+                }
+                Ok(())
+            }
             _ => Ok(()),
         };
         if let Err(error) = result {
@@ -4559,6 +4577,23 @@ impl SpreadsheetSession {
             .expect("session state lock")
             .notes_migrate_request
             .take()
+    }
+
+    /// Take a pending notes vault path/URI requested by `notes.choose_vault`.
+    pub fn take_notes_vault_request(&self) -> Option<String> {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .notes_vault_request
+            .take()
+    }
+
+    /// Set the configured notes vault path (used when a frontend picks a vault).
+    pub fn set_notes_vault_path(&self, path: Option<std::path::PathBuf>) {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .notes_vault_path = path;
     }
 
     /// Close the palette and return the highlighted command, if any.

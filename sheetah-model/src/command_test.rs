@@ -264,7 +264,8 @@ fn palette_entries_follow_the_active_table() {
             "keybindings.lookup",
             "keybindings.set",
             "keybindings.conflicts",
-            "notes.migrate"
+            "notes.migrate",
+            "notes.choose_vault"
         ]
     );
 
@@ -465,7 +466,7 @@ fn palette_query_filters_and_ranks_entries() {
         .into_iter()
         .map(|entry| entry.id)
         .collect();
-    assert_eq!(csv, vec!["table.import-csv", "table.export-csv"]);
+    assert_eq!(csv, vec!["table.import-csv", "table.export-csv", "notes.choose_vault"]);
 
     assert!(matching_palette_entries("zzz", &state).is_empty());
 }

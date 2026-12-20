@@ -310,3 +310,60 @@ impl SafOps for AndroidSafBridge {
         .map_err(SheetahError::NoteStoreError)
     }
 }
+
+/// Best-effort launch of ACTION_OPEN_DOCUMENT_TREE so the user can pick a vault.
+/// The selected URI cannot be captured in-app yet (no onActivityResult hook), so
+/// the user may need to paste the URI into the vault prompt.
+pub fn launch_open_document_tree() -> Result<(), String> {
+    with_env(|env, activity| {
+        let action = jstring(env, "android.intent.action.OPEN_DOCUMENT_TREE")?;
+        let intent = env
+            .new_object(
+                "android/content/Intent",
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&action)],
+            )
+            .map_err(|e| e.to_string())?;
+        let flags = 1 | 2 | 64 | 128; // READ|WRITE|PERSISTABLE|PREFIX
+        env.call_method(
+            &intent,
+            "addFlags",
+            "(I)Landroid/content/Intent;",
+            &[JValue::Int(flags)],
+        )
+        .map_err(|e| e.to_string())?;
+        env.call_method(
+            activity,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&intent)],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn take_persistable_tree_permission(tree_uri: &str) -> Result<(), String> {
+    with_env(|env, activity| {
+        let resolver = resolver(env, activity)?;
+        let uri_s = jstring(env, tree_uri)?;
+        let uri = env
+            .call_static_method(
+                "android/net/Uri",
+                "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[JValue::Object(&uri_s)],
+            )
+            .map_err(|e| e.to_string())?
+            .l()
+            .map_err(|e| e.to_string())?;
+        let flags = 3i32;
+        let _ = env.call_method(
+            &resolver,
+            "takePersistableUriPermission",
+            "(Landroid/net/Uri;I)V",
+            &[JValue::Object(&uri), JValue::Int(flags)],
+        );
+        Ok(())
+    })
+}
