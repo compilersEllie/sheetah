@@ -59,7 +59,11 @@ async fn rebound_modifier_chord_resolves_to_same_command() {
         &session,
         &settings,
         &[Key::char('u')],
-        sheetah_model::frontend::KeyModifiers { ctrl: true, shift: false, alt: false },
+        sheetah_model::frontend::KeyModifiers {
+            ctrl: true,
+            shift: false,
+            alt: false,
+        },
     )
     .await;
     assert_eq!(trace[0].command, Some(Command::Undo));
