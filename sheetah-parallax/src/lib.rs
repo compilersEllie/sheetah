@@ -79,7 +79,9 @@ fn build_notes_handle(
 ) -> NotesHandle {
     use std::sync::Arc;
     use tokio::sync::RwLock;
-    frontend::NotesSession::new(Arc::new(RwLock::new(build_any_note_store(kind, session, vault))))
+    frontend::NotesSession::new(Arc::new(RwLock::new(build_any_note_store(
+        kind, session, vault,
+    ))))
 }
 
 /// Open the column editor for `column` and return the name to seed the field
