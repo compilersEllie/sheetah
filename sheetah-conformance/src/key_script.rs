@@ -129,6 +129,42 @@ pub struct KeyStepTrace {
     pub state: SpreadsheetState,
 }
 
+/// Stable text fixture format for a key-script trace.
+///
+/// This is the shared command-trace format used by conformance goldens: each
+/// line records the key, resolved command, outcome, and the resulting mode.
+pub fn format_trace(trace: &[KeyStepTrace]) -> String {
+    let mut out = String::new();
+    for (i, step) in trace.iter().enumerate() {
+        let command = step
+            .command
+            .as_ref()
+            .map(|c| format!("{c:?}"))
+            .unwrap_or_else(|| "None".to_string());
+        let outcome = step
+            .outcome
+            .as_ref()
+            .map(|o| format!("{o:?}"))
+            .unwrap_or_else(|| "None".to_string());
+        out.push_str(&format!(
+            "{i:02} key={:?} cmd={} outcome={} mode={:?} editing={} renaming={} palette={} tables={} rows={} cols={} selected=({}, {})\n",
+            step.key,
+            command,
+            outcome,
+            step.state.input_mode(),
+            step.state.editing,
+            step.state.renaming,
+            step.state.command_palette.is_some(),
+            step.state.tables.len(),
+            step.state.cells.len(),
+            step.state.cells.first().map_or(0, |r| r.len()),
+            u32::from(step.state.selected.row),
+            u32::from(step.state.selected.column),
+        ));
+    }
+    out
+}
+
 /// Run `keys` through the shared settings keybinding resolver and dispatch
 /// them against `session`, recording a trace for each key.
 ///
