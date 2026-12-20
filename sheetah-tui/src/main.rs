@@ -1040,7 +1040,7 @@ async fn handle_notes_key(
             shift,
             &key_name,
             key_char.as_deref(),
-            &sheetah_model::frontend::Settings::default().keybindings,
+            keybindings,
         )
     });
 
