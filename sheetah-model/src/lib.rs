@@ -10,9 +10,9 @@ mod backend;
 mod backends;
 mod command;
 #[cfg(test)]
-mod command_test;
-#[cfg(test)]
 mod command_context_test;
+#[cfg(test)]
+mod command_test;
 
 pub use command::{ShortcutRef, shortcut_reference};
 
