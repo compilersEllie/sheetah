@@ -1364,6 +1364,18 @@ fn persist_note_store_kind(dir: &std::path::Path, kind: frontend::NoteStoreKind)
     }
 }
 
+#[cfg(feature = "backend-sqlite")]
+fn persist_notes_vault_path(dir: &std::path::Path, vault: &str) {
+    if let Err(error) = sheetah_model::frontend::WorkspaceConfig::update_at(dir, |settings| {
+        settings.notes.vault_path = std::path::PathBuf::from(vault);
+        if vault.starts_with("content://") {
+            settings.notes.store = frontend::NoteStoreKind::File;
+        }
+    }) {
+        log::warn!("cannot persist notes vault path: {error}");
+    }
+}
+
 /// Where the persistent sessions live on this platform. Builds without the
 /// SQLite feature have no persistent root; the fields are cfg-gated so the
 /// same type flows through startup on every target.
@@ -1784,6 +1796,77 @@ impl Demo {
         .detach();
     }
 
+    fn apply_notes_vault_choice(&mut self, vault: String, cx: &mut Context<Self>) {
+        let vault = vault.trim().to_string();
+        if vault.is_empty() {
+            return;
+        }
+        #[cfg(target_os = "android")]
+        if vault.starts_with("content://") {
+            // Best-effort: launch picker (user can select) and take persistable permission for pasted URI.
+            let _ = crate::android_saf::take_persistable_tree_permission(&vault);
+        }
+        #[cfg(feature = "backend-sqlite")]
+        if let Some(dir) = self.workspace.spreadsheet().workspace_dir() {
+            persist_notes_vault_path(&dir, &vault);
+        }
+        self.workspace
+            .spreadsheet()
+            .set_notes_vault_path(Some(std::path::PathBuf::from(&vault)));
+        if vault.starts_with("content://") {
+            self.note_store_kind = frontend::NoteStoreKind::File;
+        }
+        let notes = build_notes_handle(
+            self.note_store_kind,
+            self.workspace.spreadsheet(),
+            std::path::PathBuf::from(&vault),
+        );
+        let notes_for_open = notes.clone();
+        self.workspace.replace_notes(notes);
+        let store = self.tree_store.clone();
+        self.run_on_worker(
+            cx,
+            async move {
+                let _ = notes_for_open.open().await;
+                let mut loaded = WorkspaceTree::new();
+                if let Some(store) = store {
+                    let _ = store.load(&mut loaded).await;
+                }
+                loaded
+            },
+            |this, cx, loaded| {
+                *this.workspace.tree_mut() = loaded;
+                let st = this.workspace.spreadsheet().state();
+                let backend_name = st
+                    .selected_backend
+                    .clone()
+                    .unwrap_or_else(|| "local".to_string());
+                let _ = this.workspace.sync_tables(&backend_name, &st.tables);
+                this.tree_view = TreeView::new(this.workspace.tree());
+                this.refresh_tree(cx);
+                this.workspace
+                    .spreadsheet()
+                    .set_status("notes vault updated".to_string());
+                cx.notify();
+            },
+        );
+    }
+
+    fn choose_notes_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "android")]
+        {
+            let _ = window;
+            let _ = crate::android_saf::launch_open_document_tree();
+            // Also open prompt so the chosen URI can be pasted/confirmed.
+        }
+        let _ = window;
+        self.dispatch_command(
+            Command::BeginMultiStep("notes.choose_vault"),
+            cx,
+            |_, cx| cx.notify(),
+        );
+    }
+
     /// Dispatch one command on the worker, then apply `on_done` on its
     /// completion (see [`Demo::run_on_worker`]).
     fn dispatch_command<Done>(&self, command: Command, cx: &mut Context<Self>, on_done: Done)
@@ -1835,6 +1918,9 @@ impl Demo {
                                 .set_status(format!("error: {error}"));
                         }
                     }
+                }
+                if let Some(vault) = this.workspace.spreadsheet().take_notes_vault_request() {
+                    this.apply_notes_vault_choice(vault, cx);
                 }
                 if opens_tag_filter {
                     this.seed_palette_for_tag_filter = true;
@@ -5375,7 +5461,15 @@ impl Demo {
                     .items_center()
                     .gap_2()
                     .child(rising_bars(28.))
-                    .child(div().flex_1().text_sm().child("Files")),
+                    .child(div().flex_1().text_sm().child("Files"))
+                    .child(
+                        Button::new("choose-notes-vault")
+                            .size(ControlSize::Small)
+                            .child("Vault")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_notes_vault(window, cx);
+                            })),
+                    ),
             )
             .child(
                 div()
