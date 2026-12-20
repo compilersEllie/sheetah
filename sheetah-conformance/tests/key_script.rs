@@ -1,4 +1,4 @@
-use sheetah_conformance::key_script::run_key_script;
+use sheetah_conformance::key_script::{run_key_script, run_key_script_with_modifiers};
 use sheetah_model::frontend::{
     Command, CommandOutcome, InputMode, Key, Settings, SpreadsheetSession, local_workspace_at,
 };
@@ -44,6 +44,25 @@ async fn grid_key_script_drives_shared_session() {
     assert_eq!(state.input_mode(), InputMode::Grid);
     assert!(!state.editing);
     assert!(state.command_palette.is_none());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn rebound_modifier_chord_resolves_to_same_command() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let mut settings = Settings::default();
+    settings.keybindings.grid.undo = sheetah_model::frontend::KeyChord::ctrl("u");
+
+    let trace = run_key_script_with_modifiers(
+        &session,
+        &settings,
+        &[Key::char('u')],
+        sheetah_model::frontend::KeyModifiers { ctrl: true, shift: false, alt: false },
+    )
+    .await;
+    assert_eq!(trace[0].command, Some(Command::Undo));
 
     let _ = std::fs::remove_dir_all(dir);
 }
