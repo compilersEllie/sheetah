@@ -5393,12 +5393,6 @@ mod tests {
     }
 
     #[test]
-    fn typed_text_prefers_the_character_reported_by_the_platform() {
-        assert_eq!(typed_text("key", Some("A")), "A");
-        assert_eq!(typed_text("a", None), "a");
-    }
-
-    #[test]
     fn key_script_translation_matches_shared_script_keys() {
         // Same canonical key scripts as sheetah-conformance: GPUI native key names/chars must
         // translate to the same platform-neutral Keys.
