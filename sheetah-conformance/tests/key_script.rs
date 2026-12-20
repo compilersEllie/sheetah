@@ -1,0 +1,49 @@
+use sheetah_conformance::key_script::run_key_script;
+use sheetah_model::frontend::{
+    Command, CommandOutcome, InputMode, Key, Settings, SpreadsheetSession, local_workspace_at,
+};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+fn temp_dir() -> std::path::PathBuf {
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "sheetah-conformance-keys-{}-{id}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+#[tokio::test]
+async fn grid_key_script_drives_shared_session() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+
+    let keys = sheetah_conformance::key_script::grid_script_keys();
+    let trace = run_key_script(&session, &settings, &keys).await;
+
+    let commands: Vec<Option<Command>> = trace.iter().map(|step| step.command.clone()).collect();
+    let expected: Vec<Option<Command>> =
+        sheetah_conformance::key_script::grid_script_expected_commands()
+            .into_iter()
+            .map(Some)
+            .collect();
+    assert_eq!(commands, expected);
+    assert!(
+        trace
+            .iter()
+            .all(|step| step.outcome == Some(CommandOutcome::Continue))
+    );
+
+    let state = session.state();
+    assert_eq!(state.tables.len(), 2); // default table + one created by 'n'
+    assert_eq!(state.input_mode(), InputMode::Grid);
+    assert!(!state.editing);
+    assert!(state.command_palette.is_none());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
