@@ -209,6 +209,9 @@ pub enum CommandContext {
     RedoAvailable,
     /// A table tag filter is active.
     TagFilterActive,
+    /// Advanced/debug command: only shown when debug commands are enabled and
+    /// an active table with columns is selected.
+    DebugActiveTableWithColumns,
 }
 
 impl CommandContext {
@@ -228,6 +231,11 @@ impl CommandContext {
             Self::UndoAvailable => state.can_undo,
             Self::RedoAvailable => state.can_redo,
             Self::TagFilterActive => state.tag_filter.is_some(),
+            Self::DebugActiveTableWithColumns => {
+                state.show_advanced_commands
+                    && state.table_id.is_some()
+                    && (state.selected.column.raw() as usize) < state.column_names.len()
+            }
         }
     }
 }
