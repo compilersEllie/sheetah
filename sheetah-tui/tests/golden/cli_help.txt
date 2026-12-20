@@ -20,6 +20,9 @@ Commands:
   backends remove NAME [--destroy] --yes
                       Remove a backend (confirmation required)
   tables                List stored tables
+  tables trash          List trashed tables
+  tables restore ENTRY  Restore a trashed table by trash name
+  tables purge [ENTRY]  Permanently delete one trashed table or all table trash
   show [TABLE]          Print a table as CSV (the active table by default)
   new                   Create a table and make it active
   delete TABLE          Delete a table
@@ -32,5 +35,8 @@ Commands:
   notes search QUERY    Full-text search notes (slug, line, snippet)
   notes links NAME      List a note's outgoing links (target, kind, label)
   notes backlinks NAME  List notes linking to NAME (slug, title, tags)
+  notes trash [list]    List trashed vault notes
+  notes restore ENTRY   Restore a trashed note by trash entry name
+  notes purge [ENTRY]   Permanently delete one trashed note or the whole trash
   completions SHELL     Print shell completion (bash, zsh, fish, powershell)
   help                  Show this help
