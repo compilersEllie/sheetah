@@ -39,7 +39,7 @@ use std::sync::Arc;
 use crate::app::{tab_title, AppView, OpenTab};
 
 struct SheetahApp {
-    workspace: sheetah_model::frontend::WorkspaceSession<FileNoteStore>,
+    workspace: sheetah_model::frontend::WorkspaceSession<sheetah_model::frontend::AnyNoteStore>,
     /// Flattened visible rows and expansion state for the sidebar.
     tree_view: TreeView,
     settings: Settings,
@@ -298,8 +298,13 @@ impl SheetahApp {
         let workspace_dir = settings.workspace_dir();
         let vault_root = notes_root.clone();
         let last_recorded_note = settings.notes.last_opened.clone();
+        let note_store_kind = settings.notes.store;
         let spreadsheet = sheetah_model::frontend::local_at(database_path.clone());
-        let notes = sheetah_model::frontend::local_notes(notes_root);
+        let notes = sheetah_model::frontend::notes_for(
+            note_store_kind,
+            notes_root,
+            spreadsheet.active_backend_sync(),
+        );
         let session = spreadsheet.clone();
         let notes_handle = notes.clone();
         let mut this = Self {
@@ -1123,10 +1128,45 @@ impl SheetahApp {
                 if let Some((mode, target_kind)) =
                     this.workspace.spreadsheet().take_notes_migrate_request()
                 {
-                    let _ = (mode, target_kind);
-                    this.workspace.spreadsheet().set_status(
-                        "notes migration is wired in Parallax; GPUI store switch is a follow-up",
+                    let vault = this
+                        .settings
+                        .resolve_in_workspace(&this.settings.notes.vault_path);
+                    let target = sheetah_model::frontend::note_store_for(
+                        target_kind,
+                        vault,
+                        this.workspace.spreadsheet().active_backend_sync(),
                     );
+                    let notes = this.workspace.notes().clone();
+                    let session = this.workspace.spreadsheet().clone();
+                    let dir = this.workspace_dir.clone();
+                    cx.spawn(
+                        async move |this, cx| match notes.migrate_into(target, mode).await {
+                            Ok(report) => {
+                                if let Some(dir) = dir {
+                                    let _ = sheetah_model::frontend::WorkspaceConfig::update_at(
+                                        &dir,
+                                        |settings| {
+                                            settings.notes.store = target_kind;
+                                        },
+                                    );
+                                }
+                                session.set_status(format!(
+                                    "notes migrated: {} (skipped {}, removed {})",
+                                    report.migrated, report.skipped, report.removed
+                                ));
+                                this.update(cx, |this, cx| {
+                                    this.settings.notes.store = target_kind;
+                                    cx.notify();
+                                })
+                                .ok();
+                            }
+                            Err(error) => {
+                                session.set_status(format!("error: {error}"));
+                                this.update(cx, |_, cx| cx.notify()).ok();
+                            }
+                        },
+                    )
+                    .detach();
                 }
                 this.sync_notes_workspace(cx);
                 this.sync_table_tab();
@@ -1364,7 +1404,12 @@ impl SheetahApp {
             let _ = Settings::record_workspace_in_global(dir);
         }
         if let Some(vault) = notes_vault_path.clone() {
-            let notes = sheetah_model::frontend::local_notes(vault.clone());
+            let note_store_kind = self.settings.notes.store;
+            let notes = sheetah_model::frontend::notes_for(
+                note_store_kind,
+                vault.clone(),
+                self.workspace.spreadsheet().active_backend_sync(),
+            );
             let notes_handle = notes.clone();
             self.workspace.rebind_notes(notes);
             let last_opened = self.settings.notes.last_opened.clone();
@@ -2694,7 +2739,11 @@ impl SheetahApp {
     fn apply_vault(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         self.settings.notes.vault_path = dir.clone();
         Settings::update_global(|settings| settings.notes.vault_path = dir.clone());
-        let notes = sheetah_model::frontend::local_notes(dir.clone());
+        let notes = sheetah_model::frontend::notes_for(
+            self.settings.notes.store,
+            dir.clone(),
+            self.workspace.spreadsheet().active_backend_sync(),
+        );
         let notes_handle = notes.clone();
         self.workspace.rebind_notes(notes);
         let last_opened = self.settings.notes.last_opened.clone();
