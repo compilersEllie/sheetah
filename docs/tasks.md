@@ -217,8 +217,11 @@ slices close what still blocks primary, multi-device, attachment-rich use.
        `Backend` like tables (§5 `BackendNoteStore`), and a real vault
        choice on Parallax instead of config-file/app-private defaults
        (§1.1, §3 vault row). Backup of shell-local or launch-volatile state
-       does not count. Landed so far: `BackendNoteStore` (§5) and tree persistence
-       (§4 slice 8); the Parallax vault choice remains.
+       does not count. Landed so far: `BackendNoteStore` (§5), tree persistence
+       (§4 slice 8), and a Parallax `notes.choose_vault` command + Files “Vault”
+       button that persists a `content://`/path vault and reloads notes (SAF
+       persistable-permission best effort; Android picker result capture still
+       needs a platform hook / on-device validation).
 2. [ ] **Backup/restore (Borg, encrypted repos).** Data safety before
        primary use; also the prerequisite for trusting any later sync.
        Depends on slice 1: back up the persisted, uniform state, not
