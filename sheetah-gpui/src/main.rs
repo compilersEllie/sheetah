@@ -3715,6 +3715,30 @@ impl SheetahApp {
                                     ))
                                     .child(icon_button(
                                         &theme,
+                                        "Random",
+                                        Some(IconName::Dice),
+                                        cx.listener(|this: &mut Self, _, _, cx| {
+                                            this.open_random_note(cx)
+                                        }),
+                                    ))
+                                    .child(icon_button(
+                                        &theme,
+                                        "Bookmark",
+                                        Some(IconName::Bookmark),
+                                        cx.listener(|this: &mut Self, _, _, cx| {
+                                            this.toggle_bookmark(cx);
+                                        }),
+                                    ))
+                                    .child(icon_button(
+                                        &theme,
+                                        "Pin",
+                                        Some(IconName::Pin),
+                                        cx.listener(|this: &mut Self, _, _, cx| {
+                                            this.toggle_pin(cx);
+                                        }),
+                                    ))
+                                    .child(icon_button(
+                                        &theme,
                                         "Trash",
                                         Some(IconName::Trash),
                                         cx.listener(|this: &mut Self, _, _, cx| {

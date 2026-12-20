@@ -54,11 +54,17 @@ pub enum IconName {
     MoveColumnLeft,
     /// Move-column-right actions (a right arrow in the second column).
     MoveColumnRight,
+    /// Random-note command (a die).
+    Dice,
+    /// Bookmark toggle.
+    Bookmark,
+    /// Pin toggle.
+    Pin,
 }
 
 impl IconName {
     /// Every variant, in tree order. Tests use this to keep the pack honest.
-    pub const ALL: [IconName; 22] = [
+    pub const ALL: [IconName; 25] = [
         IconName::Table,
         IconName::Note,
         IconName::Search,
@@ -81,6 +87,9 @@ impl IconName {
         IconName::ColumnDelete,
         IconName::MoveColumnLeft,
         IconName::MoveColumnRight,
+        IconName::Dice,
+        IconName::Bookmark,
+        IconName::Pin,
     ];
 
     /// Asset path resolved through the application's [`AssetSource`].
@@ -108,6 +117,9 @@ impl IconName {
             IconName::ColumnDelete => "icons/column-delete.svg",
             IconName::MoveColumnLeft => "icons/move-column-left.svg",
             IconName::MoveColumnRight => "icons/move-column-right.svg",
+            IconName::Dice => "icons/dice.svg",
+            IconName::Bookmark => "icons/bookmark.svg",
+            IconName::Pin => "icons/pin.svg",
         }
     }
 }
