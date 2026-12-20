@@ -485,17 +485,37 @@ async fn sync_notes_vault_request(app: &mut App) {
     if vault.is_empty() {
         return;
     }
+    if vault.starts_with("content://") && !cfg!(target_os = "android") {
+        app.workspace.spreadsheet().set_status(
+            "error: content:// vault URIs are only supported on Android (use a filesystem path)"
+                .to_string(),
+        );
+        return;
+    }
+    let vault_path = PathBuf::from(&vault);
     if let Some(dir) = app.workspace.spreadsheet().workspace_dir() {
         let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |settings| {
-            settings.notes.vault_path = PathBuf::from(&vault);
+            settings.notes.vault_path = vault_path.clone();
         });
     }
     app.workspace
         .spreadsheet()
-        .set_notes_vault_path(Some(PathBuf::from(&vault)));
+        .set_notes_vault_path(Some(vault_path.clone()));
+    let notes = sheetah_model::frontend::shared_local_notes(vault_path.clone());
+    app.workspace.replace_notes(notes);
+    if let Err(error) = app.workspace.notes().open().await {
+        app.workspace
+            .spreadsheet()
+            .set_status(format!("error: {error}"));
+        return;
+    }
+    app.note_store_kind = sheetah_model::frontend::NoteStoreKind::File;
+    if let Some(tx) = &app.vault_watch {
+        let _ = tx.send(WatchCommand::Watch(vault_path));
+    }
     app.workspace
         .spreadsheet()
-        .set_status("notes vault saved (restart TUI to apply)".to_string());
+        .set_status("notes vault updated".to_string());
 }
 
 async fn sync_notes_migrate_request(app: &mut App) {
@@ -2491,6 +2511,81 @@ mod tests {
             app.workspace.notes().state().search_mode,
             Some(NotesSearchMode::Search)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_choose_vault_live_reloads_tui_store() -> Result<(), Box<dyn Error>> {
+        let old_root = temp_notes_dir();
+        let mut old_store = FileNoteStore::new(old_root.clone());
+        old_store
+            .create_note("Old", "---\ntitle: Old\n---\n\nold body\n".to_string())
+            .await?;
+        let (mut app, _db) = opened_app(old_store, old_root).await?;
+
+        let new_root = temp_notes_dir();
+        let mut new_store = FileNoteStore::new(new_root.clone());
+        new_store
+            .create_note("New", "---\ntitle: New\n---\n\nnew body\n".to_string())
+            .await?;
+
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::BeginMultiStep("notes.choose_vault"))
+            .await?;
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::InsertText(
+                new_root.to_string_lossy().to_string(),
+            ))
+            .await?;
+        app.workspace.spreadsheet().dispatch(Command::Commit).await?;
+
+        sync_notes_vault_request(&mut app).await;
+
+        let state = app.workspace.notes().state();
+        assert_eq!(state.notes.len(), 1);
+        assert_eq!(state.notes[0].title, "New");
+        assert_eq!(
+            app.workspace.spreadsheet().state().status,
+            "notes vault updated"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_choose_vault_rejects_content_uri_on_non_android_tui() -> Result<(), Box<dyn Error>>
+    {
+        let old_root = temp_notes_dir();
+        let mut old_store = FileNoteStore::new(old_root.clone());
+        old_store
+            .create_note("Old", "---\ntitle: Old\n---\n\nold body\n".to_string())
+            .await?;
+        let (mut app, _db) = opened_app(old_store, old_root).await?;
+
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::BeginMultiStep("notes.choose_vault"))
+            .await?;
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::InsertText(
+                "content://com.example/tree/abc".to_string(),
+            ))
+            .await?;
+        app.workspace.spreadsheet().dispatch(Command::Commit).await?;
+
+        sync_notes_vault_request(&mut app).await;
+
+        let state = app.workspace.notes().state();
+        assert_eq!(state.notes.len(), 1);
+        assert_eq!(state.notes[0].title, "Old");
+        assert!(app
+            .workspace
+            .spreadsheet()
+            .state()
+            .status
+            .contains("content:// vault URIs are only supported on Android"));
         Ok(())
     }
 
