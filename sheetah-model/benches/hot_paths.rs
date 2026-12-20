@@ -9,8 +9,9 @@
 use criterion::async_executor::FuturesExecutor;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use sheetah_model::frontend::{
-    Command, FileNoteStore, NoteId, NoteStore, NoteUid, SpreadsheetState, TextSearchIndex, memory,
-    memory_notes, parse_search_query, render_markdown_cached,
+    Command, FileNoteStore, NodeId, NoteId, NoteStore, NoteUid, SpreadsheetState, TextSearchIndex,
+    TreeCommand, WorkspaceSession, memory, memory_notes, parse_search_query,
+    render_markdown_cached,
 };
 use sheetah_model::notes_command::NotesCommand;
 use sheetah_model::test_support::backend::{Backend as _, BackendOptions};
@@ -694,6 +695,38 @@ fn hot_paths(c: &mut Criterion) {
             });
         });
     });
+
+    // Workspace/tree command dispatch (docs/performance.md §10.5 command->ready).
+    c.bench_function(
+        "command dispatch TreeCommand CreateDirectory (workspace)",
+        |b| {
+            b.iter_batched(
+                || {
+                    let mut ws = WorkspaceSession::new(memory(), memory_notes());
+                    runtime.block_on(async {
+                        ws.dispatch(Command::Tree(TreeCommand::AddBackend {
+                            name: "main".to_string(),
+                        }))
+                        .await
+                        .expect("seed backend");
+                    });
+                    ws
+                },
+                |mut ws| {
+                    runtime.block_on(async {
+                        ws.dispatch(Command::Tree(TreeCommand::CreateDirectory {
+                            parent: NodeId::Backend("main".to_string()),
+                            name: "docs".to_string(),
+                        }))
+                        .await
+                        .expect("create directory");
+                        black_box(ws.take_tree_deltas());
+                    });
+                },
+                BatchSize::SmallInput,
+            );
+        },
+    );
 }
 
 criterion_group!(benches, hot_paths);
