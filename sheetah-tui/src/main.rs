@@ -1311,6 +1311,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn filter_key_script_matches_shared_model_trace() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let settings = Settings::default();
+        for expected_key in sheetah_conformance::key_script::filter_script_keys() {
+            let native = native_key_for_script(&expected_key);
+            assert_eq!(translate_key(native).as_ref(), Some(&expected_key));
+            assert!(!super::handle_key(&session, native, &settings).await?);
+        }
+        let state = session.state();
+        assert_eq!(state.input_mode(), InputMode::Grid);
+        assert!(state.filter_draft.is_none());
+        assert!(!state.filters.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sort_key_script_matches_shared_model_trace() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let settings = Settings::default();
+        for expected_key in sheetah_conformance::key_script::sort_script_keys() {
+            let native = native_key_for_script(&expected_key);
+            assert_eq!(translate_key(native).as_ref(), Some(&expected_key));
+            assert!(!super::handle_key(&session, native, &settings).await?);
+        }
+        let state = session.state();
+        assert!(state.sort.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn undo_redo_modifier_script_matches_shared_model_trace() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let settings = Settings::default();
+        for code in [KeyCode::Char('n'), KeyCode::Char('a')] {
+            assert!(!super::handle_key(&session, key(code), &settings).await?);
+        }
+        let before = session.state().cells.len();
+        let undo = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
+        assert_eq!(
+            translate_key(undo),
+            Some(sheetah_model::frontend::Key::char('z'))
+        );
+        assert!(!super::handle_key(&session, undo, &settings).await?);
+        assert!(session.state().can_redo || session.state().cells.len() < before);
+        let redo = KeyEvent::new(
+            KeyCode::Char('z'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
+        assert!(!super::handle_key(&session, redo, &settings).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn rebound_key_script_matches_shared_model_trace() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
         let mut settings = Settings::default();

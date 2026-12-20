@@ -93,6 +93,30 @@ pub fn rename_table_script_expected_commands() -> Vec<Command> {
     ]
 }
 
+/// Canonical filter script: open filter draft, type, commit.
+pub fn filter_script_keys() -> Vec<Key> {
+    vec![Key::char('/'), Key::char('1'), Key::Enter]
+}
+
+/// Expected commands for [`filter_script_keys`] from grid mode.
+pub fn filter_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::BeginFilter,
+        Command::InsertText("1".to_string()),
+        Command::Commit,
+    ]
+}
+
+/// Canonical sort script: cycle sort on the selected column.
+pub fn sort_script_keys() -> Vec<Key> {
+    vec![Key::char('o')]
+}
+
+/// Expected commands for [`sort_script_keys`] from grid mode.
+pub fn sort_script_expected_commands() -> Vec<Command> {
+    vec![Command::CycleSort]
+}
+
 /// One observed step when a key is applied.
 #[derive(Clone, Debug)]
 pub struct KeyStepTrace {
