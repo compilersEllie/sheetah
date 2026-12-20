@@ -61,6 +61,10 @@ the same commands with the same semantics.
 - Domain mutations are command-driven: frontends dispatch `Command` / `NotesCommand`
   instead of calling session mutators directly. This keeps undo/redo and future P2P
   sync on the command boundary.
+- Notes key mapping is model-owned: `sheetah_model::notes_command::notes_key_action`
+  resolves a key press against `NotesState` + `Keybindings` into a `NotesKeyAction`
+  (`Command(NotesCommand)`, `Paste`, `Notify`, or `Ignore`), and frontends dispatch
+  the returned command through `NotesSession::dispatch`.
 - Session mutators are `pub(crate)` in `sheetah-model`; read/query/construct/dispatch
   APIs remain public for rendering.
 - `scripts/check_command_dispatch.py` (run by `rust.yml`) fails if frontend source
