@@ -83,17 +83,17 @@ Detail: [`contract_plan.md`](contract_plan.md),
       native key translation + shared keybinding resolve/dispatch and assert
       command sequences plus shared command-trace goldens (`sheetah-conformance`
       golden traces for grid/cell-edit/rename/filter/sort/structural_edit/
-      navigation and modifier undo/redo). Notes key-script golden is also
-      consumed by TUI/GPUI/Parallax adapter tests via the shared notes runner.
-      A synthetic model-level command-coverage test dispatches every spreadsheet
-      `Command` variant (`sheetah-conformance/tests/command_coverage.rs`).
-      Parallax has a `translate_grid_key` adapter used by grid key handling.
+      navigation/delete_table/prompt_cancel/palette_navigation and modifier
+      undo/redo). Notes key-script golden is also consumed by TUI/GPUI/Parallax
+      adapter tests via the shared notes runner. A synthetic model-level
+      command-coverage test dispatches every spreadsheet `Command` variant
+      (`sheetah-conformance/tests/command_coverage.rs`). Parallax has a
+      `translate_grid_key` adapter used by grid key handling.
       Remaining: expand canonical key scripts/goldens to cover remaining
-      keymappable non-UI-control actions (table delete/rename/import/export
-      prompts, replace flow, multi-step/palette-run/selection-jump flows,
-      broader modifier chords), add synthetic per-variant coverage for notes/
-      app commands, and cover Parallax non-grid ctrl/notes native key paths
-      beyond grid scripts.
+      keymappable non-UI-control actions (replace flow, multi-step/palette-run/
+      selection-jump flows, broader modifier chords, more prompt modes), add
+      synthetic per-variant coverage for notes/app commands, and cover Parallax
+      non-grid ctrl/notes native key paths beyond grid scripts.
 - [x] Phase 4: golden output snapshots (TUI `TestBackend` goldens first,
       then CLI).
 - [ ] Parallax `Frontend`-trait migration for the remaining capability

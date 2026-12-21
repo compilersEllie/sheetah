@@ -1,0 +1,2 @@
+00 key=Text("n") cmd=CreateTable outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=4 cols=4 selected=(0, 0)
+01 key=Text("d") cmd=DeleteTable outcome=Continue mode=Grid editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)

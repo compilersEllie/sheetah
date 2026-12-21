@@ -274,7 +274,10 @@ async fn canonical_scripts_match_expected_commands_and_have_names() {
             "filter",
             "sort",
             "structural_edit",
-            "navigation"
+            "navigation",
+            "delete_table",
+            "prompt_cancel",
+            "palette_navigation"
         ]
     );
     for script in &scripts {
@@ -352,6 +355,33 @@ async fn navigation_key_script_trace_matches_golden() {
         .into_iter()
         .find(|s| s.name == "navigation")
         .expect("navigation script");
+    assert_script_trace_golden(&script).await;
+}
+
+#[tokio::test]
+async fn delete_table_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "delete_table")
+        .expect("delete_table script");
+    assert_script_trace_golden(&script).await;
+}
+
+#[tokio::test]
+async fn prompt_cancel_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "prompt_cancel")
+        .expect("prompt_cancel script");
+    assert_script_trace_golden(&script).await;
+}
+
+#[tokio::test]
+async fn palette_navigation_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "palette_navigation")
+        .expect("palette_navigation script");
     assert_script_trace_golden(&script).await;
 }
 
