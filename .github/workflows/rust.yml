@@ -146,11 +146,17 @@ jobs:
       if: steps.changes.outputs.code == 'true'
       run: cargo test --locked -- --include-ignored
 
+    # Slow lane (merge groups and manual dispatch only): the contract checks
+    # below cost roughly half the job and re-verify what the workspace test
+    # already covered under feature unification. Branch refs stop at the
+    # workspace test for fast feedback; the merge group runs everything
+    # against the combined state that will actually land. The required check
+    # name reports on both events, so PRs can still enter the queue.
     # Per-package runs (contract plan Phase 0, docs/contract_plan.md): each
     # package must pass on its own, not only under workspace feature
     # unification.
     - name: Run per-package tests
-      if: steps.changes.outputs.code == 'true'
+      if: steps.changes.outputs.code == 'true' && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch')
       run: |
         cargo test -p sheetah-model --locked
         cargo test -p sheetah-tui --locked
@@ -161,14 +167,14 @@ jobs:
     # Build the default binaries before the feature-matrix below switches
     # feature sets (which would invalidate the default-feature target cache).
     - name: Build
-      if: steps.changes.outputs.code == 'true'
+      if: steps.changes.outputs.code == 'true' && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch')
       run: cargo build --locked
 
     # Backend feature matrix (contract plan Phase 1c): each backend feature
     # set must compile/pass on its own; workspace feature unification must not
     # hide a broken platform set (e.g. Parallax memory-only on Android).
     - name: Run backend feature matrix
-      if: steps.changes.outputs.code == 'true'
+      if: steps.changes.outputs.code == 'true' && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch')
       run: |
         cargo test -p sheetah-model --no-default-features --features backend-memory --locked
         cargo test -p sheetah-model --no-default-features --features backend-sqlite --locked
