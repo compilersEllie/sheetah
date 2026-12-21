@@ -3,7 +3,7 @@ use crate::editor::{Index, Pos, Rect, View};
 use crate::error::Result;
 use crate::table::{Table, TableId};
 use crate::tags::TagSummary;
-use crate::value::{Values2D, Values2DRef};
+use crate::value::Values2D;
 use crate::view::ViewDefinition;
 use async_trait::async_trait;
 
@@ -80,6 +80,78 @@ pub struct SyncReport {
     pub conflicts: Vec<RowConflict>,
 }
 
+fn values2d_from_ref(
+    data: crate::value::Values2DRef<'_>,
+    columns: Index,
+    rows: Index,
+) -> Result<Values2D> {
+    let mut values = Vec::with_capacity((columns.raw() * rows.raw()) as usize);
+    for row in 0..rows.raw() {
+        for column in 0..columns.raw() {
+            values.push(data.get(Index::new(column), Index::new(row)).cloned());
+        }
+    }
+    Values2D::new(columns, rows, values)
+}
+
+/// Export a whole backend as a [`BackendSnapshot`] using the generic [`Backend`] API.
+///
+/// This is the v0 concrete snapshot encoding: table definitions + full typed cell
+/// data + tags + views + active table. It is backend-agnostic so any backend can
+/// be snapshotted without exposing storage internals.
+pub async fn export_backend_snapshot(backend: &dyn Backend) -> Result<BackendSnapshot> {
+    let mut tables = Vec::new();
+    for summary in backend.list_tables().await? {
+        let table = backend.get(&summary.id).await?.clone();
+        let dims = table.dims();
+        let data = if dims.column.raw() == 0 || dims.row.raw() == 0 {
+            Values2D::default()
+        } else {
+            let view = View {
+                table: summary.id,
+                cursor: Pos {
+                    column: Index::new(0),
+                    row: Index::new(0),
+                },
+                window: Rect {
+                    start: Pos {
+                        column: Index::new(0),
+                        row: Index::new(0),
+                    },
+                    columns: dims.column,
+                    rows: dims.row,
+                },
+                text_start: 0,
+                text_length: 0,
+                selected: Vec::new(),
+                shape: table.shape.clone(),
+            };
+            let data_ref = backend.get_data(&view).await?;
+            values2d_from_ref(data_ref, dims.column, dims.row)?
+        };
+        tables.push(TableSnapshot {
+            id: summary.id,
+            table,
+            data,
+        });
+    }
+
+    let tags = backend.list_tags().await?;
+    let mut views = Vec::new();
+    for table in &tables {
+        views.extend(backend.list_views(table.id).await?);
+    }
+    let active_table = backend.active_table().await?;
+    let cursor = None;
+    Ok(BackendSnapshot {
+        cursor,
+        tables,
+        tags,
+        views,
+        active_table,
+    })
+}
+
 /// Small generic replication/sync seam.
 ///
 /// Backends that can participate in remote sync implement this in addition to
@@ -117,61 +189,6 @@ pub trait ReplicationSync: Backend {
     }
 }
 
-fn owned_values(data: &Values2DRef<'_>) -> Result<Values2D> {
-    let mut values = Vec::with_capacity(data.len());
-    for row in 0..data.rows().raw() {
-        for col in 0..data.columns().raw() {
-            values.push(data.get(Index::new(col), Index::new(row)).cloned());
-        }
-    }
-    Values2D::new(data.columns(), data.rows(), values)
-}
-
-/// Export a whole-backend snapshot using the generic [`Backend`] trait.
-///
-/// This is the portable path for cache push/sync when the cache backend does not
-/// implement [`ReplicationSync`] itself.
-pub async fn export_backend_snapshot(backend: &dyn Backend) -> Result<BackendSnapshot> {
-    let mut tables = Vec::new();
-    for summary in backend.list_tables().await? {
-        let table = backend.get(&summary.id).await?.clone();
-        let dims = table.dims();
-        let view = View {
-            table: summary.id,
-            cursor: Pos::default(),
-            window: Rect {
-                start: Pos::default(),
-                columns: dims.column,
-                rows: dims.row,
-            },
-            text_start: 0,
-            text_length: 0,
-            selected: Vec::new(),
-            shape: table.shape.clone(),
-        };
-        let data = owned_values(&backend.get_data(&view).await?)?;
-        tables.push(TableSnapshot {
-            id: summary.id,
-            table,
-            data,
-        });
-    }
-
-    Ok(BackendSnapshot {
-        cursor: None,
-        tables,
-        tags: backend.list_tags().await?,
-        views: {
-            // views are per-table; collect across all tables
-            let mut all = Vec::new();
-            for summary in backend.list_tables().await? {
-                all.extend(backend.list_views(summary.id).await?);
-            }
-            all
-        },
-        active_table: backend.active_table().await?,
-    })
-}
 #[cfg(test)]
 mod tests {
     use super::*;

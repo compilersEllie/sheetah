@@ -111,7 +111,7 @@ fn values_equal(a: &crate::value::Values2D, b: &crate::value::Values2D) -> bool 
     true
 }
 
-async fn table_values<C: Backend>(
+async fn table_values<C: Backend + ?Sized>(
     cache: &C,
     id: TableId,
     table: &crate::table::Table,
@@ -147,8 +147,8 @@ async fn table_values<C: Backend>(
 /// - tables present locally: row ids present in both are reported as keep-both
 ///   conflicts (local kept; conflict copy materialization pending). Row ids only
 ///   in the snapshot are reported as pending appends (no overwrite).
-pub async fn apply_snapshot_keep_both<C: Backend>(
-    cache: &mut C,
+pub async fn apply_snapshot_keep_both(
+    cache: &mut dyn Backend,
     snapshot: BackendSnapshot,
 ) -> Result<SyncReport> {
     let mut report = SyncReport::default();
