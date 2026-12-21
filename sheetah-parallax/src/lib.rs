@@ -1336,8 +1336,6 @@ struct Demo {
     tree_view: TreeView,
     /// Spreadsheet, notes, and workspace tree (single session entry point).
     workspace: frontend::WorkspaceSession<frontend::AnyNoteStore>,
-    /// Persists tree dirs/links/file ids across launches (reserved tables).
-    tree_store: Option<sheetah_model::frontend::TreePersistence>,
     behaviour: Option<parallax::platform::behaviour::Behaviour>,
     /// Auto (the default) follows the OS light/dark setting; Light/Dark force a mode.
     /// Chosen from the sidebar settings, not from app-bar chrome.
@@ -1843,7 +1841,9 @@ impl Demo {
         );
         let notes_for_open = notes.clone();
         self.workspace.replace_notes(notes);
-        let store = self.tree_store.clone();
+        let backend = self.workspace.spreadsheet().active_backend_sync();
+        let store = sheetah_model::frontend::TreePersistence::new(backend.clone());
+        self.workspace.set_persistence(backend);
         let prefs_dir = self.persistent_dir.clone();
         self.run_on_worker(
             cx,
@@ -1857,9 +1857,7 @@ impl Demo {
                     notes_for_open.load_preferences_from_settings(&settings.notes);
                 }
                 let mut loaded = WorkspaceTree::new();
-                if let Some(store) = store {
-                    let _ = store.load(&mut loaded).await;
-                }
+                let _ = store.load(&mut loaded).await;
                 loaded
             },
             |this, cx, loaded| {
@@ -2455,7 +2453,6 @@ impl Demo {
             selected: None,
             tree_view: TreeView::new(&WorkspaceTree::new()),
             workspace,
-            tree_store: None,
             behaviour: None,
             appearance_mode,
             theme_stem,
@@ -2695,14 +2692,13 @@ impl Demo {
             cx,
             async move { startup(notes, session, root).await },
             |this, cx, startup| {
-                this.tree_store = Some(sheetah_model::frontend::TreePersistence::new(
-                    startup.session.active_backend_sync(),
-                ));
                 // startup now carries the session handle; rebuild workspace entry point
                 this.workspace = frontend::WorkspaceSession::new(
                     startup.session,
                     this.workspace.notes().clone(),
                 );
+                let backend = this.workspace.spreadsheet().active_backend_sync();
+                this.workspace.set_persistence(backend);
                 this.files = startup.files;
                 this.rebuild_tree();
                 *this.workspace.tree_mut() = startup.workspace_tree;
@@ -3510,10 +3506,9 @@ impl Demo {
         let notes_for_open = notes.clone();
         self.workspace.replace_notes(notes);
         self.workspace.reset_tree();
-        self.tree_store = Some(sheetah_model::frontend::TreePersistence::new(
-            self.workspace.spreadsheet().active_backend_sync(),
-        ));
-        let store = self.tree_store.clone();
+        let backend = self.workspace.spreadsheet().active_backend_sync();
+        let store = sheetah_model::frontend::TreePersistence::new(backend.clone());
+        self.workspace.set_persistence(backend);
         let dir_for_prefs = workspace_dir.clone();
         self.run_on_worker(
             cx,
@@ -3525,9 +3520,7 @@ impl Demo {
                     notes_for_open.load_preferences_from_settings(&settings.notes);
                 }
                 let mut loaded = WorkspaceTree::new();
-                if let Some(store) = store {
-                    let _ = store.load(&mut loaded).await;
-                }
+                let _ = store.load(&mut loaded).await;
                 loaded
             },
             |this, cx, loaded| {
