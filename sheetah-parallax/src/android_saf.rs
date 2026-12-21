@@ -286,33 +286,15 @@ impl SafOps for AndroidSafBridge {
 /// Best-effort launch of ACTION_OPEN_DOCUMENT_TREE so the user can pick a vault.
 /// The selected URI cannot be captured in-app yet (no onActivityResult hook), so
 /// the user may need to paste the URI into the vault prompt.
-pub fn launch_open_document_tree() -> Result<(), String> {
-    with_env(|env, activity| {
-        let action = jstring(env, "android.intent.action.OPEN_DOCUMENT_TREE")?;
-        let intent = env
-            .new_object(
-                "android/content/Intent",
-                "(Ljava/lang/String;)V",
-                &[JValue::Object(&action)],
-            )
-            .map_err(|e| e.to_string())?;
-        let flags = 1 | 2 | 64 | 128; // READ|WRITE|PERSISTABLE|PREFIX
-        env.call_method(
-            &intent,
-            "addFlags",
-            "(I)Landroid/content/Intent;",
-            &[JValue::Int(flags)],
-        )
-        .map_err(|e| e.to_string())?;
-        env.call_method(
-            activity,
-            "startActivity",
-            "(Landroid/content/Intent;)V",
-            &[JValue::Object(&intent)],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
-    })
+/// Launch ACTION_OPEN_DOCUMENT_TREE via the Parallax runtime so the result is
+/// delivered through the runtime's activity-result dispatch.
+pub fn launch_open_document_tree(window: &parallax::gpui::Window) -> Result<(), String> {
+    parallax_android::start_open_document_tree(window).map_err(|e| e.to_string())
+}
+
+/// Take a pending tree URI returned by the Android document picker, if any.
+pub fn take_picked_tree_uri() -> Option<String> {
+    parallax_android::take_picked_tree_uri()
 }
 
 pub fn take_persistable_tree_permission(tree_uri: &str) -> Result<(), String> {
