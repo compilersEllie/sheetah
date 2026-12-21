@@ -203,6 +203,15 @@ and an empty draft clears that column's filter. The `▽` heading marker shows a
 scripts/capture-screenshot.sh filter-draft.png --state filter-draft
 ```
 
+## GPUI find and replace
+
+![GPUI replace bar](screenshots/gpui-replace-bar.png)
+
+Press `Ctrl+H` in the grid (or run Replace from the command palette) to open the replace bar.
+Enter a query and replacement; `Enter`/Find next selects a match, `Tab` switches fields, and
+Replace applies to the current match (Replace all applies across the current table or workspace
+scope). The bar shows live match count/status and replace actions are undoable.
+
 ## Formulas
 
 ![GPUI grid with formula results](screenshots/formulas.png)

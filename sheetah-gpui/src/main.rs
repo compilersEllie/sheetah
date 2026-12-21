@@ -26,8 +26,9 @@ use sheetah_model::frontend::{
     ColumnAlignment, ColumnKind, Command, CommandPalette, CommandStep, CursorMovement,
     FilePickerMode, FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers, Keybindings,
     LinkKind, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId, NodeKind,
-    NoteId, NoteTransclusion, NotesInputMode, NotesState, PathPrompt, Settings, SpreadsheetSession,
-    SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition, ViewId, WorkspaceTree,
+    NoteId, NoteTransclusion, NotesInputMode, NotesState, PathPrompt, ReplaceMode, ReplaceScope,
+    Settings, SpreadsheetSession, SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition,
+    ViewId, WorkspaceTree,
 };
 #[cfg(test)]
 use sheetah_model::frontend::{ColumnEditor, NoteLink, NoteSummary, NotesSearchMode};
@@ -36,6 +37,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::app::{tab_title, AppView, OpenTab};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReplaceField {
+    Query,
+    Replacement,
+}
 
 struct SheetahApp {
     workspace: sheetah_model::frontend::WorkspaceSession<sheetah_model::frontend::AnyNoteStore>,
@@ -63,6 +70,8 @@ struct SheetahApp {
     /// Outcome of the last native file dialog (picked path or the error it
     /// surfaced), shown beside the status line until the next command runs.
     dialog_notice: Option<String>,
+    /// Which field of the replace bar has focus when it is open.
+    replace_focus: ReplaceField,
     /// Palette pin/recent ordering state, shared semantics with Parallax via the
     /// model presentation helpers (pinned first, then MRU, for an empty query).
     pinned_commands: Vec<&'static str>,
@@ -289,6 +298,7 @@ impl SheetahApp {
             titlebar_drag_armed: false,
             column_dropdown_open: false,
             dialog_notice: None,
+            replace_focus: ReplaceField::Query,
             pinned_commands: Vec::new(),
             recent_commands: Vec::new(),
             table_trash: Vec::new(),
@@ -932,6 +942,92 @@ impl SheetahApp {
         self.run_command(Command::DeleteTable, cx);
     }
 
+    /// Handle key input while the replace bar is open. Returns true when consumed.
+    fn handle_replace_key(
+        &mut self,
+        blocked: bool,
+        control: bool,
+        key: &str,
+        key_char: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match key {
+            "escape" => {
+                self.run_command(Command::ReplaceClose, cx);
+                return true;
+            }
+            "tab" => {
+                self.replace_focus = match self.replace_focus {
+                    ReplaceField::Query => ReplaceField::Replacement,
+                    ReplaceField::Replacement => ReplaceField::Query,
+                };
+                cx.notify();
+                return true;
+            }
+            "enter" => {
+                self.run_command(Command::ReplaceFindNext, cx);
+                return true;
+            }
+            "backspace" => {
+                let (focus, query, replacement) = self.workspace.spreadsheet().with_state(|s| {
+                    let r = s.replace.as_ref();
+                    (
+                        self.replace_focus,
+                        r.map(|r| r.query.clone()).unwrap_or_default(),
+                        r.map(|r| r.replacement.clone()).unwrap_or_default(),
+                    )
+                });
+                match focus {
+                    ReplaceField::Query => {
+                        let mut next = query;
+                        next.pop();
+                        self.run_command(Command::ReplaceSetQuery(next), cx);
+                    }
+                    ReplaceField::Replacement => {
+                        let mut next = replacement;
+                        next.pop();
+                        self.run_command(Command::ReplaceSetReplacement(next), cx);
+                    }
+                }
+                return true;
+            }
+            _ => {}
+        }
+        if blocked || control {
+            return false;
+        }
+        let Some(text) = ({
+            match key_char {
+                Some(text) if !text.is_empty() => Some(text.to_string()),
+                _ if key.chars().count() == 1 => Some(key.to_string()),
+                _ => None,
+            }
+        }) else {
+            return false;
+        };
+        let (focus, query, replacement) = self.workspace.spreadsheet().with_state(|s| {
+            let r = s.replace.as_ref();
+            (
+                self.replace_focus,
+                r.map(|r| r.query.clone()).unwrap_or_default(),
+                r.map(|r| r.replacement.clone()).unwrap_or_default(),
+            )
+        });
+        match focus {
+            ReplaceField::Query => {
+                let mut next = query;
+                next.push_str(&text);
+                self.run_command(Command::ReplaceSetQuery(next), cx);
+            }
+            ReplaceField::Replacement => {
+                let mut next = replacement;
+                next.push_str(&text);
+                self.run_command(Command::ReplaceSetReplacement(next), cx);
+            }
+        }
+        true
+    }
+
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
         // Ctrl is left to the keymap so user bindings can use it; Alt/Platform/Function stay
@@ -1080,6 +1176,17 @@ impl SheetahApp {
                 }
             }
             AppView::Tables => {
+                // Replace bar captures text input while open (it has focused fields).
+                // Palette/step keep their normal keymap handling.
+                if !self.workspace.spreadsheet().palette_or_step_open()
+                    && self
+                        .workspace
+                        .spreadsheet()
+                        .with_state(|s| s.replace.is_some())
+                    && self.handle_replace_key(blocked, modifiers.control, key, key_char, cx)
+                {
+                    return;
+                }
                 let Some(key) = translate_key(blocked, key, key_char) else {
                     return;
                 };
@@ -1116,6 +1223,9 @@ impl SheetahApp {
         // commits, or cancels the column editor, and leave it open while its name is typed.
         if closes_column_dropdown(&command, self.workspace.spreadsheet().input_mode()) {
             self.column_dropdown_open = false;
+        }
+        if matches!(command, Command::BeginReplace) {
+            self.replace_focus = ReplaceField::Query;
         }
         self.dialog_notice = None;
         // Snapshot only what the completion handlers need, under one brief
@@ -1677,6 +1787,17 @@ impl Render for SheetahApp {
                     .right(px(12.))
                     .bottom(px(48.))
                     .child(self.command_step_panel(step, &theme, cx)),
+            );
+        }
+        if spreadsheet.replace.is_some() {
+            root = root.child(
+                div()
+                    .id("replace-sheet")
+                    .absolute()
+                    .left(px(12.))
+                    .right(px(12.))
+                    .bottom(px(48.))
+                    .child(self.replace_panel(&spreadsheet, &theme, cx)),
             );
         }
         if notes.search_mode.is_some() {
@@ -3372,6 +3493,16 @@ impl SheetahApp {
                     ))
                     .child(ghost_icon_button(
                         &theme,
+                        "replace-open",
+                        "Replace",
+                        Some(IconName::Search),
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.replace_focus = ReplaceField::Query;
+                            this.run_command(Command::BeginReplace, cx);
+                        }),
+                    ))
+                    .child(ghost_icon_button(
+                        &theme,
                         "delete-row",
                         "Delete row",
                         Some(IconName::RowDelete),
@@ -3648,6 +3779,291 @@ impl SheetahApp {
                     .text_color(theme.muted_foreground)
                     .child("Type to answer/filter · ↑↓ choose · Enter next · Esc cancel"),
             )
+    }
+
+    /// Replace bar: query/replacement inputs and controls wired to replace commands.
+    fn replace_panel(
+        &self,
+        state: &SpreadsheetState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let replace = state
+            .replace
+            .as_ref()
+            .expect("replace panel requires open replace");
+        let query_focused = self.replace_focus == ReplaceField::Query;
+        let repl_focused = self.replace_focus == ReplaceField::Replacement;
+        let field = |id: &'static str,
+                     label: &'static str,
+                     value: &str,
+                     focused: bool,
+                     target: ReplaceField,
+                     cx: &mut Context<Self>| {
+            let mut box_style = div()
+                .id(id)
+                .flex_1()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(if focused { theme.accent } else { theme.border })
+                .bg(theme.editor_background)
+                .cursor_text()
+                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.replace_focus = target;
+                    cx.notify();
+                }))
+                .child(if focused {
+                    format!("{value}▏")
+                } else if value.is_empty() {
+                    label.to_string()
+                } else {
+                    value.to_string()
+                });
+            if !focused && value.is_empty() {
+                box_style = box_style.text_color(theme.muted_foreground);
+            }
+            box_style
+        };
+
+        let scope_button = |id: &'static str,
+                            label: &'static str,
+                            scope: ReplaceScope,
+                            active: bool,
+                            cx: &mut Context<Self>| {
+            let mut b = div()
+                .id(id)
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .text_sm()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.run_command(Command::ReplaceSetScope(scope), cx);
+                }))
+                .child(label);
+            b = if active {
+                b.bg(theme.accent).text_color(theme.accent_foreground)
+            } else {
+                b.text_color(theme.muted_foreground)
+                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.foreground))
+            };
+            b
+        };
+        let mode_button = |id: &'static str,
+                           label: &'static str,
+                           mode: ReplaceMode,
+                           active: bool,
+                           cx: &mut Context<Self>| {
+            let mut b = div()
+                .id(id)
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .text_sm()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.run_command(Command::ReplaceSetMode(mode), cx);
+                }))
+                .child(label);
+            b = if active {
+                b.bg(theme.accent).text_color(theme.accent_foreground)
+            } else {
+                b.text_color(theme.muted_foreground)
+                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.foreground))
+            };
+            b
+        };
+
+        let capture_on = replace.regex_capture_groups;
+        let capture_btn = {
+            let mut b = div()
+                .id("replace-capture-toggle")
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .text_sm()
+                .cursor_pointer()
+                .on_click(cx.listener(|this: &mut Self, _, _, cx| {
+                    this.run_command(Command::ReplaceToggleCaptureGroups, cx);
+                }))
+                .child(if capture_on {
+                    "$1 capture: on"
+                } else {
+                    "$1 capture: off"
+                });
+            b = if capture_on {
+                b.bg(theme.accent).text_color(theme.accent_foreground)
+            } else {
+                b.text_color(theme.muted_foreground)
+                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.foreground))
+            };
+            b
+        };
+
+        div()
+            .id("replace-bar")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.editor_background)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().w(px(80.)).child("Find"))
+                    .child(field(
+                        "replace-query",
+                        "Query (text or /regex/)",
+                        &replace.query,
+                        query_focused,
+                        ReplaceField::Query,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().w(px(80.)).child("Replace"))
+                    .child(field(
+                        "replace-replacement",
+                        "Replacement",
+                        &replace.replacement,
+                        repl_focused,
+                        ReplaceField::Replacement,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("Scope:"),
+                    )
+                    .child(scope_button(
+                        "replace-scope-next",
+                        "Next",
+                        ReplaceScope::Next,
+                        replace.scope == ReplaceScope::Next,
+                        cx,
+                    ))
+                    .child(scope_button(
+                        "replace-scope-table",
+                        "Table",
+                        ReplaceScope::Table,
+                        replace.scope == ReplaceScope::Table,
+                        cx,
+                    ))
+                    .child(scope_button(
+                        "replace-scope-workspace",
+                        "Workspace DB",
+                        ReplaceScope::Workspace,
+                        replace.scope == ReplaceScope::Workspace,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("Mode:"),
+                    )
+                    .child(mode_button(
+                        "replace-mode-values",
+                        "Values",
+                        ReplaceMode::Values,
+                        replace.mode == ReplaceMode::Values,
+                        cx,
+                    ))
+                    .child(mode_button(
+                        "replace-mode-formulas",
+                        "Formulas",
+                        ReplaceMode::Formulas,
+                        replace.mode == ReplaceMode::Formulas,
+                        cx,
+                    ))
+                    .child(mode_button(
+                        "replace-mode-both",
+                        "Both",
+                        ReplaceMode::Both,
+                        replace.mode == ReplaceMode::Both,
+                        cx,
+                    ))
+                    .child(capture_btn),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(ghost_button(
+                        theme,
+                        "replace-find-next",
+                        "Find next",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(Command::ReplaceFindNext, cx);
+                        }),
+                    ))
+                    .child(ghost_button(
+                        theme,
+                        "replace-current",
+                        "Replace",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(Command::ReplaceCurrent, cx);
+                        }),
+                    ))
+                    .child(ghost_button(
+                        theme,
+                        "replace-skip",
+                        "Skip",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(Command::ReplaceSkip, cx);
+                        }),
+                    ))
+                    .child(ghost_button(
+                        theme,
+                        "replace-all",
+                        "Replace all",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(Command::ReplaceAll, cx);
+                        }),
+                    ))
+                    .child(ghost_button(
+                        theme,
+                        "replace-close",
+                        "Close",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(Command::ReplaceClose, cx);
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{} · {} match(es)",
+                                replace.status, replace.match_count
+                            )),
+                    ),
+            )
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Type to edit focused field · Tab switch field · Enter find next · Esc close",
+            ))
     }
 
     fn notes_main(&self, state: &NotesState, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -4417,6 +4833,7 @@ enum ScreenshotState {
     RipAndTearTheme,
     BurgundyTheme,
     ThemePicker,
+    ReplaceBar,
 }
 
 #[cfg(test)]
@@ -6358,6 +6775,82 @@ mod tests {
                 }
                 assert!(settled, "filter draft did not stick for golden capture");
             }
+            ScreenshotState::ReplaceBar => {
+                let spreadsheet = window.entity(&cx).expect("screenshot entity");
+                let session =
+                    spreadsheet.update(&mut cx, |this, _| this.workspace.spreadsheet().clone());
+                let weak = spreadsheet.downgrade();
+                // Wait for startup attach/open to settle (see the sort arm).
+                wait_for_settled_open(&mut cx, &spreadsheet);
+                let tokio_handle =
+                    spreadsheet.update(&mut cx, |this, _| this.tokio.handle().clone());
+                cx.update(|app| {
+                    app.spawn(async move |cx| {
+                        let _ = tokio_handle
+                            .spawn(async move {
+                                // Column 0 is numeric in the demo DB, so use numbers.
+                                for (row, text) in ["12", "120", "5", "30"].into_iter().enumerate()
+                                {
+                                    session.select_cell(0, row as u32);
+                                    session.start_edit();
+                                    session.pop_edit_char();
+                                    for character in text.chars() {
+                                        session.push_edit_char(character);
+                                    }
+                                    session
+                                        .commit_edit()
+                                        .await
+                                        .expect("commit demo cell for screenshot");
+                                }
+                                session
+                                    .dispatch(Command::BeginReplace)
+                                    .await
+                                    .expect("begin replace session");
+                                session
+                                    .dispatch(Command::ReplaceSetQuery("12".to_owned()))
+                                    .await
+                                    .expect("set replace query");
+                                session
+                                    .dispatch(Command::ReplaceSetReplacement("99".to_owned()))
+                                    .await
+                                    .expect("set replace replacement");
+                                session
+                                    .dispatch(Command::ReplaceFindNext)
+                                    .await
+                                    .expect("find first replace match");
+                            })
+                            .await;
+                        weak.update(cx, |_, cx| cx.notify()).ok();
+                    })
+                    .detach();
+                });
+                // Poll until the replace session has a live match highlighted
+                // (see the sort arm for the budget rationale).
+                let mut done: bool;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                loop {
+                    cx.run_until_parked();
+                    done = spreadsheet.update(&mut cx, |this, _| {
+                        let state = this.workspace.spreadsheet().state();
+                        state
+                            .replace
+                            .as_ref()
+                            .is_some_and(|replace| replace.match_count == 2)
+                    });
+                    if done || std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                assert!(
+                    done,
+                    "replace demo sequence did not settle for golden capture"
+                );
+                for _ in 0..5 {
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
             ScreenshotState::Formula => {
                 let spreadsheet = window.entity(&cx).expect("screenshot entity");
                 let session =
@@ -6737,6 +7230,7 @@ mod tests {
             ),
             (ScreenshotState::BurgundyTheme, &["gpui-theme-burgundy.png"]),
             (ScreenshotState::ThemePicker, &["gpui-theme-picker.png"]),
+            (ScreenshotState::ReplaceBar, &["gpui-replace-bar.png"]),
         ];
         for (state, files) in cases {
             reset_screenshot_db();
