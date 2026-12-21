@@ -156,23 +156,54 @@ pub async fn apply_snapshot_keep_both<C: Backend>(
                     let conflict_row = next_field_id;
                     next_field_id = next_field_id.saturating_add(1);
                     let at = Index::new(local_len);
-                    cache.add_row(id, conflict_row, at, values).await?;
-                    report.rows_applied += 1;
-                    report.conflicts.push(RowConflict {
-                        table: id,
-                        row_field_id: Some(row_id),
-                        resolution: ConflictResolution::KeptBoth {
-                            original_row: row_id,
-                            conflict_row,
-                        },
-                        note: "row conflict: kept local row and appended incoming conflict copy"
-                            .to_string(),
-                    });
+                    match cache.add_row(id, conflict_row, at, values).await {
+                        Ok(()) => {
+                            report.rows_applied += 1;
+                            report.conflicts.push(RowConflict {
+                                table: id,
+                                row_field_id: Some(row_id),
+                                resolution: ConflictResolution::KeptBoth {
+                                    original_row: row_id,
+                                    conflict_row,
+                                },
+                                note:
+                                    "row conflict: kept local row and appended incoming conflict copy"
+                                        .to_string(),
+                            });
+                        }
+                        Err(err) => {
+                            report.conflicts.push(RowConflict {
+                                table: id,
+                                row_field_id: Some(row_id),
+                                resolution: ConflictResolution::KeptBoth {
+                                    original_row: row_id,
+                                    conflict_row: row_id,
+                                },
+                                note: format!(
+                                    "row conflict: local kept; conflict copy failed ({err})"
+                                ),
+                            });
+                        }
+                    }
                 } else {
                     // Row exists only remotely: append safely (no overwrite).
                     let at = Index::new(local_len);
-                    cache.add_row(id, row_id, at, values).await?;
-                    report.rows_applied += 1;
+                    match cache.add_row(id, row_id, at, values).await {
+                        Ok(()) => {
+                            report.rows_applied += 1;
+                        }
+                        Err(err) => {
+                            report.conflicts.push(RowConflict {
+                                table: id,
+                                row_field_id: Some(row_id),
+                                resolution: ConflictResolution::KeptBoth {
+                                    original_row: 0,
+                                    conflict_row: row_id,
+                                },
+                                note: format!("remote-only row append failed ({err})"),
+                            });
+                        }
+                    }
                 }
             }
             continue;
