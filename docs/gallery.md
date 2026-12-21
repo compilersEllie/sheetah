@@ -14,8 +14,8 @@ Prefer browsing? The same manifest renders a standalone
 [HTML gallery](gallery.html) — open it directly (relative image
 paths, no build step) and filter by surface.
 
-**37 views** · 38 committed PNGs (one golden is
-committed under two filenames) · 17 CI-golden renders · 17 desktop (verified) · 8 terminal · 11 android · 1 legacy
+**38 views** · 39 committed PNGs (one golden is
+committed under two filenames) · 18 CI-golden renders · 18 desktop (verified) · 8 terminal · 11 android · 1 legacy
 
 ## At a glance
 
@@ -25,7 +25,7 @@ Capability rows link to the shot that shows it on each surface.
 | --- | --- | --- | --- |
 | Workspace, tables & views | [Spreadsheet workspace](#spreadsheet-workspace) | [Terminal workspace and grid](#terminal-workspace-and-grid) | [Files tree on Android](#files-tree-on-android)<br>[Spreadsheet grid on Android](#spreadsheet-grid-on-android)<br>[Renaming a table on Android](#renaming-a-table-on-android)<br>[After the rename on Android](#after-the-rename-on-android) |
 | Typed columns & schema | [Typed headings: inferred and manual schema](#typed-headings-inferred-and-manual-schema)<br>[Column editor](#column-editor) | [Column editor in the terminal](#column-editor-in-the-terminal)<br>[Manual schema in the terminal](#manual-schema-in-the-terminal) | [Column editor on Android](#column-editor-on-android) |
-| Sorting & filtering | [View sort ascending](#view-sort-ascending)<br>[View sort descending](#view-sort-descending)<br>[Column filter draft](#column-filter-draft) | [View sort ascending in the terminal](#view-sort-ascending-in-the-terminal)<br>[View sort descending in the terminal](#view-sort-descending-in-the-terminal) |  |
+| Sorting & filtering | [View sort ascending](#view-sort-ascending)<br>[View sort descending](#view-sort-descending)<br>[Column filter draft](#column-filter-draft)<br>[Find and replace bar](#find-and-replace-bar) | [View sort ascending in the terminal](#view-sort-ascending-in-the-terminal)<br>[View sort descending in the terminal](#view-sort-descending-in-the-terminal) |  |
 | Formulas & CSV | [Formulas](#formulas)<br>[CSV import prompt](#csv-import-prompt) |  |  |
 | Command palette | [Command palette](#command-palette) | [Command palette in the terminal](#command-palette-in-the-terminal) | [Command palette on Android](#command-palette-on-android) |
 | Validation & editing safety |  | [Invalid drafts stay editable](#invalid-drafts-stay-editable) |  |
@@ -35,7 +35,7 @@ Capability rows link to the shot that shows it on each surface.
 
 ## Contents
 
-- [Desktop app, screen by screen](#desktop-app-screen-by-screen) (17 views)
+- [Desktop app, screen by screen](#desktop-app-screen-by-screen) (18 views)
 - [Terminal app](#terminal-app) (8 views)
 - [Android app (experimental)](#android-app-experimental) (11 views)
 - [Where it started](#where-it-started) (1 view)
@@ -105,6 +105,16 @@ The second sort cycle reverses the order (down-triangle in the heading) without 
 Pressing / (or the subset button beside a heading) opens a per-column filter draft: plain text is a case-insensitive substring, =text is an exact match (here =0 on column A), and * matches non-blank cells. Enter applies, Esc cancels, an empty draft clears; the subset marker shows an active filter.
 
 *Get there:* Press / in the grid, or click the subset button beside a heading. [Full caption and regeneration](screenshots.md#gpui-view-filters)
+
+### Find and replace bar
+
+![Find and replace bar](screenshots/gpui-replace-bar.png)
+
+**Desktop (verified)** · CI golden · `Replace bar` · capability: Sorting & filtering
+
+Ctrl+H opens the replace bar: a query, a replacement, and live match count. Enter finds the next match, Tab switches fields, and Replace applies to the current match (or Replace all across the current table / workspace scope). Replace actions are undoable.
+
+*Get there:* Press Ctrl+H in the grid, or run the replace command from the palette. [Full caption and regeneration](screenshots.md#gpui-find-and-replace)
 
 ### Formulas
 

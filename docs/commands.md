@@ -82,6 +82,8 @@ the same commands with the same semantics.
 - `sheetah-parallax`: renders the model palette (so contexts apply there too) and the model
   multi-step panel for `BeginMultiStep` flows, but its file-manager flows (folder move,
   rename, create folder) still use the shell-local `PaletteFlow`.
+- Replace session commands (`BeginReplace`, `ReplaceFindNext`, `ReplaceCurrent`, `ReplaceSkip`, `ReplaceAll`, `ReplaceClose`, and scope/mode/query setters) back the GPUI-first specialised replace UI; the palette entry is debug-gated (`debug.show_advanced_commands`).
+
 - `sheetah-tui` CLI (no subcommand runs the TUI):
   - `sheetah-tui commands` lists the shared registry.
   - `sheetah-tui tables` lists stored tables.

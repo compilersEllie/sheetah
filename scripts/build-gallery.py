@@ -192,6 +192,23 @@ ENTRIES = [
         "detail": "screenshots.md#gpui-view-filters",
     },
     {
+        "file": "docs/screenshots/gpui-replace-bar.png",
+        "title": "Find and replace bar",
+        "surface": "desktop",
+        "capability": "Sorting & filtering",
+        "golden": True,
+        "state": "Replace bar",
+        "caption": (
+            "Ctrl+H opens the replace bar: a query, a replacement, and "
+            "live match count. Enter finds the next match, Tab switches "
+            "fields, and Replace applies to the current match (or "
+            "Replace all across the current table / workspace scope). "
+            "Replace actions are undoable."
+        ),
+        "trigger": "Press Ctrl+H in the grid, or run the replace command from the palette.",
+        "detail": "screenshots.md#gpui-find-and-replace",
+    },
+    {
         "file": "docs/screenshots/formulas.png",
         "title": "Formulas",
         "surface": "desktop",
