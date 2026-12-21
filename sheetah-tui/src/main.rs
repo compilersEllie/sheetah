@@ -799,22 +799,15 @@ async fn select_visible_note_at(app: &mut App, index: usize) -> Result<(), Box<d
     Ok(())
 }
 
-fn notes_key_name(key: KeyEvent) -> (String, Option<String>) {
-    match key.code {
-        KeyCode::Char(c) => (c.to_string(), Some(c.to_string())),
-        KeyCode::Enter => ("enter".into(), None),
-        KeyCode::Esc => ("escape".into(), None),
-        KeyCode::Backspace => ("backspace".into(), None),
-        KeyCode::Delete => ("delete".into(), None),
-        KeyCode::Up => ("up".into(), None),
-        KeyCode::Down => ("down".into(), None),
-        KeyCode::Left => ("left".into(), None),
-        KeyCode::Right => ("right".into(), None),
-        KeyCode::Home => ("home".into(), None),
-        KeyCode::End => ("end".into(), None),
-        KeyCode::Tab => ("tab".into(), None),
-        _ => (String::new(), None),
-    }
+fn persist_note_preferences(app: &App) {
+    let Some(dir) = app.workspace_dir.clone() else {
+        return;
+    };
+    let state = app.workspace.notes().note_user_state();
+    let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |s| {
+        let user = sheetah_model::frontend::NotesSettings::local_user_key();
+        s.notes.set_note_user_state(user, state);
+    });
 }
 
 /// Ask for confirmation before purging tables in the trash view.
@@ -1131,6 +1124,20 @@ async fn handle_notes_key(
             }
             ModelNotesCommand::Refresh => {
                 app.workspace.notes().refresh().await?;
+            }
+            ModelNotesCommand::ToggleBookmark => {
+                app.workspace.notes().toggle_bookmark();
+                persist_note_preferences(app);
+            }
+            ModelNotesCommand::TogglePin => {
+                app.workspace.notes().toggle_pin();
+                persist_note_preferences(app);
+            }
+            ModelNotesCommand::RandomNote { exclude } => {
+                app.workspace
+                    .notes()
+                    .random_note_excluding(&exclude)
+                    .await?;
             }
             _ => {}
         },
@@ -2441,6 +2448,49 @@ mod tests {
         handle_app_key(&mut app, key(KeyCode::Backspace)).await?;
         assert_eq!(app.workspace.notes().state().search_query, "t");
         handle_app_key(&mut app, key(KeyCode::Esc)).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_keybindings_respect_configured_quick_switch() -> Result<(), Box<dyn Error>> {
+        let notes_root = temp_notes_dir();
+        let mut store = FileNoteStore::new(&notes_root);
+        store
+            .put_note(
+                &note_id("Alpha"),
+                "---\ntitle: Alpha\n---\n\nBody\n".to_owned(),
+            )
+            .await?;
+        let (mut app, _db) = opened_app(store, notes_root).await?;
+
+        let mut settings = Settings::default();
+        settings.keybindings.notes.quick_switch = sheetah_model::frontend::KeyChord::ctrl("o");
+
+        // Enter notes view (grid -> tree -> notes).
+        super::handle_app_key(&mut app, key(KeyCode::Tab), &settings).await?;
+        super::handle_app_key(&mut app, key(KeyCode::Tab), &settings).await?;
+        assert_eq!(app.view, View::Notes);
+
+        // Default Ctrl+P should no longer trigger quick switch.
+        super::handle_app_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+            &settings,
+        )
+        .await?;
+        assert_eq!(app.workspace.notes().state().search_mode, None);
+
+        // Rebound Ctrl+O should trigger quick switch.
+        super::handle_app_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+            &settings,
+        )
+        .await?;
+        assert_eq!(
+            app.workspace.notes().state().search_mode,
+            Some(NotesSearchMode::Search)
+        );
         Ok(())
     }
 

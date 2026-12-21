@@ -1182,15 +1182,17 @@ mod tests {
 
     #[test]
     fn golden_commands_active_table_state() {
-        let mut state = SpreadsheetState::default();
-        state.tables = vec![TableSummary {
-            id: TableId::new(1),
-            name: "Budget".to_string(),
-        }];
-        state.table_id = Some(TableId::new(1));
-        state.column_names = vec!["A".to_string()];
-        state.cells = vec![vec![String::new()]];
-        state.row_order = vec![0];
+        let state = SpreadsheetState {
+            tables: vec![TableSummary {
+                id: TableId::new(1),
+                name: "Budget".to_string(),
+            }],
+            table_id: Some(TableId::new(1)),
+            column_names: vec!["A".to_string()],
+            cells: vec![vec![String::new()]],
+            row_order: vec![0],
+            ..Default::default()
+        };
         assert_golden("cli_commands_active_table.txt", &format_commands(&state));
     }
 
