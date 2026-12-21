@@ -4,23 +4,23 @@
 
 ## Gates
 
-The queue waits for these required checks, so both workflows trigger on `merge_group`:
+The queue waits for these required checks, so all three workflows trigger on `merge_group`:
 
 | Check | Workflow | Covers |
 | --- | --- | --- |
-| `rust CI ubuntu-latest` | [`rust.yml`](../.github/workflows/rust.yml) | fmt, clippy, audit, tests, per-package and backend feature matrix, command dispatch |
+| `rust CI ubuntu-latest` | [`rust.yml`](../.github/workflows/rust.yml) | fast lane everywhere: fmt, clippy, audit, workspace tests; full lane on merge groups: per-package and backend feature matrix |
+| `cog-status-check` | [`cog.yml`](../.github/workflows/cog.yml) | conventional commits on PRs and merge groups alike — the queue-aware workflow replaced the cocogitto-bot app, which never reported on merge groups |
 | `check screenshots and gallery` | [`screenshots.yml`](../.github/workflows/screenshots.yml) | golden screenshots and the generated gallery ([screenshots.md](screenshots.md)) |
 
-Docs-only changes still report both checks: the "Detect code changes" step in `rust.yml` short-circuits the build with success, and it diffs `merge_group` entries against `github.event.merge_group.base_sha` (the tip of `main` when the group was built), so only the queued changes count.
+The gates run in two lanes. PR refs get the fast lane — quick author feedback — while the merge group runs the full depth against the combined state that will actually land. A required check must report on both events (otherwise PRs could never enter the queue), so the lane split changes depth, never presence.
 
-Informational workflows (bench, packaging lint, publish, pages, CodeQL) intentionally stay on `pull_request` only — they never block a merge.
+Docs-only changes still report every check: the "Detect code changes" step in `rust.yml` short-circuits the build with success, and it diffs `merge_group` entries against `github.event.merge_group.base_sha` (the tip of `main` when the group was built), so only the queued changes count.
+
+Advisory checks never block a merge. Benchmarks (`benchmark regression check`, `continue-on-error`) run on merge groups and on push to `main`, with in-job relevance detection because the `merge_group` event only supports branch filters — branches never pay their ~11 minutes. Packaging lint, publish, pages, and CodeQL stay `pull_request`-only.
 
 ## Setup state
 
-Native merge queues require an **org-owned** repository, so this ships in two steps:
-
-1. Done here: CI reports every required check on `merge_group` events.
-2. After the repository is transferred to the Mimir Systems org (`mimirsystems`), a repository ruleset targets the default branch with the two required checks above plus a merge queue configured to match the repo's existing settings: **rebase** merges (squash and merge commits are already disabled repo-wide), minimum one entry per merge, and a 60-minute check timeout.
+Complete as of 2026-12-21: the repository lives in the Mimir Systems org (`mimirsystems`), and the `safe main` ruleset enforces required PRs (rebase-only, linear history, no force-push or deletion), the three required checks above, and a merge queue matching the repo's settings: **rebase** method, ALLGREEN grouping, a 60-minute check timeout, and one entry minimum.
 
 ## Merging once the queue is live
 
