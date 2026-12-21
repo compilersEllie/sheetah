@@ -1020,6 +1020,43 @@ async fn handle_notes_key(
                 app.workspace.notes().delete_note().await?;
                 return Ok(false);
             }
+            KeyCode::Char('o') => {
+                // Jump to next heading in the current note (outline navigation).
+                let (headings, line, offset) = app
+                    .workspace
+                    .notes()
+                    .with_state(|s| (s.headings.clone(), s.cursor.line, s.body_line_offset()));
+                if let Some(next) = headings
+                    .iter()
+                    .find(|h| h.line > line)
+                    .or_else(|| headings.first())
+                {
+                    app.workspace.notes().ensure_editing();
+                    let _ = offset;
+                    app.workspace.notes().cursor_to_line(next.line);
+                }
+                return Ok(false);
+            }
+            KeyCode::Char('m') => {
+                // Open next unlinked mention (cycles).
+                let (mentions, selected) = app
+                    .workspace
+                    .notes()
+                    .with_state(|s| (s.unlinked_mentions.clone(), s.selected.clone()));
+                if !mentions.is_empty() {
+                    let idx = selected
+                        .as_ref()
+                        .and_then(|id| mentions.iter().position(|m| &m.id == id))
+                        .map(|i| (i + 1) % mentions.len())
+                        .unwrap_or(0);
+                    let id = mentions[idx].id.clone();
+                    app.workspace
+                        .notes()
+                        .dispatch(sheetah_model::notes_command::NotesCommand::SelectNote(id))
+                        .await?;
+                }
+                return Ok(false);
+            }
             KeyCode::Char('q') => return Ok(true),
             _ => {}
         }

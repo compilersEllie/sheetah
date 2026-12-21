@@ -5234,8 +5234,9 @@ fn screenshot_state(value: &str) -> ScreenshotState {
     }
 }
 
-/// Seed a throwaway notes directory for the notes screenshot: two tagged notes that link to each
-/// other so the sidebar shows the list, links, and backlinks at once.
+/// Seed a throwaway notes directory for the notes screenshot: notes that link to each
+/// other and include an unlinked mention + headings so the sidebar shows links, backlinks,
+/// unlinked mentions, and the outline.
 #[cfg(test)]
 fn seed_notes_screenshot_dir() -> PathBuf {
     let root =
@@ -5252,6 +5253,11 @@ fn seed_notes_screenshot_dir() -> PathBuf {
         "---\ntitle: Packing\ntags: [travel]\nuid: 22222222-2222-4222-8222-222222222222\n---\n\nSee [[Spring Trip]] for the itinerary.\n",
     )
     .expect("seed packing note");
+    std::fs::write(
+        root.join("ideas.md"),
+        "---\ntitle: Ideas\ntags: [travel]\nuid: 33333333-3333-4333-8333-333333333333\n---\n\nMaybe revisit Spring Trip next year.\n",
+    )
+    .expect("seed ideas note");
     let map = image::RgbImage::from_fn(240, 135, |x, y| {
         image::Rgb([(x / 2) as u8, (y * 3 / 2) as u8, 160])
     });

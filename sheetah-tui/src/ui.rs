@@ -758,7 +758,7 @@ pub fn notes_help_line(state: &NotesState) -> &'static str {
         NotesInputMode::TagFilter => "type #tag  Enter apply  Esc cancel",
         NotesInputMode::Search => "type to search  ↑↓ move  Enter open  Esc close",
         _ => {
-            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  b bookmark  p pin  r random  f follow  d delete  Ctrl+Z undo  Tab tables  q quit"
+            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  b bookmark  p pin  r random  f follow  o outline  m mention  d delete  Ctrl+Z undo  Tab tables  q quit"
         }
     }
 }
