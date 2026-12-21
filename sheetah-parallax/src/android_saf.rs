@@ -2,15 +2,14 @@
 
 use parallax::android::jni::objects::{JObject, JString, JValue};
 use parallax::android::jni::{JNIEnv, JavaVM};
-use sheetah_model::frontend::SheetahError;
+use sheetah_model::error::SheetahError;
 use sheetah_model::frontend::{SafDoc, SafOps};
-use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct AndroidSafBridge;
 
 fn with_env<T>(
-    f: impl FnOnce(&mut JNIEnv, &JObject<'_>) -> Result<T, String>,
+    f: impl for<'local> FnOnce(&mut JNIEnv<'local>, &JObject<'local>) -> Result<T, String>,
 ) -> Result<T, String> {
     let ctx = ndk_context::android_context();
     let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
@@ -21,17 +20,20 @@ fn with_env<T>(
     res
 }
 
-fn jstring(env: &mut JNIEnv, s: &str) -> Result<JString<'_>, String> {
+fn jstring<'local>(env: &mut JNIEnv<'local>, s: &str) -> Result<JString<'local>, String> {
     env.new_string(s).map_err(|e| e.to_string())
 }
 
-fn get_string(env: &mut JNIEnv, obj: JObject) -> Result<String, String> {
+fn get_string(env: &mut JNIEnv<'_>, obj: JObject<'_>) -> Result<String, String> {
     let s: JString = obj.into();
     let out = env.get_string(&s).map_err(|e| e.to_string())?;
     Ok(out.to_string_lossy().into_owned())
 }
 
-fn resolver<'a>(env: &mut JNIEnv<'a>, activity: &JObject<'a>) -> Result<JObject<'a>, String> {
+fn resolver<'local>(
+    env: &mut JNIEnv<'local>,
+    activity: &JObject<'local>,
+) -> Result<JObject<'local>, String> {
     env.call_method(
         activity,
         "getContentResolver",
@@ -49,10 +51,7 @@ fn is_markdown(name: &str) -> bool {
 
 #[async_trait::async_trait]
 impl SafOps for AndroidSafBridge {
-    async fn list_markdown_docs(
-        &self,
-        tree_uri: &str,
-    ) -> sheetah_model::frontend::Result<Vec<SafDoc>> {
+    async fn list_markdown_docs(&self, tree_uri: &str) -> Result<Vec<SafDoc>, SheetahError> {
         with_env(|env, activity| {
             let resolver = resolver(env, activity)?;
             let tree = jstring(env, tree_uri)?;
@@ -111,7 +110,7 @@ impl SafOps for AndroidSafBridge {
         }).map_err(SheetahError::NoteStoreError)
     }
 
-    async fn read_doc(&self, doc_uri: &str) -> sheetah_model::frontend::Result<String> {
+    async fn read_doc(&self, doc_uri: &str) -> Result<String, SheetahError> {
         with_env(|env, activity| {
             let resolver = resolver(env, activity)?;
             let uri_s = jstring(env, doc_uri)?;
@@ -162,15 +161,14 @@ impl SafOps for AndroidSafBridge {
                 .map_err(|e| e.to_string())?
                 .l()
                 .map_err(|e| e.to_string())?;
-            let bytes = env
-                .convert_byte_array(bytes.into())
-                .map_err(|e| e.to_string())?;
+            let bytes: parallax::android::jni::objects::JByteArray = bytes.into();
+            let bytes = env.convert_byte_array(bytes).map_err(|e| e.to_string())?;
             String::from_utf8(bytes).map_err(|e| e.to_string())
         })
         .map_err(SheetahError::NoteStoreError)
     }
 
-    async fn write_doc(&self, doc_uri: &str, content: &str) -> sheetah_model::frontend::Result<()> {
+    async fn write_doc(&self, doc_uri: &str, content: &str) -> Result<(), SheetahError> {
         with_env(|env, activity| {
             let resolver = resolver(env, activity)?;
             let uri_s = jstring(env, doc_uri)?;
@@ -212,7 +210,7 @@ impl SafOps for AndroidSafBridge {
         tree_uri: &str,
         display_name: &str,
         content: &str,
-    ) -> sheetah_model::frontend::Result<SafDoc> {
+    ) -> Result<SafDoc, SheetahError> {
         with_env(|env, activity| {
             let resolver = resolver(env, activity)?;
             let tree = jstring(env, tree_uri)?;
@@ -237,7 +235,7 @@ impl SafOps for AndroidSafBridge {
         }).map_err(SheetahError::NoteStoreError)
     }
 
-    async fn remove_doc(&self, doc_uri: &str) -> sheetah_model::frontend::Result<()> {
+    async fn remove_doc(&self, doc_uri: &str) -> Result<(), SheetahError> {
         with_env(|env, activity| {
             let resolver = resolver(env, activity)?;
             let uri_s = jstring(env, doc_uri)?;
@@ -267,7 +265,7 @@ impl SafOps for AndroidSafBridge {
         &self,
         doc_uri: &str,
         new_display_name: &str,
-    ) -> sheetah_model::frontend::Result<SafDoc> {
+    ) -> Result<SafDoc, SheetahError> {
         with_env(|env, activity| {
             let resolver = resolver(env, activity)?;
             let uri_s = jstring(env, doc_uri)?;
@@ -282,32 +280,6 @@ impl SafOps for AndroidSafBridge {
             };
             Ok(SafDoc { uri, name: final_name })
         }).map_err(SheetahError::NoteStoreError)
-    }
-
-    async fn persist_tree_permission(&self, tree_uri: &str) -> sheetah_model::frontend::Result<()> {
-        with_env(|env, activity| {
-            let resolver = resolver(env, activity)?;
-            let uri_s = jstring(env, tree_uri)?;
-            let uri = env
-                .call_static_method(
-                    "android/net/Uri",
-                    "parse",
-                    "(Ljava/lang/String;)Landroid/net/Uri;",
-                    &[JValue::Object(&uri_s)],
-                )
-                .map_err(|e| e.to_string())?
-                .l()
-                .map_err(|e| e.to_string())?;
-            let flags = 3i32; // FLAG_GRANT_READ_URI_PERMISSION | FLAG_GRANT_WRITE_URI_PERMISSION
-            let _ = env.call_method(
-                &resolver,
-                "takePersistableUriPermission",
-                "(Landroid/net/Uri;I)V",
-                &[JValue::Object(&uri), JValue::Int(flags)],
-            );
-            Ok(())
-        })
-        .map_err(SheetahError::NoteStoreError)
     }
 }
 

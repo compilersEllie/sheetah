@@ -33,7 +33,7 @@ mod cursor_test;
 mod editor;
 #[cfg(test)]
 mod editor_test;
-mod error;
+pub mod error;
 mod executor;
 #[cfg(test)]
 mod executor_test;
