@@ -153,7 +153,7 @@ Status). From another machine over SSH:
 - **Test-Driven Implementation**: When adding features or increasing coverage, prioritize writing tests that reflect the intended behavior and use `proptest` where appropriate.
 - **Build Integrity**: Always ensure `cargo test` passes before concluding a task.
 - **Consistency**: Adhere to existing patterns (errors, optics, persistence) to maintain codebase harmony.
-- **Always target `main`**: Open every pull request against `main`; never stack a PR on another feature branch. Rebase onto `main`, resolve conflicts, and keep the branch mergeable before asking for approval to merge.
+- **Merge queue for wave0 PRs**: Every pull request targets `main` and is processed one at a time in queue order. Queue branches may be stacked on the previous queue PR's branch (rebasing onto that branch's head instead of `main`). Each item merges as a rebase-merge onto `main`; the next queue branch is then rebased onto the new `main` tip and kept mergeable before it merges. Never merge out of queue order, and keep auto-merge enabled on the queue head only.
 
 ## Commit conventions
 
