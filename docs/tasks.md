@@ -87,13 +87,15 @@ Detail: [`contract_plan.md`](contract_plan.md),
       undo/redo). Notes key-script golden is also consumed by TUI/GPUI/Parallax
       adapter tests via the shared notes runner. A synthetic model-level
       command-coverage test dispatches every spreadsheet `Command` variant
-      (`sheetah-conformance/tests/command_coverage.rs`). Parallax has a
+      (`sheetah-conformance/tests/command_coverage.rs`); synthesized command-
+      sequence goldens also cover replace and multi-step flows
+      (`sheetah-conformance/tests/command_sequence.rs`). Parallax has a
       `translate_grid_key` adapter used by grid key handling.
       Remaining: expand canonical key scripts/goldens to cover remaining
-      keymappable non-UI-control actions (replace flow, multi-step/palette-run/
-      selection-jump flows, broader modifier chords, more prompt modes), add
-      synthetic per-variant coverage for notes/app commands, and cover Parallax
-      non-grid ctrl/notes native key paths beyond grid scripts.
+      keymappable non-UI-control actions (more prompt modes, broader modifier
+      chords, selection-jump/palette-run paths), add synthetic per-variant
+      coverage for notes/app commands, and cover Parallax non-grid ctrl/notes
+      native key paths beyond grid scripts.
 - [x] Phase 4: golden output snapshots (TUI `TestBackend` goldens first,
       then CLI).
 - [ ] Parallax `Frontend`-trait migration for the remaining capability
