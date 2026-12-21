@@ -51,7 +51,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
-REPO_SLUG = "compilersEllie/sheetah"
+REPO_SLUG = "mimirsystems/sheetah"
 # Apex custom domain for this repo's Pages site (also set in the repo's
 # Pages settings; writing it into _site/CNAME keeps the deploy
 # self-describing). DNS at Hover must point mimir.systems (A/AAAA) and

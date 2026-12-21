@@ -8,8 +8,8 @@
 
 [![Live site](https://img.shields.io/badge/Live%20site-mimir.systems-2ea043)](https://mimir.systems/)
 [![Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/sRyBUerCc6)
-[![rust CI](https://github.com/compilersEllie/sheetah/actions/workflows/rust.yml/badge.svg)](https://github.com/compilersEllie/sheetah/actions/workflows/rust.yml)
-[![release](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases)](https://github.com/compilersEllie/sheetah/releases)
+[![rust CI](https://github.com/mimirsystems/sheetah/actions/workflows/rust.yml/badge.svg)](https://github.com/mimirsystems/sheetah/actions/workflows/rust.yml)
+[![release](https://img.shields.io/github/v/release/mimirsystems/sheetah?include_prereleases)](https://github.com/mimirsystems/sheetah/releases)
 [![crates.io](https://img.shields.io/crates/v/sheetah-model?label=crates.io)](https://crates.io/crates/sheetah-model)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -33,12 +33,12 @@ change. [`docs/feature_status.md`](docs/feature_status.md) tracks what each fron
 
 | Platform | Packages | Latest release |
 | --- | --- | --- |
-| Linux x86_64 | `.deb`, `.rpm`, `.tar.gz`, shell installer | [![Linux x86_64](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases&label=Linux%20x86_64&logo=linux&logoColor=white)](https://github.com/compilersEllie/sheetah/releases) |
-| Homebrew (macOS/Linux) | formula in [compilersEllie/homebrew-tap](https://github.com/compilersEllie/homebrew-tap) | [![Homebrew](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases&label=Homebrew&logo=homebrew&logoColor=white)](https://github.com/compilersEllie/homebrew-tap) |
-| Windows | MSI + PowerShell installer (configured, not built yet) | [![Windows (planned)](https://img.shields.io/github/v/release/compilersEllie/sheetah?include_prereleases&label=Windows%20%28planned%29&logo=windows&logoColor=white&color=lightgrey)](https://github.com/compilersEllie/sheetah/releases) |
+| Linux x86_64 | `.deb`, `.rpm`, `.tar.gz`, shell installer | [![Linux x86_64](https://img.shields.io/github/v/release/mimirsystems/sheetah?include_prereleases&label=Linux%20x86_64&logo=linux&logoColor=white)](https://github.com/mimirsystems/sheetah/releases) |
+| Homebrew (macOS/Linux) | formula in [compilersEllie/homebrew-tap](https://github.com/compilersEllie/homebrew-tap) | [![Homebrew](https://img.shields.io/github/v/release/mimirsystems/sheetah?include_prereleases&label=Homebrew&logo=homebrew&logoColor=white)](https://github.com/compilersEllie/homebrew-tap) |
+| Windows | MSI + PowerShell installer (configured, not built yet) | [![Windows (planned)](https://img.shields.io/github/v/release/mimirsystems/sheetah?include_prereleases&label=Windows%20%28planned%29&logo=windows&logoColor=white&color=lightgrey)](https://github.com/mimirsystems/sheetah/releases) |
 | Android | Parallax shell, built from source | — |
 
-Download packages from [GitHub Releases](https://github.com/compilersEllie/sheetah/releases), or
+Download packages from [GitHub Releases](https://github.com/mimirsystems/sheetah/releases), or
 install from crates.io:
 
 ```bash

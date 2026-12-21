@@ -4,7 +4,7 @@ Sheetah is pre-alpha (0.x). Packages are built for Linux x86_64 today; Windows a
 
 ## Download a package
 
-Grab the latest `.deb`, `.rpm`, `.tar.gz`, or shell installer from [GitHub Releases](https://github.com/compilersEllie/sheetah/releases). On macOS or Linux you can also use the Homebrew formula in [compilersEllie/homebrew-tap](https://github.com/compilersEllie/homebrew-tap).
+Grab the latest `.deb`, `.rpm`, `.tar.gz`, or shell installer from [GitHub Releases](https://github.com/mimirsystems/sheetah/releases). On macOS or Linux you can also use the Homebrew formula in [compilersEllie/homebrew-tap](https://github.com/compilersEllie/homebrew-tap).
 
 ## Or install from crates.io
 
