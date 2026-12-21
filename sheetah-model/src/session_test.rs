@@ -521,7 +521,7 @@ async fn column_widths_persist_per_view_and_survive_structural_edits() -> Result
     session.dispatch(Command::WidenColumn).await?; // widens selected column (0)
     let state = session.state();
     assert_eq!(
-        state.column_widths.get(0).copied().flatten(),
+        state.column_widths.first().copied().flatten(),
         Some(state.auto_column_width(0) as u16 + 2)
     );
     assert_eq!(state.column_widths.get(1).copied().flatten(), Some(20));
@@ -534,14 +534,14 @@ async fn column_widths_persist_per_view_and_survive_structural_edits() -> Result
             .await?;
     let state = reopened.state();
     assert_eq!(state.column_widths.get(1).copied().flatten(), Some(20));
-    assert!(state.column_widths.get(0).copied().flatten().is_some());
+    assert!(state.column_widths.first().copied().flatten().is_some());
 
     // Structural edits keep widths aligned by field id.
     reopened.dispatch(Command::InsertColumnAt).await?; // inserts at selected column 0
     let state = reopened.state();
     assert_eq!(state.column_widths.len(), state.column_field_ids.len());
     // original column 0 moved right by one insert
-    assert!(state.column_widths.iter().any(|w| *w == Some(20)));
+    assert!(state.column_widths.contains(&Some(20)));
 
     // Delete a column removes its width.
     let before = reopened.state().column_field_ids.len();
