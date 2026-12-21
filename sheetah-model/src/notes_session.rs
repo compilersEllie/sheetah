@@ -61,6 +61,7 @@ pub struct PropertyEdit {
 #[derive(Clone, Debug, Default)]
 struct NoteView {
     backlinks: Vec<NoteSummary>,
+    unlinked_mentions: Vec<NoteSummary>,
     media_root: Option<PathBuf>,
     transclusions: BTreeMap<NoteUid, NoteTransclusion>,
 }
@@ -78,6 +79,10 @@ pub struct NotesState {
     pub draft: String,
     pub editing: bool,
     pub backlinks: Vec<NoteSummary>,
+    /// Notes that mention this note's title/aliases in plain text but do not link to it.
+    pub unlinked_mentions: Vec<NoteSummary>,
+    /// Markdown headings of the selected note's saved source.
+    pub headings: Vec<crate::note::NoteHeading>,
     /// Internal links and embeds parsed from the selected note's body.
     pub links: Vec<NoteLink>,
     /// Embedded notes shown inline, keyed by the target note's uid.
@@ -300,6 +305,11 @@ impl NotesState {
                 embedded.id = summary.id.clone();
             }
         }
+        for mention in &mut self.unlinked_mentions {
+            if let Some(summary) = fresh(&self.notes, &mention.id) {
+                mention.id = summary.id.clone();
+            }
+        }
     }
 
     /// Show a freshly loaded note: selection, saved source, draft, body, parsed links, and the
@@ -310,9 +320,11 @@ impl NotesState {
         self.body.clone_from(&note.body);
         self.draft.clone_from(&note.source);
         self.links = note.links.clone();
+        self.headings = note.headings.clone();
         self.frontmatter = note.frontmatter.clone();
         self.property_edit = None;
         self.backlinks = view.backlinks;
+        self.unlinked_mentions = view.unlinked_mentions;
         self.media_root = view.media_root;
         self.transclusions = view.transclusions;
         self.editing = false;
@@ -327,9 +339,11 @@ impl NotesState {
         self.body.clear();
         self.draft.clear();
         self.links.clear();
+        self.headings.clear();
         self.frontmatter = Frontmatter::default();
         self.property_edit = None;
         self.backlinks.clear();
+        self.unlinked_mentions.clear();
         self.transclusions.clear();
         self.media_root = None;
         self.editing = false;
@@ -343,6 +357,7 @@ impl NotesState {
 /// expanded, which also makes cycles impossible.
 async fn load_note_view<S: NoteStore>(store: &S, note: &ParsedNote) -> Result<NoteView> {
     let backlinks = store.backlinks(&note.id.uid).await?;
+    let unlinked_mentions = store.unlinked_mentions(&note.id.uid).await?;
     let media_root = store.media_root();
     let mut transclusions = BTreeMap::new();
     for link in &note.links {
@@ -367,6 +382,7 @@ async fn load_note_view<S: NoteStore>(store: &S, note: &ParsedNote) -> Result<No
     }
     Ok(NoteView {
         backlinks,
+        unlinked_mentions,
         media_root,
         transclusions,
     })
