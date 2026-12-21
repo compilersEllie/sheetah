@@ -55,12 +55,24 @@ the same commands with the same semantics.
     with `SpreadsheetSession::take_theme_request` after dispatch, swap its palette, and
     persist it — the palette is shell-global rendering state, so, like the Settings
     pickers, the session only records the choice). `InputMode::CommandStep` outranks every editor but the palette.
+  - Random pick commands: `Command::RandomTable { exclude }` (palette `table.random`,
+    "Random table", `MultipleTables`, no default grid key) picks a random table,
+    preferring one other than the active table, respecting excludes, and doing nothing
+    when none remain (no history). `Command::RandomFile { exclude }` (palette
+    `file.random`, "Random file", no default key) is intercepted by `WorkspaceSession`,
+    which picks a file node candidate and stores a pending tree selection for the
+    frontend to consume after dispatch (the spreadsheet session also records a request
+    so the palette follow-up path can be resolved).
 
 ## Rules
 
 - Domain mutations are command-driven: frontends dispatch `Command` / `NotesCommand`
   instead of calling session mutators directly. This keeps undo/redo and future P2P
   sync on the command boundary.
+- Notes key mapping is model-owned: `sheetah_model::notes_command::notes_key_action`
+  resolves a key press against `NotesState` + `Keybindings` into a `NotesKeyAction`
+  (`Command(NotesCommand)`, `Paste`, `Notify`, or `Ignore`), and frontends dispatch
+  the returned command through `NotesSession::dispatch`.
 - Session mutators are `pub(crate)` in `sheetah-model`; read/query/construct/dispatch
   APIs remain public for rendering.
 - `scripts/check_command_dispatch.py` (run by `rust.yml`) fails if frontend source
@@ -82,6 +94,8 @@ the same commands with the same semantics.
 - `sheetah-parallax`: renders the model palette (so contexts apply there too) and the model
   multi-step panel for `BeginMultiStep` flows, but its file-manager flows (folder move,
   rename, create folder) still use the shell-local `PaletteFlow`.
+- Replace session commands (`BeginReplace`, `ReplaceFindNext`, `ReplaceCurrent`, `ReplaceSkip`, `ReplaceAll`, `ReplaceClose`, and scope/mode/query setters) back the GPUI-first specialised replace UI; the palette entry is debug-gated (`debug.show_advanced_commands`).
+
 - `sheetah-tui` CLI (no subcommand runs the TUI):
   - `sheetah-tui commands` lists the shared registry.
   - `sheetah-tui tables` lists stored tables.

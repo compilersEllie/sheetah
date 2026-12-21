@@ -93,6 +93,9 @@ pub struct SpreadsheetState {
     /// the palette is shell-global rendering state, so the session records
     /// the choice and the shell applies + persists it after dispatch.
     pub theme_request: Option<String>,
+    /// Random file selection requested by the `file.random` command, awaiting
+    /// frontend pickup (exclude list of node ids).
+    pub random_file_request: Option<Vec<crate::tree::NodeId>>,
     /// Notes migration requested by the `notes.migrate` command flow.
     /// Frontend takes it and runs the migration on the notes session.
     pub notes_migrate_request: Option<(
@@ -640,6 +643,7 @@ impl SpreadsheetSession {
                 command_palette: None,
                 command_step: None,
                 theme_request: None,
+                random_file_request: None,
                 notes_migrate_request: None,
                 notes_vault_request: None,
                 status: "loading".to_string(),
@@ -957,6 +961,7 @@ impl SpreadsheetSession {
                     name: name.to_string(),
                     version: "0".to_string(),
                     relative_path,
+                    connection: None,
                 },
             )
             .await?;
@@ -1494,6 +1499,31 @@ impl SpreadsheetSession {
             Err(error) => self.apply_error(Guard::All, expected, error),
         }
         Ok(())
+    }
+
+    async fn random_table(&self, exclude: &[TableId]) -> Result<()> {
+        let (active, tables) = {
+            let state = self.state.lock().expect("session state lock");
+            (state.table_id, state.tables.clone())
+        };
+        let mut candidates: Vec<TableId> = tables
+            .iter()
+            .map(|table| table.id)
+            .filter(|id| !exclude.contains(id))
+            .collect();
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let preferred: Vec<TableId> = candidates
+            .iter()
+            .copied()
+            .filter(|id| Some(*id) != active)
+            .collect();
+        if !preferred.is_empty() {
+            candidates = preferred;
+        }
+        let index = random_index(candidates.len());
+        self.select_table(candidates[index]).await
     }
 
     pub async fn create_table(&self) -> Result<()> {
@@ -3756,8 +3786,15 @@ impl SpreadsheetSession {
             };
             replace
         };
-        // Workspace scope is deferred to a follow-up; apply on active table for now.
-        let status = self.replace_all_in_active_table(&replace).await?;
+        let status = match replace.scope {
+            crate::command::ReplaceScope::Workspace => {
+                self.replace_all_in_workspace_active_backend(&replace)
+                    .await?
+            }
+            crate::command::ReplaceScope::Next | crate::command::ReplaceScope::Table => {
+                self.replace_all_in_active_table(&replace).await?
+            }
+        };
         let mut state = self.state.lock().expect("session state lock");
         let count = state
             .replace
@@ -3874,6 +3911,185 @@ impl SpreadsheetSession {
             state.draft.clear();
         });
         Ok(())
+    }
+
+    async fn replace_all_in_workspace_active_backend(
+        &self,
+        replace: &ReplaceSession,
+    ) -> Result<String> {
+        let query = crate::search_index::parse_search_query(&replace.query);
+        let expected = self.bump(Guard::Data);
+        let backend = self.backend().await;
+        let mut guard = backend.write().await;
+        let tables = guard.list_tables().await?;
+        if tables.is_empty() {
+            return Ok("replace: no tables in active backend".to_string());
+        }
+        let active_id = { self.state.lock().expect("session state lock").table_id };
+        let mut total_cells = 0usize;
+        let mut total_occ = 0usize;
+        let mut total_skipped = 0usize;
+        let mut touched_tables = 0usize;
+        let mut first_error: Option<String> = None;
+        for summary in &tables {
+            let id = summary.id;
+            let loaded = load_table(&mut *guard, id).await?;
+            let rows = loaded.cells.len() as u32;
+            let mut candidates: Vec<(u32, u32, String, usize)> = Vec::new();
+            for (row, row_cells) in loaded.cells.iter().enumerate() {
+                for (column, text) in row_cells.iter().enumerate() {
+                    let is_formula = loaded.formulas.contains_key(&(column as u32, row as u32));
+                    let include = match replace.mode {
+                        crate::command::ReplaceMode::Values => !is_formula,
+                        crate::command::ReplaceMode::Formulas => is_formula,
+                        crate::command::ReplaceMode::Both => true,
+                    };
+                    if !include {
+                        continue;
+                    }
+                    let source = if is_formula {
+                        loaded
+                            .formulas
+                            .get(&(column as u32, row as u32))
+                            .cloned()
+                            .unwrap_or_else(|| text.clone())
+                    } else {
+                        text.clone()
+                    };
+                    match crate::search_index::replace_matches(
+                        &query,
+                        &source,
+                        &replace.replacement,
+                        replace.regex_capture_groups,
+                    ) {
+                        Ok((new_text, n)) if n > 0 && new_text != source => {
+                            candidates.push((column as u32, row as u32, new_text, n));
+                        }
+                        Ok(_) => {}
+                        Err(e) => return Ok(format!("error: invalid regex: {e}")),
+                    }
+                }
+            }
+            if candidates.is_empty() {
+                continue;
+            }
+            let schemas = current_column_schemas(&*guard, id).await?;
+            let mut column_cache: std::collections::HashMap<u32, Vec<Box<dyn Value>>> =
+                std::collections::HashMap::new();
+            let mut table_changed = false;
+            for (column, row, new_text, n) in &candidates {
+                let Some(schema) = schemas.get(*column as usize).copied() else {
+                    total_skipped += 1;
+                    continue;
+                };
+                let is_formula_text = new_text.starts_with('=');
+                let needs_column = is_formula_text
+                    || (!new_text.is_empty()
+                        && schema.source == crate::schema::SchemaSource::Inferred
+                        && matches!(
+                            schema.kind,
+                            crate::schema::ColumnKind::Text | crate::schema::ColumnKind::Number(_)
+                        ));
+                if needs_column && !column_cache.contains_key(column) {
+                    column_cache.insert(*column, column_values(&*guard, id, *column, rows).await?);
+                }
+                let column_values_vec: &[Box<dyn Value>] =
+                    column_cache.get(column).map(Vec::as_slice).unwrap_or(&[]);
+                let value_result = if is_formula_text {
+                    formula_for_edit(&*guard, id, schema, new_text, column_values_vec).await
+                } else {
+                    value_for_edit(schema, new_text, column_values_vec)
+                };
+                match value_result {
+                    Ok(value) => {
+                        guard
+                            .set_cell(
+                                id,
+                                &Pos {
+                                    column: Index::new(*column),
+                                    row: Index::new(*row),
+                                },
+                                value,
+                            )
+                            .await?;
+                        total_cells += 1;
+                        total_occ += n;
+                        table_changed = true;
+                    }
+                    Err(err) => {
+                        total_skipped += 1;
+                        if first_error.is_none() {
+                            first_error = Some(error_status(&err));
+                        }
+                    }
+                }
+            }
+            if table_changed {
+                let _report = recalculate(&mut *guard, id).await?;
+                touched_tables += 1;
+            }
+        }
+        guard.flush().await?;
+        let active_loaded = if let Some(id) = active_id {
+            Some((id, load_table(&mut *guard, id).await?))
+        } else {
+            None
+        };
+        drop(guard);
+        if let Some((id, loaded)) = active_loaded {
+            self.try_apply(Guard::Data, expected, |state| {
+                if state.table_id != Some(id) {
+                    return;
+                }
+                let selected_stored = state.stored_row(state.selected.row.raw());
+                let selected_column = state.selected.column;
+                state.cells = loaded.cells;
+                state.cells_version += 1;
+                state.cell_search_hits.clear();
+                state.formulas = loaded.formulas;
+                state.column_field_ids = loaded.column_field_ids;
+                state.column_names = loaded.column_names;
+                state.column_schemas = loaded.column_schemas;
+                state.views = loaded.views;
+                state.active_view = loaded.active_view;
+                state.next_field_id = loaded.next_field_id;
+                state.sort = state
+                    .active_view_definition()
+                    .and_then(|view| restored_sort(view, &state.column_field_ids));
+                state.filters = state
+                    .active_view_definition()
+                    .map(|view| restored_filters(view, &state.column_field_ids))
+                    .unwrap_or_default();
+                state.row_order = (0..state.cells.len() as u32).collect();
+                recompute_row_order(state);
+                let cols = state.cells.first().map_or(0, Vec::len) as u32;
+                let rows_len = state.row_order.len() as u32;
+                let display_row = state
+                    .row_order
+                    .iter()
+                    .position(|row| *row == selected_stored)
+                    .unwrap_or(0) as u32;
+                state.selected = Pos {
+                    column: Index::new(selected_column.raw().min(cols.saturating_sub(1))),
+                    row: Index::new(display_row.min(rows_len.saturating_sub(1))),
+                };
+            });
+        }
+        if total_cells == 0 && total_skipped == 0 {
+            return Ok("replace: no matches in active backend tables".to_string());
+        }
+        let mut msg = if total_skipped == 0 {
+            format!(
+                "replaced {total_occ} occurrence(s) in {total_cells} cell(s) across {touched_tables} table(s) in active backend"
+            )
+        } else {
+            format!(
+                "replaced {total_occ} occurrence(s) in {total_cells} cell(s) across {touched_tables} table(s) in active backend, skipped {total_skipped}: {}",
+                first_error.unwrap_or_else(|| "validation error".to_string())
+            )
+        };
+        msg.push_str(" (workspace scope; not undoable)");
+        Ok(msg)
     }
 
     async fn replace_all_in_active_table(&self, replace: &ReplaceSession) -> Result<String> {
@@ -4471,6 +4687,50 @@ impl SpreadsheetSession {
                 }
                 self.apply_filter().await
             }
+            ReplayAction::ReplaceCells {
+                query,
+                replacement,
+                scope,
+                mode,
+                regex_capture_groups,
+            } => {
+                let session = ReplaceSession {
+                    query: query.clone(),
+                    replacement: replacement.clone(),
+                    scope: *scope,
+                    mode: *mode,
+                    regex_capture_groups: *regex_capture_groups,
+                    current: None,
+                    match_count: 0,
+                    status: String::new(),
+                };
+                self.replace_all_in_active_table(&session).await.map(|_| ())
+            }
+            ReplayAction::ReplaceCurrentCell {
+                query,
+                replacement,
+                mode,
+                regex_capture_groups,
+                column,
+                row,
+            } => {
+                let session = ReplaceSession {
+                    query: query.clone(),
+                    replacement: replacement.clone(),
+                    scope: crate::command::ReplaceScope::Next,
+                    mode: *mode,
+                    regex_capture_groups: *regex_capture_groups,
+                    current: None,
+                    match_count: 0,
+                    status: String::new(),
+                };
+                let hit = CellHit {
+                    column: *column,
+                    row: *row,
+                    text: String::new(),
+                };
+                self.replace_one_hit(&session, &hit).await
+            }
         }
     }
 
@@ -4562,6 +4822,15 @@ impl SpreadsheetSession {
             .lock()
             .expect("session state lock")
             .theme_request
+            .take()
+    }
+
+    /// Take a pending random-file request recorded by the `file.random` command.
+    pub fn take_random_file_request(&self) -> Option<Vec<crate::tree::NodeId>> {
+        self.state
+            .lock()
+            .expect("session state lock")
+            .random_file_request
             .take()
     }
 
@@ -4735,6 +5004,13 @@ impl SpreadsheetSession {
                 self.select_adjacent_table(direction).await?
             }
             Command::SelectTable(id) => self.select_table(id).await?,
+            Command::RandomTable { exclude } => self.random_table(&exclude).await?,
+            Command::RandomFile { exclude } => {
+                self.state
+                    .lock()
+                    .expect("session state lock")
+                    .random_file_request = Some(exclude);
+            }
             Command::SelectAdjacentView(direction) => {
                 self.select_adjacent_view(direction).await;
             }
@@ -4804,6 +5080,9 @@ impl SpreadsheetSession {
                         .collect();
                     format!("conflicts: {}", parts.join("; "))
                 };
+            }
+            Command::OpenKeybindingsPanel => {
+                // Frontend-owned panel; no session state change.
             }
             Command::CreateTable => self.create_table().await?,
             Command::BeginRename => self.begin_rename(),
@@ -5041,6 +5320,47 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
             1,
         ),
         Command::DeleteView(id) => existing(ReplayAction::DeleteView { id: *id }, Guard::All, 1),
+        Command::ReplaceAll => {
+            let replace = state.replace.as_ref()?;
+            if replace.query.is_empty() {
+                return None;
+            }
+            if matches!(replace.scope, crate::command::ReplaceScope::Workspace) {
+                // Workspace replace can touch multiple tables; the single-table
+                // snapshot history cannot restore them atomically.
+                return None;
+            }
+            existing(
+                ReplayAction::ReplaceCells {
+                    query: replace.query.clone(),
+                    replacement: replace.replacement.clone(),
+                    scope: replace.scope,
+                    mode: replace.mode,
+                    regex_capture_groups: replace.regex_capture_groups,
+                },
+                Guard::Data,
+                1,
+            )
+        }
+        Command::ReplaceCurrent => {
+            let replace = state.replace.as_ref()?;
+            if replace.query.is_empty() {
+                return None;
+            }
+            let hit = replace.current.as_ref()?;
+            existing(
+                ReplayAction::ReplaceCurrentCell {
+                    query: replace.query.clone(),
+                    replacement: replace.replacement.clone(),
+                    mode: replace.mode,
+                    regex_capture_groups: replace.regex_capture_groups,
+                    column: hit.column,
+                    row: hit.row,
+                },
+                Guard::Data,
+                1,
+            )
+        }
         Command::Commit => match state.input_mode() {
             InputMode::Editing => existing(
                 ReplayAction::CommitEdit {
@@ -5906,6 +6226,22 @@ pub fn tag_results_from_items(items: &[TaggedItem], tables: &[TableSummary]) -> 
     });
     results.dedup_by_key(|table| table.id);
     results
+}
+
+fn random_index(len: usize) -> usize {
+    if len <= 1 {
+        return 0;
+    }
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64,
+    );
+    (hasher.finish() as usize) % len
 }
 
 fn available_tags_from_summaries(summaries: &[crate::tags::TagSummary]) -> Vec<String> {

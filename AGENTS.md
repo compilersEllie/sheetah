@@ -142,6 +142,11 @@ Status). From another machine over SSH:
   and leaving the PR ready for review are allowed; merging is not. "Upload the PR"
   means open it and stop. If approval is ambiguous, ask — CI passing is never
   approval. This rule overrides any earlier general instruction to ship.
+- **Use the `question` tool for questions/options/confirmations**: When you need the
+  user to choose, clarify, approve, or confirm anything, ask via the `question` tool
+  (with clear options where possible) instead of free-form back-and-forth. This keeps
+  decisions explicit and fast. If the choice is open-ended, still use the `question`
+  tool and rely on its built-in custom-answer path.
 - **Non-interactive git**: this environment has no interactive editor. Commands that
   would open one (e.g. `git rebase --continue`, `git commit` without `-m`, `git merge`
   without `--no-edit`) will hang. Use `GIT_EDITOR=true` (or `-c core.editor=true`) for
@@ -153,7 +158,7 @@ Status). From another machine over SSH:
 - **Test-Driven Implementation**: When adding features or increasing coverage, prioritize writing tests that reflect the intended behavior and use `proptest` where appropriate.
 - **Build Integrity**: Always ensure `cargo test` passes before concluding a task.
 - **Consistency**: Adhere to existing patterns (errors, optics, persistence) to maintain codebase harmony.
-- **Always target `main`**: Open every pull request against `main`; never stack a PR on another feature branch. Rebase onto `main`, resolve conflicts, and keep the branch mergeable before asking for approval to merge.
+- **Merge queue for wave0 PRs**: Every pull request targets `main` and is processed one at a time in queue order. Queue branches may be stacked on the previous queue PR's branch (rebasing onto that branch's head instead of `main`). Each item merges as a rebase-merge onto `main`; the next queue branch is then rebased onto the new `main` tip and kept mergeable before it merges. Never merge out of queue order, and keep auto-merge enabled on the queue head only.
 
 ## Commit conventions
 

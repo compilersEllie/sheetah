@@ -14,8 +14,8 @@ Prefer browsing? The same manifest renders a standalone
 [HTML gallery](gallery.html) — open it directly (relative image
 paths, no build step) and filter by surface.
 
-**37 views** · 38 committed PNGs (one golden is
-committed under two filenames) · 17 CI-golden renders · 17 desktop (verified) · 8 terminal · 11 android · 1 legacy
+**40 views** · 41 committed PNGs (one golden is
+committed under two filenames) · 20 CI-golden renders · 20 desktop (verified) · 8 terminal · 11 android · 1 legacy
 
 ## At a glance
 
@@ -25,17 +25,17 @@ Capability rows link to the shot that shows it on each surface.
 | --- | --- | --- | --- |
 | Workspace, tables & views | [Spreadsheet workspace](#spreadsheet-workspace) | [Terminal workspace and grid](#terminal-workspace-and-grid) | [Files tree on Android](#files-tree-on-android)<br>[Spreadsheet grid on Android](#spreadsheet-grid-on-android)<br>[Renaming a table on Android](#renaming-a-table-on-android)<br>[After the rename on Android](#after-the-rename-on-android) |
 | Typed columns & schema | [Typed headings: inferred and manual schema](#typed-headings-inferred-and-manual-schema)<br>[Column editor](#column-editor) | [Column editor in the terminal](#column-editor-in-the-terminal)<br>[Manual schema in the terminal](#manual-schema-in-the-terminal) | [Column editor on Android](#column-editor-on-android) |
-| Sorting & filtering | [View sort ascending](#view-sort-ascending)<br>[View sort descending](#view-sort-descending)<br>[Column filter draft](#column-filter-draft) | [View sort ascending in the terminal](#view-sort-ascending-in-the-terminal)<br>[View sort descending in the terminal](#view-sort-descending-in-the-terminal) |  |
+| Sorting & filtering | [View sort ascending](#view-sort-ascending)<br>[View sort descending](#view-sort-descending)<br>[Column filter draft](#column-filter-draft)<br>[Find and replace bar](#find-and-replace-bar) | [View sort ascending in the terminal](#view-sort-ascending-in-the-terminal)<br>[View sort descending in the terminal](#view-sort-descending-in-the-terminal) |  |
 | Formulas & CSV | [Formulas](#formulas)<br>[CSV import prompt](#csv-import-prompt) |  |  |
 | Command palette | [Command palette](#command-palette) | [Command palette in the terminal](#command-palette-in-the-terminal) | [Command palette on Android](#command-palette-on-android) |
 | Validation & editing safety |  | [Invalid drafts stay editable](#invalid-drafts-stay-editable) |  |
-| Notes & PKM | [Notes: rendered Markdown and PKM links](#notes-rendered-markdown-and-pkm-links)<br>[Notes editor: live preview with cursor](#notes-editor-live-preview-with-cursor) |  | [Note editor on Android](#note-editor-on-android)<br>[Rendered guide note on Android](#rendered-guide-note-on-android)<br>[Tappable links and backlinks on Android](#tappable-links-and-backlinks-on-android) |
+| Notes & PKM | [Notes: rendered Markdown and PKM links](#notes-rendered-markdown-and-pkm-links)<br>[Notes: trash (restore or purge)](#notes-trash-restore-or-purge)<br>[Notes editor: live preview with cursor](#notes-editor-live-preview-with-cursor) |  | [Note editor on Android](#note-editor-on-android)<br>[Rendered guide note on Android](#rendered-guide-note-on-android)<br>[Tappable links and backlinks on Android](#tappable-links-and-backlinks-on-android) |
 | Note search & switching | [Notes quick switcher](#notes-quick-switcher)<br>[Full-text note search](#full-text-note-search) |  |  |
-| Settings & storage | [Settings tab](#settings-tab)<br>[Rip and Tear theme](#rip-and-tear-theme)<br>[Burgundy theme](#burgundy-theme)<br>[Theme picker dropdown](#theme-picker-dropdown) | [Files and databases in the terminal](#files-and-databases-in-the-terminal) | [Theme picker on Android](#theme-picker-on-android)<br>[Settings on Android](#settings-on-android) |
+| Settings & storage | [Settings tab](#settings-tab)<br>[Keyboard shortcuts panel](#keyboard-shortcuts-panel)<br>[Rip and Tear theme](#rip-and-tear-theme)<br>[Burgundy theme](#burgundy-theme)<br>[Theme picker dropdown](#theme-picker-dropdown) | [Files and databases in the terminal](#files-and-databases-in-the-terminal) | [Theme picker on Android](#theme-picker-on-android)<br>[Settings on Android](#settings-on-android) |
 
 ## Contents
 
-- [Desktop app, screen by screen](#desktop-app-screen-by-screen) (17 views)
+- [Desktop app, screen by screen](#desktop-app-screen-by-screen) (20 views)
 - [Terminal app](#terminal-app) (8 views)
 - [Android app (experimental)](#android-app-experimental) (11 views)
 - [Where it started](#where-it-started) (1 view)
@@ -106,6 +106,16 @@ Pressing / (or the subset button beside a heading) opens a per-column filter dra
 
 *Get there:* Press / in the grid, or click the subset button beside a heading. [Full caption and regeneration](screenshots.md#gpui-view-filters)
 
+### Find and replace bar
+
+![Find and replace bar](screenshots/gpui-replace-bar.png)
+
+**Desktop (verified)** · CI golden · `Replace bar` · capability: Sorting & filtering
+
+Ctrl+H opens the replace bar: a query, a replacement, and live match count. Enter finds the next match, Tab switches fields, and Replace applies to the current match (or Replace all across the current table / workspace scope). Replace actions are undoable.
+
+*Get there:* Press Ctrl+H in the grid, or run the replace command from the palette. [Full caption and regeneration](screenshots.md#gpui-find-and-replace)
+
 ### Formulas
 
 ![Formulas](screenshots/formulas.png)
@@ -142,9 +152,19 @@ Pressing : in the grid (or the Rising Bars button, from any tab) opens the share
 
 **Desktop (verified)** · CI golden · `Notes` · capability: Notes & PKM
 
-Selecting a note renders frontmatter as editable property rows (Title, Tags, Aliases) above live-preview Markdown: scaled headings, a styled wiki link, strikethrough, clickable task checkboxes, an aligned GFM table, a rendered media embed, and a one-level note transclusion. The drawer carries the note list, its outgoing links, and its backlinks; Edit, Save, Delete, Quick switch, and Find sit under the document.
+Selecting a note renders frontmatter as editable property rows (Title, Tags, Aliases) above live-preview Markdown: scaled headings, a styled wiki link, strikethrough, clickable task checkboxes, an aligned GFM table, a rendered media embed, and a one-level note transclusion. The drawer carries the note list, its outgoing links, and its backlinks; Save, Delete, Search, Random, Bookmark, Pin, and Trash actions sit under the document.
 
 *Get there:* Select a note in the Files drawer (or create one with the bottom-bar button). [Full caption and regeneration](screenshots.md#notes-view)
+
+### Notes: trash (restore or purge)
+
+![Notes: trash (restore or purge)](screenshots/notes-trash.png)
+
+**Desktop (verified)** · CI golden · `NotesTrash` · capability: Notes & PKM
+
+The Trash panel lists soft-deleted notes and tables. Entries can be restored, or permanently purged after an explicit confirmation dialog.
+
+*Get there:* Open a note and click Trash. [Full caption and regeneration](screenshots.md#notes-trash)
 
 ### Notes editor: live preview with cursor
 
@@ -185,6 +205,16 @@ Ctrl+F (or the Find button) searches note bodies through the same overlay: tent 
 The gear in the Files drawer (or the Settings tab) opens Appearance (Auto/Light/Dark, plus a scrollable Theme picker with an Aa swatch per palette — Tokyo Night active here; the page scrolls), the shared files.file_picker System/In-app choice, and the Storage paths for the database, the notes vault, and extra databases. Changes apply immediately and persist globally; a workspace overlay still wins on the next load.
 
 *Get there:* Click the gear in the Files drawer footer, or the Settings tab. [Full caption and regeneration](screenshots.md#gpui-settings-tab)
+
+### Keyboard shortcuts panel
+
+![Keyboard shortcuts panel](screenshots/gpui-keybindings.png)
+
+**Desktop (verified)** · CI golden · `Keyboard shortcuts panel` · capability: Settings & storage
+
+The frontend-owned Keyboard Shortcuts panel (opened from Settings or the command palette) lists remappable bindings only. It supports lookup/filter, press-to-record capture, conflict display, per-binding reset, and a Global/Workspace scope toggle (default Global).
+
+*Get there:* Click Open panel… in Settings, or run the Keyboard shortcuts command. [Full caption and regeneration](screenshots.md#gpui-settings-tab)
 
 ### Rip and Tear theme
 

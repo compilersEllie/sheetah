@@ -37,7 +37,8 @@ pub mod csv {
 
 pub use crate::command::{
     Command, CommandContext, CommandOutcome, CommandPalette, CommandStep, Key, PaletteEntry,
-    StepOption, command_for_key, matching_palette_entries, multi_step_flow, palette_entries,
+    ReplaceMode, ReplaceScope, StepOption, command_for_key, matching_palette_entries,
+    multi_step_flow, palette_entries,
 };
 
 // Executors ---------------------------------------------------------------------------------
@@ -185,6 +186,7 @@ pub fn memory() -> MemorySession {
             name: "memory".to_string(),
             version: "0".to_string(),
             relative_path: PathBuf::from("memory"),
+            connection: None,
         },
     ))))
 }

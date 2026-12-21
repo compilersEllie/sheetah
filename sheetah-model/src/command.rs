@@ -10,7 +10,7 @@
 use crate::note_search::fuzzy_score;
 use crate::session::SpreadsheetState;
 use crate::table::TableId;
-use crate::tree::TreeCommand;
+use crate::tree::{NodeId, TreeCommand};
 use crate::view::ViewId;
 
 /// A platform-neutral key press. Frontends translate their native event into this so the keymap
@@ -111,6 +111,10 @@ pub enum Command {
     /// Switch to a table by its persisted id (a sidebar/tree click); the
     /// keyboard `SelectAdjacentTable` cycles instead.
     SelectTable(TableId),
+    /// Switch to a random table, preferring one other than the active table.
+    RandomTable {
+        exclude: Vec<TableId>,
+    },
     /// Switch to the next or previous view of the active table, wrapping.
     SelectAdjacentView(i32),
     /// Switch to a stored view of the active table by id (a view-list click).
@@ -212,8 +216,14 @@ pub enum Command {
     ReplaceSetMode(ReplaceMode),
     /// Toggle regex capture-group expansion ($1/${name}).
     ReplaceToggleCaptureGroups,
+    /// Open the keybindings panel (frontend-owned).
+    OpenKeybindingsPanel,
     /// Ask the frontend to exit. GUI frontends may ignore this.
     Quit,
+    /// Select a random file node in the workspace tree.
+    RandomFile {
+        exclude: Vec<NodeId>,
+    },
     /// Run a workspace-tree action. `WorkspaceSession` dispatches these; the spreadsheet
     /// session rejects them.
     Tree(TreeCommand),
@@ -226,6 +236,17 @@ pub enum CommandOutcome {
     Continue,
     /// The frontend should exit; the TUI uses this for `q`.
     Quit,
+}
+
+/// Top-level command envelope: all command families go through one dispatch
+/// surface. Routing/recording is per variant and scope (e.g. workspace settings
+/// participate in workspace history/sync; global settings use a separate local
+/// undo stack and user-device sync only).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AppCommand {
+    Spreadsheet(Command),
+    Notes(crate::notes_command::NotesCommand),
+    Settings(crate::settings::SettingsCommand),
 }
 
 /// When a palette entry may be offered: the precondition on the session state
@@ -431,6 +452,14 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             context: MultipleTables,
         },
         PaletteEntry {
+            id: "table.random",
+            label: "Random table",
+            command: Command::RandomTable {
+                exclude: Vec::new(),
+            },
+            context: MultipleTables,
+        },
+        PaletteEntry {
             id: "table.switch",
             label: "Switch table…",
             command: Command::BeginMultiStep("table.switch"),
@@ -491,6 +520,12 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             context: Always,
         },
         PaletteEntry {
+            id: "keybindings.panel",
+            label: "Keyboard shortcuts",
+            command: Command::OpenKeybindingsPanel,
+            context: Always,
+        },
+        PaletteEntry {
             id: "notes.migrate",
             label: "Migrate notes…",
             command: Command::BeginMultiStep("notes.migrate"),
@@ -500,6 +535,14 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             id: "notes.choose_vault",
             label: "Choose notes vault…",
             command: Command::BeginMultiStep("notes.choose_vault"),
+            context: Always,
+        },
+        PaletteEntry {
+            id: "file.random",
+            label: "Random file",
+            command: Command::RandomFile {
+                exclude: Vec::new(),
+            },
             context: Always,
         },
         PaletteEntry {
@@ -1380,31 +1423,6 @@ pub fn shortcut_reference(keybindings: &crate::settings::Keybindings) -> Vec<Sho
     push("grid", "Undo", grid.undo.to_string(), Some("edit.undo"));
     push("grid", "Redo", grid.redo.to_string(), Some("edit.redo"));
 
-    // Fixed grid/navigation keys (not remappable).
-    for (action, chord) in [
-        ("Move up", "up"),
-        ("Move down", "down"),
-        ("Move left", "left"),
-        ("Move right", "right"),
-        ("Edit selected cell", "enter"),
-        ("Cancel / close editor", "escape"),
-    ] {
-        push("grid", action, chord.to_string(), None);
-    }
-
-    if keybindings.vim_mode {
-        for (action, chord) in [
-            ("Move left (vim)", "h"),
-            ("Move down (vim)", "j"),
-            ("Move up (vim)", "k"),
-            ("Move right (vim)", "l"),
-            ("First row (vim)", "g"),
-            ("Last row (vim)", "G"),
-        ] {
-            push("grid", action, chord.to_string(), None);
-        }
-    }
-
     // Remappable notes bindings (active keymap).
     let notes = &keybindings.notes;
     push(
@@ -1431,16 +1449,6 @@ pub fn shortcut_reference(keybindings: &crate::settings::Keybindings) -> Vec<Sho
         notes.new_note.to_string(),
         Some("notes.new"),
     );
-
-    // Draft/prompt editing keys shared by modes.
-    for (action, chord) in [
-        ("Confirm draft / run selection", "enter"),
-        ("Cancel draft / close", "escape"),
-        ("Delete previous character", "backspace"),
-        ("Delete next character", "delete"),
-    ] {
-        push("editing", action, chord.to_string(), None);
-    }
 
     rows
 }

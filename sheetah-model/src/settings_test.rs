@@ -2,9 +2,9 @@ use crate::command::{Command, Key};
 use crate::error::SheetahError;
 use crate::session::{ColumnFilterDraft, SpreadsheetState};
 use crate::settings::{
-    AppearanceSettings, BackendConfig, ColorMode, FilePickerMode, KeyChord, KeyModifiers,
-    Keybindings, Settings, WORKSPACE_CONFIG_FILE, WORKSPACE_SETTINGS_FILE, WorkspaceConfig,
-    config_dir_in,
+    AppearanceSettings, BackendConfig, CacheConfig, CacheMode, ColorMode, FilePickerMode, KeyChord,
+    KeyModifiers, Keybindings, RemoteConnectionConfig, Settings, SyncPolicy, WORKSPACE_CONFIG_FILE,
+    WORKSPACE_SETTINGS_FILE, WorkspaceConfig, config_dir_in,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -130,6 +130,7 @@ fn workspace_config_settings_overlay_wins_when_present() {
             store: crate::settings::NoteStoreKind::default(),
             vault_path: PathBuf::from("/tmp/loaded-vault"),
             last_opened: None,
+            user_state: std::collections::BTreeMap::new(),
         },
         ..Settings::default()
     };
@@ -873,7 +874,8 @@ fn keybinding_overrides_apply_from_global_and_workspace_layers() {
 #[test]
 fn keybinding_lookup_and_settings_command() {
     use crate::settings::{
-        BindingId, GridBindingId, NotesBindingId, NotesKeybindings, SettingsCommand,
+        BindingId, GridBindingId, NotesBindingId, NotesKeybindings, SettingsAction,
+        SettingsCommand, SettingsScope,
     };
 
     let mut settings = Settings::default();
@@ -885,27 +887,166 @@ fn keybinding_lookup_and_settings_command() {
     let by_chord = settings.keybindings.lookup_by_chord(&KeyChord::ctrl("p"));
     assert!(by_chord.iter().any(|row| row.action == "Quick switch"));
 
-    settings.apply_settings_command(SettingsCommand::SetBinding {
-        id: BindingId::Grid(GridBindingId::Save),
-        chord: KeyChord::ctrl("s"),
+    settings.apply_settings_command(&SettingsCommand {
+        scope: SettingsScope::Global,
+        action: SettingsAction::SetBinding {
+            id: BindingId::Grid(GridBindingId::Save),
+            chord: KeyChord::ctrl("s"),
+        },
     });
     let save_rows = settings.keybindings.lookup_by_command_id("file.save");
     assert_eq!(save_rows[0].chord, KeyChord::ctrl("s"));
     assert_eq!(save_rows[0].default_chord, KeyChord::plain("s"));
 
-    settings.apply_settings_command(SettingsCommand::ResetBinding {
-        id: BindingId::Grid(GridBindingId::Save),
+    settings.apply_settings_command(&SettingsCommand {
+        scope: SettingsScope::Workspace,
+        action: SettingsAction::ResetBinding {
+            id: BindingId::Grid(GridBindingId::Save),
+        },
     });
     let save_rows = settings.keybindings.lookup_by_command_id("file.save");
     assert_eq!(save_rows[0].chord, KeyChord::plain("s"));
 
-    settings.apply_settings_command(SettingsCommand::SetBinding {
-        id: BindingId::Notes(NotesBindingId::Save),
-        chord: KeyChord::ctrl("shift+s"),
+    settings.apply_settings_command(&SettingsCommand {
+        scope: SettingsScope::Global,
+        action: SettingsAction::SetBinding {
+            id: BindingId::Notes(NotesBindingId::Save),
+            chord: KeyChord::ctrl("shift+s"),
+        },
     });
-    settings.apply_settings_command(SettingsCommand::ResetAllBindings);
+    settings.apply_settings_command(&SettingsCommand {
+        scope: SettingsScope::Global,
+        action: SettingsAction::ResetAllBindings,
+    });
     assert_eq!(
         settings.keybindings.notes.save,
         NotesKeybindings::default().save
     );
+}
+
+#[test]
+fn global_settings_undo_history_tracks_keybinding_changes() {
+    use crate::settings::{
+        BindingId, GridBindingId, SettingsAction, SettingsCommand, SettingsScope,
+        SettingsUndoHistory,
+    };
+
+    let mut settings = Settings::default();
+    let mut history = SettingsUndoHistory::default();
+    let before = settings.keybindings.clone();
+    settings.apply_settings_command(&SettingsCommand {
+        scope: SettingsScope::Global,
+        action: SettingsAction::SetBinding {
+            id: BindingId::Grid(GridBindingId::Save),
+            chord: KeyChord::ctrl("s"),
+        },
+    });
+    history.push(before);
+    assert!(history.can_undo());
+    assert_eq!(settings.keybindings.grid.save, KeyChord::ctrl("s"));
+
+    assert!(history.undo(&mut settings.keybindings));
+    assert_eq!(settings.keybindings.grid.save, KeyChord::plain("s"));
+    assert!(history.can_redo());
+
+    assert!(history.redo(&mut settings.keybindings));
+    assert_eq!(settings.keybindings.grid.save, KeyChord::ctrl("s"));
+}
+
+#[test]
+fn remote_backend_config_validates_and_defaults_cache_path() {
+    let config = BackendConfig {
+        name: "remote".to_string(),
+        kind: "postgres".to_string(),
+        version: "0".to_string(),
+        relative_path: PathBuf::from("remote-cache.sqlite"),
+        connection: Some(RemoteConnectionConfig {
+            host: "db.example.internal".to_string(),
+            port: 5432,
+            database: "sheetah".to_string(),
+            user: "sheetah_app".to_string(),
+            password_env: Some("SHEETAH_DB_PASSWORD".to_string()),
+            ssl_mode: Some("require".to_string()),
+            params: std::collections::BTreeMap::new(),
+        }),
+        sync: Some(SyncPolicy {
+            mode: Default::default(),
+            pull_on_open: false,
+            push_on_flush: false,
+            conflict: Default::default(),
+        }),
+        cache: Some(CacheConfig {
+            mode: CacheMode::Sqlite,
+            path: None,
+        }),
+    };
+    config.validate().expect("remote config validates");
+    assert_eq!(
+        config.resolved_cache_path(),
+        Some(PathBuf::from(".sheetah/cache/remote.sqlite"))
+    );
+    let normalized = config.clone().normalized().expect("normalizes");
+    assert_eq!(
+        normalized.cache.as_ref().and_then(|c| c.path.clone()),
+        Some(PathBuf::from(".sheetah/cache/remote.sqlite"))
+    );
+
+    let local = BackendConfig::local_default();
+    assert!(!local.is_remote());
+    assert_eq!(local.resolved_cache_path(), None);
+    local.validate().expect("local config validates");
+}
+
+#[test]
+fn remote_backend_config_rejects_inline_secrets_and_missing_cache() {
+    let base = BackendConfig {
+        name: "remote".to_string(),
+        kind: "postgres".to_string(),
+        version: "0".to_string(),
+        relative_path: PathBuf::from("remote-cache.sqlite"),
+        connection: Some(RemoteConnectionConfig {
+            host: "localhost".to_string(),
+            port: 5432,
+            database: "sheetah".to_string(),
+            user: "sheetah".to_string(),
+            password_env: Some("SHEETAH_DB_PASSWORD".to_string()),
+            ssl_mode: None,
+            params: std::collections::BTreeMap::new(),
+        }),
+        sync: Some(SyncPolicy {
+            mode: Default::default(),
+            pull_on_open: false,
+            push_on_flush: false,
+            conflict: Default::default(),
+        }),
+        cache: Some(CacheConfig {
+            mode: CacheMode::Sqlite,
+            path: Some(PathBuf::from(".sheetah/cache/remote.sqlite")),
+        }),
+    };
+
+    let mut secret_param = base.clone();
+    secret_param
+        .connection
+        .as_mut()
+        .unwrap()
+        .params
+        .insert("password".to_string(), "oops".to_string());
+    let err = settings_error(secret_param.validate().unwrap_err());
+    assert!(err.contains("secrets must not be stored"));
+
+    let mut bad_env = base.clone();
+    bad_env.connection.as_mut().unwrap().password_env = Some("not an env name".to_string());
+    let err = settings_error(bad_env.validate().unwrap_err());
+    assert!(err.contains("environment variable name"));
+
+    let mut missing_cache = base.clone();
+    missing_cache.cache = None;
+    let err = settings_error(missing_cache.validate().unwrap_err());
+    assert!(err.contains("requires a cache config"));
+
+    let mut missing_connection = base.clone();
+    missing_connection.connection = None;
+    let err = settings_error(missing_connection.validate().unwrap_err());
+    assert!(err.contains("requires a connection"));
 }

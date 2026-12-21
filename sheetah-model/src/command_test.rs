@@ -19,6 +19,7 @@ fn backend() -> Arc<RwLock<InMemoryBackend>> {
         name: "command-test".to_string(),
         version: "1".to_string(),
         relative_path: PathBuf::from("memory"),
+        connection: None,
     })))
 }
 
@@ -264,8 +265,10 @@ fn palette_entries_follow_the_active_table() {
             "keybindings.lookup",
             "keybindings.set",
             "keybindings.conflicts",
+            "keybindings.panel",
             "notes.migrate",
-            "notes.choose_vault"
+            "notes.choose_vault",
+            "file.random",
         ]
     );
 
@@ -1488,6 +1491,240 @@ async fn multi_step_search_flow_selects_the_first_hit() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn replace_session_replace_all_replaces_values_and_is_undoable() -> Result<()> {
+    let session = opened_session().await?;
+    set_cell_via_dispatch(&session, 0, 0, "12").await?;
+    set_cell_via_dispatch(&session, 1, 0, "120").await?;
+
+    session.dispatch(Command::BeginReplace).await?;
+    session
+        .dispatch(Command::ReplaceSetQuery("12".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetReplacement("99".to_string()))
+        .await?;
+    session.dispatch(Command::ReplaceAll).await?;
+
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "99");
+    assert_eq!(state.cells[0][1], "990");
+
+    session.dispatch(Command::Undo).await?;
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "12");
+    assert_eq!(state.cells[0][1], "120");
+    Ok(())
+}
+
+#[tokio::test]
+async fn replace_current_is_undoable_and_advances() -> Result<()> {
+    let session = opened_session().await?;
+    set_cell_via_dispatch(&session, 0, 0, "11").await?;
+    set_cell_via_dispatch(&session, 1, 0, "11").await?;
+
+    session.dispatch(Command::BeginReplace).await?;
+    session
+        .dispatch(Command::ReplaceSetQuery("11".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetReplacement("22".to_string()))
+        .await?;
+    session.dispatch(Command::ReplaceFindNext).await?;
+    session.dispatch(Command::ReplaceCurrent).await?;
+
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "22");
+    assert_eq!(state.cells[0][1], "11");
+    let replace = state.replace.as_ref().expect("replace session");
+    assert_eq!(
+        replace.current.as_ref().map(|h| (h.column, h.row)),
+        Some((1, 0))
+    );
+
+    session.dispatch(Command::Undo).await?;
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "11");
+    assert_eq!(state.cells[0][1], "11");
+    Ok(())
+}
+
+#[tokio::test]
+async fn replace_modes_values_formulas_both() -> Result<()> {
+    let session = opened_session().await?;
+    // A1 value cell "5", B1 formula "=A1+1" (displays 6)
+    set_cell_via_dispatch(&session, 0, 0, "5").await?;
+    set_cell_via_dispatch(&session, 1, 0, "=A1+1").await?;
+
+    session.dispatch(Command::BeginReplace).await?;
+    session
+        .dispatch(Command::ReplaceSetQuery("5".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetReplacement("7".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetMode(crate::command::ReplaceMode::Values))
+        .await?;
+    session.dispatch(Command::ReplaceAll).await?;
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "7");
+    // formula source untouched by Values mode; value recalculated (7+1=8)
+    assert_eq!(
+        state.formulas.get(&(1, 0)).map(String::as_str),
+        Some("=A1+1")
+    );
+    assert_eq!(state.cells[0][1], "8");
+
+    // Formulas mode replaces inside formula source only.
+    session
+        .dispatch(Command::ReplaceSetQuery("A1".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetReplacement("A2".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetMode(
+            crate::command::ReplaceMode::Formulas,
+        ))
+        .await?;
+    session.dispatch(Command::ReplaceAll).await?;
+    let state = session.state();
+    assert_eq!(
+        state.formulas.get(&(1, 0)).map(String::as_str),
+        Some("=A2+1")
+    );
+    // A1 value remains 7 (Formulas mode didn't touch value cells)
+    assert_eq!(state.cells[0][0], "7");
+
+    // Both mode can replace in value cells (and would also match formula sources).
+    session
+        .dispatch(Command::ReplaceSetQuery("7".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetReplacement("9".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetMode(crate::command::ReplaceMode::Both))
+        .await?;
+    session.dispatch(Command::ReplaceAll).await?;
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "9");
+    Ok(())
+}
+
+#[tokio::test]
+async fn replace_scope_next_steps_and_table_replaces_all() -> Result<()> {
+    let session = opened_session().await?;
+    set_cell_via_dispatch(&session, 0, 0, "5").await?;
+    set_cell_via_dispatch(&session, 1, 0, "5").await?;
+    set_cell_via_dispatch(&session, 0, 1, "5").await?;
+
+    session.dispatch(Command::BeginReplace).await?;
+    session
+        .dispatch(Command::ReplaceSetQuery("5".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetReplacement("9".to_string()))
+        .await?;
+    // Default scope is Next.
+    let state = session.state();
+    let replace = state.replace.as_ref().expect("replace session");
+    assert_eq!(replace.scope, crate::command::ReplaceScope::Next);
+    assert_eq!(replace.match_count, 3);
+
+    // Next-scope stepping: find/select advances one match at a time.
+    session.dispatch(Command::ReplaceFindNext).await?;
+    let state = session.state();
+    let replace = state.replace.as_ref().expect("replace");
+    assert_eq!(
+        replace.current.as_ref().map(|h| (h.column, h.row)),
+        Some((0, 0))
+    );
+    session.dispatch(Command::ReplaceFindNext).await?;
+    let state = session.state();
+    let replace = state.replace.as_ref().expect("replace");
+    assert_eq!(
+        replace.current.as_ref().map(|h| (h.column, h.row)),
+        Some((1, 0))
+    );
+
+    // Table scope still targets the active table; ReplaceAll replaces every match.
+    session
+        .dispatch(Command::ReplaceSetScope(
+            crate::command::ReplaceScope::Table,
+        ))
+        .await?;
+    session.dispatch(Command::ReplaceAll).await?;
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "9");
+    assert_eq!(state.cells[0][1], "9");
+    assert_eq!(state.cells[1][0], "9");
+    let replace = state.replace.as_ref().expect("replace");
+    assert_eq!(replace.scope, crate::command::ReplaceScope::Table);
+    assert_eq!(replace.match_count, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn replace_capture_group_toggle_controls_expansion() -> Result<()> {
+    let session = opened_session().await?;
+    set_cell_via_dispatch(&session, 0, 0, "12").await?;
+    set_cell_via_dispatch(&session, 1, 0, "34").await?;
+
+    session.dispatch(Command::BeginReplace).await?;
+    let state = session.state();
+    assert!(
+        state
+            .replace
+            .as_ref()
+            .expect("replace")
+            .regex_capture_groups
+    );
+
+    // Regex query (/.../) with capture group expansion enabled.
+    session
+        .dispatch(Command::ReplaceSetQuery("/(1)(2)/".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetReplacement("$2$1".to_string()))
+        .await?;
+    session.dispatch(Command::ReplaceFindNext).await?;
+    session.dispatch(Command::ReplaceCurrent).await?;
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "21");
+
+    // Toggle capture groups off: $1 is treated literally (not expanded).
+    // Expanded would yield "3" (valid number); literal "$1" is invalid for a
+    // numeric cell, so the failed apply proves expansion was disabled.
+    session
+        .dispatch(Command::ReplaceToggleCaptureGroups)
+        .await?;
+    let state = session.state();
+    assert!(
+        !state
+            .replace
+            .as_ref()
+            .expect("replace")
+            .regex_capture_groups
+    );
+    session
+        .dispatch(Command::ReplaceSetQuery("/(3)(4)/".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetReplacement("$1".to_string()))
+        .await?;
+    session.dispatch(Command::ReplaceFindNext).await?;
+    let err = session.dispatch(Command::ReplaceCurrent).await;
+    assert!(
+        err.is_err(),
+        "literal $1 should fail numeric validation when capture expansion is off"
+    );
+    let state = session.state();
+    assert_eq!(state.cells[0][1], "34");
+    Ok(())
+}
+
 async fn workspace_session() -> Result<SpreadsheetSession> {
     let mut workspace = crate::workspace::Workspace::new();
     for name in ["alpha", "beta"] {
@@ -1498,6 +1735,7 @@ async fn workspace_session() -> Result<SpreadsheetSession> {
                     name: name.to_string(),
                     version: "0".to_string(),
                     relative_path: PathBuf::from(name),
+                    connection: None,
                 },
             )
             .await?;
@@ -1982,6 +2220,94 @@ async fn undo_after_switching_backends_is_refused_and_clears_history() -> Result
 }
 
 #[tokio::test]
+async fn dispatch_undo_and_redo_structural_row_and_column_edits() -> Result<()> {
+    let session = opened_session().await?;
+    let rows = session.state().cells.len();
+    let columns = session.state().cells[0].len();
+
+    set_cell_via_dispatch(&session, 0, 0, "21").await?;
+    set_cell_via_dispatch(&session, 1, 0, "22").await?;
+    session
+        .dispatch(Command::SelectCell { row: 0, column: 0 })
+        .await?;
+
+    session.dispatch(Command::InsertRowAt).await?;
+    assert_eq!(session.state().cells.len(), rows + 1);
+    assert_eq!(session.state().cells[0][0], "", "inserted row is blank");
+    assert_eq!(session.state().cells[1][0], "21");
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(session.state().cells.len(), rows);
+    assert_eq!(
+        session.state().cells[0][0],
+        "21",
+        "undo removes inserted row"
+    );
+    session.dispatch(Command::Redo).await?;
+    assert_eq!(session.state().cells.len(), rows + 1);
+
+    session
+        .dispatch(Command::SelectCell { row: 0, column: 0 })
+        .await?;
+    session.dispatch(Command::DeleteRow).await?;
+    assert_eq!(session.state().cells.len(), rows);
+    assert_eq!(session.state().cells[0][0], "21", "deleted selected row");
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(
+        session.state().cells.len(),
+        rows + 1,
+        "undo restores deleted row"
+    );
+    assert_eq!(session.state().cells[1][0], "21");
+    session.dispatch(Command::Redo).await?;
+    assert_eq!(session.state().cells.len(), rows);
+
+    session
+        .dispatch(Command::SelectCell { row: 0, column: 0 })
+        .await?;
+    session.dispatch(Command::InsertColumnAt).await?;
+    assert_eq!(session.state().cells[0].len(), columns + 1);
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(session.state().cells[0].len(), columns);
+    session.dispatch(Command::Redo).await?;
+    assert_eq!(session.state().cells[0].len(), columns + 1);
+
+    let before_move = session.state().cells.clone();
+    session
+        .dispatch(Command::SelectCell { row: 0, column: 0 })
+        .await?;
+    session.dispatch(Command::MoveColumn(1)).await?;
+    assert_ne!(
+        session.state().cells,
+        before_move,
+        "move column changes layout"
+    );
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(
+        session.state().cells,
+        before_move,
+        "undo restores column order"
+    );
+    session.dispatch(Command::Redo).await?;
+    assert_ne!(session.state().cells, before_move);
+
+    let before_delete_col = session.state().cells.clone();
+    session
+        .dispatch(Command::SelectCell { row: 0, column: 0 })
+        .await?;
+    session.dispatch(Command::DeleteColumn).await?;
+    assert_eq!(session.state().cells[0].len(), columns);
+    session.dispatch(Command::Undo).await?;
+    assert_eq!(
+        session.state().cells,
+        before_delete_col,
+        "undo restores deleted column"
+    );
+    session.dispatch(Command::Redo).await?;
+    assert_eq!(session.state().cells[0].len(), columns);
+    Ok(())
+}
+
+#[tokio::test]
 async fn select_palette_entry_ignores_out_of_range_indices() -> Result<()> {
     let session = opened_session().await?;
     session.dispatch(Command::BeginCommandPalette).await?;
@@ -2184,10 +2510,8 @@ fn shortcut_reference_reflects_active_keybindings() {
             && row.chord == "ctrl+p"
             && row.command_id == Some("notes.quick_switch")
     }));
-    assert!(
-        rows.iter()
-            .any(|row| row.scope == "grid" && row.action == "Move up" && row.chord == "up")
-    );
+    // Only remappable/default bindings are listed (no fixed/unmappable keys).
+    assert!(!rows.iter().any(|row| row.action == "Move up"));
     assert!(!rows.iter().any(|row| row.action == "Move left (vim)"));
 
     // Active keymap override is reflected.
@@ -2198,8 +2522,59 @@ fn shortcut_reference_reflects_active_keybindings() {
         rows.iter()
             .any(|row| row.action == "Save" && row.chord == "ctrl+s")
     );
-    assert!(
-        rows.iter()
-            .any(|row| row.action == "Move left (vim)" && row.chord == "h")
+    // Vim fallback keys are not remappable bindings.
+    assert!(!rows.iter().any(|row| row.action == "Move left (vim)"));
+}
+
+#[test]
+fn random_palette_entries_are_contextual() {
+    let empty = crate::session::SpreadsheetState::default();
+    let ids: Vec<_> = palette_entries(&empty)
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert!(ids.contains(&"file.random"));
+    assert!(!ids.contains(&"table.random"));
+
+    let two_tables = crate::session::SpreadsheetState {
+        table_id: Some(crate::table::TableId::new(1)),
+        selected: crate::editor::Pos {
+            column: crate::editor::Index::new(0),
+            row: crate::editor::Index::new(0),
+        },
+        tables: vec![
+            crate::backend::TableSummary {
+                id: crate::table::TableId::new(1),
+                name: "A".to_string(),
+            },
+            crate::backend::TableSummary {
+                id: crate::table::TableId::new(2),
+                name: "B".to_string(),
+            },
+        ],
+        ..crate::session::SpreadsheetState::default()
+    };
+    let entries = palette_entries(&two_tables);
+    let random_table = entries
+        .iter()
+        .find(|entry| entry.id == "table.random")
+        .expect("table.random present");
+    assert_eq!(random_table.label, "Random table");
+    assert_eq!(
+        random_table.command,
+        Command::RandomTable {
+            exclude: Vec::new()
+        }
+    );
+    let random_file = entries
+        .iter()
+        .find(|entry| entry.id == "file.random")
+        .expect("file.random present");
+    assert_eq!(random_file.label, "Random file");
+    assert_eq!(
+        random_file.command,
+        Command::RandomFile {
+            exclude: Vec::new()
+        }
     );
 }

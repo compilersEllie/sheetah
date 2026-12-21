@@ -159,6 +159,21 @@ pub(super) enum ReplayAction {
         column: u32,
         text: String,
     },
+    ReplaceCells {
+        query: String,
+        replacement: String,
+        scope: crate::command::ReplaceScope,
+        mode: crate::command::ReplaceMode,
+        regex_capture_groups: bool,
+    },
+    ReplaceCurrentCell {
+        query: String,
+        replacement: String,
+        mode: crate::command::ReplaceMode,
+        regex_capture_groups: bool,
+        column: u32,
+        row: u32,
+    },
 }
 
 /// One undo/redo history entry: the dispatched command, the replay that

@@ -229,6 +229,7 @@ async fn workspace_management() -> Result<()> {
                 name: "test".to_string(),
                 version: "0.1.0".to_string(),
                 relative_path: PathBuf::new().join(".test"),
+                connection: None,
             },
         )
         .await?;
@@ -248,6 +249,9 @@ async fn workspace_backend_kinds() -> Result<()> {
     let mut expected = Vec::new();
     if cfg!(feature = "backend-memory") {
         expected.push("In Memory (volatile)".to_string());
+    }
+    if cfg!(feature = "backend-postgres") {
+        expected.push("Postgres (remote, spike)".to_string());
     }
     if cfg!(feature = "backend-sqlite") {
         expected.push("SQLite".to_string());
@@ -379,6 +383,7 @@ async fn workspace_create_backend_duplicate() -> Result<()> {
                     name: "test".to_string(),
                     version: "0.1.0".to_string(),
                     relative_path: PathBuf::new().join(".test"),
+                    connection: None,
                 },
             )
             .await
@@ -392,6 +397,7 @@ async fn workspace_create_backend_duplicate() -> Result<()> {
                     name: "test".to_string(),
                     version: "0.1.0".to_string(),
                     relative_path: PathBuf::new().join(".test"),
+                    connection: None,
                 },
             )
             .await
@@ -411,6 +417,7 @@ async fn workspace_create_backend_nonexistent() -> Result<()> {
                     name: "test".to_string(),
                     version: "0.1.0".to_string(),
                     relative_path: PathBuf::new().join(".test"),
+                    connection: None,
                 },
             )
             .await
@@ -442,6 +449,7 @@ async fn workspace_create_and_get_table() -> Result<()> {
                 name: "test".to_string(),
                 version: "0.1.0".to_string(),
                 relative_path: PathBuf::new().join(".test"),
+                connection: None,
             },
         )
         .await?;
@@ -471,6 +479,7 @@ async fn workspace_create_table_duplicate() -> Result<()> {
                 name: "test".to_string(),
                 version: "0.1.0".to_string(),
                 relative_path: PathBuf::new().join(".test"),
+                connection: None,
             },
         )
         .await?;
@@ -492,6 +501,7 @@ fn options(name: &str) -> BackendOptions {
         name: name.to_string(),
         version: "0.1.0".to_string(),
         relative_path: PathBuf::new().join(".test"),
+        connection: None,
     }
 }
 
@@ -815,4 +825,89 @@ async fn config_round_trips_live_backends() -> Result<()> {
     assert!(backends.contains_key("alpha"));
     assert!(backends.contains_key("beta"));
     Ok(())
+}
+
+#[tokio::test]
+async fn open_config_rejects_remote_config_without_driver_safely() {
+    use crate::settings::{CacheConfig, CacheMode, RemoteConnectionConfig, SyncPolicy};
+    let config = crate::settings::WorkspaceConfig {
+        settings: Default::default(),
+        backends: vec![crate::settings::BackendConfig {
+            name: "remote".to_string(),
+            kind: "postgres".to_string(),
+            version: "0".to_string(),
+            relative_path: PathBuf::from("remote.sqlite"),
+            connection: Some(RemoteConnectionConfig {
+                host: "localhost".to_string(),
+                port: 5432,
+                database: "sheetah".to_string(),
+                user: "sheetah".to_string(),
+                password_env: Some("SHEETAH_DB_PASSWORD".to_string()),
+                ssl_mode: None,
+                params: std::collections::BTreeMap::new(),
+            }),
+            sync: Some(SyncPolicy {
+                mode: Default::default(),
+                pull_on_open: false,
+                push_on_flush: false,
+                conflict: Default::default(),
+            }),
+            cache: Some(CacheConfig {
+                mode: CacheMode::Sqlite,
+                path: None,
+            }),
+        }],
+    };
+
+    let err = match Workspace::open_config(&config).await {
+        Ok(_) => panic!("remote config should not mount without a driver"),
+        Err(err) => err,
+    };
+    assert!(matches!(err, SheetahError::SettingsError(_)));
+    let msg = err.to_string();
+    assert!(msg.contains("cannot be mounted"));
+    assert!(msg.contains("postgres"));
+}
+
+#[tokio::test]
+async fn open_config_rejects_invalid_remote_config() {
+    use crate::settings::{CacheConfig, CacheMode, RemoteConnectionConfig, SyncPolicy};
+    let config = crate::settings::WorkspaceConfig {
+        settings: Default::default(),
+        backends: vec![crate::settings::BackendConfig {
+            name: "remote".to_string(),
+            kind: "postgres".to_string(),
+            version: "0".to_string(),
+            relative_path: PathBuf::from("remote.sqlite"),
+            connection: Some(RemoteConnectionConfig {
+                host: "localhost".to_string(),
+                port: 5432,
+                database: "sheetah".to_string(),
+                user: "sheetah".to_string(),
+                password_env: Some("SHEETAH_DB_PASSWORD".to_string()),
+                ssl_mode: None,
+                params: std::collections::BTreeMap::from([(
+                    "password".to_string(),
+                    "secret".to_string(),
+                )]),
+            }),
+            sync: Some(SyncPolicy {
+                mode: Default::default(),
+                pull_on_open: false,
+                push_on_flush: false,
+                conflict: Default::default(),
+            }),
+            cache: Some(CacheConfig {
+                mode: CacheMode::Sqlite,
+                path: None,
+            }),
+        }],
+    };
+
+    let err = match Workspace::open_config(&config).await {
+        Ok(_) => panic!("invalid remote config should be rejected"),
+        Err(err) => err,
+    };
+    let msg = err.to_string();
+    assert!(msg.contains("secrets must not be stored"));
 }

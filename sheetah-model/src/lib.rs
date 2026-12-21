@@ -14,8 +14,11 @@ mod command_context_test;
 #[cfg(test)]
 mod command_test;
 
-pub use command::{ShortcutRef, shortcut_reference};
-
+pub use command::{AppCommand, ShortcutRef, shortcut_reference};
+pub use settings::{
+    BindingId, BindingRow, GridBindingId, Keybindings, NotesBindingId, Settings, SettingsAction,
+    SettingsCommand, SettingsScope, SettingsUndoHistory,
+};
 mod content;
 #[cfg(test)]
 mod content_test;
@@ -30,7 +33,7 @@ mod cursor_test;
 mod editor;
 #[cfg(test)]
 mod editor_test;
-mod error;
+pub mod error;
 mod executor;
 #[cfg(test)]
 mod executor_test;
@@ -75,7 +78,7 @@ mod search_index;
 #[cfg(test)]
 mod search_index_test;
 mod session;
-mod settings;
+pub mod settings;
 #[cfg(test)]
 mod settings_test;
 

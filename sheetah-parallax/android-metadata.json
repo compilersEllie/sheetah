@@ -27,7 +27,7 @@
     "short_description": "Local-first notes, spreadsheets and databases.",
     "long_description": "Sheetah combines Markdown notes, spreadsheets, tables, forms, charts and PKM in one local-first app.\n\n- Full-file Markdown note editing\n- Per-line rendering for headings, lists, code, tables, images and links\n- Spreadsheet grids and shared tables\n- Folder organisation\n- Command-palette workflows\n\nRendering for file-launching (.md, .csv, Excel, other data files), external file editing and saved workspace files is in progress.",
     "category": "productivity",
-    "website": "https://github.com/compilersEllie/sheetah",
-    "privacy_policy": "https://github.com/compilersEllie/sheetah#readme"
+    "website": "https://github.com/mimirsystems/sheetah",
+    "privacy_policy": "https://github.com/mimirsystems/sheetah#readme"
   }
 }

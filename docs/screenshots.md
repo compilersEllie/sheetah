@@ -62,14 +62,25 @@ toggled marker back to the note file. Frontmatter renders as flat property rows 
 frontmatter stays in the editor buffer when editing raw source. The drawer also carries the
 note `#tag` filter, the selected note's outgoing links and embeds, its backlinks, unlinked
 mentions (plain-text title/alias mentions that do not already link to the note), and a clickable
-heading outline; clicking a link, backlink, mention, or outline heading navigates to that target. The note actions (Edit, Save, Delete, Quick switch,
-Find) sit in a bottom row under the document, and the bottom bar shows the character/line
-count. Edit switches the pane to the raw source, Delete asks for confirmation before removing
-the file, and Quick switch / Find open the navigation sheets documented below. This image is
+heading outline; clicking a link, backlink, mention, or outline heading navigates to that target. The note actions (Save, Delete, Search, Random, Bookmark,
+Pin, Trash) sit in a bottom row under the document, and the bottom bar shows the character/line
+count. Save/Delete/Search/Trash act on the selected note, Random opens a random visible note
+(avoiding open notes), and Bookmark/Pin toggle user-specific workspace note state. This image is
 seeded from a temporary notes directory, never the runtime vault:
 
 ```bash
 scripts/capture-screenshot.sh notes-view.png --state notes
+```
+
+## Notes trash
+
+![GPUI notes trash panel with deleted notes and table trash actions](screenshots/notes-trash.png)
+
+The notes view's **Trash** button opens a trash panel listing soft-deleted notes and tables.
+Entries can be restored, or permanently purged after an explicit confirmation dialog.
+
+```bash
+SHEETAH_UPDATE_GOLDENS=1 cargo test -p sheetah-gpui golden_screenshots_match_committed -- --nocapture
 ```
 
 ## Notes editor
@@ -125,6 +136,10 @@ every supported kind, and Save/Cancel commit or discard the change.
 ## GPUI settings tab
 
 ![GPUI settings tab with appearance, file picker, and storage](screenshots/gpui-settings.png)
+
+Keyboard shortcuts panel (remappable bindings, scope toggle, capture, conflicts, reset):
+
+![GPUI keyboard shortcuts panel](screenshots/gpui-keybindings.png)
 
 The gear button in the Files drawer footer (or the ⚙ tab) opens the Settings page, mirroring
 the Parallax settings tab: app header, Appearance (Auto/Light/Dark segmented control plus a
@@ -203,6 +218,15 @@ and an empty draft clears that column's filter. The `▽` heading marker shows a
 ```bash
 scripts/capture-screenshot.sh filter-draft.png --state filter-draft
 ```
+
+## GPUI find and replace
+
+![GPUI replace bar](screenshots/gpui-replace-bar.png)
+
+Press `Ctrl+H` in the grid (or run Replace from the command palette) to open the replace bar.
+Enter a query and replacement; `Enter`/Find next selects a match, `Tab` switches fields, and
+Replace applies to the current match (Replace all applies across the current table or workspace
+scope). The bar shows live match count/status and replace actions are undoable.
 
 ## Formulas
 

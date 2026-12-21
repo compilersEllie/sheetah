@@ -758,7 +758,7 @@ pub fn notes_help_line(state: &NotesState) -> &'static str {
         NotesInputMode::TagFilter => "type #tag  Enter apply  Esc cancel",
         NotesInputMode::Search => "type to search  ↑↓ move  Enter open  Esc close",
         _ => {
-            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  f follow  d delete  Ctrl+Z undo  Tab tables  q quit"
+            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  b bookmark  p pin  r random  f follow  d delete  Ctrl+Z undo  Tab tables  q quit"
         }
     }
 }
@@ -818,7 +818,15 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
         .iter()
         .map(|note| {
             let selected = state.selected.as_ref() == Some(&note.id);
-            ListItem::new(note.title.clone()).style(if selected {
+            let bookmarked = state.is_bookmarked(&note.id.uid);
+            let pinned = state.is_pinned(&note.id.uid);
+            let marker = match (bookmarked, pinned) {
+                (true, true) => "★ ",
+                (true, false) => "☆ ",
+                (false, true) => "↑ ",
+                (false, false) => "  ",
+            };
+            ListItem::new(format!("{marker}{}", note.title)).style(if selected {
                 Style::default()
                     .fg(palette.background)
                     .bg(palette.foreground)
@@ -1258,6 +1266,56 @@ fn split_task_text(text: &str) -> (&str, &str) {
     } else {
         (text, "")
     }
+}
+
+pub fn draw_table_trash(
+    frame: &mut Frame,
+    trash: &[sheetah_model::frontend::TrashedTable],
+    selected: usize,
+    confirm: u8,
+    palette: crate::theme::Palette,
+) {
+    let area = frame.area();
+    let width = area.width.saturating_sub(8).min(80);
+    let height = (trash.len() as u16 + 4).clamp(6, area.height.saturating_sub(4));
+    let x = area.x + (area.width.saturating_sub(width)) / 2;
+    let y = area.y + (area.height.saturating_sub(height)) / 2;
+    let popup = Rect::new(x, y, width, height);
+    frame.render_widget(ratatui::widgets::Clear, popup);
+    let items: Vec<ListItem> = if trash.is_empty() {
+        vec![ListItem::new("(table trash is empty)")]
+    } else {
+        trash
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let marker = if i == selected { ">" } else { " " };
+                ListItem::new(format!(
+                    "{marker} {}  {}",
+                    entry.table_name, entry.trash_name
+                ))
+            })
+            .collect()
+    };
+    let mut list_state = ListState::default();
+    if !trash.is_empty() {
+        list_state.select(Some(selected.min(trash.len() - 1)));
+    }
+    let title = match confirm {
+        1 => " Table Trash — Purge selected? (y/n) ",
+        2 => " Table Trash — Purge ALL? (y/n) ",
+        _ => " Table Trash (r restore, x purge, X purge all, Esc close) ",
+    };
+    frame.render_stateful_widget(
+        List::new(items).block(
+            Block::default()
+                .title(title)
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(palette.border)),
+        ),
+        popup,
+        &mut list_state,
+    );
 }
 
 #[cfg(test)]
@@ -2131,54 +2189,4 @@ mod tests {
         let actual = lines.join("\n") + "\n";
         assert_golden("tui_notes_default.txt", &actual);
     }
-}
-
-pub fn draw_table_trash(
-    frame: &mut Frame,
-    trash: &[sheetah_model::frontend::TrashedTable],
-    selected: usize,
-    confirm: u8,
-    palette: crate::theme::Palette,
-) {
-    let area = frame.area();
-    let width = area.width.saturating_sub(8).min(80);
-    let height = (trash.len() as u16 + 4).clamp(6, area.height.saturating_sub(4));
-    let x = area.x + (area.width.saturating_sub(width)) / 2;
-    let y = area.y + (area.height.saturating_sub(height)) / 2;
-    let popup = Rect::new(x, y, width, height);
-    frame.render_widget(ratatui::widgets::Clear, popup);
-    let items: Vec<ListItem> = if trash.is_empty() {
-        vec![ListItem::new("(table trash is empty)")]
-    } else {
-        trash
-            .iter()
-            .enumerate()
-            .map(|(i, entry)| {
-                let marker = if i == selected { ">" } else { " " };
-                ListItem::new(format!(
-                    "{marker} {}  {}",
-                    entry.table_name, entry.trash_name
-                ))
-            })
-            .collect()
-    };
-    let mut list_state = ListState::default();
-    if !trash.is_empty() {
-        list_state.select(Some(selected.min(trash.len() - 1)));
-    }
-    let title = match confirm {
-        1 => " Table Trash — Purge selected? (y/n) ",
-        2 => " Table Trash — Purge ALL? (y/n) ",
-        _ => " Table Trash (r restore, x purge, X purge all, Esc close) ",
-    };
-    frame.render_stateful_widget(
-        List::new(items).block(
-            Block::default()
-                .title(title)
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(palette.border)),
-        ),
-        popup,
-        &mut list_state,
-    );
 }

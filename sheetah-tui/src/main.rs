@@ -10,7 +10,7 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 use sheetah_model::frontend::{
-    AnyNoteStore, AppearanceSettings, Command, CommandOutcome, CursorMovement, InputMode, Key,
+    AnyNoteStore, AppearanceSettings, Command, CommandOutcome, InputMode, Key,
     KeyModifiers as ChordModifiers, NodeId, NotesInputMode, Settings, SpreadsheetSession,
     ThemePalette, TreeView, WorkspaceSession, is_markdown_path,
 };
@@ -65,6 +65,7 @@ struct App {
     /// Vim-mode `g` prefix pending in the notes list (`gg`/`gf` sequences).
     notes_pending_g: bool,
     /// Pending destructive trash confirmation in notes view.
+    #[allow(dead_code)]
     notes_trash_confirm: Option<NotesTrashConfirm>,
     /// Table trash panel state.
     show_table_trash: bool,
@@ -459,12 +460,21 @@ async fn handle_app_key(
                 }
             }
         }
-        View::Notes => handle_notes_key(app, key, settings.keybindings.vim_mode).await,
+        View::Notes => {
+            handle_notes_key(
+                app,
+                key,
+                settings.keybindings.vim_mode,
+                &settings.keybindings,
+            )
+            .await
+        }
     };
     sync_workspace_notes(app).await;
     sync_theme_request(app);
     sync_notes_migrate_request(app).await;
     sync_notes_vault_request(app).await;
+    sync_random_file_request(app);
     result
 }
 
@@ -540,6 +550,15 @@ async fn sync_notes_migrate_request(app: &mut App) {
             .workspace
             .spreadsheet()
             .set_status(format!("error: {error}")),
+    }
+}
+
+fn sync_random_file_request(app: &mut App) {
+    if let Some(exclude) = app.workspace.spreadsheet().take_random_file_request() {
+        app.workspace.pick_random_file(&exclude);
+    }
+    if let Some(node) = app.workspace.take_pending_tree_selection() {
+        let _ = app.tree_view.select(&node);
     }
 }
 
@@ -667,6 +686,9 @@ async fn handle_tree_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn E
                         for delta in app.workspace.take_tree_deltas() {
                             app.tree_view.apply(app.workspace.tree(), &delta);
                         }
+                        if let Some(node) = app.workspace.take_pending_tree_selection() {
+                            let _ = app.tree_view.select(&node);
+                        }
                     }
                 }
             }
@@ -756,6 +778,9 @@ async fn handle_tree_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn E
                 for delta in app.workspace.take_tree_deltas() {
                     app.tree_view.apply(app.workspace.tree(), &delta);
                 }
+                if let Some(node) = app.workspace.take_pending_tree_selection() {
+                    let _ = app.tree_view.select(&node);
+                }
             }
         }
         KeyCode::Char('l') => {
@@ -789,7 +814,12 @@ async fn handle_tree_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn E
 /// link this is a no-op. Contextual: only called from list mode.
 async fn follow_first_link(app: &mut App) -> Result<(), Box<dyn Error>> {
     if let Some(target) = app.workspace.notes().first_note_link_target() {
-        app.workspace.notes().follow_link(&target).await?;
+        app.workspace
+            .notes()
+            .dispatch(sheetah_model::notes_command::NotesCommand::FollowLink(
+                target,
+            ))
+            .await?;
     }
     Ok(())
 }
@@ -797,12 +827,26 @@ async fn follow_first_link(app: &mut App) -> Result<(), Box<dyn Error>> {
 /// Select the `index`th visible note (vim-mode `gg`/`G` jumps).
 async fn select_visible_note_at(app: &mut App, index: usize) -> Result<(), Box<dyn Error>> {
     if let Some(id) = app.workspace.notes().visible_note_id_at(index) {
-        app.workspace.notes().select_note(id).await?;
+        app.workspace
+            .notes()
+            .dispatch(sheetah_model::notes_command::NotesCommand::SelectNote(id))
+            .await?;
     }
     Ok(())
 }
 
-/// Map a key press onto the shared notes session while the notes tab is active.
+fn persist_note_preferences(app: &App) {
+    let Some(dir) = app.workspace_dir.clone() else {
+        return;
+    };
+    let state = app.workspace.notes().note_user_state();
+    let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |s| {
+        let user = sheetah_model::frontend::NotesSettings::local_user_key();
+        s.notes.set_note_user_state(user, state);
+    });
+}
+
+/// Ask for confirmation before purging tables in the trash view.
 async fn handle_table_trash_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn Error>> {
     if let Some(confirm) = app.table_trash_confirm {
         match key.code {
@@ -878,11 +922,15 @@ async fn handle_table_trash_key(app: &mut App, key: KeyEvent) -> Result<bool, Bo
     Ok(false)
 }
 
+/// Map a key press onto the shared notes session while the notes tab is active.
 async fn handle_notes_key(
     app: &mut App,
     key: KeyEvent,
     vim_mode: bool,
+    keybindings: &sheetah_model::frontend::Keybindings,
 ) -> Result<bool, Box<dyn Error>> {
+    use sheetah_model::notes_command::{self, NotesCommand as ModelNotesCommand};
+
     let mode = app.workspace.notes().input_mode();
     if mode != NotesInputMode::List {
         app.notes_pending_g = false;
@@ -894,46 +942,16 @@ async fn handle_notes_key(
             | KeyModifiers::HYPER
             | KeyModifiers::META,
     );
-    if control {
-        let plain_control = key.modifiers.contains(KeyModifiers::CONTROL)
-            && !key.modifiers.intersects(
-                KeyModifiers::ALT | KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META,
-            );
-        if plain_control && mode == NotesInputMode::Editing {
-            match key.code {
-                KeyCode::Char('s') => app.workspace.notes().commit_edit().await?,
-                KeyCode::Char('z') => {
-                    app.workspace.notes().undo().await;
-                }
-                KeyCode::Char('y') => {
-                    app.workspace.notes().redo().await;
-                }
-                KeyCode::Char('a') => {
-                    app.workspace.notes().select_all();
-                }
-                _ => {}
-            }
-        } else if plain_control && mode == NotesInputMode::List {
-            match key.code {
-                KeyCode::Char('p') => app.workspace.notes().begin_quick_switch(),
-                KeyCode::Char('f') => app.workspace.notes().begin_full_text_search(),
-                // Undo/redo in list mode too, so a just-deleted note can be
-                // restored without re-entering the editor.
-                KeyCode::Char('z') => {
-                    app.workspace.notes().undo().await;
-                }
-                KeyCode::Char('y') => {
-                    app.workspace.notes().redo().await;
-                }
-                _ => {}
-            }
-        }
-        return Ok(false);
-    }
+    let plain_control = key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.intersects(
+            KeyModifiers::ALT | KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META,
+        );
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+
     // Vim-mode `g` sequences (`gg` first note, `gf` follow first link) are
     // pending-prefix state in the shell, consumed only in list mode; any
     // other key aborts the sequence and is then processed normally.
-    if vim_mode && mode == NotesInputMode::List && app.notes_pending_g {
+    if !control && vim_mode && mode == NotesInputMode::List && app.notes_pending_g {
         app.notes_pending_g = false;
         match key.code {
             KeyCode::Char('f') => {
@@ -947,184 +965,222 @@ async fn handle_notes_key(
             _ => {}
         }
     }
-    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-    if mode == NotesInputMode::List {
-        let show_trash = app.workspace.notes().state().show_trash;
-        if show_trash {
-            if let Some(confirm) = app.notes_trash_confirm {
-                match key.code {
-                    KeyCode::Char('y') => {
-                        match confirm {
-                            NotesTrashConfirm::PurgeSelected => {
-                                app.workspace
-                                    .notes()
-                                    .dispatch(sheetah_model::notes_command::NotesCommand::PurgeSelectedTrash)
-                                    .await?;
-                            }
-                            NotesTrashConfirm::PurgeAll => {
-                                app.workspace
-                                    .notes()
-                                    .dispatch(
-                                        sheetah_model::notes_command::NotesCommand::PurgeAllTrash,
-                                    )
-                                    .await?;
-                            }
-                        }
-                        app.notes_trash_confirm = None;
-                        app.workspace.notes().set_trash_confirm(0);
-                    }
-                    KeyCode::Esc | KeyCode::Char('n') => {
-                        app.notes_trash_confirm = None;
-                        app.workspace.notes().set_trash_confirm(0);
-                    }
-                    _ => {}
-                }
-                return Ok(false);
-            }
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('T') => {
-                    app.notes_trash_confirm = None;
-                    app.workspace.notes().set_trash_confirm(0);
-                    app.workspace
-                        .notes()
-                        .dispatch(sheetah_model::notes_command::NotesCommand::HideTrash)
-                        .await?;
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    app.workspace
-                        .notes()
-                        .dispatch(
-                            sheetah_model::notes_command::NotesCommand::MoveTrashSelection(-1),
-                        )
-                        .await?;
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    app.workspace
-                        .notes()
-                        .dispatch(sheetah_model::notes_command::NotesCommand::MoveTrashSelection(1))
-                        .await?;
-                }
-                KeyCode::Char('r') => {
-                    app.workspace
-                        .notes()
-                        .dispatch(sheetah_model::notes_command::NotesCommand::RestoreSelectedTrash)
-                        .await?;
-                }
-                KeyCode::Char('x') if !app.workspace.notes().state().trash.is_empty() => {
-                    app.notes_trash_confirm = Some(NotesTrashConfirm::PurgeSelected);
-                    app.workspace.notes().set_trash_confirm(1);
-                }
-                KeyCode::Char('X') if !app.workspace.notes().state().trash.is_empty() => {
-                    app.notes_trash_confirm = Some(NotesTrashConfirm::PurgeAll);
-                    app.workspace.notes().set_trash_confirm(2);
-                }
-                _ => {}
-            }
-            return Ok(false);
-        }
-        if let KeyCode::Char('T') = key.code {
-            app.workspace
-                .notes()
-                .dispatch(sheetah_model::notes_command::NotesCommand::ShowTrash)
-                .await?;
-            return Ok(false);
-        }
-    }
-    match mode {
-        NotesInputMode::TagFilter => match key.code {
-            KeyCode::Enter => app.workspace.notes().apply_tag_filter().await?,
-            KeyCode::Esc => app.workspace.notes().cancel_tag_filter(),
-            KeyCode::Backspace => app.workspace.notes().pop_tag_filter_char(),
-            KeyCode::Char(character) => app.workspace.notes().push_tag_filter_char(character),
-            _ => {}
-        },
-        NotesInputMode::Search => match key.code {
-            KeyCode::Enter => app.workspace.notes().open_selected_search_result().await?,
-            KeyCode::Esc => app.workspace.notes().cancel_search(),
-            KeyCode::Up => app.workspace.notes().move_search_selection(-1),
-            KeyCode::Down => app.workspace.notes().move_search_selection(1),
-            KeyCode::Backspace => {
-                app.workspace.notes().pop_search_char();
-                app.workspace.notes().run_search().await?;
-            }
-            KeyCode::Char(character) => {
-                app.workspace.notes().push_search_char(character);
-                app.workspace.notes().run_search().await?;
-            }
-            _ => {}
-        },
-        NotesInputMode::Editing => match key.code {
-            KeyCode::Enter => app.workspace.notes().insert_text("\n"),
-            KeyCode::Esc => app.workspace.notes().cancel_edit(),
-            KeyCode::Backspace => app.workspace.notes().backspace(),
-            KeyCode::Delete => app.workspace.notes().delete_forward(),
-            KeyCode::Left => app
-                .workspace
-                .notes()
-                .move_cursor(CursorMovement::Left, shift),
-            KeyCode::Right => app
-                .workspace
-                .notes()
-                .move_cursor(CursorMovement::Right, shift),
-            KeyCode::Up => app.workspace.notes().move_cursor(CursorMovement::Up, shift),
-            KeyCode::Down => app
-                .workspace
-                .notes()
-                .move_cursor(CursorMovement::Down, shift),
-            KeyCode::Home => app
-                .workspace
-                .notes()
-                .move_cursor(CursorMovement::LineStart, shift),
-            KeyCode::End => app
-                .workspace
-                .notes()
-                .move_cursor(CursorMovement::LineEnd, shift),
-            KeyCode::Char(character) => app.workspace.notes().insert_text(&character.to_string()),
-            _ => {}
-        },
-        NotesInputMode::List => match key.code {
+
+    // TUI-only list-mode behavior (model keymap doesn't encode these shell semantics).
+    if !control && mode == NotesInputMode::List {
+        match key.code {
             KeyCode::Enter => {
                 // Live preview: enter the document at its first body line
                 // instead of resetting to the top of the draft.
                 app.workspace.notes().ensure_editing();
                 let line = app.workspace.notes().body_line_offset();
                 app.workspace.notes().cursor_to_line(line);
+                return Ok(false);
             }
-            KeyCode::Up => app.workspace.notes().select_adjacent_note(-1).await?,
-            KeyCode::Down => app.workspace.notes().select_adjacent_note(1).await?,
-            KeyCode::PageUp => app.notes_scroll = app.notes_scroll.saturating_sub(5),
-            KeyCode::PageDown => app.notes_scroll = app.notes_scroll.saturating_add(5),
-            KeyCode::Char('t') => app.workspace.notes().begin_tag_filter(),
-            // Follow the first link in both modes (`gf` is the vim spelling);
-            // Enter still edits, and Ctrl+Enter is not reliably reported by
-            // terminals, so plain `f` is the non-vim follow key.
-            KeyCode::Char('f') => follow_first_link(app).await?,
-            KeyCode::Char('j') if vim_mode => app.workspace.notes().select_adjacent_note(1).await?,
+            KeyCode::PageUp => {
+                app.notes_scroll = app.notes_scroll.saturating_sub(5);
+                return Ok(false);
+            }
+            KeyCode::PageDown => {
+                app.notes_scroll = app.notes_scroll.saturating_add(5);
+                return Ok(false);
+            }
+            KeyCode::Char('t') => {
+                app.workspace.notes().begin_tag_filter();
+                return Ok(false);
+            }
+            KeyCode::Char('f') => {
+                follow_first_link(app).await?;
+                return Ok(false);
+            }
+            KeyCode::Char('j') if vim_mode => {
+                app.workspace.notes().select_adjacent_note(1).await?;
+                return Ok(false);
+            }
             KeyCode::Char('k') if vim_mode => {
-                app.workspace.notes().select_adjacent_note(-1).await?
+                app.workspace.notes().select_adjacent_note(-1).await?;
+                return Ok(false);
             }
-            KeyCode::Char('g') if vim_mode => app.notes_pending_g = true,
+            KeyCode::Char('g') if vim_mode => {
+                app.notes_pending_g = true;
+                return Ok(false);
+            }
             KeyCode::Char('G') if vim_mode => {
                 let last = app.workspace.notes().visible_note_count().saturating_sub(1);
                 select_visible_note_at(app, last).await?;
+                return Ok(false);
             }
             KeyCode::Char('n') => {
                 let name = app.workspace.notes().next_note_name();
                 let source = format!("---\ntitle: {name}\n---\n\n");
                 app.workspace.notes().create_note(&name, source).await?;
+                return Ok(false);
             }
-            KeyCode::Char('d') => app.workspace.notes().delete_note().await?,
+            KeyCode::Char('d') => {
+                app.workspace.notes().delete_note().await?;
+                return Ok(false);
+            }
             KeyCode::Char('q') => return Ok(true),
             _ => {}
+        }
+    }
+    if plain_control && mode == NotesInputMode::List {
+        match key.code {
+            // Preserve TUI list-mode undo/redo (model keymap only emits these while editing).
+            KeyCode::Char('z') => {
+                app.workspace.notes().undo().await;
+                return Ok(false);
+            }
+            KeyCode::Char('y') => {
+                app.workspace.notes().redo().await;
+                return Ok(false);
+            }
+            // Preserve TUI behavior: Ctrl+S does not save in list mode.
+            KeyCode::Char('s') => return Ok(false),
+            _ => {}
+        }
+    }
+
+    let key_name = match key.code {
+        KeyCode::Enter => "enter".to_string(),
+        KeyCode::Esc => "escape".to_string(),
+        KeyCode::Up => "up".to_string(),
+        KeyCode::Down => "down".to_string(),
+        KeyCode::Left => "left".to_string(),
+        KeyCode::Right => "right".to_string(),
+        KeyCode::Backspace => "backspace".to_string(),
+        KeyCode::Delete => "delete".to_string(),
+        KeyCode::Home => "home".to_string(),
+        KeyCode::End => "end".to_string(),
+        KeyCode::Tab => "tab".to_string(),
+        KeyCode::Char(c) => c.to_string(),
+        _ => return Ok(false),
+    };
+    let key_char = match key.code {
+        KeyCode::Char(c) => Some(c.to_string()),
+        _ => None,
+    };
+
+    let action = app.workspace.notes().with_state(|state| {
+        notes_command::notes_key_action(
+            state,
+            false,
+            control && plain_control,
+            shift,
+            &key_name,
+            key_char.as_deref(),
+            keybindings,
+        )
+    });
+
+    match action {
+        notes_command::NotesKeyAction::Ignore | notes_command::NotesKeyAction::Notify => {}
+        notes_command::NotesKeyAction::Paste => {
+            // TUI has no clipboard integration here; preserve no-op.
+        }
+        notes_command::NotesKeyAction::Command(command) => match command {
+            ModelNotesCommand::CommitEdit | ModelNotesCommand::Save => {
+                app.workspace.notes().commit_edit().await?;
+            }
+            ModelNotesCommand::CancelEdit => app.workspace.notes().cancel_edit(),
+            ModelNotesCommand::InsertText(text) => app.workspace.notes().insert_text(&text),
+            ModelNotesCommand::Backspace => app.workspace.notes().backspace(),
+            ModelNotesCommand::DeleteForward => app.workspace.notes().delete_forward(),
+            ModelNotesCommand::MoveCursor { movement, extend } => {
+                app.workspace.notes().move_cursor(movement, extend);
+            }
+            ModelNotesCommand::SelectAll => app.workspace.notes().select_all(),
+            ModelNotesCommand::Undo => {
+                app.workspace.notes().undo().await;
+            }
+            ModelNotesCommand::Redo => {
+                app.workspace.notes().redo().await;
+            }
+            ModelNotesCommand::MoveNoteSelection(delta) => {
+                app.workspace.notes().select_adjacent_note(delta).await?;
+            }
+            ModelNotesCommand::NewNote => {
+                let name = app.workspace.notes().next_note_name();
+                let source = format!("---\ntitle: {name}\n---\n\n");
+                app.workspace.notes().create_note(&name, source).await?;
+            }
+            ModelNotesCommand::BeginTagFilter => app.workspace.notes().begin_tag_filter(),
+            ModelNotesCommand::SetTagFilterDraft(text) => {
+                app.workspace.notes().set_tag_filter_draft(&text);
+            }
+            ModelNotesCommand::PushTagFilterChar(ch) => {
+                app.workspace.notes().push_tag_filter_char(ch);
+            }
+            ModelNotesCommand::PopTagFilterChar => app.workspace.notes().pop_tag_filter_char(),
+            ModelNotesCommand::ApplyTagFilter => app.workspace.notes().apply_tag_filter().await?,
+            ModelNotesCommand::CancelTagFilter => app.workspace.notes().cancel_tag_filter(),
+            ModelNotesCommand::BeginQuickSwitch | ModelNotesCommand::BeginFullTextSearch => {
+                app.workspace.notes().begin_quick_switch();
+            }
+            ModelNotesCommand::SetSearchQuery(text) => {
+                app.workspace.notes().set_search_query(&text)
+            }
+            ModelNotesCommand::PushSearchChar(ch) => {
+                app.workspace.notes().push_search_char(ch);
+                app.workspace.notes().run_search().await?;
+            }
+            ModelNotesCommand::PopSearchChar => {
+                app.workspace.notes().pop_search_char();
+                app.workspace.notes().run_search().await?;
+            }
+            ModelNotesCommand::MoveSearchSelection(delta) => {
+                app.workspace.notes().move_search_selection(delta);
+            }
+            ModelNotesCommand::OpenSearchResult => {
+                app.workspace.notes().open_selected_search_result().await?;
+            }
+            ModelNotesCommand::CancelSearch => app.workspace.notes().cancel_search(),
+            ModelNotesCommand::RunSearch => {
+                app.workspace.notes().run_search().await?;
+            }
+            ModelNotesCommand::BeginPropertyEdit(key) => {
+                app.workspace.notes().begin_property_edit(key);
+            }
+            ModelNotesCommand::SetPropertyDraft(text) => {
+                app.workspace.notes().set_property_draft(&text);
+            }
+            ModelNotesCommand::PushPropertyChar(text) => {
+                app.workspace.notes().push_property_text(&text);
+            }
+            ModelNotesCommand::PopPropertyChar => app.workspace.notes().pop_property_char(),
+            ModelNotesCommand::CommitProperty => {
+                app.workspace.notes().commit_property_edit().await?;
+            }
+            ModelNotesCommand::CancelProperty => app.workspace.notes().cancel_property_edit(),
+            ModelNotesCommand::SelectNote(id) => {
+                app.workspace.notes().select_note(id).await?;
+            }
+            ModelNotesCommand::FollowLink(target) => {
+                app.workspace.notes().follow_link(&target).await?;
+            }
+            ModelNotesCommand::Refresh => {
+                app.workspace.notes().refresh().await?;
+            }
+            ModelNotesCommand::ToggleBookmark => {
+                app.workspace.notes().toggle_bookmark();
+                persist_note_preferences(app);
+            }
+            ModelNotesCommand::TogglePin => {
+                app.workspace.notes().toggle_pin();
+                persist_note_preferences(app);
+            }
+            ModelNotesCommand::RandomNote { exclude } => {
+                app.workspace
+                    .notes()
+                    .random_note_excluding(&exclude)
+                    .await?;
+            }
+            _ => {}
         },
-        _ => {}
     }
     Ok(false)
 }
 
-/// Map a key press onto the shared command layer. Every domain mutation lives in
-/// `sheetah-model`; this function only translates the terminal's key event into the
-/// platform-neutral key the shared keymap understands.
 async fn handle_key(
     session: &SpreadsheetSession,
     key: KeyEvent,
@@ -1316,6 +1372,21 @@ mod tests {
         assert_eq!(state.input_mode(), InputMode::Grid);
         assert!(!state.editing);
         assert!(state.command_palette.is_none());
+
+        // Cross-shell consumption: the same script produces the same shared trace fixture.
+        let (model_session, _db2) = opened_session().await?;
+        let trace = sheetah_conformance::key_script::run_key_script(
+            &model_session,
+            &settings,
+            &sheetah_conformance::key_script::grid_script_keys(),
+        )
+        .await;
+        let formatted = sheetah_conformance::key_script::format_trace(&trace);
+        assert!(formatted.contains("cmd=CreateTable"));
+        assert!(formatted.contains("cmd=Save"));
+        assert_eq!(state.tables.len(), model_session.state().tables.len());
+        assert_eq!(state.selected.row, model_session.state().selected.row);
+        assert_eq!(state.selected.column, model_session.state().selected.column);
         Ok(())
     }
 
@@ -1427,6 +1498,97 @@ mod tests {
         );
         assert!(!super::handle_key(&session, original, &settings).await?);
         assert_eq!(session.state().cells.len(), rows_after_rebound);
+        Ok(())
+    }
+
+    async fn run_native_script_trace(
+        session: &SpreadsheetSession,
+        settings: &Settings,
+        keys: &[sheetah_model::frontend::Key],
+    ) -> Result<Vec<sheetah_conformance::key_script::KeyStepTrace>, Box<dyn Error>> {
+        let mut trace = Vec::new();
+        for expected_key in keys {
+            let native = native_key_for_script(expected_key);
+            let translated = translate_key(native).expect("script key translates");
+            assert_eq!(&translated, expected_key);
+            let command = session.with_state(|state| {
+                settings.keybindings.command_for(
+                    state,
+                    &translated,
+                    sheetah_model::frontend::KeyModifiers::default(),
+                )
+            });
+            let outcome = match &command {
+                Some(command) => Some(session.dispatch(command.clone()).await?),
+                None => None,
+            };
+            trace.push(sheetah_conformance::key_script::KeyStepTrace {
+                key: translated,
+                command,
+                outcome,
+                state: session.state(),
+            });
+        }
+        Ok(trace)
+    }
+
+    fn assert_tui_golden(name: &str, actual: &str) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden")
+            .join(name);
+        if std::env::var_os("SHEETAH_UPDATE_GOLDENS").is_some() {
+            std::fs::create_dir_all(path.parent().expect("golden parent")).expect("mkdir");
+            std::fs::write(&path, actual).expect("write golden");
+            return;
+        }
+        let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "missing golden {} ({error}); run with SHEETAH_UPDATE_GOLDENS=1 to create it",
+                path.display()
+            )
+        });
+        assert_eq!(
+            actual,
+            expected,
+            "golden snapshot mismatch: {} (run with SHEETAH_UPDATE_GOLDENS=1 to accept)",
+            path.display()
+        );
+    }
+
+    #[tokio::test]
+    async fn canonical_key_scripts_match_shared_commands_and_trace_goldens()
+    -> Result<(), Box<dyn Error>> {
+        for script in sheetah_conformance::key_script::canonical_scripts() {
+            let (session, _db) = opened_session().await?;
+            let settings = Settings::default();
+            let trace = run_native_script_trace(&session, &settings, &script.keys).await?;
+            let commands: Vec<Option<_>> = trace.iter().map(|step| step.command.clone()).collect();
+            let expected: Vec<Option<_>> =
+                script.expected_commands.iter().cloned().map(Some).collect();
+            assert_eq!(commands, expected, "command mismatch for {}", script.name);
+            let actual = sheetah_conformance::key_script::format_trace(&trace);
+            // Cross-shell consumption: the TUI native-key adapter must produce
+            // the same command trace as the shared conformance golden.
+            let conformance_golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../sheetah-conformance/tests/golden")
+                .join(format!("{}_key_script_trace.txt", script.name));
+            let expected_trace = std::fs::read_to_string(&conformance_golden).unwrap_or_else(|e| {
+                panic!(
+                    "missing conformance golden {} ({e})",
+                    conformance_golden.display()
+                )
+            });
+            assert_eq!(
+                actual, expected_trace,
+                "TUI trace diverged from shared conformance golden for {}",
+                script.name
+            );
+            // Also keep a TUI-owned copy so TUI tests can run independently.
+            assert_tui_golden(
+                &format!("tui_{}_key_script_trace.txt", script.name),
+                &actual,
+            );
+        }
         Ok(())
     }
 
@@ -1908,6 +2070,12 @@ mod tests {
             sheetah_model::frontend::AnyNoteStore::File(store),
         )))
         .await?;
+        let global = sheetah_model::frontend::Settings::load_from(
+            sheetah_model::frontend::Settings::global_path().as_deref(),
+            None,
+        )
+        .unwrap_or_default();
+        notes.load_preferences_from_settings(&global.notes);
         let mut workspace = sheetah_model::frontend::WorkspaceSession::new(spreadsheet, notes);
         workspace.sync_tables("local", &workspace.spreadsheet().state().tables)?;
         let mut tree_view = TreeView::new(workspace.tree());
@@ -2300,6 +2468,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn notes_list_bookmark_pin_and_random_keys() -> Result<(), Box<dyn Error>> {
+        let notes_root = temp_notes_dir();
+        let mut store = FileNoteStore::new(&notes_root);
+        store
+            .put_note(
+                &note_id("Alpha"),
+                "---\ntitle: Alpha\n---\n\nhello\n".to_owned(),
+            )
+            .await?;
+        store
+            .put_note(
+                &note_id("Beta"),
+                "---\ntitle: Beta\n---\n\n- beta\n".to_owned(),
+            )
+            .await?;
+        store
+            .put_note(
+                &note_id("Gamma"),
+                "---\ntitle: Gamma\n---\n\n- gamma\n".to_owned(),
+            )
+            .await?;
+        let (mut app, mut db) = opened_app(store, notes_root).await?;
+        enter_notes(&mut app).await?;
+        assert_eq!(
+            app.workspace.notes().state().selected,
+            Some(note_id("Alpha"))
+        );
+
+        // `p`/`b`/`r` route through the model key mapping (`keys.notes.*` chords) and
+        // the shell persists toggles to the workspace config. Point the scratch
+        // workspace dir at each press so the config write lands there.
+        let ws_dir = temp_notes_dir();
+        std::fs::create_dir_all(&ws_dir)?;
+        db.0.push(ws_dir.clone());
+        let alpha_uid = note_id("Alpha").uid;
+
+        app.workspace_dir = Some(ws_dir.clone());
+        handle_app_key(&mut app, key(KeyCode::Char('p'))).await?;
+        assert!(app.workspace.notes().state().pinned.contains(&alpha_uid));
+
+        app.workspace_dir = Some(ws_dir.clone());
+        handle_app_key(&mut app, key(KeyCode::Char('b'))).await?;
+        assert!(
+            app.workspace
+                .notes()
+                .state()
+                .bookmarked
+                .contains(&alpha_uid)
+        );
+        let config = std::fs::read_to_string(ws_dir.join("sheetah.workspace.json"))?;
+        assert!(
+            config.contains(&alpha_uid.to_string()),
+            "toggle persists to the workspace config"
+        );
+
+        handle_app_key(&mut app, key(KeyCode::Char('r'))).await?;
+        assert_ne!(
+            app.workspace.notes().state().selected,
+            Some(note_id("Alpha")),
+            "random note leaves the current selection"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn notes_tab_opens_quick_switch_and_full_text_search() -> Result<(), Box<dyn Error>> {
         let notes_root = temp_notes_dir();
         let mut store = FileNoteStore::new(&notes_root);
@@ -2342,6 +2575,131 @@ mod tests {
         handle_app_key(&mut app, key(KeyCode::Backspace)).await?;
         assert_eq!(app.workspace.notes().state().search_query, "t");
         handle_app_key(&mut app, key(KeyCode::Esc)).await?;
+        Ok(())
+    }
+
+
+    #[tokio::test]
+    async fn notes_choose_vault_live_reloads_tui_store() -> Result<(), Box<dyn Error>> {
+        let old_root = temp_notes_dir();
+        let mut old_store = FileNoteStore::new(old_root.clone());
+        old_store
+            .create_note("Old", "---\ntitle: Old\n---\n\nold body\n".to_string())
+            .await?;
+        let (mut app, _db) = opened_app(old_store, old_root).await?;
+
+        let new_root = temp_notes_dir();
+        let mut new_store = FileNoteStore::new(new_root.clone());
+        new_store
+            .create_note("New", "---\ntitle: New\n---\n\nnew body\n".to_string())
+            .await?;
+
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::BeginMultiStep("notes.choose_vault"))
+            .await?;
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::InsertText(new_root.to_string_lossy().to_string()))
+            .await?;
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::Commit)
+            .await?;
+
+        sync_notes_vault_request(&mut app).await;
+
+        let state = app.workspace.notes().state();
+        assert_eq!(state.notes.len(), 1);
+        assert_eq!(state.notes[0].title, "New");
+        assert_eq!(
+            app.workspace.spreadsheet().state().status,
+            "notes vault updated"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_choose_vault_rejects_content_uri_on_non_android_tui()
+    -> Result<(), Box<dyn Error>> {
+        let old_root = temp_notes_dir();
+        let mut old_store = FileNoteStore::new(old_root.clone());
+        old_store
+            .create_note("Old", "---\ntitle: Old\n---\n\nold body\n".to_string())
+            .await?;
+        let (mut app, _db) = opened_app(old_store, old_root).await?;
+
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::BeginMultiStep("notes.choose_vault"))
+            .await?;
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::InsertText(
+                "content://com.example/tree/abc".to_string(),
+            ))
+            .await?;
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::Commit)
+            .await?;
+
+        sync_notes_vault_request(&mut app).await;
+
+        let state = app.workspace.notes().state();
+        assert_eq!(state.notes.len(), 1);
+        assert_eq!(state.notes[0].title, "Old");
+        assert!(
+            app.workspace
+                .spreadsheet()
+                .state()
+                .status
+                .contains("content:// vault URIs are only supported on Android")
+        );
+        Ok(())
+    }
+
+
+    #[tokio::test]
+    async fn notes_keybindings_respect_configured_quick_switch() -> Result<(), Box<dyn Error>> {
+        let notes_root = temp_notes_dir();
+        let mut store = FileNoteStore::new(&notes_root);
+        store
+            .put_note(
+                &note_id("Alpha"),
+                "---\ntitle: Alpha\n---\n\nBody\n".to_owned(),
+            )
+            .await?;
+        let (mut app, _db) = opened_app(store, notes_root).await?;
+
+        let mut settings = Settings::default();
+        settings.keybindings.notes.quick_switch = sheetah_model::frontend::KeyChord::ctrl("o");
+
+        // Enter notes view (grid -> tree -> notes).
+        super::handle_app_key(&mut app, key(KeyCode::Tab), &settings).await?;
+        super::handle_app_key(&mut app, key(KeyCode::Tab), &settings).await?;
+        assert_eq!(app.view, View::Notes);
+
+        // Default Ctrl+P should no longer trigger quick switch.
+        super::handle_app_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+            &settings,
+        )
+        .await?;
+        assert_eq!(app.workspace.notes().state().search_mode, None);
+
+        // Rebound Ctrl+O should trigger quick switch.
+        super::handle_app_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+            &settings,
+        )
+        .await?;
+        assert_eq!(
+            app.workspace.notes().state().search_mode,
+            Some(NotesSearchMode::Search)
+        );
         Ok(())
     }
 
@@ -2424,6 +2782,7 @@ mod tests {
         );
         Ok(())
     }
+
 
     #[test]
     fn vault_watcher_ticks_on_markdown_changes_only() {

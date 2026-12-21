@@ -192,6 +192,23 @@ ENTRIES = [
         "detail": "screenshots.md#gpui-view-filters",
     },
     {
+        "file": "docs/screenshots/gpui-replace-bar.png",
+        "title": "Find and replace bar",
+        "surface": "desktop",
+        "capability": "Sorting & filtering",
+        "golden": True,
+        "state": "Replace bar",
+        "caption": (
+            "Ctrl+H opens the replace bar: a query, a replacement, and "
+            "live match count. Enter finds the next match, Tab switches "
+            "fields, and Replace applies to the current match (or "
+            "Replace all across the current table / workspace scope). "
+            "Replace actions are undoable."
+        ),
+        "trigger": "Press Ctrl+H in the grid, or run the replace command from the palette.",
+        "detail": "screenshots.md#gpui-find-and-replace",
+    },
+    {
         "file": "docs/screenshots/formulas.png",
         "title": "Formulas",
         "surface": "desktop",
@@ -261,11 +278,26 @@ ENTRIES = [
             "clickable task checkboxes, an aligned GFM table, a rendered "
             "media embed, and a one-level note transclusion. The drawer "
             "carries the note list, its outgoing links, and its "
-            "backlinks; Edit, Save, Delete, Quick switch, and Find sit "
-            "under the document."
+            "backlinks; Save, Delete, Search, Random, Bookmark, Pin, and "
+            "Trash actions sit under the document."
         ),
         "trigger": "Select a note in the Files drawer (or create one with the bottom-bar button).",
         "detail": "screenshots.md#notes-view",
+    },
+    {
+        "file": "docs/screenshots/notes-trash.png",
+        "title": "Notes: trash (restore or purge)",
+        "surface": "desktop",
+        "capability": "Notes & PKM",
+        "golden": True,
+        "state": "NotesTrash",
+        "caption": (
+            "The Trash panel lists soft-deleted notes and tables. "
+            "Entries can be restored, or permanently purged after an "
+            "explicit confirmation dialog."
+        ),
+        "trigger": "Open a note and click Trash.",
+        "detail": "screenshots.md#notes-trash",
     },
     {
         "file": "docs/screenshots/notes-editing.png",
@@ -338,6 +370,23 @@ ENTRIES = [
             "workspace overlay still wins on the next load."
         ),
         "trigger": "Click the gear in the Files drawer footer, or the Settings tab.",
+        "detail": "screenshots.md#gpui-settings-tab",
+    },
+    {
+        "file": "docs/screenshots/gpui-keybindings.png",
+        "title": "Keyboard shortcuts panel",
+        "surface": "desktop",
+        "capability": "Settings & storage",
+        "golden": True,
+        "state": "Keyboard shortcuts panel",
+        "caption": (
+            "The frontend-owned Keyboard Shortcuts panel (opened from "
+            "Settings or the command palette) lists remappable "
+            "bindings only. It supports lookup/filter, press-to-record "
+            "capture, conflict display, per-binding reset, and a "
+            "Global/Workspace scope toggle (default Global)."
+        ),
+        "trigger": "Click Open panel… in Settings, or run the Keyboard shortcuts command.",
         "detail": "screenshots.md#gpui-settings-tab",
     },
     {

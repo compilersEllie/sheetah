@@ -9,8 +9,9 @@
 use criterion::async_executor::FuturesExecutor;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use sheetah_model::frontend::{
-    Command, FileNoteStore, NoteId, NoteStore, NoteUid, SpreadsheetState, TextSearchIndex, memory,
-    memory_notes, parse_search_query, render_markdown_cached,
+    Command, FileNoteStore, NodeId, NoteId, NoteStore, NoteUid, SpreadsheetState, TextSearchIndex,
+    TreeCommand, WorkspaceSession, memory, memory_notes, parse_search_query,
+    render_markdown_cached,
 };
 use sheetah_model::notes_command::NotesCommand;
 use sheetah_model::test_support::backend::{Backend as _, BackendOptions};
@@ -111,6 +112,7 @@ fn seed_flush_backend(path: &std::path::Path, tables: u32) -> (SqliteBackend, Ta
         name: "bench".to_string(),
         version: "0".to_string(),
         relative_path: path.to_path_buf(),
+        connection: None,
     });
     let first_id = futures::executor::block_on(async {
         backend.setup().await.expect("bench backend setup");
@@ -284,6 +286,7 @@ fn hot_paths(c: &mut Criterion) {
             name: "bench".to_string(),
             version: "0".to_string(),
             relative_path: std::path::PathBuf::from(":memory:"),
+            connection: None,
         });
         let table = bench_table("Bench", 4, ROWS);
         let id = table.id();
@@ -691,6 +694,137 @@ fn hot_paths(c: &mut Criterion) {
                     .dispatch(NotesCommand::CancelSearch)
                     .await
                     .expect("cancel");
+            });
+        });
+    });
+
+    // Workspace/tree command dispatch (docs/performance.md §10.5 command->ready).
+    c.bench_function(
+        "command dispatch TreeCommand CreateDirectory (workspace)",
+        |b| {
+            b.iter_batched(
+                || {
+                    let mut ws = WorkspaceSession::new(memory(), memory_notes());
+                    runtime.block_on(async {
+                        ws.dispatch(Command::Tree(TreeCommand::AddBackend {
+                            name: "main".to_string(),
+                        }))
+                        .await
+                        .expect("seed backend");
+                    });
+                    ws
+                },
+                |mut ws| {
+                    runtime.block_on(async {
+                        ws.dispatch(Command::Tree(TreeCommand::CreateDirectory {
+                            parent: NodeId::Backend("main".to_string()),
+                            name: "docs".to_string(),
+                        }))
+                        .await
+                        .expect("create directory");
+                        black_box(ws.take_tree_deltas());
+                    });
+                },
+                BatchSize::SmallInput,
+            );
+        },
+    );
+
+    // Representative small/medium start states for command->ready budgets.
+    for (label, rows) in [("small 10 rows", 10usize), ("medium 200 rows", 200usize)] {
+        let session = runtime.block_on(async {
+            let session = memory();
+            session.open().await.expect("memory session opens");
+            for _ in 0..rows {
+                session.dispatch(Command::AddRow).await.expect("add row");
+            }
+            session
+        });
+        let mut down = true;
+        c.bench_function(&format!("command dispatch MoveSelection ({label})"), |b| {
+            b.iter(|| {
+                runtime.block_on(async {
+                    let cmd = if down {
+                        Command::MoveSelection {
+                            columns: 0,
+                            rows: 1,
+                        }
+                    } else {
+                        Command::MoveSelection {
+                            columns: 0,
+                            rows: -1,
+                        }
+                    };
+                    down = !down;
+                    session.dispatch(cmd).await.expect("move");
+                });
+            });
+        });
+        c.bench_function(
+            &format!("command dispatch edit cycle to ready ({label})"),
+            |b| {
+                b.iter(|| {
+                    runtime.block_on(async {
+                        session
+                            .dispatch(Command::SelectCell { column: 0, row: 0 })
+                            .await
+                            .expect("select");
+                        session
+                            .dispatch(Command::StartEdit)
+                            .await
+                            .expect("start edit");
+                        session
+                            .dispatch(Command::SetDraftText("42".to_string()))
+                            .await
+                            .expect("set draft");
+                        session.dispatch(Command::Commit).await.expect("commit");
+                    });
+                });
+            },
+        );
+    }
+
+    // Mixed command sequence on a representative seeded state (deterministic).
+    let mixed_session = runtime.block_on(async {
+        let session = memory();
+        session.open().await.expect("memory session opens");
+        for _ in 0..200 {
+            session.dispatch(Command::AddRow).await.expect("add row");
+        }
+        session
+    });
+    c.bench_function("command dispatch mixed sequence to ready (200 rows)", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                mixed_session
+                    .dispatch(Command::MoveSelection {
+                        columns: 0,
+                        rows: 1,
+                    })
+                    .await
+                    .expect("move");
+                mixed_session
+                    .dispatch(Command::StartEdit)
+                    .await
+                    .expect("edit");
+                mixed_session
+                    .dispatch(Command::SetDraftText("x".to_string()))
+                    .await
+                    .expect("draft");
+                mixed_session
+                    .dispatch(Command::Commit)
+                    .await
+                    .expect("commit");
+                mixed_session
+                    .dispatch(Command::BeginCommandPalette)
+                    .await
+                    .expect("palette");
+                mixed_session
+                    .dispatch(Command::Cancel)
+                    .await
+                    .expect("cancel");
+                mixed_session.dispatch(Command::Undo).await.expect("undo");
+                mixed_session.dispatch(Command::Redo).await.expect("redo");
             });
         });
     });

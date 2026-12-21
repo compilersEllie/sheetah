@@ -23,10 +23,10 @@ use sheetah_model::frontend::{
     ordered_entry_indexes, record_recent, render_markdown_cached, search_empty_message,
     search_hit_detail, search_placeholder, selected_cell_address, selection_range,
     spreadsheet_status_line, strip_task_marker, task_indent, toggle_pin, ColorMode,
-    ColumnAlignment, ColumnKind, Command, CommandPalette, CommandStep, CursorMovement,
-    FilePickerMode, FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers, Keybindings,
-    LinkKind, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId, NodeKind,
-    NoteId, NoteTransclusion, NotesInputMode, NotesState, PathPrompt, Settings, SpreadsheetSession,
+    ColumnAlignment, ColumnKind, Command, CommandPalette, CommandStep, FilePickerMode,
+    FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers, LinkKind, MarkdownLine,
+    MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId, NodeKind, NoteId, NoteTransclusion,
+    NotesState, PathPrompt, ReplaceMode, ReplaceScope, Settings, SpreadsheetSession,
     SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition, ViewId, WorkspaceTree,
 };
 #[cfg(test)]
@@ -36,6 +36,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::app::{tab_title, AppView, OpenTab};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReplaceField {
+    Query,
+    Replacement,
+}
 
 struct SheetahApp {
     workspace: sheetah_model::frontend::WorkspaceSession<sheetah_model::frontend::AnyNoteStore>,
@@ -63,6 +69,8 @@ struct SheetahApp {
     /// Outcome of the last native file dialog (picked path or the error it
     /// surfaced), shown beside the status line until the next command runs.
     dialog_notice: Option<String>,
+    /// Which field of the replace bar has focus when it is open.
+    replace_focus: ReplaceField,
     /// Palette pin/recent ordering state, shared semantics with Parallax via the
     /// model presentation helpers (pinned first, then MRU, for an empty query).
     pinned_commands: Vec<&'static str>,
@@ -74,10 +82,13 @@ struct SheetahApp {
     last_recorded_note: Option<String>,
     /// Scroll handle for the virtualized grid rows.
     grid_scroll_handle: UniformListScrollHandle,
+    keybinding_search: String,
+    keybinding_scope: sheetah_model::settings::SettingsScope,
+    keybinding_capture: Option<sheetah_model::settings::BindingId>,
+    global_settings_history: sheetah_model::SettingsUndoHistory,
     focus_handle: FocusHandle,
 }
 
-/// A key press reduced to the platform-neutral key the shared keymap understands.
 /// Translate a GPUI keystroke into the platform-neutral [`Key`]. `blocked` marks modifiers the
 /// tables view does not bind, so modified combos never reach the shared keymap as text.
 fn translate_key(blocked: bool, key: &str, key_char: Option<&str>) -> Option<Key> {
@@ -114,111 +125,9 @@ fn closes_column_dropdown(command: &Command, mode: InputMode) -> bool {
         || (matches!(command, Command::Commit | Command::Cancel) && mode == InputMode::ColumnEditor)
 }
 
-/// A key press in the notes view reduced to the session command it means. Same purity contract as
-/// [`KeyAction`]: the GPUI event handler stays a thin dispatcher and every mode is testable.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum NotesKeyAction {
-    /// No state change and no repaint.
-    Ignore,
-    /// A state change that still needs the generic repaint at the end of `handle_key`.
-    Notify,
-    CommitEdit,
-    CancelEdit,
-    Backspace,
-    DeleteForward,
-    InsertEdit(String),
-    StartEdit,
-    NewNote,
-    ApplyTagFilter,
-    CancelTagFilter,
-    PopTagFilterChar,
-    InsertTagFilter(String),
-    BeginQuickSwitch,
-    BeginFullTextSearch,
-    OpenSearchResult,
-    CancelSearch,
-    MoveSearchSelection(i32),
-    PopSearchChar,
-    InsertSearchChar(String),
-    /// One cursor movement; the flag extends the selection instead of moving it.
-    MoveCursor(CursorMovement, bool),
-    SelectAll,
-    Undo,
-    Redo,
-    Paste,
-    MoveNoteSelection(i32),
-    CommitProperty,
-    CancelProperty,
-    PopPropertyChar,
-    InsertPropertyChar(String),
-}
-
-fn notes_key_action(
-    state: &NotesState,
-    blocked: bool,
-    ctrl: bool,
-    shift: bool,
-    key: &str,
-    key_char: Option<&str>,
-    keys: &Keybindings,
-) -> NotesKeyAction {
-    use sheetah_model::notes_command::{self, NotesCommand as ModelNotesCommand};
-    match notes_command::notes_key_action(state, blocked, ctrl, shift, key, key_char, keys) {
-        notes_command::NotesKeyAction::Ignore => NotesKeyAction::Ignore,
-        notes_command::NotesKeyAction::Notify => NotesKeyAction::Notify,
-        notes_command::NotesKeyAction::Paste => NotesKeyAction::Paste,
-        notes_command::NotesKeyAction::Command(command) => match command {
-            ModelNotesCommand::CommitEdit | ModelNotesCommand::Save => NotesKeyAction::CommitEdit,
-            ModelNotesCommand::CancelEdit => NotesKeyAction::CancelEdit,
-            ModelNotesCommand::Backspace => NotesKeyAction::Backspace,
-            ModelNotesCommand::DeleteForward => NotesKeyAction::DeleteForward,
-            ModelNotesCommand::InsertText(text) => {
-                // Model emits InsertText for editing, and char-push commands for
-                // search/tag/property. Keep this arm for editing text.
-                match state.input_mode() {
-                    NotesInputMode::Search => NotesKeyAction::InsertSearchChar(text),
-                    NotesInputMode::TagFilter => NotesKeyAction::InsertTagFilter(text),
-                    NotesInputMode::Property => NotesKeyAction::InsertPropertyChar(text),
-                    _ => NotesKeyAction::InsertEdit(text),
-                }
-            }
-            ModelNotesCommand::StartEdit => NotesKeyAction::StartEdit,
-            ModelNotesCommand::NewNote => NotesKeyAction::NewNote,
-            ModelNotesCommand::ApplyTagFilter => NotesKeyAction::ApplyTagFilter,
-            ModelNotesCommand::CancelTagFilter => NotesKeyAction::CancelTagFilter,
-            ModelNotesCommand::PopTagFilterChar => NotesKeyAction::PopTagFilterChar,
-            ModelNotesCommand::PushTagFilterChar(ch) => {
-                NotesKeyAction::InsertTagFilter(ch.to_string())
-            }
-            ModelNotesCommand::BeginQuickSwitch => NotesKeyAction::BeginQuickSwitch,
-            ModelNotesCommand::BeginFullTextSearch => NotesKeyAction::BeginFullTextSearch,
-            ModelNotesCommand::OpenSearchResult => NotesKeyAction::OpenSearchResult,
-            ModelNotesCommand::CancelSearch => NotesKeyAction::CancelSearch,
-            ModelNotesCommand::MoveSearchSelection(direction) => {
-                NotesKeyAction::MoveSearchSelection(direction)
-            }
-            ModelNotesCommand::PopSearchChar => NotesKeyAction::PopSearchChar,
-            ModelNotesCommand::PushSearchChar(ch) => {
-                NotesKeyAction::InsertSearchChar(ch.to_string())
-            }
-            ModelNotesCommand::MoveCursor { movement, extend } => {
-                NotesKeyAction::MoveCursor(movement, extend)
-            }
-            ModelNotesCommand::SelectAll => NotesKeyAction::SelectAll,
-            ModelNotesCommand::Undo => NotesKeyAction::Undo,
-            ModelNotesCommand::Redo => NotesKeyAction::Redo,
-            ModelNotesCommand::MoveNoteSelection(direction) => {
-                NotesKeyAction::MoveNoteSelection(direction)
-            }
-            ModelNotesCommand::CommitProperty => NotesKeyAction::CommitProperty,
-            ModelNotesCommand::CancelProperty => NotesKeyAction::CancelProperty,
-            ModelNotesCommand::PopPropertyChar => NotesKeyAction::PopPropertyChar,
-            ModelNotesCommand::PushPropertyChar(text) => NotesKeyAction::InsertPropertyChar(text),
-            // Commands not produced by key mapping today.
-            _ => NotesKeyAction::Ignore,
-        },
-    }
-}
+/// Notes key mapping lives in the model (`sheetah_model::notes_command::notes_key_action`).
+/// This shell only interprets the resulting model action (dispatch vs. frontend-owned effects).
+use sheetah_model::notes_command::{notes_key_action, NotesCommand, NotesKeyAction};
 
 #[cfg(test)]
 fn note_id(name: &str) -> NoteId {
@@ -283,14 +192,22 @@ impl SheetahApp {
             titlebar_drag_armed: false,
             column_dropdown_open: false,
             dialog_notice: None,
+            replace_focus: ReplaceField::Query,
             pinned_commands: Vec::new(),
             recent_commands: Vec::new(),
             table_trash: Vec::new(),
             table_trash_selected: 0,
             last_recorded_note,
             grid_scroll_handle: UniformListScrollHandle::default(),
+            keybinding_search: String::new(),
+            keybinding_scope: sheetah_model::settings::SettingsScope::Global,
+            keybinding_capture: None,
+            global_settings_history: sheetah_model::SettingsUndoHistory::default(),
             focus_handle: cx.focus_handle(),
         };
+        this.workspace
+            .notes()
+            .load_preferences_from_settings(&this.settings.notes);
         let first_backend = sheetah_model::frontend::BackendConfig {
             name: "local".to_string(),
             kind: "sqlite".to_string(),
@@ -394,6 +311,126 @@ impl SheetahApp {
         cx.notify();
     }
 
+    /// Open the frontend-owned keybindings panel.
+    fn open_keybindings_panel(&mut self, cx: &mut Context<Self>) {
+        self.view = AppView::Keybindings;
+        cx.notify();
+    }
+
+    fn toggle_keybinding_scope(&mut self, cx: &mut Context<Self>) {
+        self.keybinding_scope = match self.keybinding_scope {
+            sheetah_model::settings::SettingsScope::Global => {
+                sheetah_model::settings::SettingsScope::Workspace
+            }
+            sheetah_model::settings::SettingsScope::Workspace => {
+                sheetah_model::settings::SettingsScope::Global
+            }
+        };
+        cx.notify();
+    }
+
+    fn toggle_keybinding_capture(
+        &mut self,
+        id: sheetah_model::settings::BindingId,
+        cx: &mut Context<Self>,
+    ) {
+        self.keybinding_capture = if self.keybinding_capture == Some(id) {
+            None
+        } else {
+            Some(id)
+        };
+        cx.notify();
+    }
+
+    fn reset_keybinding(&mut self, id: sheetah_model::settings::BindingId, cx: &mut Context<Self>) {
+        let command = sheetah_model::settings::SettingsCommand {
+            scope: self.keybinding_scope,
+            action: sheetah_model::settings::SettingsAction::ResetBinding { id },
+        };
+        self.dispatch_settings_command(command, cx);
+    }
+
+    fn set_keybinding(
+        &mut self,
+        id: sheetah_model::settings::BindingId,
+        chord: sheetah_model::settings::KeyChord,
+        cx: &mut Context<Self>,
+    ) {
+        let command = sheetah_model::settings::SettingsCommand {
+            scope: self.keybinding_scope,
+            action: sheetah_model::settings::SettingsAction::SetBinding { id, chord },
+        };
+        self.dispatch_settings_command(command, cx);
+        self.keybinding_capture = None;
+    }
+
+    /// Single settings-command entry point (frontend-owned dispatch). Workspace-scope
+    /// changes are persisted to the workspace config; global changes to global config.
+    /// Global edits also feed a small local-only undo stack (not backed up/collab-synced).
+    /// TODO: wire workspace-scope into workspace undo/sync and global user-device sync.
+    fn dispatch_settings_command(
+        &mut self,
+        command: sheetah_model::settings::SettingsCommand,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.settings.keybindings.clone();
+        self.settings.apply_settings_command(&command);
+        match command.scope {
+            sheetah_model::settings::SettingsScope::Global => {
+                self.global_settings_history.push(before);
+                let Some(path) = Settings::global_path() else {
+                    cx.notify();
+                    return;
+                };
+                let mut global = Settings::load_from(Some(&path), None).unwrap_or_default();
+                global.apply_settings_command(&command);
+                let _ = global.write_to(&path);
+            }
+            sheetah_model::settings::SettingsScope::Workspace => {
+                let dir = self.settings.workspace_dir();
+                let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |settings| {
+                    settings.apply_settings_command(&command);
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn undo_global_keybinding(&mut self, cx: &mut Context<Self>) {
+        if self.keybinding_scope != sheetah_model::settings::SettingsScope::Global {
+            return;
+        }
+        if self
+            .global_settings_history
+            .undo(&mut self.settings.keybindings)
+        {
+            self.persist_global_keybindings();
+            cx.notify();
+        }
+    }
+
+    fn redo_global_keybinding(&mut self, cx: &mut Context<Self>) {
+        if self.keybinding_scope != sheetah_model::settings::SettingsScope::Global {
+            return;
+        }
+        if self
+            .global_settings_history
+            .redo(&mut self.settings.keybindings)
+        {
+            self.persist_global_keybindings();
+            cx.notify();
+        }
+    }
+
+    fn persist_global_keybindings(&self) {
+        let Some(path) = Settings::global_path() else {
+            return;
+        };
+        let mut global = Settings::load_from(Some(&path), None).unwrap_or_default();
+        global.keybindings = self.settings.keybindings.clone();
+        let _ = global.write_to(&path);
+    }
+
     /// Keep the tab list in step with the sessions: prune tabs whose document is gone, seed
     /// the first table tab when the session opens, and follow view switches that did not come
     /// from a tab click (keyboard navigation, palette flows). Only the tab *kind* is forced
@@ -456,6 +493,7 @@ impl SheetahApp {
                     open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Settings);
                 }
             }
+            AppView::Keybindings => {}
         }
     }
 
@@ -603,6 +641,53 @@ impl SheetahApp {
             .ok();
         })
         .detach();
+    }
+
+    fn open_random_note(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        let exclude: Vec<sheetah_model::frontend::NoteUid> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                OpenTab::Note(id) => Some(id.uid),
+                _ => None,
+            })
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let _ = notes.random_note_excluding(&exclude).await;
+            this.update(cx, |this, cx| {
+                this.view = AppView::Notes;
+                if let Some(id) = this.workspace.notes().selected_note() {
+                    open_or_activate_tab(&mut this.tabs, &mut this.active_tab, OpenTab::Note(id));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
+        self.workspace.notes().toggle_bookmark();
+        self.persist_note_preferences();
+        cx.notify();
+    }
+
+    fn toggle_pin(&mut self, cx: &mut Context<Self>) {
+        self.workspace.notes().toggle_pin();
+        self.persist_note_preferences();
+        cx.notify();
+    }
+
+    fn persist_note_preferences(&self) {
+        let state = self.workspace.notes().note_user_state();
+        let dir = self.settings.workspace_dir();
+        std::thread::spawn(move || {
+            let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |s| {
+                let user = sheetah_model::frontend::NotesSettings::local_user_key();
+                s.notes.set_note_user_state(user, state);
+            });
+        });
     }
 
     fn save_note(&mut self, cx: &mut Context<Self>) {
@@ -887,6 +972,92 @@ impl SheetahApp {
         self.run_command(Command::DeleteTable, cx);
     }
 
+    /// Handle key input while the replace bar is open. Returns true when consumed.
+    fn handle_replace_key(
+        &mut self,
+        blocked: bool,
+        control: bool,
+        key: &str,
+        key_char: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match key {
+            "escape" => {
+                self.run_command(Command::ReplaceClose, cx);
+                return true;
+            }
+            "tab" => {
+                self.replace_focus = match self.replace_focus {
+                    ReplaceField::Query => ReplaceField::Replacement,
+                    ReplaceField::Replacement => ReplaceField::Query,
+                };
+                cx.notify();
+                return true;
+            }
+            "enter" => {
+                self.run_command(Command::ReplaceFindNext, cx);
+                return true;
+            }
+            "backspace" => {
+                let (focus, query, replacement) = self.workspace.spreadsheet().with_state(|s| {
+                    let r = s.replace.as_ref();
+                    (
+                        self.replace_focus,
+                        r.map(|r| r.query.clone()).unwrap_or_default(),
+                        r.map(|r| r.replacement.clone()).unwrap_or_default(),
+                    )
+                });
+                match focus {
+                    ReplaceField::Query => {
+                        let mut next = query;
+                        next.pop();
+                        self.run_command(Command::ReplaceSetQuery(next), cx);
+                    }
+                    ReplaceField::Replacement => {
+                        let mut next = replacement;
+                        next.pop();
+                        self.run_command(Command::ReplaceSetReplacement(next), cx);
+                    }
+                }
+                return true;
+            }
+            _ => {}
+        }
+        if blocked || control {
+            return false;
+        }
+        let Some(text) = ({
+            match key_char {
+                Some(text) if !text.is_empty() => Some(text.to_string()),
+                _ if key.chars().count() == 1 => Some(key.to_string()),
+                _ => None,
+            }
+        }) else {
+            return false;
+        };
+        let (focus, query, replacement) = self.workspace.spreadsheet().with_state(|s| {
+            let r = s.replace.as_ref();
+            (
+                self.replace_focus,
+                r.map(|r| r.query.clone()).unwrap_or_default(),
+                r.map(|r| r.replacement.clone()).unwrap_or_default(),
+            )
+        });
+        match focus {
+            ReplaceField::Query => {
+                let mut next = query;
+                next.push_str(&text);
+                self.run_command(Command::ReplaceSetQuery(next), cx);
+            }
+            ReplaceField::Replacement => {
+                let mut next = replacement;
+                next.push_str(&text);
+                self.run_command(Command::ReplaceSetReplacement(next), cx);
+            }
+        }
+        true
+    }
+
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
         // Ctrl is left to the keymap so user bindings can use it; Alt/Platform/Function stay
@@ -906,6 +1077,65 @@ impl SheetahApp {
         };
         match view {
             AppView::Settings => return,
+            AppView::Keybindings => {
+                if blocked {
+                    return;
+                }
+                if let Some(id) = self.keybinding_capture {
+                    if key.eq_ignore_ascii_case("escape") {
+                        self.keybinding_capture = None;
+                        cx.notify();
+                        return;
+                    }
+                    // Press-to-record: build a chord from the keystroke.
+                    let name = key.to_ascii_lowercase();
+                    let chord_str = format!(
+                        "{}{}{}{}",
+                        if modifiers.control { "ctrl+" } else { "" },
+                        if modifiers.alt { "alt+" } else { "" },
+                        if modifiers.shift && name.len() > 1 {
+                            "shift+"
+                        } else {
+                            ""
+                        },
+                        name
+                    );
+                    if let Ok(chord) = chord_str.parse::<sheetah_model::settings::KeyChord>() {
+                        self.set_keybinding(id, chord, cx);
+                    }
+                    return;
+                }
+                if key.eq_ignore_ascii_case("escape") {
+                    self.open_settings(cx);
+                    return;
+                }
+                if modifiers.control && key.eq_ignore_ascii_case("z") {
+                    if modifiers.shift {
+                        self.redo_global_keybinding(cx);
+                    } else {
+                        self.undo_global_keybinding(cx);
+                    }
+                    return;
+                }
+                if key.eq_ignore_ascii_case("backspace") {
+                    self.keybinding_search.pop();
+                    cx.notify();
+                    return;
+                }
+                let text = key_char.unwrap_or(key).chars().collect::<String>();
+                if !modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.platform
+                    && !modifiers.function
+                {
+                    let text = if text.is_empty() { String::new() } else { text };
+                    if !text.is_empty() && !text.chars().any(char::is_control) {
+                        self.keybinding_search.push_str(&text.to_ascii_lowercase());
+                        cx.notify();
+                    }
+                }
+                return;
+            }
             AppView::Notes => {
                 // Notes owns its modifier policy: Ctrl runs shortcuts (S/V/A/Z/Y), Shift
                 // extends selections, and only Alt/Platform/Function stay blocked.
@@ -926,81 +1156,7 @@ impl SheetahApp {
                 match action {
                     NotesKeyAction::Ignore => return,
                     NotesKeyAction::Notify => {}
-                    NotesKeyAction::CommitEdit => {
-                        self.save_note(cx);
-                        return;
-                    }
-                    NotesKeyAction::CancelEdit => self.workspace.notes().cancel_edit(),
-                    NotesKeyAction::Backspace => self.workspace.notes().backspace(),
-                    NotesKeyAction::DeleteForward => self.workspace.notes().delete_forward(),
-                    NotesKeyAction::InsertEdit(text) => self.workspace.notes().insert_text(&text),
-                    NotesKeyAction::StartEdit => {
-                        // Live preview: entering the document keeps the
-                        // cursor where it is (first body line after load)
-                        // instead of resetting to the top of the draft.
-                        self.workspace.notes().ensure_editing();
-                        let line = self.workspace.notes().body_line_offset();
-                        self.workspace.notes().cursor_to_line(line);
-                    }
-                    NotesKeyAction::NewNote => {
-                        self.create_note(cx);
-                        return;
-                    }
-                    NotesKeyAction::ApplyTagFilter => {
-                        self.apply_note_tag_filter(cx);
-                        return;
-                    }
-                    NotesKeyAction::CancelTagFilter => self.workspace.notes().cancel_tag_filter(),
-                    NotesKeyAction::PopTagFilterChar => {
-                        self.workspace.notes().pop_tag_filter_char()
-                    }
-                    NotesKeyAction::InsertTagFilter(text) => {
-                        for character in text.chars() {
-                            self.workspace.notes().push_tag_filter_char(character);
-                        }
-                    }
-                    NotesKeyAction::BeginQuickSwitch | NotesKeyAction::BeginFullTextSearch => {
-                        self.begin_search(cx);
-                        return;
-                    }
-                    NotesKeyAction::OpenSearchResult => {
-                        self.open_note_search_result(cx);
-                        return;
-                    }
-                    NotesKeyAction::CancelSearch => self.workspace.notes().cancel_search(),
-                    NotesKeyAction::MoveSearchSelection(direction) => {
-                        self.workspace.notes().move_search_selection(direction)
-                    }
-                    NotesKeyAction::PopSearchChar => {
-                        self.workspace.notes().pop_search_char();
-                        self.run_note_search(cx);
-                        return;
-                    }
-                    NotesKeyAction::InsertSearchChar(text) => {
-                        for character in text.chars() {
-                            self.workspace.notes().push_search_char(character);
-                        }
-                        self.run_note_search(cx);
-                        return;
-                    }
-                    NotesKeyAction::MoveCursor(movement, extend) => {
-                        self.workspace.notes().move_cursor(movement, extend)
-                    }
-                    NotesKeyAction::SelectAll => self.workspace.notes().select_all(),
-                    NotesKeyAction::Undo => {
-                        let notes = self.workspace.notes().clone();
-                        self.spawn_notes_work(cx, async move {
-                            notes.undo().await;
-                        });
-                        return;
-                    }
-                    NotesKeyAction::Redo => {
-                        let notes = self.workspace.notes().clone();
-                        self.spawn_notes_work(cx, async move {
-                            notes.redo().await;
-                        });
-                        return;
-                    }
+
                     NotesKeyAction::Paste => {
                         if let Some(item) = cx.read_from_clipboard() {
                             if let Some(text) = item.text() {
@@ -1008,21 +1164,124 @@ impl SheetahApp {
                             }
                         }
                     }
-                    NotesKeyAction::MoveNoteSelection(direction) => {
-                        self.move_note_selection(direction, cx)
-                    }
-                    NotesKeyAction::CommitProperty => {
-                        self.commit_property(cx);
-                        return;
-                    }
-                    NotesKeyAction::CancelProperty => self.workspace.notes().cancel_property_edit(),
-                    NotesKeyAction::PopPropertyChar => self.workspace.notes().pop_property_char(),
-                    NotesKeyAction::InsertPropertyChar(text) => {
-                        self.workspace.notes().push_property_text(&text)
-                    }
+                    NotesKeyAction::Command(cmd) => match cmd {
+                        // These need GPUI-side effects (tab selection / follow-up async work).
+                        NotesCommand::Save | NotesCommand::CommitEdit => {
+                            self.save_note(cx);
+                            return;
+                        }
+                        NotesCommand::NewNote => {
+                            self.create_note(cx);
+                            return;
+                        }
+                        NotesCommand::RandomNote { .. } => {
+                            self.open_random_note(cx);
+                            return;
+                        }
+                        NotesCommand::ApplyTagFilter => {
+                            self.apply_note_tag_filter(cx);
+                            return;
+                        }
+                        NotesCommand::BeginQuickSwitch
+                        | NotesCommand::BeginFullTextSearch
+                        | NotesCommand::BeginSearch => {
+                            self.begin_search(cx);
+                            return;
+                        }
+                        NotesCommand::OpenSearchResult => {
+                            self.open_note_search_result(cx);
+                            return;
+                        }
+                        NotesCommand::MoveNoteSelection(direction) => {
+                            self.move_note_selection(direction, cx);
+                        }
+                        NotesCommand::CommitProperty => {
+                            self.commit_property(cx);
+                            return;
+                        }
+                        // Search text edits run the search after mutating the query.
+                        cmd @ (NotesCommand::PushSearchChar(_)
+                        | NotesCommand::PopSearchChar
+                        | NotesCommand::RunSearch) => {
+                            let notes = self.workspace.notes().clone();
+                            self.spawn_notes_work(cx, async move {
+                                let _ = notes.dispatch(cmd).await;
+                            });
+                            return;
+                        }
+                        cmd @ (NotesCommand::Undo | NotesCommand::Redo) => {
+                            let notes = self.workspace.notes().clone();
+                            self.spawn_notes_work(cx, async move {
+                                let _ = notes.dispatch(cmd).await;
+                            });
+                            return;
+                        }
+                        // Everything else is a plain model command (sync or async) with no
+                        // extra GPUI-side effect beyond the repaint below.
+                        other => match other {
+                            NotesCommand::CancelEdit => self.workspace.notes().cancel_edit(),
+                            NotesCommand::Backspace => self.workspace.notes().backspace(),
+                            NotesCommand::DeleteForward => self.workspace.notes().delete_forward(),
+                            NotesCommand::InsertText(text) => {
+                                self.workspace.notes().insert_text(&text)
+                            }
+                            NotesCommand::StartEdit => {
+                                // Live preview: entering the document keeps the
+                                // cursor where it is (first body line after load)
+                                // instead of resetting to the top of the draft.
+                                self.workspace.notes().ensure_editing();
+                                let line = self.workspace.notes().body_line_offset();
+                                self.workspace.notes().cursor_to_line(line);
+                            }
+                            NotesCommand::CancelTagFilter => {
+                                self.workspace.notes().cancel_tag_filter()
+                            }
+                            NotesCommand::PopTagFilterChar => {
+                                self.workspace.notes().pop_tag_filter_char()
+                            }
+                            NotesCommand::PushTagFilterChar(ch) => {
+                                self.workspace.notes().push_tag_filter_char(ch)
+                            }
+                            NotesCommand::CancelSearch => self.workspace.notes().cancel_search(),
+                            NotesCommand::MoveSearchSelection(direction) => {
+                                self.workspace.notes().move_search_selection(direction)
+                            }
+                            NotesCommand::MoveCursor { movement, extend } => {
+                                self.workspace.notes().move_cursor(movement, extend)
+                            }
+                            NotesCommand::SelectAll => self.workspace.notes().select_all(),
+                            NotesCommand::CancelProperty => {
+                                self.workspace.notes().cancel_property_edit()
+                            }
+                            NotesCommand::PopPropertyChar => {
+                                self.workspace.notes().pop_property_char()
+                            }
+                            NotesCommand::PushPropertyChar(text) => {
+                                self.workspace.notes().push_property_text(&text)
+                            }
+                            async_cmd => {
+                                let notes = self.workspace.notes().clone();
+                                self.spawn_notes_work(cx, async move {
+                                    let _ = notes.dispatch(async_cmd).await;
+                                });
+                                return;
+                            }
+                        },
+                    },
                 }
             }
             AppView::Tables => {
+                // Replace bar captures text input while open (it has focused fields).
+                // Palette/step keep their normal keymap handling.
+                if !self.workspace.spreadsheet().palette_or_step_open()
+                    && self
+                        .workspace
+                        .spreadsheet()
+                        .with_state(|s| s.replace.is_some())
+                    && self.handle_replace_key(blocked, modifiers.control, key, key_char, cx)
+                {
+                    return;
+                }
                 let Some(key) = translate_key(blocked, key, key_char) else {
                     return;
                 };
@@ -1054,11 +1313,30 @@ impl SheetahApp {
     /// platform file dialog instead of relying on typed paths (see
     /// `open_path_prompt_dialog` and `open_step_path_dialog`); cancelling
     /// the dialog leaves the typed prompt/step open as the fallback.
+    fn apply_pending_tree_selection(&mut self) {
+        if let Some(node) = self.workspace.take_pending_tree_selection() {
+            let _ = self.tree_view.select(&node);
+        }
+    }
+
     fn run_command(&mut self, command: Command, cx: &mut Context<Self>) {
+        if matches!(command, Command::OpenKeybindingsPanel) {
+            self.open_keybindings_panel(cx);
+            return;
+        }
+        if let Command::RandomFile { exclude } = &command {
+            self.workspace.pick_random_file(exclude);
+            self.apply_pending_tree_selection();
+            cx.notify();
+            return;
+        }
         // The type dropdown is window chrome, not session state: close it whenever a key begins,
         // commits, or cancels the column editor, and leave it open while its name is typed.
         if closes_column_dropdown(&command, self.workspace.spreadsheet().input_mode()) {
             self.column_dropdown_open = false;
+        }
+        if matches!(command, Command::BeginReplace) {
+            self.replace_focus = ReplaceField::Query;
         }
         self.dialog_notice = None;
         // Snapshot only what the completion handlers need, under one brief
@@ -1089,6 +1367,10 @@ impl SheetahApp {
         cx.spawn(async move |this, cx| {
             let _ = session.dispatch(command).await;
             this.update(cx, |this, cx| {
+                if let Some(exclude) = this.workspace.spreadsheet().take_random_file_request() {
+                    this.workspace.pick_random_file(&exclude);
+                }
+                this.apply_pending_tree_selection();
                 // Pick up keybinding changes saved by the keybindings flow.
                 if let Ok(s) = Settings::load() {
                     this.settings.keybindings = s.keybindings;
@@ -1594,6 +1876,7 @@ impl Render for SheetahApp {
             ),
             AppView::Notes => self.notes_main(&notes, cx),
             AppView::Settings => self.settings_main(&spreadsheet, cx),
+            AppView::Keybindings => self.keybindings_main(cx),
         };
         let mut content_row = div().flex().flex_1().min_h_0();
         if self.show_files {
@@ -1631,6 +1914,17 @@ impl Render for SheetahApp {
                     .child(self.command_step_panel(step, &theme, cx)),
             );
         }
+        if spreadsheet.replace.is_some() {
+            root = root.child(
+                div()
+                    .id("replace-sheet")
+                    .absolute()
+                    .left(px(12.))
+                    .right(px(12.))
+                    .bottom(px(48.))
+                    .child(self.replace_panel(&spreadsheet, &theme, cx)),
+            );
+        }
         if notes.search_mode.is_some() {
             root = root.child(
                 div()
@@ -1641,6 +1935,9 @@ impl Render for SheetahApp {
                     .bottom(px(48.))
                     .child(self.note_search_panel(&notes, &theme, cx)),
             );
+        }
+        if notes.trash_confirm != 0 {
+            root = root.child(self.trash_confirm_overlay(&notes, &theme, cx));
         }
         root.bg(theme.background)
     }
@@ -1736,6 +2033,7 @@ impl SheetahApp {
             AppView::Tables => spreadsheet_status_line(spreadsheet, self.dialog_notice.as_deref()),
             AppView::Notes => notes_status_line(notes),
             AppView::Settings => "Settings".to_string(),
+            AppView::Keybindings => "Keyboard shortcuts".to_string(),
         };
         let palette_open =
             spreadsheet.command_palette.is_some() || spreadsheet.command_step.is_some();
@@ -1864,7 +2162,21 @@ impl SheetahApp {
                     .items_center()
                     .gap_2()
                     .child(app_icon(28.0))
-                    .child(div().flex_1().text_sm().child("Files")),
+                    .child(div().flex_1().text_sm().child("Files"))
+                    .child(ghost_icon_button(
+                        &theme,
+                        "random-file",
+                        "Random file",
+                        Some(IconName::Dice),
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(
+                                Command::RandomFile {
+                                    exclude: Vec::new(),
+                                },
+                                cx,
+                            );
+                        }),
+                    )),
             );
         {
             // Middle-elide long paths so both ends (volume and folder) stay visible.
@@ -2454,6 +2766,165 @@ impl SheetahApp {
     /// The Settings page, reached from the drawer footer's gear button: appearance and
     /// file-picker choices (applied immediately and persisted to the global settings file),
     /// then where this workspace's data lives.
+    fn keybindings_main(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme().clone();
+        let rows = self.settings.keybindings.binding_rows();
+        let query = self.keybinding_search.trim().to_ascii_lowercase();
+        let mut list = div().id("keybindings-list").flex().flex_col().gap_1();
+        for (ix, row) in rows.into_iter().enumerate() {
+            let action = row.action.to_string();
+            let chord = row.chord.to_string();
+            let command = row.command_id.unwrap_or("").to_string();
+            let hay = format!(
+                "{} {} {}",
+                action.to_ascii_lowercase(),
+                chord.to_ascii_lowercase(),
+                command.to_ascii_lowercase()
+            );
+            if !query.is_empty() && !hay.contains(&query) {
+                continue;
+            }
+            let conflicts = self.settings.keybindings.lookup_by_chord(&row.chord);
+            let conflict = conflicts.iter().any(|other| other.id != row.id);
+            let is_capture = self.keybinding_capture == Some(row.id);
+            let mut line = div()
+                .id(("keybinding-row", ix))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .bg(theme.surface);
+            line = line.child(div().flex_1().min_w_0().text_sm().child(action.clone()));
+            line = line.child(
+                div()
+                    .w(px(120.))
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(if is_capture {
+                        "Press keys...".to_string()
+                    } else {
+                        chord.clone()
+                    }),
+            );
+            if conflict {
+                let names: Vec<String> = conflicts
+                    .iter()
+                    .filter(|other| other.id != row.id)
+                    .map(|other| other.action.to_string())
+                    .collect();
+                line = line.child(
+                    div()
+                        .text_xs()
+                        .text_color(gpui::rgb(0xff6666))
+                        .child(format!("Conflicts: {}", names.join(", "))),
+                );
+            }
+            let id = row.id;
+            line = line.child(
+                div()
+                    .id(("keybinding-reset", ix))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .bg(theme.surface_hover)
+                    .text_xs()
+                    .child("Reset")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.reset_keybinding(id, cx);
+                    })),
+            );
+            let id = row.id;
+            line = line.child(
+                div()
+                    .id(("keybinding-capture", ix))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .bg(theme.accent)
+                    .text_color(theme.accent_foreground)
+                    .text_xs()
+                    .child(if is_capture { "Cancel" } else { "Record" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_keybinding_capture(id, cx);
+                    })),
+            );
+            list = list.child(line);
+        }
+
+        let scope_label = match self.keybinding_scope {
+            sheetah_model::settings::SettingsScope::Global => "Global",
+            sheetah_model::settings::SettingsScope::Workspace => "Workspace",
+        };
+        div()
+            .id("keybindings-main")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .child(div().text_xl().child("Keyboard shortcuts"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Remappable bindings only. Press Record, then a key chord."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(button(
+                        &theme,
+                        "Back to Settings",
+                        cx.listener(|this, _, _, cx| {
+                            this.open_settings(cx);
+                        }),
+                    ))
+                    .child(button(
+                        &theme,
+                        &format!("Scope: {scope_label}"),
+                        cx.listener(|this, _, _, cx| {
+                            this.toggle_keybinding_scope(cx);
+                        }),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Undo",
+                        cx.listener(|this, _, _, cx| {
+                            this.undo_global_keybinding(cx);
+                        }),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Redo",
+                        cx.listener(|this, _, _, cx| {
+                            this.redo_global_keybinding(cx);
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "Search: {}",
+                                if self.keybinding_search.is_empty() {
+                                    "(type to filter)"
+                                } else {
+                                    &self.keybinding_search
+                                }
+                            )),
+                    ),
+            )
+            .child(list)
+    }
+
     fn settings_main(&self, state: &SpreadsheetState, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
 
@@ -2668,6 +3139,13 @@ impl SheetahApp {
                 div()
                     .flex()
                     .gap_2()
+                    .child(button(
+                        &theme,
+                        "Open panel…",
+                        cx.listener(|this, _, _, cx| {
+                            this.run_command(Command::OpenKeybindingsPanel, cx);
+                        }),
+                    ))
                     .child(button(
                         &theme,
                         "Look up…",
@@ -3373,6 +3851,16 @@ impl SheetahApp {
                     ))
                     .child(ghost_icon_button(
                         &theme,
+                        "replace-open",
+                        "Replace",
+                        Some(IconName::Search),
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.replace_focus = ReplaceField::Query;
+                            this.run_command(Command::BeginReplace, cx);
+                        }),
+                    ))
+                    .child(ghost_icon_button(
+                        &theme,
                         "delete-row",
                         "Delete row",
                         Some(IconName::RowDelete),
@@ -3412,6 +3900,20 @@ impl SheetahApp {
                         "Export CSV",
                         Some(IconName::Upload),
                         cx.listener(Self::begin_export_csv),
+                    ))
+                    .child(ghost_icon_button(
+                        &theme,
+                        "random-table",
+                        "Random table",
+                        Some(IconName::Dice),
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(
+                                Command::RandomTable {
+                                    exclude: Vec::new(),
+                                },
+                                cx,
+                            );
+                        }),
                     )),
             );
 
@@ -3651,6 +4153,291 @@ impl SheetahApp {
             )
     }
 
+    /// Replace bar: query/replacement inputs and controls wired to replace commands.
+    fn replace_panel(
+        &self,
+        state: &SpreadsheetState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let replace = state
+            .replace
+            .as_ref()
+            .expect("replace panel requires open replace");
+        let query_focused = self.replace_focus == ReplaceField::Query;
+        let repl_focused = self.replace_focus == ReplaceField::Replacement;
+        let field = |id: &'static str,
+                     label: &'static str,
+                     value: &str,
+                     focused: bool,
+                     target: ReplaceField,
+                     cx: &mut Context<Self>| {
+            let mut box_style = div()
+                .id(id)
+                .flex_1()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(if focused { theme.accent } else { theme.border })
+                .bg(theme.editor_background)
+                .cursor_text()
+                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.replace_focus = target;
+                    cx.notify();
+                }))
+                .child(if focused {
+                    format!("{value}▏")
+                } else if value.is_empty() {
+                    label.to_string()
+                } else {
+                    value.to_string()
+                });
+            if !focused && value.is_empty() {
+                box_style = box_style.text_color(theme.muted_foreground);
+            }
+            box_style
+        };
+
+        let scope_button = |id: &'static str,
+                            label: &'static str,
+                            scope: ReplaceScope,
+                            active: bool,
+                            cx: &mut Context<Self>| {
+            let mut b = div()
+                .id(id)
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .text_sm()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.run_command(Command::ReplaceSetScope(scope), cx);
+                }))
+                .child(label);
+            b = if active {
+                b.bg(theme.accent).text_color(theme.accent_foreground)
+            } else {
+                b.text_color(theme.muted_foreground)
+                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.foreground))
+            };
+            b
+        };
+        let mode_button = |id: &'static str,
+                           label: &'static str,
+                           mode: ReplaceMode,
+                           active: bool,
+                           cx: &mut Context<Self>| {
+            let mut b = div()
+                .id(id)
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .text_sm()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                    this.run_command(Command::ReplaceSetMode(mode), cx);
+                }))
+                .child(label);
+            b = if active {
+                b.bg(theme.accent).text_color(theme.accent_foreground)
+            } else {
+                b.text_color(theme.muted_foreground)
+                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.foreground))
+            };
+            b
+        };
+
+        let capture_on = replace.regex_capture_groups;
+        let capture_btn = {
+            let mut b = div()
+                .id("replace-capture-toggle")
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .text_sm()
+                .cursor_pointer()
+                .on_click(cx.listener(|this: &mut Self, _, _, cx| {
+                    this.run_command(Command::ReplaceToggleCaptureGroups, cx);
+                }))
+                .child(if capture_on {
+                    "$1 capture: on"
+                } else {
+                    "$1 capture: off"
+                });
+            b = if capture_on {
+                b.bg(theme.accent).text_color(theme.accent_foreground)
+            } else {
+                b.text_color(theme.muted_foreground)
+                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.foreground))
+            };
+            b
+        };
+
+        div()
+            .id("replace-bar")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.editor_background)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().w(px(80.)).child("Find"))
+                    .child(field(
+                        "replace-query",
+                        "Query (text or /regex/)",
+                        &replace.query,
+                        query_focused,
+                        ReplaceField::Query,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().w(px(80.)).child("Replace"))
+                    .child(field(
+                        "replace-replacement",
+                        "Replacement",
+                        &replace.replacement,
+                        repl_focused,
+                        ReplaceField::Replacement,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("Scope:"),
+                    )
+                    .child(scope_button(
+                        "replace-scope-next",
+                        "Next",
+                        ReplaceScope::Next,
+                        replace.scope == ReplaceScope::Next,
+                        cx,
+                    ))
+                    .child(scope_button(
+                        "replace-scope-table",
+                        "Table",
+                        ReplaceScope::Table,
+                        replace.scope == ReplaceScope::Table,
+                        cx,
+                    ))
+                    .child(scope_button(
+                        "replace-scope-workspace",
+                        "Workspace DB",
+                        ReplaceScope::Workspace,
+                        replace.scope == ReplaceScope::Workspace,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("Mode:"),
+                    )
+                    .child(mode_button(
+                        "replace-mode-values",
+                        "Values",
+                        ReplaceMode::Values,
+                        replace.mode == ReplaceMode::Values,
+                        cx,
+                    ))
+                    .child(mode_button(
+                        "replace-mode-formulas",
+                        "Formulas",
+                        ReplaceMode::Formulas,
+                        replace.mode == ReplaceMode::Formulas,
+                        cx,
+                    ))
+                    .child(mode_button(
+                        "replace-mode-both",
+                        "Both",
+                        ReplaceMode::Both,
+                        replace.mode == ReplaceMode::Both,
+                        cx,
+                    ))
+                    .child(capture_btn),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(ghost_button(
+                        theme,
+                        "replace-find-next",
+                        "Find next",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(Command::ReplaceFindNext, cx);
+                        }),
+                    ))
+                    .child(ghost_button(
+                        theme,
+                        "replace-current",
+                        "Replace",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(Command::ReplaceCurrent, cx);
+                        }),
+                    ))
+                    .child(ghost_button(
+                        theme,
+                        "replace-skip",
+                        "Skip",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(Command::ReplaceSkip, cx);
+                        }),
+                    ))
+                    .child(ghost_button(
+                        theme,
+                        "replace-all",
+                        "Replace all",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(Command::ReplaceAll, cx);
+                        }),
+                    ))
+                    .child(ghost_button(
+                        theme,
+                        "replace-close",
+                        "Close",
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.run_command(Command::ReplaceClose, cx);
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{} · {} match(es)",
+                                replace.status, replace.match_count
+                            )),
+                    ),
+            )
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Type to edit focused field · Tab switch field · Enter find next · Esc close",
+            ))
+    }
+
     fn notes_main(&self, state: &NotesState, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
         // The note reads in a centred measure column (properties card, scrolling
@@ -3712,6 +4499,30 @@ impl SheetahApp {
                                         Some(IconName::Search),
                                         cx.listener(|this: &mut Self, _, _, cx| {
                                             this.begin_search(cx)
+                                        }),
+                                    ))
+                                    .child(icon_button(
+                                        &theme,
+                                        "Random",
+                                        Some(IconName::Dice),
+                                        cx.listener(|this: &mut Self, _, _, cx| {
+                                            this.open_random_note(cx)
+                                        }),
+                                    ))
+                                    .child(icon_button(
+                                        &theme,
+                                        "Bookmark",
+                                        Some(IconName::Bookmark),
+                                        cx.listener(|this: &mut Self, _, _, cx| {
+                                            this.toggle_bookmark(cx);
+                                        }),
+                                    ))
+                                    .child(icon_button(
+                                        &theme,
+                                        "Pin",
+                                        Some(IconName::Pin),
+                                        cx.listener(|this: &mut Self, _, _, cx| {
+                                            this.toggle_pin(cx);
                                         }),
                                     ))
                                     .child(icon_button(
@@ -4384,6 +5195,7 @@ enum ScreenshotState {
     NotesEditing,
     NotesQuickSwitch,
     NotesSearch,
+    NotesTrash,
     SortAscending,
     SortDescending,
     FilterDraft,
@@ -4394,6 +5206,8 @@ enum ScreenshotState {
     RipAndTearTheme,
     BurgundyTheme,
     ThemePicker,
+    ReplaceBar,
+    KeybindingsPanel,
 }
 
 #[cfg(test)]
@@ -4404,6 +5218,7 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "notes-editing" => ScreenshotState::NotesEditing,
         "notes-quick-switch" => ScreenshotState::NotesQuickSwitch,
         "notes-search" => ScreenshotState::NotesSearch,
+        "notes-trash" => ScreenshotState::NotesTrash,
         "sort" => ScreenshotState::SortAscending,
         "sort-desc" => ScreenshotState::SortDescending,
         "filter-draft" => ScreenshotState::FilterDraft,
@@ -4414,6 +5229,7 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "theme-rip-and-tear" => ScreenshotState::RipAndTearTheme,
         "theme-burgundy" => ScreenshotState::BurgundyTheme,
         "theme-picker" => ScreenshotState::ThemePicker,
+        "keybindings" => ScreenshotState::KeybindingsPanel,
         _ => ScreenshotState::Default,
     }
 }
@@ -4737,54 +5553,68 @@ impl SheetahApp {
                         )),
                 );
             }
-
-            if state.trash_confirm == 1
-                || state.trash_confirm == 2
-                || state.trash_confirm == 3
-                || state.trash_confirm == 4
-            {
-                let msg = match state.trash_confirm {
-                    1 => "Permanently delete the selected trashed note? This cannot be undone.",
-                    2 => "Permanently delete ALL trashed notes? This cannot be undone.",
-                    3 => "Permanently delete the selected trashed table? This cannot be undone.",
-                    _ => "Permanently delete ALL trashed tables? This cannot be undone.",
-                };
-                col = col.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.accent)
-                        .bg(theme.surface)
-                        .child(div().child(msg))
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(icon_button(
-                                    theme,
-                                    "Cancel",
-                                    None,
-                                    cx.listener(|this: &mut Self, _, _, cx| {
-                                        this.cancel_trash_confirm(cx)
-                                    }),
-                                ))
-                                .child(icon_button(
-                                    theme,
-                                    "Delete permanently",
-                                    None,
-                                    cx.listener(|this: &mut Self, _, _, cx| {
-                                        this.confirm_trash_purge(cx)
-                                    }),
-                                )),
-                        ),
-                );
-            }
         }
         col
+    }
+
+    fn trash_confirm_overlay(
+        &self,
+        state: &NotesState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let msg = match state.trash_confirm {
+            1 => "Permanently delete the selected trashed note? This cannot be undone.",
+            2 => "Permanently delete ALL trashed notes? This cannot be undone.",
+            3 => "Permanently delete the selected trashed table? This cannot be undone.",
+            _ => "Permanently delete ALL trashed tables? This cannot be undone.",
+        };
+        div()
+            .id("trash-confirm-overlay")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.45))
+            .child(
+                div()
+                    .id("trash-confirm-modal")
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .max_w(px(520.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.accent)
+                    .bg(theme.surface)
+                    .occlude()
+                    .child(div().text_lg().child("Confirm permanent delete"))
+                    .child(div().child(msg))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(icon_button(
+                                theme,
+                                "Cancel",
+                                None,
+                                cx.listener(|this: &mut Self, _, _, cx| {
+                                    this.cancel_trash_confirm(cx)
+                                }),
+                            ))
+                            .child(icon_button(
+                                theme,
+                                "Delete permanently",
+                                None,
+                                cx.listener(|this: &mut Self, _, _, cx| {
+                                    this.confirm_trash_purge(cx)
+                                }),
+                            )),
+                    ),
+            )
     }
 
     /// Frontmatter as editable property rows; clicking a row starts an inline edit.
@@ -5280,6 +6110,8 @@ mod tests {
     use sheetah_model::frontend::render_markdown;
     use sheetah_model::{
         frontend::ColumnFilterDraft,
+        frontend::CursorMovement,
+        frontend::Keybindings,
         frontend::PropertyEdit,
         frontend::TableSummary,
         frontend::ViewSpec,
@@ -6057,6 +6889,7 @@ mod tests {
                 | ScreenshotState::NotesEditing
                 | ScreenshotState::NotesQuickSwitch
                 | ScreenshotState::NotesSearch
+                | ScreenshotState::NotesTrash
         )
         .then(|| fixture_notes.unwrap_or_else(seed_notes_screenshot_dir));
 
@@ -6211,6 +7044,38 @@ mod tests {
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
             }
+            ScreenshotState::NotesTrash => {
+                select_note_for_capture(&mut cx, &window, &note_name);
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    let notes = this.workspace.notes().clone();
+                    this.spawn_notes_work(cx, async move {
+                        let _ = notes.delete_note().await;
+                        let _ = notes
+                            .dispatch(sheetah_model::notes_command::NotesCommand::ShowTrash)
+                            .await;
+                    });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let mut done = false;
+                for _attempt in 0..600 {
+                    done = app.update(&mut cx, |this, _| {
+                        let state = this.workspace.notes().state();
+                        state.show_trash && !state.trash.is_empty()
+                    });
+                    if done {
+                        break;
+                    }
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert!(done, "trash did not load for golden capture");
+                for _ in 0..5 {
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
             ScreenshotState::Editor => {
                 let spreadsheet = window.entity(&cx).expect("screenshot entity");
                 spreadsheet.update(&mut cx, |this, cx| {
@@ -6335,6 +7200,82 @@ mod tests {
                 }
                 assert!(settled, "filter draft did not stick for golden capture");
             }
+            ScreenshotState::ReplaceBar => {
+                let spreadsheet = window.entity(&cx).expect("screenshot entity");
+                let session =
+                    spreadsheet.update(&mut cx, |this, _| this.workspace.spreadsheet().clone());
+                let weak = spreadsheet.downgrade();
+                // Wait for startup attach/open to settle (see the sort arm).
+                wait_for_settled_open(&mut cx, &spreadsheet);
+                let tokio_handle =
+                    spreadsheet.update(&mut cx, |this, _| this.tokio.handle().clone());
+                cx.update(|app| {
+                    app.spawn(async move |cx| {
+                        let _ = tokio_handle
+                            .spawn(async move {
+                                // Column 0 is numeric in the demo DB, so use numbers.
+                                for (row, text) in ["12", "120", "5", "30"].into_iter().enumerate()
+                                {
+                                    session.select_cell(0, row as u32);
+                                    session.start_edit();
+                                    session.pop_edit_char();
+                                    for character in text.chars() {
+                                        session.push_edit_char(character);
+                                    }
+                                    session
+                                        .commit_edit()
+                                        .await
+                                        .expect("commit demo cell for screenshot");
+                                }
+                                session
+                                    .dispatch(Command::BeginReplace)
+                                    .await
+                                    .expect("begin replace session");
+                                session
+                                    .dispatch(Command::ReplaceSetQuery("12".to_owned()))
+                                    .await
+                                    .expect("set replace query");
+                                session
+                                    .dispatch(Command::ReplaceSetReplacement("99".to_owned()))
+                                    .await
+                                    .expect("set replace replacement");
+                                session
+                                    .dispatch(Command::ReplaceFindNext)
+                                    .await
+                                    .expect("find first replace match");
+                            })
+                            .await;
+                        weak.update(cx, |_, cx| cx.notify()).ok();
+                    })
+                    .detach();
+                });
+                // Poll until the replace session has a live match highlighted
+                // (see the sort arm for the budget rationale).
+                let mut done: bool;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                loop {
+                    cx.run_until_parked();
+                    done = spreadsheet.update(&mut cx, |this, _| {
+                        let state = this.workspace.spreadsheet().state();
+                        state
+                            .replace
+                            .as_ref()
+                            .is_some_and(|replace| replace.match_count == 2)
+                    });
+                    if done || std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                assert!(
+                    done,
+                    "replace demo sequence did not settle for golden capture"
+                );
+                for _ in 0..5 {
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
             ScreenshotState::Formula => {
                 let spreadsheet = window.entity(&cx).expect("screenshot entity");
                 let session =
@@ -6455,6 +7396,13 @@ mod tests {
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
                     this.open_settings(cx);
+                });
+                cx.run_until_parked();
+            }
+            ScreenshotState::KeybindingsPanel => {
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.open_keybindings_panel(cx);
                 });
                 cx.run_until_parked();
             }
@@ -6695,6 +7643,7 @@ mod tests {
                 &["notes-quick-switch.png"],
             ),
             (ScreenshotState::NotesSearch, &["notes-search.png"]),
+            (ScreenshotState::NotesTrash, &["notes-trash.png"]),
             (ScreenshotState::SortAscending, &["gpui-sort-ascending.png"]),
             (
                 ScreenshotState::SortDescending,
@@ -6708,12 +7657,14 @@ mod tests {
                 &["gpui-command-palette.png"],
             ),
             (ScreenshotState::SettingsPage, &["gpui-settings.png"]),
+            (ScreenshotState::KeybindingsPanel, &["gpui-keybindings.png"]),
             (
                 ScreenshotState::RipAndTearTheme,
                 &["gpui-theme-rip-and-tear.png"],
             ),
             (ScreenshotState::BurgundyTheme, &["gpui-theme-burgundy.png"]),
             (ScreenshotState::ThemePicker, &["gpui-theme-picker.png"]),
+            (ScreenshotState::ReplaceBar, &["gpui-replace-bar.png"]),
         ];
         for (state, files) in cases {
             reset_screenshot_db();
@@ -6763,19 +7714,19 @@ mod tests {
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "enter", None),
-            NotesKeyAction::StartEdit
+            NotesKeyAction::Command(NotesCommand::StartEdit)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "n", None),
-            NotesKeyAction::NewNote
+            NotesKeyAction::Command(NotesCommand::NewNote)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "up", None),
-            NotesKeyAction::MoveNoteSelection(-1)
+            NotesKeyAction::Command(NotesCommand::MoveNoteSelection(-1))
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "down", None),
-            NotesKeyAction::MoveNoteSelection(1)
+            NotesKeyAction::Command(NotesCommand::MoveNoteSelection(1))
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "x", None),
@@ -6786,39 +7737,51 @@ mod tests {
         state.editing = true;
         assert_eq!(
             notes_key_action(&state, false, false, false, "enter", None),
-            NotesKeyAction::InsertEdit("\n".to_string())
+            NotesKeyAction::Command(NotesCommand::InsertText("\n".to_owned()))
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "escape", None),
-            NotesKeyAction::CancelEdit
+            NotesKeyAction::Command(NotesCommand::CancelEdit)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "backspace", None),
-            NotesKeyAction::Backspace
+            NotesKeyAction::Command(NotesCommand::Backspace)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "delete", None),
-            NotesKeyAction::DeleteForward
+            NotesKeyAction::Command(NotesCommand::DeleteForward)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "left", None),
-            NotesKeyAction::MoveCursor(CursorMovement::Left, false)
+            NotesKeyAction::Command(NotesCommand::MoveCursor {
+                movement: CursorMovement::Left,
+                extend: false
+            })
         );
         assert_eq!(
             notes_key_action(&state, false, false, true, "right", None),
-            NotesKeyAction::MoveCursor(CursorMovement::Right, true)
+            NotesKeyAction::Command(NotesCommand::MoveCursor {
+                movement: CursorMovement::Right,
+                extend: true
+            })
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "home", None),
-            NotesKeyAction::MoveCursor(CursorMovement::LineStart, false)
+            NotesKeyAction::Command(NotesCommand::MoveCursor {
+                movement: CursorMovement::LineStart,
+                extend: false
+            })
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "end", None),
-            NotesKeyAction::MoveCursor(CursorMovement::LineEnd, false)
+            NotesKeyAction::Command(NotesCommand::MoveCursor {
+                movement: CursorMovement::LineEnd,
+                extend: false
+            })
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "7", None),
-            NotesKeyAction::InsertEdit("7".to_string())
+            NotesKeyAction::Command(NotesCommand::InsertText("7".to_owned()))
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "tab", None),
@@ -6829,15 +7792,15 @@ mod tests {
         state.tag_filter_editing = true;
         assert_eq!(
             notes_key_action(&state, false, false, false, "enter", None),
-            NotesKeyAction::ApplyTagFilter
+            NotesKeyAction::Command(NotesCommand::ApplyTagFilter)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "escape", None),
-            NotesKeyAction::CancelTagFilter
+            NotesKeyAction::Command(NotesCommand::CancelTagFilter)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "backspace", None),
-            NotesKeyAction::PopTagFilterChar
+            NotesKeyAction::Command(NotesCommand::PopTagFilterChar)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "delete", None),
@@ -6849,7 +7812,7 @@ mod tests {
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "t", Some("t")),
-            NotesKeyAction::InsertTagFilter("t".to_string())
+            NotesKeyAction::Command(NotesCommand::PushTagFilterChar('t'))
         );
     }
 
@@ -6864,17 +7827,26 @@ mod tests {
             notes_key_action(&state, false, false, false, key, key_char)
         };
 
-        assert_eq!(action("enter", None), NotesKeyAction::CommitProperty);
-        assert_eq!(action("escape", None), NotesKeyAction::CancelProperty);
-        assert_eq!(action("backspace", None), NotesKeyAction::PopPropertyChar);
+        assert_eq!(
+            action("enter", None),
+            NotesKeyAction::Command(NotesCommand::CommitProperty)
+        );
+        assert_eq!(
+            action("escape", None),
+            NotesKeyAction::Command(NotesCommand::CancelProperty)
+        );
+        assert_eq!(
+            action("backspace", None),
+            NotesKeyAction::Command(NotesCommand::PopPropertyChar)
+        );
         assert_eq!(action("delete", None), NotesKeyAction::Ignore);
         assert_eq!(
             action("a", Some("a")),
-            NotesKeyAction::InsertPropertyChar("a".to_string())
+            NotesKeyAction::Command(NotesCommand::PushPropertyChar("a".to_owned()))
         );
         assert_eq!(
             notes_key_action(&state, false, true, false, "s", None),
-            NotesKeyAction::CommitProperty
+            NotesKeyAction::Command(NotesCommand::CommitProperty)
         );
     }
 
@@ -6883,34 +7855,34 @@ mod tests {
         let state = notes_state();
         assert_eq!(
             notes_key_action(&state, false, true, false, "p", None),
-            NotesKeyAction::BeginQuickSwitch
+            NotesKeyAction::Command(NotesCommand::BeginQuickSwitch)
         );
         assert_eq!(
             notes_key_action(&state, false, true, false, "f", None),
-            NotesKeyAction::BeginFullTextSearch
+            NotesKeyAction::Command(NotesCommand::BeginFullTextSearch)
         );
 
         let mut state = notes_state();
         state.search_mode = Some(NotesSearchMode::Search);
         assert_eq!(
             notes_key_action(&state, false, false, false, "enter", None),
-            NotesKeyAction::OpenSearchResult
+            NotesKeyAction::Command(NotesCommand::OpenSearchResult)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "escape", None),
-            NotesKeyAction::CancelSearch
+            NotesKeyAction::Command(NotesCommand::CancelSearch)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "up", None),
-            NotesKeyAction::MoveSearchSelection(-1)
+            NotesKeyAction::Command(NotesCommand::MoveSearchSelection(-1))
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "down", None),
-            NotesKeyAction::MoveSearchSelection(1)
+            NotesKeyAction::Command(NotesCommand::MoveSearchSelection(1))
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "backspace", None),
-            NotesKeyAction::PopSearchChar
+            NotesKeyAction::Command(NotesCommand::PopSearchChar)
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "delete", None),
@@ -6918,7 +7890,7 @@ mod tests {
         );
         assert_eq!(
             notes_key_action(&state, false, false, false, "a", Some("a")),
-            NotesKeyAction::InsertSearchChar("a".to_string())
+            NotesKeyAction::Command(NotesCommand::PushSearchChar('a'))
         );
         // Navigation keys have no character, so they must not be typed into the query.
         assert_eq!(
@@ -6937,14 +7909,14 @@ mod tests {
         let list = notes_state();
         assert_eq!(
             notes_key_action(&list, false, true, false, "s", None),
-            NotesKeyAction::CommitEdit
+            NotesKeyAction::Command(NotesCommand::Save)
         );
 
         let mut editing = notes_state();
         editing.editing = true;
         assert_eq!(
             notes_key_action(&editing, false, true, false, "s", None),
-            NotesKeyAction::CommitEdit
+            NotesKeyAction::Command(NotesCommand::Save)
         );
         assert_eq!(
             notes_key_action(&editing, false, true, false, "v", None),
@@ -6952,19 +7924,19 @@ mod tests {
         );
         assert_eq!(
             notes_key_action(&editing, false, true, false, "a", None),
-            NotesKeyAction::SelectAll
+            NotesKeyAction::Command(NotesCommand::SelectAll)
         );
         assert_eq!(
             notes_key_action(&editing, false, true, false, "z", None),
-            NotesKeyAction::Undo
+            NotesKeyAction::Command(NotesCommand::Undo)
         );
         assert_eq!(
             notes_key_action(&editing, false, true, true, "z", None),
-            NotesKeyAction::Redo
+            NotesKeyAction::Command(NotesCommand::Redo)
         );
         assert_eq!(
             notes_key_action(&editing, false, true, false, "y", None),
-            NotesKeyAction::Redo
+            NotesKeyAction::Command(NotesCommand::Redo)
         );
         // Shortcuts outside the editor are ignored, and unknown combos never type.
         assert_eq!(

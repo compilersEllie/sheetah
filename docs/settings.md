@@ -147,6 +147,13 @@ Grid defaults:
 Notes defaults: `save` `ctrl+s`, `quick_switch` `ctrl+p`, `full_text_search` `ctrl+f`, `new_note`
 `n`.
 
+The GPUI shell also has a frontend-owned **Keyboard shortcuts** panel (command palette:
+“Keyboard shortcuts”, or Settings → “Open panel…”). It lists remappable bindings only, supports
+lookup/filter, press-to-record capture, conflict display, per-binding reset, and a scope toggle
+(**Global** default, or **Workspace**). Global changes persist to the global settings file;
+workspace changes persist to the workspace config. (Workspace undo/sync routing and a global
+settings undo stack are follow-up work.)
+
 `keybindings.vim_mode` (bool, default `false`): vim-style navigation keys on top of the
 defaults, always contextually scoped like commands — in the grid's command mode `h`/`j`/`k`/`l`
 move the selection and `g`/`G` jump to the first/last row (the same letters still type text

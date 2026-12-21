@@ -201,6 +201,15 @@ impl WorkspaceTree {
         self.backlinks.get(target).into_iter().flatten()
     }
 
+    /// File nodes in stable id order (candidates for random file selection).
+    pub fn file_node_candidates(&self) -> Vec<NodeId> {
+        self.nodes
+            .values()
+            .filter(|node| matches!(node.kind, NodeKind::File(_)))
+            .map(|node| node.id.clone())
+            .collect()
+    }
+
     /// Reconcile the tree with the workspace's live backends and tables.
     ///
     /// Each backend is read once; the tree then receives the minimal set of [`TreeCommand`]s.
@@ -1344,6 +1353,18 @@ impl TreePersistence {
                     continue;
                 };
                 let label = (!cell(3).is_empty()).then_some(cell(3));
+                for endpoint in [&from, &to] {
+                    if tree.node(endpoint).is_none() {
+                        let provision = match endpoint {
+                            NodeId::Backend(name) => Some((name.clone(), NodeKind::Backend)),
+                            NodeId::Vault(name) => Some((name.clone(), NodeKind::Vault)),
+                            _ => None,
+                        };
+                        if let Some((name, kind)) = provision {
+                            let _ = tree.restore_node(None, name, kind, endpoint.clone(), None);
+                        }
+                    }
+                }
                 if tree.node(&from).is_none() || tree.node(&to).is_none() {
                     warnings.push(format!("link {from} -> {to}: an endpoint is missing"));
                     continue;

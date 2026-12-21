@@ -38,11 +38,11 @@ footer{color:var(--muted);text-align:center;padding:2rem 1rem;border-top:1px sol
 <header><img src="../packaging/icons/sheetah.svg" alt="Sheetah app icon: five rising bars">
 <h1>Sheetah gallery</h1>
 <p>Everything Sheetah can do, in one scroll — the desktop app first,
-then the same core in the terminal and on Android. 37 views
-from 38 committed PNGs; the desktop ones are re-rendered
+then the same core in the terminal and on Android. 40 views
+from 41 committed PNGs; the desktop ones are re-rendered
 automatically on every change, so they never drift from what ships.
 Click any image to view it full-size.</p></header>
-<nav class="controls" aria-label="Filter gallery"><button data-filter="all" aria-pressed="true">All (37)</button><button data-filter="desktop" aria-pressed="false">Desktop (verified) (17)</button><button data-filter="terminal" aria-pressed="false">Terminal (8)</button><button data-filter="android" aria-pressed="false">Android (11)</button><button data-filter="legacy" aria-pressed="false">Legacy (1)</button>
+<nav class="controls" aria-label="Filter gallery"><button data-filter="all" aria-pressed="true">All (40)</button><button data-filter="desktop" aria-pressed="false">Desktop (verified) (20)</button><button data-filter="terminal" aria-pressed="false">Terminal (8)</button><button data-filter="android" aria-pressed="false">Android (11)</button><button data-filter="legacy" aria-pressed="false">Legacy (1)</button>
 <input id="q" type="search" placeholder="Search captions, keys, features…" aria-label="Search gallery"></nav>
 <main><section data-section="desktop"><h2>Desktop app, screen by screen</h2><p>The desktop app in the order a new user meets it. Every image here is re-rendered straight from the app on every change, and the build fails if one of these screens stops matching, so what you see is what ships.</p><div class="grid"><article class="card" data-surface="desktop" id="multi-table">
 <figure><img loading="lazy" src="screenshots/multi-table.png" alt="Spreadsheet workspace — The desktop app at rest: Files drawer with the local database, Sheet1 and its default view (with new-view/rename/delete), table-tag and note-tag searches, and t"></figure>
@@ -74,6 +74,11 @@ Click any image to view it full-size.</p></header>
 <div class="body"><div class="badges"><span class="badge">Desktop (verified)</span><span class="badge golden">auto-verified</span><span class="badge">Filter draft</span><span class="badge">Sorting &amp; filtering</span></div>
 <h3>Column filter draft</h3><p>Pressing / (or the subset button beside a heading) opens a per-column filter draft: plain text is a case-insensitive substring, =text is an exact match (here =0 on column A), and * matches non-blank cells. Enter applies, Esc cancels, an empty draft clears; the subset marker shows an active filter.</p>
 <p class="trigger">Get there: Press / in the grid, or click the subset button beside a heading. <a href="screenshots.md#gpui-view-filters">Full caption and regeneration</a></p>
+</div></article><article class="card" data-surface="desktop" id="gpui-replace-bar">
+<figure><img loading="lazy" src="screenshots/gpui-replace-bar.png" alt="Find and replace bar — Ctrl+H opens the replace bar: a query, a replacement, and live match count. Enter finds the next match, Tab switches fields, and Replace applies to the current "></figure>
+<div class="body"><div class="badges"><span class="badge">Desktop (verified)</span><span class="badge golden">auto-verified</span><span class="badge">Replace bar</span><span class="badge">Sorting &amp; filtering</span></div>
+<h3>Find and replace bar</h3><p>Ctrl+H opens the replace bar: a query, a replacement, and live match count. Enter finds the next match, Tab switches fields, and Replace applies to the current match (or Replace all across the current table / workspace scope). Replace actions are undoable.</p>
+<p class="trigger">Get there: Press Ctrl+H in the grid, or run the replace command from the palette. <a href="screenshots.md#gpui-find-and-replace">Full caption and regeneration</a></p>
 </div></article><article class="card" data-surface="desktop" id="formulas">
 <figure><img loading="lazy" src="screenshots/formulas.png" alt="Formulas — A cell draft starting with = is a formula: B1 holds =SUM(A1:A4) over 10/20/30/40 and displays 100, B2 holds =A1*2+5 and displays 25. The stored cell keeps the f"></figure>
 <div class="body"><div class="badges"><span class="badge">Desktop (verified)</span><span class="badge golden">auto-verified</span><span class="badge">Formulas</span><span class="badge">Formulas &amp; CSV</span></div>
@@ -92,8 +97,13 @@ Click any image to view it full-size.</p></header>
 </div></article><article class="card" data-surface="desktop" id="notes-view">
 <figure><img loading="lazy" src="screenshots/notes-view.png" alt="Notes: rendered Markdown and PKM links — Selecting a note renders frontmatter as editable property rows (Title, Tags, Aliases) above live-preview Markdown: scaled headings, a styled wiki link, striketh"></figure>
 <div class="body"><div class="badges"><span class="badge">Desktop (verified)</span><span class="badge golden">auto-verified</span><span class="badge">Notes</span><span class="badge">Notes &amp; PKM</span></div>
-<h3>Notes: rendered Markdown and PKM links</h3><p>Selecting a note renders frontmatter as editable property rows (Title, Tags, Aliases) above live-preview Markdown: scaled headings, a styled wiki link, strikethrough, clickable task checkboxes, an aligned GFM table, a rendered media embed, and a one-level note transclusion. The drawer carries the note list, its outgoing links, and its backlinks; Edit, Save, Delete, Quick switch, and Find sit under the document.</p>
+<h3>Notes: rendered Markdown and PKM links</h3><p>Selecting a note renders frontmatter as editable property rows (Title, Tags, Aliases) above live-preview Markdown: scaled headings, a styled wiki link, strikethrough, clickable task checkboxes, an aligned GFM table, a rendered media embed, and a one-level note transclusion. The drawer carries the note list, its outgoing links, and its backlinks; Save, Delete, Search, Random, Bookmark, Pin, and Trash actions sit under the document.</p>
 <p class="trigger">Get there: Select a note in the Files drawer (or create one with the bottom-bar button). <a href="screenshots.md#notes-view">Full caption and regeneration</a></p>
+</div></article><article class="card" data-surface="desktop" id="notes-trash">
+<figure><img loading="lazy" src="screenshots/notes-trash.png" alt="Notes: trash (restore or purge) — The Trash panel lists soft-deleted notes and tables. Entries can be restored, or permanently purged after an explicit confirmation dialog."></figure>
+<div class="body"><div class="badges"><span class="badge">Desktop (verified)</span><span class="badge golden">auto-verified</span><span class="badge">NotesTrash</span><span class="badge">Notes &amp; PKM</span></div>
+<h3>Notes: trash (restore or purge)</h3><p>The Trash panel lists soft-deleted notes and tables. Entries can be restored, or permanently purged after an explicit confirmation dialog.</p>
+<p class="trigger">Get there: Open a note and click Trash. <a href="screenshots.md#notes-trash">Full caption and regeneration</a></p>
 </div></article><article class="card" data-surface="desktop" id="notes-editing">
 <figure><img loading="lazy" src="screenshots/notes-editing.png" alt="Notes editor: live preview with cursor — There is one notes surface: the body stays pretty-rendered except the cursor/selection lines, which show raw source. This draft line (double-check the tent seam"></figure>
 <div class="body"><div class="badges"><span class="badge">Desktop (verified)</span><span class="badge golden">auto-verified</span><span class="badge">Notes editing</span><span class="badge">Notes &amp; PKM</span></div>
@@ -114,6 +124,11 @@ Click any image to view it full-size.</p></header>
 <div class="body"><div class="badges"><span class="badge">Desktop (verified)</span><span class="badge golden">auto-verified</span><span class="badge">Settings</span><span class="badge">Settings &amp; storage</span></div>
 <h3>Settings tab</h3><p>The gear in the Files drawer (or the Settings tab) opens Appearance (Auto/Light/Dark, plus a scrollable Theme picker with an Aa swatch per palette — Tokyo Night active here; the page scrolls), the shared files.file_picker System/In-app choice, and the Storage paths for the database, the notes vault, and extra databases. Changes apply immediately and persist globally; a workspace overlay still wins on the next load.</p>
 <p class="trigger">Get there: Click the gear in the Files drawer footer, or the Settings tab. <a href="screenshots.md#gpui-settings-tab">Full caption and regeneration</a></p>
+</div></article><article class="card" data-surface="desktop" id="gpui-keybindings">
+<figure><img loading="lazy" src="screenshots/gpui-keybindings.png" alt="Keyboard shortcuts panel — The frontend-owned Keyboard Shortcuts panel (opened from Settings or the command palette) lists remappable bindings only. It supports lookup/filter, press-to-re"></figure>
+<div class="body"><div class="badges"><span class="badge">Desktop (verified)</span><span class="badge golden">auto-verified</span><span class="badge">Keyboard shortcuts panel</span><span class="badge">Settings &amp; storage</span></div>
+<h3>Keyboard shortcuts panel</h3><p>The frontend-owned Keyboard Shortcuts panel (opened from Settings or the command palette) lists remappable bindings only. It supports lookup/filter, press-to-record capture, conflict display, per-binding reset, and a Global/Workspace scope toggle (default Global).</p>
+<p class="trigger">Get there: Click Open panel… in Settings, or run the Keyboard shortcuts command. <a href="screenshots.md#gpui-settings-tab">Full caption and regeneration</a></p>
 </div></article><article class="card" data-surface="desktop" id="gpui-theme-rip-and-tear">
 <figure><img loading="lazy" src="screenshots/gpui-theme-rip-and-tear.png" alt="Rip and Tear theme — The demo grid rendered in Rip and Tear, the purple Shades of Purple palette (deep violet surfaces, lavender text, yellow accent on the selected cell). One of tw"></figure>
 <div class="body"><div class="badges"><span class="badge">Desktop (verified)</span><span class="badge golden">auto-verified</span><span class="badge">Theme: Rip and Tear</span><span class="badge">Settings &amp; storage</span></div>

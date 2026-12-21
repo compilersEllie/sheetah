@@ -15,6 +15,7 @@
 //!   remove one probe table).
 
 pub mod key_script;
+pub mod notes_key_script;
 
 use sheetah_model::frontend::{Frontend, FrontendFeature};
 use sheetah_model::test_support::backend::{Backend, BackendFeature};

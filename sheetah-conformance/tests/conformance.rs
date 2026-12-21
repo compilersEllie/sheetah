@@ -56,6 +56,7 @@ fn probe_options() -> BackendOptions {
         name: "conformance-probe".to_owned(),
         version: "0".to_owned(),
         relative_path: "probe.sqlite".into(),
+        connection: None,
     }
 }
 

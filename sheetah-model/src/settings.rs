@@ -285,7 +285,7 @@ pub struct BackendConfig {
 /// Non-secret connection details for a remote backend. Credentials are external
 /// to the workspace config: the config names where to read them, it does not
 /// contain them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteConnectionConfig {
     pub host: String,
@@ -306,6 +306,106 @@ pub struct RemoteConnectionConfig {
 
 fn default_postgres_port() -> u16 {
     5432
+}
+
+impl RemoteConnectionConfig {
+    /// Validate that the connection config contains no inline secrets.
+    ///
+    /// Credentials must be referenced indirectly (e.g. `password_env` naming an
+    /// environment variable). Secret-like parameter keys are rejected.
+    pub fn validate_no_secrets(&self) -> Result<()> {
+        if self.host.trim().is_empty() {
+            return Err(settings_error(
+                "remote connection host must not be empty".to_string(),
+            ));
+        }
+        if self.database.trim().is_empty() {
+            return Err(settings_error(
+                "remote connection database must not be empty".to_string(),
+            ));
+        }
+        if self.user.trim().is_empty() {
+            return Err(settings_error(
+                "remote connection user must not be empty".to_string(),
+            ));
+        }
+        if let Some(env) = &self.password_env {
+            validate_env_name(env, "password_env")?;
+        }
+        if let Some(ssl_mode) = &self.ssl_mode {
+            if ssl_mode.trim().is_empty() {
+                return Err(settings_error(
+                    "remote connection ssl_mode must not be empty".to_string(),
+                ));
+            }
+            if ssl_mode.chars().any(|c| c.is_control() || c == '=') {
+                return Err(settings_error(
+                    "remote connection ssl_mode contains invalid characters".to_string(),
+                ));
+            }
+        }
+        for (key, value) in &self.params {
+            let lowered = key.trim().to_ascii_lowercase();
+            if is_secret_param_key(&lowered) {
+                return Err(settings_error(format!(
+                    "remote connection param '{key}' is not allowed; secrets must not be stored in workspace config (use an env var reference)"
+                )));
+            }
+            if value.chars().any(char::is_control) {
+                return Err(settings_error(format!(
+                    "remote connection param '{key}' contains control characters"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_env_name(value: &str, field: &str) -> Result<()> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(settings_error(format!(
+            "remote connection {field} must not be empty"
+        )));
+    }
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return Err(settings_error(format!(
+            "remote connection {field} must not be empty"
+        )));
+    };
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(settings_error(format!(
+            "remote connection {field} must be a valid environment variable name"
+        )));
+    }
+    Ok(())
+}
+
+fn is_secret_param_key(lowered: &str) -> bool {
+    matches!(
+        lowered,
+        "password"
+            | "pass"
+            | "secret"
+            | "token"
+            | "api_key"
+            | "apikey"
+            | "access_token"
+            | "refresh_token"
+            | "private_key"
+            | "credential"
+            | "credentials"
+            | "bearer"
+            | "auth"
+            | "authorization"
+    ) || lowered.contains("password")
+        || lowered.contains("secret")
+        || lowered.contains("token")
+        || lowered.contains("credential")
+        || lowered.contains("private_key")
 }
 
 /// How a remote backend synchronizes with its local cache.
@@ -364,6 +464,53 @@ pub enum CacheMode {
     Sqlite,
 }
 
+impl CacheConfig {
+    /// Default cache file for a remote backend, relative to the workspace dir.
+    pub fn default_path_for(backend_name: &str) -> PathBuf {
+        let safe = sanitize_backend_name(backend_name);
+        PathBuf::from(format!(".sheetah/cache/{safe}.sqlite"))
+    }
+
+    /// The configured cache path, or the default derived from `backend_name`.
+    pub fn resolved_path(&self, backend_name: &str) -> PathBuf {
+        self.path
+            .clone()
+            .unwrap_or_else(|| Self::default_path_for(backend_name))
+    }
+
+    pub fn validate(&self, backend_name: &str) -> Result<()> {
+        if !matches!(self.mode, CacheMode::Sqlite) {
+            return Err(settings_error(format!(
+                "backend '{backend_name}': unsupported cache mode (only sqlite is supported)"
+            )));
+        }
+        let path = self.resolved_path(backend_name);
+        if path.as_os_str().is_empty() {
+            return Err(settings_error(format!(
+                "backend '{backend_name}': cache path must not be empty"
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn sanitize_backend_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    let trimmed = out.trim_matches('_');
+    if trimmed.is_empty() {
+        "remote".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn default_backend_version() -> String {
     "0".to_string()
 }
@@ -394,7 +541,93 @@ impl BackendConfig {
             name: self.name.clone(),
             version: self.version.clone(),
             relative_path: self.relative_path.clone(),
+            connection: self.connection.clone(),
         }
+    }
+
+    /// Whether this config describes a remote/cached backend mount.
+    pub fn is_remote(&self) -> bool {
+        self.connection.is_some() || self.sync.is_some() || self.cache.is_some()
+    }
+
+    /// Default local cache path for this backend when used as a cached remote.
+    pub fn default_cache_path(&self) -> PathBuf {
+        CacheConfig::default_path_for(&self.name)
+    }
+
+    /// Resolved local cache path for this backend.
+    ///
+    /// For remote configs, a missing cache path defaults to
+    /// `.sheetah/cache/<backend-name>.sqlite`.
+    pub fn resolved_cache_path(&self) -> Option<PathBuf> {
+        if !self.is_remote() {
+            return None;
+        }
+        Some(
+            self.cache
+                .as_ref()
+                .and_then(|cache| cache.path.clone())
+                .unwrap_or_else(|| self.default_cache_path()),
+        )
+    }
+
+    /// Validate backend config invariants.
+    ///
+    /// Remote configs must not contain inline secrets and must declare a local
+    /// SQLite cache (path may be omitted to use the default).
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            return Err(settings_error("backend name must not be empty".to_string()));
+        }
+        if self.kind.trim().is_empty() {
+            return Err(settings_error(format!(
+                "backend '{}': kind must not be empty",
+                self.name
+            )));
+        }
+        if self.version.trim().is_empty() {
+            return Err(settings_error(format!(
+                "backend '{}': version must not be empty",
+                self.name
+            )));
+        }
+
+        if self.is_remote() {
+            let connection = self.connection.as_ref().ok_or_else(|| {
+                settings_error(format!(
+                    "backend '{}': remote backend config requires a connection",
+                    self.name
+                ))
+            })?;
+            connection.validate_no_secrets()?;
+
+            let cache = self.cache.as_ref().ok_or_else(|| {
+                settings_error(format!(
+                    "backend '{}': cached remote requires a cache config (mode=sqlite)",
+                    self.name
+                ))
+            })?;
+            cache.validate(&self.name)?;
+        }
+        Ok(())
+    }
+
+    /// Validate and normalize defaults for remote configs.
+    ///
+    /// Fills in a default cache path when omitted so mounted remotes always have
+    /// an explicit local cache location after normalization.
+    pub fn normalized(mut self) -> Result<Self> {
+        self.validate()?;
+        if self.is_remote() {
+            let cache = self.cache.get_or_insert(CacheConfig {
+                mode: CacheMode::Sqlite,
+                path: None,
+            });
+            if cache.path.is_none() {
+                cache.path = Some(CacheConfig::default_path_for(&self.name));
+            }
+        }
+        Ok(self)
     }
 }
 
@@ -499,6 +732,15 @@ impl NoteStoreKind {
     }
 }
 
+/// Per-user bookmark/pin state stored in the workspace config file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NoteUserState {
+    pub bookmarked: Vec<String>,
+    pub pinned: Vec<String>,
+    pub unpinned_bookmarks: Vec<String>,
+}
+
 /// Notes vault location and the last-opened note within it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -511,6 +753,10 @@ pub struct NotesSettings {
     /// Uid (hyphenated UUID string) of the last selected note, restored on
     /// launch when it still exists in the vault. `None` until a note is opened.
     pub last_opened: Option<String>,
+    /// Per-user note bookmark/pin state keyed by local user name. Stored in
+    /// the workspace config file so bookmark state syncs across devices.
+    #[serde(default)]
+    pub user_state: std::collections::BTreeMap<String, NoteUserState>,
 }
 
 impl Default for NotesSettings {
@@ -519,6 +765,31 @@ impl Default for NotesSettings {
             store: NoteStoreKind::default(),
             vault_path: PathBuf::from(DEFAULT_NOTES_ROOT),
             last_opened: None,
+            user_state: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl NotesSettings {
+    /// Local user key for per-user workspace note state.
+    pub fn local_user_key() -> String {
+        std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "user".to_owned())
+    }
+
+    pub fn note_user_state(&self, user: &str) -> NoteUserState {
+        self.user_state.get(user).cloned().unwrap_or_default()
+    }
+
+    pub fn set_note_user_state(&mut self, user: String, state: NoteUserState) {
+        if state.bookmarked.is_empty()
+            && state.pinned.is_empty()
+            && state.unpinned_bookmarks.is_empty()
+        {
+            self.user_state.remove(&user);
+        } else {
+            self.user_state.insert(user, state);
         }
     }
 }
@@ -860,6 +1131,29 @@ pub struct NotesKeybindings {
     pub quick_switch: KeyChord,
     pub full_text_search: KeyChord,
     pub new_note: KeyChord,
+    /// Open a random visible note (notes list mode).
+    #[serde(default = "NotesKeybindings::default_random_note")]
+    pub random_note: KeyChord,
+    /// Toggle the bookmarked tag on the selected note (notes list mode).
+    #[serde(default = "NotesKeybindings::default_toggle_bookmark")]
+    pub toggle_bookmark: KeyChord,
+    /// Toggle pin for the selected note on this device (notes list mode).
+    #[serde(default = "NotesKeybindings::default_toggle_pin")]
+    pub toggle_pin: KeyChord,
+}
+
+impl NotesKeybindings {
+    fn default_random_note() -> KeyChord {
+        KeyChord::plain("r")
+    }
+
+    fn default_toggle_bookmark() -> KeyChord {
+        KeyChord::plain("b")
+    }
+
+    fn default_toggle_pin() -> KeyChord {
+        KeyChord::plain("p")
+    }
 }
 
 impl Default for NotesKeybindings {
@@ -869,6 +1163,9 @@ impl Default for NotesKeybindings {
             quick_switch: KeyChord::ctrl("p"),
             full_text_search: KeyChord::ctrl("f"),
             new_note: KeyChord::plain("n"),
+            random_note: Self::default_random_note(),
+            toggle_bookmark: Self::default_toggle_bookmark(),
+            toggle_pin: Self::default_toggle_pin(),
         }
     }
 }
@@ -1220,35 +1517,106 @@ pub struct Keybindings {
 
 /// Where a settings change should be persisted by the frontend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Used by frontend wiring (command-driven settings persistence) in follow-up.
 pub enum SettingsScope {
-    /// Write to the global settings file.
+    /// Global (user) settings: separate small local undo stack, not backed up,
+    /// not collaborator-synced; may sync across the same user's devices.
     Global,
-    /// Write to the workspace settings overlay/config.
+    /// Workspace settings: recorded in workspace undo history and shared/synced
+    /// as part of the workspace.
     Workspace,
 }
 
-/// Settings mutation command. Applied by frontends; intentionally not recorded in
-/// spreadsheet undo/redo history and not sent to peers.
+/// A settings mutation. The scope controls persistence/undo/sync routing.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SettingsCommand {
+pub struct SettingsCommand {
+    pub scope: SettingsScope,
+    pub action: SettingsAction,
+}
+
+/// Settings mutation action (scope is carried by [`SettingsCommand`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsAction {
     SetBinding { id: BindingId, chord: KeyChord },
     ResetBinding { id: BindingId },
     ResetAllBindings,
 }
 
 impl Settings {
-    /// Apply a settings command in-memory. Persistence is the caller's
-    /// responsibility (global/workspace file) and is intentionally outside the
-    /// spreadsheet undo/redo history.
-    pub fn apply_settings_command(&mut self, command: SettingsCommand) {
-        match command {
-            SettingsCommand::SetBinding { id, chord } => {
-                self.keybindings.set_binding_by_id(id, chord)
+    /// Apply a settings mutation in-memory. Routing/persistence/undo is decided
+    /// by the caller from `command.scope` (workspace => workspace history/sync;
+    /// global => local global settings undo stack, user-device sync only).
+    pub fn apply_settings_command(&mut self, command: &SettingsCommand) {
+        match &command.action {
+            SettingsAction::SetBinding { id, chord } => {
+                self.keybindings.set_binding_by_id(*id, chord.clone())
             }
-            SettingsCommand::ResetBinding { id } => self.keybindings.reset_binding_by_id(id),
-            SettingsCommand::ResetAllBindings => self.keybindings = Keybindings::default(),
+            SettingsAction::ResetBinding { id } => self.keybindings.reset_binding_by_id(*id),
+            SettingsAction::ResetAllBindings => self.keybindings = Keybindings::default(),
         }
+    }
+}
+
+/// Small local-only undo stack for global settings edits (misclick/cat recovery).
+/// Not backed up and not collaborator-synced.
+#[derive(Clone, Debug)]
+pub struct SettingsUndoHistory {
+    undo: Vec<Keybindings>,
+    redo: Vec<Keybindings>,
+    limit: usize,
+}
+
+impl Default for SettingsUndoHistory {
+    fn default() -> Self {
+        Self {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            limit: 50,
+        }
+    }
+}
+
+impl SettingsUndoHistory {
+    pub fn push(&mut self, before: Keybindings) {
+        self.redo.clear();
+        self.undo.push(before);
+        if self.undo.len() > self.limit {
+            let drop = self.undo.len() - self.limit;
+            self.undo.drain(0..drop);
+        }
+    }
+
+    pub fn undo(&mut self, current: &mut Keybindings) -> bool {
+        let Some(previous) = self.undo.pop() else {
+            return false;
+        };
+        let now = std::mem::replace(current, previous);
+        self.redo.push(now);
+        true
+    }
+
+    pub fn redo(&mut self, current: &mut Keybindings) -> bool {
+        let Some(next) = self.redo.pop() else {
+            return false;
+        };
+        let now = std::mem::replace(current, next);
+        self.undo.push(now);
+        true
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.undo.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.undo.is_empty()
     }
 }
 

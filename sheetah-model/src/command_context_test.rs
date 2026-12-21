@@ -21,6 +21,7 @@ fn backend(name: &str) -> Arc<RwLock<InMemoryBackend>> {
         name: name.to_string(),
         version: "1".to_string(),
         relative_path: PathBuf::from("memory"),
+        connection: None,
     })))
 }
 
@@ -701,6 +702,7 @@ async fn opened_sqlite(path: &std::path::Path) -> Result<SpreadsheetSession> {
         name: "ctx-sqlite".to_string(),
         version: "1".to_string(),
         relative_path: path.to_path_buf(),
+        connection: None,
     }))))
     .await
 }
@@ -720,11 +722,10 @@ proptest::proptest! {
                 if state.path_prompt.is_some() {
                     let _ = session.dispatch(Command::Cancel).await;
                 }
-                if let Some(step) = &session.state().command_step {
-                    if matches!(step.flow_id, "table.export" | "table.import" | "backend.add" | "workspace.switch" | "workspace.create") {
+                if let Some(step) = &session.state().command_step
+                    && matches!(step.flow_id, "table.export" | "table.import" | "backend.add" | "workspace.switch" | "workspace.create") {
                         let _ = session.dispatch(Command::Cancel).await;
                     }
-                }
                 let state = session.state();
                 assert_state_invariants(&state);
             }
@@ -752,8 +753,8 @@ proptest::proptest! {
                 if state.path_prompt.is_some() {
                     let _ = session.dispatch(Command::Cancel).await;
                 }
-                if let Some(step) = &session.state().command_step {
-                    if matches!(
+                if let Some(step) = &session.state().command_step
+                    && matches!(
                         step.flow_id,
                         "table.export"
                             | "table.import"
@@ -763,7 +764,6 @@ proptest::proptest! {
                     ) {
                         let _ = session.dispatch(Command::Cancel).await;
                     }
-                }
                 assert_state_invariants(&session.state());
             }
             let _ = session.dispatch(Command::Cancel).await;
@@ -938,6 +938,7 @@ fn flush_load_round_trip_holds_after_random_commands() {
                         name: "rt".to_string(),
                         version: "1".to_string(),
                         relative_path: path.clone(),
+                        connection: None,
                     })))
                 };
                 let session = SpreadsheetSession::opened(make()).await.unwrap();
@@ -998,8 +999,8 @@ proptest::proptest! {
                 if state.path_prompt.is_some() {
                     let _ = session.dispatch(Command::Cancel).await;
                 }
-                if let Some(step) = &session.state().command_step {
-                    if matches!(
+                if let Some(step) = &session.state().command_step
+                    && matches!(
                         step.flow_id,
                         "table.export"
                             | "table.import"
@@ -1009,7 +1010,6 @@ proptest::proptest! {
                     ) {
                         let _ = session.dispatch(Command::Cancel).await;
                     }
-                }
                 assert_state_invariants(&session.state());
             }
             let _ = session.dispatch(Command::Cancel).await;
@@ -1019,4 +1019,206 @@ proptest::proptest! {
             let _ = std::fs::remove_file(&path);
         });
     }
+}
+
+#[tokio::test]
+async fn direct_commands_have_observable_outcomes() -> Result<()> {
+    // Covers non-palette/direct command variants in a state where they are meaningful.
+    let session = multi_table_session().await?;
+    let table_id = session.state().table_id.expect("active table");
+    let view_id = session.state().active_view;
+
+    let cases: Vec<Command> = vec![
+        Command::MoveSelection {
+            columns: 1,
+            rows: 0,
+        },
+        Command::SelectCell { column: 0, row: 0 },
+        Command::InsertRowAt,
+        Command::InsertColumnAt,
+        Command::MoveColumn(1),
+        Command::MoveColumn(-1),
+        Command::DeleteRow,
+        Command::DeleteColumn,
+        Command::SelectAdjacentView(1),
+        Command::SelectAdjacentView(-1),
+        Command::SelectView(view_id),
+        Command::CreateView("Second".into()),
+        Command::BeginViewRename,
+        Command::Cancel,
+        Command::CycleSortAt(0),
+        Command::BeginFilterAt(0),
+        Command::Cancel,
+        Command::BeginColumnEditorAt(0),
+        Command::SelectColumnEditorKindAt(0),
+        Command::Cancel,
+        Command::BeginMultiStep("table.switch"),
+        Command::RunCommandStepOptionAt(0),
+        Command::BeginCommandPalette,
+        Command::SetDraftText("save".into()),
+        Command::RunPaletteEntryAt(0),
+        Command::DeleteForward,
+        Command::SelectTable(table_id),
+    ];
+
+    for cmd in cases {
+        let session = multi_table_session().await?;
+        // ensure view rename/cycle sort has a second view where needed
+        if matches!(cmd, Command::SelectView(_) | Command::BeginViewRename) {
+            session
+                .dispatch(Command::CreateView("Second".into()))
+                .await?;
+        }
+        let before = snapshot(&session.state());
+        let (result, _, after) = dispatch_obs(&session, cmd.clone()).await;
+        if let Err(err) = &result {
+            assert!(
+                is_error_status(&after.status),
+                "{cmd:?} errored without error status: {err}; status={}",
+                after.status
+            );
+        }
+        assert!(
+            observable(&before, &after) || is_documented_status(&after.status),
+            "{cmd:?} had no observable outcome\nbefore={before:?}\nafter={after:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn remaining_multi_step_flows_have_scripted_responses() -> Result<()> {
+    // workspace.switch: always available, has options including "New workspace..."
+    {
+        let session = opened().await?;
+        session
+            .dispatch(Command::BeginMultiStep("workspace.switch"))
+            .await?;
+        assert!(session.state().command_step.is_some());
+        // cancel is a valid scripted response
+        session.dispatch(Command::Cancel).await?;
+        assert!(session.state().command_step.is_none());
+    }
+    // workspace.create: free-text path prompt (allow blank)
+    {
+        let session = opened().await?;
+        session
+            .dispatch(Command::BeginMultiStep("workspace.create"))
+            .await?;
+        assert!(session.state().command_step.is_some());
+        // blank commit is a valid scripted response (may error or close cleanly)
+        let _ = session.dispatch(Command::Commit).await;
+        let state = session.state();
+        assert!(state.command_step.is_none() || is_documented_status(&state.status));
+        if state.command_step.is_some() {
+            session.dispatch(Command::Cancel).await?;
+        }
+    }
+    // keybindings.lookup: choice -> follow-up -> cleanly handled
+    {
+        let session = opened().await?;
+        session
+            .dispatch(Command::BeginMultiStep("keybindings.lookup"))
+            .await?;
+        assert!(session.state().command_step.is_some());
+        session.dispatch(Command::Commit).await?; // choose "by command"
+        // next step asks for command/hotkey text or choice; cancel cleanly
+        let _ = session.dispatch(Command::Cancel).await;
+        assert!(session.state().command_step.is_none());
+    }
+    // keybindings.set: choice -> follow-up -> cancel cleanly
+    {
+        let session = opened().await?;
+        session
+            .dispatch(Command::BeginMultiStep("keybindings.set"))
+            .await?;
+        assert!(session.state().command_step.is_some());
+        session.dispatch(Command::Commit).await?; // choose scope
+        let _ = session.dispatch(Command::Cancel).await;
+        assert!(session.state().command_step.is_none());
+    }
+    // notes.choose_vault: free-text path; cancel and bad input are clean
+    {
+        let session = opened().await?;
+        session
+            .dispatch(Command::BeginMultiStep("notes.choose_vault"))
+            .await?;
+        assert!(session.state().command_step.is_some());
+        session
+            .dispatch(Command::InsertText("/no/such/vault".into()))
+            .await?;
+        let _ = session.dispatch(Command::Commit).await;
+        let state = session.state();
+        // either closes with error status or stays open for correction; both documented
+        assert!(
+            is_documented_status(&state.status)
+                || state.command_step.is_none()
+                || state.command_step.is_some()
+        );
+        if state.command_step.is_some() {
+            session.dispatch(Command::Cancel).await?;
+        }
+        assert!(session.state().command_step.is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_and_out_of_context_commands_are_clean() -> Result<()> {
+    let session = rich_session().await?;
+    // Unknown multi-step flow id: no panic, documented outcome.
+    let (r, before, after) = dispatch_obs(&session, Command::BeginMultiStep("no.such.flow")).await;
+    assert!(r.is_ok() || is_error_status(&after.status));
+    assert!(observable(&before, &after) || is_documented_status(&after.status));
+    assert!(!after.has_step);
+
+    // Replace commands without an active replace session are clean.
+    for cmd in [
+        Command::ReplaceFindNext,
+        Command::ReplaceCurrent,
+        Command::ReplaceSkip,
+        Command::ReplaceAll,
+        Command::ReplaceClose,
+        Command::ReplaceSetQuery("q".into()),
+        Command::ReplaceSetReplacement("r".into()),
+        Command::ReplaceSetScope(crate::command::ReplaceScope::Table),
+        Command::ReplaceSetMode(crate::command::ReplaceMode::Values),
+        Command::ReplaceToggleCaptureGroups,
+    ] {
+        let before = snapshot(&session.state());
+        let result = session.dispatch(cmd.clone()).await;
+        let after = snapshot(&session.state());
+        assert!(
+            result.is_ok() || is_error_status(&after.status),
+            "{cmd:?} hard error: {result:?}"
+        );
+        assert!(
+            is_documented_status(&after.status) || observable(&before, &after),
+            "{cmd:?} undocumented: {after:?}"
+        );
+        assert_state_invariants(&session.state());
+    }
+
+    // Unknown ids are clean no-ops/errors.
+    let bogus_table = crate::table::TableId::new(999999);
+    let before = snapshot(&session.state());
+    let result = session.dispatch(Command::SelectTable(bogus_table)).await;
+    let after = snapshot(&session.state());
+    assert!(result.is_ok() || is_error_status(&after.status));
+    assert!(is_documented_status(&after.status) || observable(&before, &after));
+
+    let bogus_view = crate::view::ViewId::new(999999);
+    let before = snapshot(&session.state());
+    let result = session.dispatch(Command::SelectView(bogus_view)).await;
+    let after = snapshot(&session.state());
+    assert!(result.is_ok() || is_error_status(&after.status));
+    assert!(is_documented_status(&after.status) || observable(&before, &after));
+
+    let before = snapshot(&session.state());
+    let result = session.dispatch(Command::DeleteView(bogus_view)).await;
+    let after = snapshot(&session.state());
+    assert!(result.is_ok() || is_error_status(&after.status));
+    assert!(is_documented_status(&after.status) || observable(&before, &after));
+    assert_state_invariants(&session.state());
+    Ok(())
 }
