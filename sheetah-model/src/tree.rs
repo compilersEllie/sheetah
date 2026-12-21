@@ -1353,6 +1353,18 @@ impl TreePersistence {
                     continue;
                 };
                 let label = (!cell(3).is_empty()).then_some(cell(3));
+                for endpoint in [&from, &to] {
+                    if tree.node(endpoint).is_none() {
+                        let provision = match endpoint {
+                            NodeId::Backend(name) => Some((name.clone(), NodeKind::Backend)),
+                            NodeId::Vault(name) => Some((name.clone(), NodeKind::Vault)),
+                            _ => None,
+                        };
+                        if let Some((name, kind)) = provision {
+                            let _ = tree.restore_node(None, name, kind, endpoint.clone(), None);
+                        }
+                    }
+                }
                 if tree.node(&from).is_none() || tree.node(&to).is_none() {
                     warnings.push(format!("link {from} -> {to}: an endpoint is missing"));
                     continue;

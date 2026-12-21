@@ -215,3 +215,153 @@ proptest::proptest! {
         });
     }
 }
+
+#[cfg(feature = "backend-sqlite")]
+#[test]
+fn random_tree_command_sequences_preserve_invariants_sqlite() {
+    use crate::backends::sqlite::SqliteBackend;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    rt.block_on(async move {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!(
+            "sheetah-ws-fuzz-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let backend = Arc::new(RwLock::new(SqliteBackend::new(BackendOptions {
+            name: "ws-sqlite".to_string(),
+            version: "1".to_string(),
+            relative_path: path.clone(),
+            connection: None,
+        })));
+        let spreadsheet = SpreadsheetSession::opened(backend.clone())
+            .await
+            .expect("open sqlite spreadsheet");
+        let notes = NotesSession::opened(Arc::new(RwLock::new(InMemoryNoteStore::new())))
+            .await
+            .expect("open notes");
+        let mut ws = WorkspaceSession::persisted(spreadsheet, notes, backend.clone());
+        ws.open_tree().await.expect("open tree");
+
+        let _ = ws
+            .dispatch(Command::Tree(TreeCommand::AddBackend {
+                name: "local".into(),
+            }))
+            .await;
+        let _ = ws
+            .dispatch(Command::Tree(TreeCommand::AddVault {
+                name: "notes".into(),
+            }))
+            .await;
+        let _ = ws
+            .dispatch(Command::Tree(TreeCommand::CreateDirectory {
+                parent: NodeId::Backend("local".into()),
+                name: "dir".into(),
+            }))
+            .await;
+
+        let mut known: Vec<NodeId> = vec![
+            NodeId::Backend("local".into()),
+            NodeId::Vault("notes".into()),
+        ];
+        let mut x: u64 = 0xC0FFEE;
+        for _ in 0..60 {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let pick = |x: u64, len: usize| (x as usize) % len.max(1);
+            let a = known[pick(x, known.len())].clone();
+            let b = known[pick(x >> 8, known.len())].clone();
+            let cmd = match (x >> 32) % 11 {
+                0 => Command::Tree(TreeCommand::AddBackend {
+                    name: format!("b{}", x % 5),
+                }),
+                1 => Command::Tree(TreeCommand::CreateDirectory {
+                    parent: a.clone(),
+                    name: format!("d{}", x % 7),
+                }),
+                2 => Command::Tree(TreeCommand::Rename {
+                    node: a.clone(),
+                    name: format!("r{}", x % 7),
+                }),
+                3 => Command::Tree(TreeCommand::Move {
+                    node: a.clone(),
+                    parent: b.clone(),
+                }),
+                4 => Command::Tree(TreeCommand::Remove { node: a.clone() }),
+                5 => Command::Tree(TreeCommand::Link {
+                    from: a.clone(),
+                    to: b.clone(),
+                    kind: NodeLinkKind::Link,
+                }),
+                6 => Command::Tree(TreeCommand::Unlink {
+                    from: a.clone(),
+                    to: b.clone(),
+                }),
+                7 => Command::Tree(TreeCommand::AttachTable {
+                    parent: a.clone(),
+                    table: TableId::new(((x % 3) + 1) as u128),
+                    name: format!("t{}", x % 5),
+                }),
+                8 => Command::Tree(TreeCommand::AttachNote {
+                    parent: a.clone(),
+                    note: NoteUid::from_u128((x % 3) as u128 + 1),
+                    name: format!("n{}", x % 5),
+                }),
+                // Mix in spreadsheet commands through WorkspaceSession dispatch.
+                9 => Command::AddRow,
+                _ => Command::MoveSelection {
+                    rows: (x % 3) as i32 - 1,
+                    columns: (x % 3) as i32 - 1,
+                },
+            };
+            let _ = ws.dispatch(cmd).await;
+
+            // refresh known ids
+            known.clear();
+            let mut q = std::collections::VecDeque::new();
+            for r in ws.tree().roots() {
+                q.push_back(r.clone());
+            }
+            while let Some(id) = q.pop_front() {
+                if let Some(n) = ws.tree().node(&id) {
+                    for c in &n.children {
+                        q.push_back(c.clone());
+                    }
+                    known.push(id);
+                }
+            }
+            if known.is_empty() {
+                known.push(NodeId::Backend("local".into()));
+            }
+            assert_tree_invariants(ws.tree());
+            let _ = ws.take_tree_deltas();
+        }
+
+        // Reload from persisted tree and confirm invariants hold.
+        // Links to non-persisted nodes (tables/notes not yet re-synced) may be
+        // skipped with warnings; structural invariants must still hold.
+        let spreadsheet2 = SpreadsheetSession::opened(backend.clone())
+            .await
+            .expect("reopen sqlite spreadsheet");
+        let notes2 = NotesSession::opened(Arc::new(RwLock::new(InMemoryNoteStore::new())))
+            .await
+            .expect("reopen notes");
+        let mut ws2 = WorkspaceSession::persisted(spreadsheet2, notes2, backend.clone());
+        let warnings = ws2.open_tree().await.expect("reload tree");
+        for w in &warnings {
+            assert!(
+                w.contains("endpoint is missing") || w.contains("missing"),
+                "unexpected reload warning: {w}"
+            );
+        }
+        assert_tree_invariants(ws2.tree());
+
+        let _ = std::fs::remove_file(path);
+    });
+}
