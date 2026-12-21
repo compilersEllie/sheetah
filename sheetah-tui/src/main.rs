@@ -2578,7 +2578,6 @@ mod tests {
         Ok(())
     }
 
-
     #[tokio::test]
     async fn notes_choose_vault_live_reloads_tui_store() -> Result<(), Box<dyn Error>> {
         let old_root = temp_notes_dir();
@@ -2658,7 +2657,6 @@ mod tests {
         );
         Ok(())
     }
-
 
     #[tokio::test]
     async fn notes_keybindings_respect_configured_quick_switch() -> Result<(), Box<dyn Error>> {
@@ -2782,7 +2780,6 @@ mod tests {
         );
         Ok(())
     }
-
 
     #[test]
     fn vault_watcher_ticks_on_markdown_changes_only() {
