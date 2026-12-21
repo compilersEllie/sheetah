@@ -140,7 +140,7 @@ jobs:
       run: rustup component add clippy
     - name: Clippy
       if: steps.changes.outputs.code == 'true'
-      run: cargo clippy --locked --all-features -- -D warnings
+      run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
     - name: Run tests
       if: steps.changes.outputs.code == 'true'

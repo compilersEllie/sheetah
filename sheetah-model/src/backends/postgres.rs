@@ -741,16 +741,16 @@ mod tests {
 
     fn test_connection_config() -> Option<BackendOptions> {
         // Preferred: full URL for CI/dev convenience.
-        if let Ok(url) = std::env::var("SHEETAH_TEST_POSTGRES_URL") {
-            if !url.trim().is_empty() {
-                return Some(BackendOptions {
-                    name: "pg-test".to_string(),
-                    version: "0".to_string(),
-                    relative_path: ".sheetah/cache/pg-test.sqlite".into(),
-                    // No config needed; setup() will use SHEETAH_TEST_POSTGRES_URL.
-                    connection: None,
-                });
-            }
+        if let Ok(url) = std::env::var("SHEETAH_TEST_POSTGRES_URL")
+            && !url.trim().is_empty()
+        {
+            return Some(BackendOptions {
+                name: "pg-test".to_string(),
+                version: "0".to_string(),
+                relative_path: ".sheetah/cache/pg-test.sqlite".into(),
+                // No config needed; setup() will use SHEETAH_TEST_POSTGRES_URL.
+                connection: None,
+            });
         }
         // Alternate: structured config + password env (exercises config path).
         let host = std::env::var("SHEETAH_TEST_POSTGRES_HOST").ok()?;
