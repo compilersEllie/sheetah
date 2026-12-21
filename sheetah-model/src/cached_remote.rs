@@ -93,6 +93,53 @@ fn row_index_for_field(table: &crate::table::Table, field_id: u32) -> Option<Ind
         .map(|ix| Index::new(ix as u32))
 }
 
+fn values_equal(a: &crate::value::Values2D, b: &crate::value::Values2D) -> bool {
+    if a.columns().raw() != b.columns().raw() || a.rows().raw() != b.rows().raw() {
+        return false;
+    }
+    for row in 0..a.rows().raw() {
+        for col in 0..a.columns().raw() {
+            let i = Index::new(col);
+            let r = Index::new(row);
+            let av = a.get(i, r).map(|v| v.bytes());
+            let bv = b.get(i, r).map(|v| v.bytes());
+            if av.ok() != bv.ok() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+async fn table_values<C: Backend>(
+    cache: &C,
+    id: TableId,
+    table: &crate::table::Table,
+) -> Result<crate::value::Values2D> {
+    let dims = table.dims();
+    let view = crate::editor::View {
+        table: id,
+        cursor: Pos::default(),
+        window: crate::editor::Rect {
+            start: Pos::default(),
+            columns: dims.column,
+            rows: dims.row,
+        },
+        text_start: 0,
+        text_length: 0,
+        selected: Vec::new(),
+        shape: table.shape.clone(),
+    };
+    let data = cache.get_data(&view).await?;
+    let mut values = Vec::with_capacity(data.len());
+    for row in 0..data.rows().raw() {
+        for col in 0..data.columns().raw() {
+            values.push(data.get(Index::new(col), Index::new(row)).cloned());
+        }
+    }
+    crate::value::Values2D::new(data.columns(), data.rows(), values)
+}
+
 /// Apply a whole-backend snapshot into `cache` using row-level keep-both.
 ///
 /// v0 behavior (conservative, never silently overwrite):
@@ -129,6 +176,13 @@ pub async fn apply_snapshot_keep_both<C: Backend>(
                         "schema drift: column layout differs; kept local table (row merge skipped)"
                             .to_string(),
                 });
+                continue;
+            }
+            // Fast path: identical shape+data => no-op.
+            if local.shape == table_snapshot.table.shape
+                && let Ok(local_data) = table_values(cache, id, &local).await
+                && values_equal(&local_data, &table_snapshot.data)
+            {
                 continue;
             }
             let local_rows: HashSet<u32> = local.shape.rows.order().iter().copied().collect();
