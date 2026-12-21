@@ -4749,50 +4749,6 @@ impl SpreadsheetSession {
                 }
                 self.apply_filter().await
             }
-            ReplayAction::ReplaceCells {
-                query,
-                replacement,
-                scope,
-                mode,
-                regex_capture_groups,
-            } => {
-                let session = ReplaceSession {
-                    query: query.clone(),
-                    replacement: replacement.clone(),
-                    scope: *scope,
-                    mode: *mode,
-                    regex_capture_groups: *regex_capture_groups,
-                    current: None,
-                    match_count: 0,
-                    status: String::new(),
-                };
-                self.replace_all_in_active_table(&session).await.map(|_| ())
-            }
-            ReplayAction::ReplaceCurrentCell {
-                query,
-                replacement,
-                mode,
-                regex_capture_groups,
-                column,
-                row,
-            } => {
-                let session = ReplaceSession {
-                    query: query.clone(),
-                    replacement: replacement.clone(),
-                    scope: crate::command::ReplaceScope::Next,
-                    mode: *mode,
-                    regex_capture_groups: *regex_capture_groups,
-                    current: None,
-                    match_count: 0,
-                    status: String::new(),
-                };
-                let hit = CellHit {
-                    column: *column,
-                    row: *row,
-                    text: String::new(),
-                };
-                self.replace_one_hit(&session, &hit).await
-            }
             ReplayAction::SetColumnWidth { column, width } => {
                 self.set_column_width(*column, *width).await;
                 Ok(())
@@ -5552,47 +5508,6 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
             1,
         ),
         Command::DeleteView(id) => existing(ReplayAction::DeleteView { id: *id }, Guard::All, 1),
-        Command::ReplaceAll => {
-            let replace = state.replace.as_ref()?;
-            if replace.query.is_empty() {
-                return None;
-            }
-            if matches!(replace.scope, crate::command::ReplaceScope::Workspace) {
-                // Workspace replace can touch multiple tables; the single-table
-                // snapshot history cannot restore them atomically.
-                return None;
-            }
-            existing(
-                ReplayAction::ReplaceCells {
-                    query: replace.query.clone(),
-                    replacement: replace.replacement.clone(),
-                    scope: replace.scope,
-                    mode: replace.mode,
-                    regex_capture_groups: replace.regex_capture_groups,
-                },
-                Guard::Data,
-                1,
-            )
-        }
-        Command::ReplaceCurrent => {
-            let replace = state.replace.as_ref()?;
-            if replace.query.is_empty() {
-                return None;
-            }
-            let hit = replace.current.as_ref()?;
-            existing(
-                ReplayAction::ReplaceCurrentCell {
-                    query: replace.query.clone(),
-                    replacement: replace.replacement.clone(),
-                    mode: replace.mode,
-                    regex_capture_groups: replace.regex_capture_groups,
-                    column: hit.column,
-                    row: hit.row,
-                },
-                Guard::Data,
-                1,
-            )
-        }
         Command::Commit => match state.input_mode() {
             InputMode::Editing => existing(
                 ReplayAction::CommitEdit {
