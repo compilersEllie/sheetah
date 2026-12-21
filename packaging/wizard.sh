@@ -205,7 +205,7 @@ banner "Sheetah release setup"
 # ── Stage 1: GitHub Actions permissions (cog + cargo-dist) ────────────────
 stage "GitHub Actions permissions"
 say "release-manual opens release PR; publish tags + publishes; generated release uploads binaries."
-open_url "https://github.com/compilersEllie/sheetah/settings/actions"
+open_url "https://github.com/mimirsystems/sheetah/settings/actions"
 step "Under 'Workflow permissions', choose 'Read and write permissions'."
 step "Allow GitHub Actions to create pull requests if prompted."
 step "If you want auto-merge: repo Settings -> General -> Pull Requests -> Allow auto-merge."
