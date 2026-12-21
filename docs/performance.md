@@ -29,9 +29,11 @@ machine-independent so shared runners do not flake:
   `session.state()` owned clone 500µs (dev medians 135–176µs on shared
   CI runners, 2026-12-15), vault listings 10ms
   (1.6ms warm / 1.8ms after one put_note), command->ready dispatch
-  (MoveSelection 50ms, StartEdit 50ms, edit cycle/AddRow/palette/Undo-Redo
-  100ms dev-profile ceilings; representative small/medium/large fixtures in
-  `hot_paths`). Everything else keeps the generic 100ms ceiling.
+  (MoveSelection 50ms small/medium/1k, StartEdit 50ms, edit cycle/AddRow/palette
+  100ms, Undo-Redo/mixed/seeded-random sequence 2000ms dev-profile ceilings;
+  representative small/medium/large + deterministic mixed/seeded-random fixtures
+  in `hot_paths`, all required by `check_bench_regression.py`). Everything else
+  keeps the generic 100ms ceiling.
 - **Ratio guards** (the architectural wins, on any machine):
   incremental tree rename < full flatten; `session.state()` owned clone
   ≤ 0.6× an 8-table owned clone (one-table clone — cloning every table

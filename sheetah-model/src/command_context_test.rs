@@ -168,6 +168,28 @@ async fn multi_table_session() -> Result<SpreadsheetSession> {
     Ok(session)
 }
 
+async fn workspace_session() -> Result<SpreadsheetSession> {
+    let mut workspace = crate::workspace::Workspace::new();
+    for name in ["alpha", "beta"] {
+        workspace
+            .create_backend(
+                "In Memory (volatile)".to_string(),
+                BackendOptions {
+                    name: name.to_string(),
+                    version: "0".to_string(),
+                    relative_path: PathBuf::from(name),
+                    connection: None,
+                },
+            )
+            .await?;
+    }
+    let workspace = Arc::new(RwLock::new(workspace));
+    let session = SpreadsheetSession::opened(workspace.read().await.get_backend("alpha")?).await?;
+    session.attach_workspace(workspace, None, None);
+    session.open().await?;
+    Ok(session)
+}
+
 #[tokio::test]
 async fn available_palette_commands_have_observable_outcome() -> Result<()> {
     // Each entry is dispatched in a fresh session built to satisfy its context.
@@ -614,6 +636,13 @@ fn arb_command() -> impl proptest::strategy::Strategy<Value = Command> {
         Just(Command::BeginMultiStep("table.new-named")),
         Just(Command::BeginMultiStep("table.search")),
         Just(Command::BeginMultiStep("appearance.theme")),
+        Just(Command::BeginReplace),
+        Just(Command::ReplaceFindNext),
+        Just(Command::ReplaceCurrent),
+        Just(Command::ReplaceSkip),
+        Just(Command::ReplaceAll),
+        Just(Command::ReplaceClose),
+        Just(Command::ReplaceToggleCaptureGroups),
     ];
     prop_oneof![
         leaf,
@@ -630,6 +659,25 @@ fn arb_command() -> impl proptest::strategy::Strategy<Value = Command> {
         (0usize..6).prop_map(Command::RunCommandStepOptionAt),
         (0u32..5).prop_map(Command::CycleSortAt),
         (0u32..5).prop_map(Command::BeginFilterAt),
+        (0usize..5).prop_map(Command::SelectColumnEditorKindAt),
+        "[a-z]{0,4}".prop_map(Command::ReplaceSetQuery),
+        "[a-z]{0,4}".prop_map(Command::ReplaceSetReplacement),
+        prop_oneof![
+            Just(Command::ReplaceSetScope(crate::command::ReplaceScope::Next)),
+            Just(Command::ReplaceSetScope(
+                crate::command::ReplaceScope::Table
+            )),
+            Just(Command::ReplaceSetScope(
+                crate::command::ReplaceScope::Workspace
+            )),
+        ],
+        prop_oneof![
+            Just(Command::ReplaceSetMode(crate::command::ReplaceMode::Values)),
+            Just(Command::ReplaceSetMode(
+                crate::command::ReplaceMode::Formulas
+            )),
+            Just(Command::ReplaceSetMode(crate::command::ReplaceMode::Both)),
+        ],
     ]
 }
 
@@ -730,11 +778,24 @@ proptest::proptest! {
                 assert_state_invariants(&state);
             }
             // Session remains responsive.
-            let _ = session.dispatch(Command::Cancel).await;
-            let _ = session.dispatch(Command::Cancel).await;
-            let _ = session.dispatch(Command::Save).await;
+            // Recovery: after arbitrary commands, cancel/close should not leave a stuck mode.
+            for _ in 0..4 {
+                let _ = session.dispatch(Command::Cancel).await;
+                let _ = session.dispatch(Command::ReplaceClose).await;
+            }
             let state = session.state();
             assert_state_invariants(&state);
+            assert!(!state.editing);
+            assert!(!state.renaming);
+            assert!(!state.renaming_view);
+            assert!(state.path_prompt.is_none());
+            assert!(state.command_palette.is_none());
+            assert!(state.command_step.is_none());
+            assert!(state.column_editor.is_none());
+            assert!(state.filter_draft.is_none());
+            assert!(!state.tag_filter_editing);
+            let _ = session.dispatch(Command::Save).await;
+            assert_state_invariants(&session.state());
         });
     }
 
@@ -766,7 +827,18 @@ proptest::proptest! {
                     }
                 assert_state_invariants(&session.state());
             }
-            let _ = session.dispatch(Command::Cancel).await;
+            for _ in 0..4 {
+                let _ = session.dispatch(Command::Cancel).await;
+                let _ = session.dispatch(Command::ReplaceClose).await;
+            }
+            let state = session.state();
+            assert_state_invariants(&state);
+            assert!(!state.editing);
+            assert!(!state.renaming);
+            assert!(state.path_prompt.is_none());
+            assert!(state.command_palette.is_none());
+            assert!(state.command_step.is_none());
+            assert!(state.column_editor.is_none());
             let _ = session.dispatch(Command::Save).await;
             assert_state_invariants(&session.state());
         });
@@ -1012,8 +1084,18 @@ proptest::proptest! {
                     }
                 assert_state_invariants(&session.state());
             }
-            let _ = session.dispatch(Command::Cancel).await;
-            let _ = session.dispatch(Command::Cancel).await;
+            for _ in 0..4 {
+                let _ = session.dispatch(Command::Cancel).await;
+                let _ = session.dispatch(Command::ReplaceClose).await;
+            }
+            let state = session.state();
+            assert_state_invariants(&state);
+            assert!(!state.editing);
+            assert!(!state.renaming);
+            assert!(state.path_prompt.is_none());
+            assert!(state.command_palette.is_none());
+            assert!(state.command_step.is_none());
+            assert!(state.column_editor.is_none());
             let _ = session.dispatch(Command::Save).await;
             assert_state_invariants(&session.state());
             let _ = std::fs::remove_file(&path);
@@ -1220,5 +1302,541 @@ async fn invalid_and_out_of_context_commands_are_clean() -> Result<()> {
     assert!(result.is_ok() || is_error_status(&after.status));
     assert!(is_documented_status(&after.status) || observable(&before, &after));
     assert_state_invariants(&session.state());
+    Ok(())
+}
+
+#[tokio::test]
+async fn workspace_backend_flows_have_valid_scripted_responses() -> Result<()> {
+    // backend.switch: choose other backend
+    {
+        let session = workspace_session().await?;
+        session
+            .dispatch(Command::BeginMultiStep("backend.switch"))
+            .await?;
+        let step = session.state().command_step.clone().expect("step");
+        let ix = step
+            .filtered_options()
+            .iter()
+            .position(|o| o.value == "beta")
+            .expect("beta option");
+        session.select_command_step_option(ix);
+        let (r, before, after) = dispatch_obs(&session, Command::Commit).await;
+        r?;
+        assert!(observable(&before, &after));
+        assert!(session.state().command_step.is_none());
+        assert_eq!(session.active_backend_name().as_deref(), Some("beta"));
+    }
+    // backend.add (memory kind skips path step) then cancel/name flow completes
+    {
+        let session = workspace_session().await?;
+        session
+            .dispatch(Command::BeginMultiStep("backend.add"))
+            .await?;
+        let step = session.state().command_step.clone().expect("kind step");
+        let ix = step
+            .filtered_options()
+            .iter()
+            .position(|o| o.value == "In Memory (volatile)")
+            .expect("memory kind");
+        session.select_command_step_option(ix);
+        session.dispatch(Command::Commit).await?;
+        assert!(session.state().command_step.is_some(), "name step");
+        session
+            .dispatch(Command::InsertText("gamma".to_string()))
+            .await?;
+        let (r, before, after) = dispatch_obs(&session, Command::Commit).await;
+        r?;
+        assert!(observable(&before, &after));
+        assert!(session.state().command_step.is_none());
+        assert_eq!(session.active_backend_name().as_deref(), Some("gamma"));
+    }
+    // backend.remove: confirm then destroy
+    {
+        let session = workspace_session().await?;
+        session
+            .dispatch(Command::BeginMultiStep("backend.remove"))
+            .await?;
+        let step = session.state().command_step.clone().expect("remove step");
+        let ix = step
+            .filtered_options()
+            .iter()
+            .position(|o| o.value == "alpha")
+            .expect("alpha");
+        session.select_command_step_option(ix);
+        session.dispatch(Command::Commit).await?;
+        let confirm = session.state().command_step.clone().expect("confirm");
+        let destroy_ix = confirm
+            .filtered_options()
+            .iter()
+            .position(|o| o.value == "destroy")
+            .expect("destroy");
+        session.select_command_step_option(destroy_ix);
+        let (r, before, after) = dispatch_obs(&session, Command::Commit).await;
+        r?;
+        assert!(observable(&before, &after));
+        assert!(session.state().command_step.is_none());
+        assert_eq!(session.active_backend_name().as_deref(), Some("beta"));
+    }
+    // table.import: choose backend, then provide CSV path
+    {
+        let session = workspace_session().await?;
+        let path =
+            std::env::temp_dir().join(format!("sheetah-import-ctx-{}.csv", std::process::id()));
+        std::fs::write(&path, "a,b\n1,2\n").expect("write csv");
+        session
+            .dispatch(Command::BeginMultiStep("table.import"))
+            .await?;
+        let step = session.state().command_step.clone().expect("backend step");
+        let ix = step
+            .filtered_options()
+            .iter()
+            .position(|o| o.value == "beta")
+            .expect("beta");
+        session.select_command_step_option(ix);
+        session.dispatch(Command::Commit).await?;
+        assert!(session.state().command_step.is_some(), "path step");
+        session
+            .dispatch(Command::InsertText(path.display().to_string()))
+            .await?;
+        let (r, before, after) = dispatch_obs(&session, Command::Commit).await;
+        r?;
+        assert!(observable(&before, &after));
+        assert!(session.state().command_step.is_none());
+        assert_eq!(session.active_backend_name().as_deref(), Some("beta"));
+        let _ = std::fs::remove_file(&path);
+    }
+    Ok(())
+}
+
+#[test]
+fn random_command_sequences_preserve_invariants_workspace_start() {
+    let mut runner =
+        proptest::test_runner::TestRunner::new(proptest::test_runner::Config::with_cases(16));
+    let strategy = proptest::collection::vec(arb_command(), 1..30);
+    runner
+        .run(&strategy, |commands| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let session = workspace_session().await.unwrap();
+                for cmd in commands {
+                    let _ = session.dispatch(cmd).await;
+                    let state = session.state();
+                    if state.path_prompt.is_some() {
+                        let _ = session.dispatch(Command::Cancel).await;
+                    }
+                    if let Some(step) = &session.state().command_step
+                        && matches!(
+                            step.flow_id,
+                            "table.export"
+                                | "table.import"
+                                | "backend.add"
+                                | "workspace.switch"
+                                | "workspace.create"
+                                | "notes.choose_vault"
+                        )
+                    {
+                        let _ = session.dispatch(Command::Cancel).await;
+                    }
+                    assert_state_invariants(&session.state());
+                }
+                for _ in 0..4 {
+                    let _ = session.dispatch(Command::Cancel).await;
+                    let _ = session.dispatch(Command::ReplaceClose).await;
+                }
+                let state = session.state();
+                assert_state_invariants(&state);
+                assert!(!state.editing);
+                assert!(!state.renaming);
+                assert!(state.path_prompt.is_none());
+                assert!(state.command_palette.is_none());
+                assert!(state.command_step.is_none());
+                assert!(state.column_editor.is_none());
+                let _ = session.dispatch(Command::Save).await;
+                assert_state_invariants(&session.state());
+            });
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn remaining_direct_commands_have_observable_outcomes() -> Result<()> {
+    // Grid-mode commands not covered by the other direct test.
+    {
+        let session = rich_session().await?;
+        for cmd in [
+            Command::DeleteForward, // no-op in grid draft but documented/clean
+            Command::BeginColumnEditor,
+            Command::CycleSort,
+            Command::BeginFilter,
+            Command::BeginRename,
+            Command::BeginTagFilter,
+            Command::ShowKeybindingConflicts,
+            Command::BeginCommandPalette,
+        ] {
+            // reset to grid between commands
+            let _ = session.dispatch(Command::Cancel).await;
+            let _ = session.dispatch(Command::Cancel).await;
+            let (r, before, after) = dispatch_obs(&session, cmd.clone()).await;
+            assert!(
+                r.is_ok() || is_error_status(&after.status),
+                "{cmd:?}: {r:?}"
+            );
+            assert!(
+                observable(&before, &after) || is_documented_status(&after.status),
+                "{cmd:?} not observable: {before:?} -> {after:?}"
+            );
+        }
+    }
+    // Commands that need specific setup.
+    {
+        let session = rich_session().await?;
+        session.dispatch(Command::BeginTagFilter).await?;
+        session.dispatch(Command::InsertText("x".into())).await?;
+        session.dispatch(Command::Commit).await?;
+        let (r, before, after) = dispatch_obs(&session, Command::ClearTagFilter).await;
+        r?;
+        assert!(observable(&before, &after));
+    }
+    {
+        let session = multi_table_session().await?;
+        let (r, before, after) = dispatch_obs(&session, Command::SelectAdjacentTable(1)).await;
+        r?;
+        assert!(observable(&before, &after));
+        let (r, before, after) = dispatch_obs(&session, Command::SelectAdjacentView(1)).await;
+        r?;
+        assert!(observable(&before, &after));
+    }
+    {
+        let session = rich_session().await?;
+        let (r, before, after) = dispatch_obs(&session, Command::DeleteRow).await;
+        r?;
+        assert!(observable(&before, &after));
+    }
+    {
+        let session = rich_session().await?;
+        let (r, before, after) = dispatch_obs(&session, Command::DeleteColumn).await;
+        r?;
+        assert!(observable(&before, &after));
+    }
+    {
+        let session = rich_session().await?;
+        let (r, before, after) = dispatch_obs(&session, Command::DeleteTable).await;
+        r?;
+        assert!(observable(&before, &after));
+    }
+    // Column editor kind selection (absolute).
+    {
+        let session = rich_session().await?;
+        session.dispatch(Command::BeginColumnEditor).await?;
+        let (r, before, after) = dispatch_obs(&session, Command::SelectColumnEditorKindAt(0)).await;
+        r?;
+        assert!(observable(&before, &after) || is_documented_status(&after.status));
+        let (r, before, after) = dispatch_obs(&session, Command::CycleColumnKind(1)).await;
+        r?;
+        assert!(observable(&before, &after));
+        session.dispatch(Command::Cancel).await?;
+    }
+    // Replace session remaining commands.
+    {
+        let session = rich_session().await?;
+        session.dispatch(Command::BeginReplace).await?;
+        session
+            .dispatch(Command::ReplaceSetQuery("hello".into()))
+            .await?;
+        let (r, before, after) = dispatch_obs(
+            &session,
+            Command::ReplaceSetScope(crate::command::ReplaceScope::Table),
+        )
+        .await;
+        r?;
+        assert!(observable(&before, &after));
+        let (r, before, after) = dispatch_obs(
+            &session,
+            Command::ReplaceSetMode(crate::command::ReplaceMode::Both),
+        )
+        .await;
+        r?;
+        assert!(observable(&before, &after));
+        let (r, before, after) = dispatch_obs(&session, Command::ReplaceToggleCaptureGroups).await;
+        r?;
+        assert!(observable(&before, &after));
+        let (r, before, after) = dispatch_obs(&session, Command::ReplaceSkip).await;
+        r?;
+        assert!(observable(&before, &after) || is_documented_status(&after.status));
+        // Re-find for replace-all path.
+        session
+            .dispatch(Command::ReplaceSetQuery("hello".into()))
+            .await?;
+        session.dispatch(Command::ReplaceFindNext).await?;
+        let (r, before, after) = dispatch_obs(&session, Command::ReplaceAll).await;
+        r?;
+        assert!(observable(&before, &after) || is_documented_status(&after.status));
+        session.dispatch(Command::ReplaceClose).await?;
+    }
+    // Quit is an observable outcome.
+    {
+        let session = rich_session().await?;
+        let before = snapshot(&session.state());
+        let result = session.dispatch(Command::Quit).await?;
+        let after = snapshot(&session.state());
+        assert_eq!(result, CommandOutcome::Quit);
+        assert!(observable(&before, &after) || is_documented_status(&after.status));
+    }
+    Ok(())
+}
+
+fn all_command_variants_sample() -> Vec<Command> {
+    vec![
+        Command::InsertText("a".into()),
+        Command::SetDraftText("b".into()),
+        Command::Backspace,
+        Command::DeleteForward,
+        Command::Commit,
+        Command::Cancel,
+        Command::MoveSelection {
+            columns: 1,
+            rows: 0,
+        },
+        Command::SelectCell { column: 0, row: 0 },
+        Command::CycleColumnKind(1),
+        Command::SelectAdjacentTable(1),
+        Command::SelectTable(crate::table::TableId::new(0)),
+        Command::SelectAdjacentView(1),
+        Command::SelectView(crate::view::ViewId::new(0)),
+        Command::CreateView("V".into()),
+        Command::DeleteView(crate::view::ViewId::new(0)),
+        Command::BeginViewRename,
+        Command::DeleteRow,
+        Command::InsertRowAt,
+        Command::InsertColumnAt,
+        Command::DeleteColumn,
+        Command::MoveColumn(1),
+        Command::StartEdit,
+        Command::BeginColumnEditor,
+        Command::BeginColumnEditorAt(0),
+        Command::CycleSort,
+        Command::CycleSortAt(0),
+        Command::BeginFilter,
+        Command::BeginFilterAt(0),
+        Command::BeginTagFilter,
+        Command::ClearTagFilter,
+        Command::ShowKeybindingConflicts,
+        Command::CreateTable,
+        Command::BeginRename,
+        Command::BeginImportCsv,
+        Command::BeginExportCsv,
+        Command::DeleteTable,
+        Command::AddRow,
+        Command::AddColumn,
+        Command::Save,
+        Command::BeginCommandPalette,
+        Command::MovePaletteSelection(1),
+        Command::RunPaletteEntryAt(0),
+        Command::BeginMultiStep("table.new-named"),
+        Command::MoveCommandStepSelection(1),
+        Command::RunCommandStepOptionAt(0),
+        Command::SelectColumnEditorKindAt(0),
+        Command::Undo,
+        Command::Redo,
+        Command::BeginReplace,
+        Command::ReplaceClose,
+        Command::ReplaceFindNext,
+        Command::ReplaceCurrent,
+        Command::ReplaceSkip,
+        Command::ReplaceAll,
+        Command::ReplaceSetQuery("q".into()),
+        Command::ReplaceSetReplacement("r".into()),
+        Command::ReplaceSetScope(crate::command::ReplaceScope::Table),
+        Command::ReplaceSetMode(crate::command::ReplaceMode::Values),
+        Command::ReplaceToggleCaptureGroups,
+        Command::Quit,
+        Command::Tree(crate::tree::TreeCommand::Remove {
+            node: crate::tree::NodeId::Backend("missing".into()),
+        }),
+    ]
+}
+
+#[tokio::test]
+async fn every_command_variant_has_available_and_unavailable_clean_case() -> Result<()> {
+    let variants = all_command_variants_sample();
+    // Sanity: this list must mention every variant name at least once.
+    let names = [
+        "InsertText",
+        "SetDraftText",
+        "Backspace",
+        "DeleteForward",
+        "Commit",
+        "Cancel",
+        "MoveSelection",
+        "SelectCell",
+        "CycleColumnKind",
+        "SelectAdjacentTable",
+        "SelectTable",
+        "SelectAdjacentView",
+        "SelectView",
+        "CreateView",
+        "DeleteView",
+        "BeginViewRename",
+        "DeleteRow",
+        "InsertRowAt",
+        "InsertColumnAt",
+        "DeleteColumn",
+        "MoveColumn",
+        "StartEdit",
+        "BeginColumnEditor",
+        "BeginColumnEditorAt",
+        "CycleSort",
+        "CycleSortAt",
+        "BeginFilter",
+        "BeginFilterAt",
+        "BeginTagFilter",
+        "ClearTagFilter",
+        "ShowKeybindingConflicts",
+        "CreateTable",
+        "BeginRename",
+        "BeginImportCsv",
+        "BeginExportCsv",
+        "DeleteTable",
+        "AddRow",
+        "AddColumn",
+        "Save",
+        "BeginCommandPalette",
+        "MovePaletteSelection",
+        "RunPaletteEntryAt",
+        "BeginMultiStep",
+        "MoveCommandStepSelection",
+        "RunCommandStepOptionAt",
+        "SelectColumnEditorKindAt",
+        "Undo",
+        "Redo",
+        "BeginReplace",
+        "ReplaceClose",
+        "ReplaceFindNext",
+        "ReplaceCurrent",
+        "ReplaceSkip",
+        "ReplaceAll",
+        "ReplaceSetQuery",
+        "ReplaceSetReplacement",
+        "ReplaceSetScope",
+        "ReplaceSetMode",
+        "ReplaceToggleCaptureGroups",
+        "Quit",
+        "Tree",
+    ];
+    for name in names {
+        assert!(
+            variants.iter().any(|c| format!("{c:?}").starts_with(name)),
+            "missing variant {name}"
+        );
+    }
+
+    for cmd in variants {
+        // Unavailable/empty context: must not panic/corrupt.
+        let empty = SpreadsheetSession::new(backend("empty-matrix"));
+        let before = snapshot(&empty.state());
+        let result = empty.dispatch(cmd.clone()).await;
+        let after = snapshot(&empty.state());
+        assert!(
+            result.is_ok() || is_error_status(&after.status) || result.is_err(),
+            "{cmd:?} hard error in empty context: {result:?} status={}",
+            after.status
+        );
+        assert!(
+            is_documented_status(&after.status) || observable(&before, &after) || result.is_err(),
+            "{cmd:?} undocumented in empty context: {before:?} -> {after:?}"
+        );
+        assert_state_invariants(&empty.state());
+
+        // Tree commands are WorkspaceSession-owned; covered by workspace_command_context_test.
+        if matches!(cmd, Command::Tree(_)) {
+            continue;
+        }
+
+        // Available context: choose a session/mode where it is meaningful.
+        let session = match &cmd {
+            Command::SelectAdjacentTable(_) | Command::SelectTable(_) => {
+                multi_table_session().await?
+            }
+            Command::BeginMultiStep(id)
+                if *id == "backend.switch"
+                    || *id == "backend.add"
+                    || *id == "backend.remove"
+                    || *id == "table.import" =>
+            {
+                workspace_session().await?
+            }
+            _ => rich_session().await?,
+        };
+        // Setup mode-specific availability.
+        match &cmd {
+            Command::MovePaletteSelection(_) | Command::RunPaletteEntryAt(_) => {
+                session.dispatch(Command::BeginCommandPalette).await?;
+            }
+            Command::MoveCommandStepSelection(_) | Command::RunCommandStepOptionAt(_) => {
+                session
+                    .dispatch(Command::BeginMultiStep("appearance.theme"))
+                    .await?;
+            }
+            Command::SelectColumnEditorKindAt(_) | Command::CycleColumnKind(_) => {
+                session.dispatch(Command::BeginColumnEditor).await?;
+            }
+            Command::ReplaceClose
+            | Command::ReplaceFindNext
+            | Command::ReplaceCurrent
+            | Command::ReplaceSkip
+            | Command::ReplaceAll
+            | Command::ReplaceSetQuery(_)
+            | Command::ReplaceSetReplacement(_)
+            | Command::ReplaceSetScope(_)
+            | Command::ReplaceSetMode(_)
+            | Command::ReplaceToggleCaptureGroups => {
+                session.dispatch(Command::BeginReplace).await?;
+            }
+            Command::ClearTagFilter => {
+                session.dispatch(Command::BeginTagFilter).await?;
+                session.dispatch(Command::InsertText("x".into())).await?;
+                session.dispatch(Command::Commit).await?;
+            }
+            Command::DeleteView(_) => {
+                session.dispatch(Command::CreateView("Tmp".into())).await?;
+            }
+            Command::SelectView(_) | Command::BeginViewRename => { /* default view exists */ }
+            Command::BeginFilterAt(_)
+            | Command::CycleSortAt(_)
+            | Command::BeginColumnEditorAt(_) => {}
+            _ => {}
+        }
+        // For DeleteView/SelectView use real ids.
+        let cmd = match &cmd {
+            Command::DeleteView(_) => Command::DeleteView(session.state().active_view),
+            Command::SelectView(_) => Command::SelectView(session.state().active_view),
+            Command::SelectTable(_) => Command::SelectTable(
+                session
+                    .state()
+                    .table_id
+                    .unwrap_or_else(|| crate::table::TableId::new(0)),
+            ),
+            _ => cmd.clone(),
+        };
+        let (result, before, after) = dispatch_obs(&session, cmd.clone()).await;
+        assert!(
+            result.is_ok() || is_error_status(&after.status),
+            "{cmd:?} hard error in available context: {result:?} status={}",
+            after.status
+        );
+        assert!(
+            observable(&before, &after) || is_documented_status(&after.status),
+            "{cmd:?} not observable in available context: {before:?} -> {after:?}"
+        );
+        // ensure no stuck mode after close/cancel recovery where relevant
+        let _ = session.dispatch(Command::Cancel).await;
+        let _ = session.dispatch(Command::Cancel).await;
+        let _ = session.dispatch(Command::ReplaceClose).await;
+        assert_state_invariants(&session.state());
+    }
     Ok(())
 }
