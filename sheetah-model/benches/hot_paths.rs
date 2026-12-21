@@ -729,6 +729,105 @@ fn hot_paths(c: &mut Criterion) {
             );
         },
     );
+
+    // Representative small/medium start states for command->ready budgets.
+    for (label, rows) in [("small 10 rows", 10usize), ("medium 200 rows", 200usize)] {
+        let session = runtime.block_on(async {
+            let session = memory();
+            session.open().await.expect("memory session opens");
+            for _ in 0..rows {
+                session.dispatch(Command::AddRow).await.expect("add row");
+            }
+            session
+        });
+        let mut down = true;
+        c.bench_function(&format!("command dispatch MoveSelection ({label})"), |b| {
+            b.iter(|| {
+                runtime.block_on(async {
+                    let cmd = if down {
+                        Command::MoveSelection {
+                            columns: 0,
+                            rows: 1,
+                        }
+                    } else {
+                        Command::MoveSelection {
+                            columns: 0,
+                            rows: -1,
+                        }
+                    };
+                    down = !down;
+                    session.dispatch(cmd).await.expect("move");
+                });
+            });
+        });
+        c.bench_function(
+            &format!("command dispatch edit cycle to ready ({label})"),
+            |b| {
+                b.iter(|| {
+                    runtime.block_on(async {
+                        session
+                            .dispatch(Command::SelectCell { column: 0, row: 0 })
+                            .await
+                            .expect("select");
+                        session
+                            .dispatch(Command::StartEdit)
+                            .await
+                            .expect("start edit");
+                        session
+                            .dispatch(Command::SetDraftText("42".to_string()))
+                            .await
+                            .expect("set draft");
+                        session.dispatch(Command::Commit).await.expect("commit");
+                    });
+                });
+            },
+        );
+    }
+
+    // Mixed command sequence on a representative seeded state (deterministic).
+    let mixed_session = runtime.block_on(async {
+        let session = memory();
+        session.open().await.expect("memory session opens");
+        for _ in 0..200 {
+            session.dispatch(Command::AddRow).await.expect("add row");
+        }
+        session
+    });
+    c.bench_function("command dispatch mixed sequence to ready (200 rows)", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                mixed_session
+                    .dispatch(Command::MoveSelection {
+                        columns: 0,
+                        rows: 1,
+                    })
+                    .await
+                    .expect("move");
+                mixed_session
+                    .dispatch(Command::StartEdit)
+                    .await
+                    .expect("edit");
+                mixed_session
+                    .dispatch(Command::SetDraftText("x".to_string()))
+                    .await
+                    .expect("draft");
+                mixed_session
+                    .dispatch(Command::Commit)
+                    .await
+                    .expect("commit");
+                mixed_session
+                    .dispatch(Command::BeginCommandPalette)
+                    .await
+                    .expect("palette");
+                mixed_session
+                    .dispatch(Command::Cancel)
+                    .await
+                    .expect("cancel");
+                mixed_session.dispatch(Command::Undo).await.expect("undo");
+                mixed_session.dispatch(Command::Redo).await.expect("redo");
+            });
+        });
+    });
 }
 
 criterion_group!(benches, hot_paths);
