@@ -125,6 +125,10 @@ every supported kind, and Save/Cancel commit or discard the change.
 
 ![GPUI settings tab with appearance, file picker, and storage](screenshots/gpui-settings.png)
 
+Keyboard shortcuts panel (remappable bindings, scope toggle, capture, conflicts, reset):
+
+![GPUI keyboard shortcuts panel](screenshots/gpui-keybindings.png)
+
 The gear button in the Files drawer footer (or the ⚙ tab) opens the Settings page, mirroring
 the Parallax settings tab: app header, Appearance (Auto/Light/Dark segmented control plus a
 scrollable Theme picker — one row per shipped palette with an `Aa` preview swatch in the

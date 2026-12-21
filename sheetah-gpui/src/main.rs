@@ -83,6 +83,10 @@ struct SheetahApp {
     last_recorded_note: Option<String>,
     /// Scroll handle for the virtualized grid rows.
     grid_scroll_handle: UniformListScrollHandle,
+    keybinding_search: String,
+    keybinding_scope: sheetah_model::settings::SettingsScope,
+    keybinding_capture: Option<sheetah_model::settings::BindingId>,
+    global_settings_history: sheetah_model::SettingsUndoHistory,
     focus_handle: FocusHandle,
 }
 
@@ -305,6 +309,10 @@ impl SheetahApp {
             table_trash_selected: 0,
             last_recorded_note,
             grid_scroll_handle: UniformListScrollHandle::default(),
+            keybinding_search: String::new(),
+            keybinding_scope: sheetah_model::settings::SettingsScope::Global,
+            keybinding_capture: None,
+            global_settings_history: sheetah_model::SettingsUndoHistory::default(),
             focus_handle: cx.focus_handle(),
         };
         this.workspace
@@ -413,6 +421,126 @@ impl SheetahApp {
         cx.notify();
     }
 
+    /// Open the frontend-owned keybindings panel.
+    fn open_keybindings_panel(&mut self, cx: &mut Context<Self>) {
+        self.view = AppView::Keybindings;
+        cx.notify();
+    }
+
+    fn toggle_keybinding_scope(&mut self, cx: &mut Context<Self>) {
+        self.keybinding_scope = match self.keybinding_scope {
+            sheetah_model::settings::SettingsScope::Global => {
+                sheetah_model::settings::SettingsScope::Workspace
+            }
+            sheetah_model::settings::SettingsScope::Workspace => {
+                sheetah_model::settings::SettingsScope::Global
+            }
+        };
+        cx.notify();
+    }
+
+    fn toggle_keybinding_capture(
+        &mut self,
+        id: sheetah_model::settings::BindingId,
+        cx: &mut Context<Self>,
+    ) {
+        self.keybinding_capture = if self.keybinding_capture == Some(id) {
+            None
+        } else {
+            Some(id)
+        };
+        cx.notify();
+    }
+
+    fn reset_keybinding(&mut self, id: sheetah_model::settings::BindingId, cx: &mut Context<Self>) {
+        let command = sheetah_model::settings::SettingsCommand {
+            scope: self.keybinding_scope,
+            action: sheetah_model::settings::SettingsAction::ResetBinding { id },
+        };
+        self.dispatch_settings_command(command, cx);
+    }
+
+    fn set_keybinding(
+        &mut self,
+        id: sheetah_model::settings::BindingId,
+        chord: sheetah_model::settings::KeyChord,
+        cx: &mut Context<Self>,
+    ) {
+        let command = sheetah_model::settings::SettingsCommand {
+            scope: self.keybinding_scope,
+            action: sheetah_model::settings::SettingsAction::SetBinding { id, chord },
+        };
+        self.dispatch_settings_command(command, cx);
+        self.keybinding_capture = None;
+    }
+
+    /// Single settings-command entry point (frontend-owned dispatch). Workspace-scope
+    /// changes are persisted to the workspace config; global changes to global config.
+    /// Global edits also feed a small local-only undo stack (not backed up/collab-synced).
+    /// TODO: wire workspace-scope into workspace undo/sync and global user-device sync.
+    fn dispatch_settings_command(
+        &mut self,
+        command: sheetah_model::settings::SettingsCommand,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.settings.keybindings.clone();
+        self.settings.apply_settings_command(&command);
+        match command.scope {
+            sheetah_model::settings::SettingsScope::Global => {
+                self.global_settings_history.push(before);
+                let Some(path) = Settings::global_path() else {
+                    cx.notify();
+                    return;
+                };
+                let mut global = Settings::load_from(Some(&path), None).unwrap_or_default();
+                global.apply_settings_command(&command);
+                let _ = global.write_to(&path);
+            }
+            sheetah_model::settings::SettingsScope::Workspace => {
+                let dir = self.settings.workspace_dir();
+                let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |settings| {
+                    settings.apply_settings_command(&command);
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn undo_global_keybinding(&mut self, cx: &mut Context<Self>) {
+        if self.keybinding_scope != sheetah_model::settings::SettingsScope::Global {
+            return;
+        }
+        if self
+            .global_settings_history
+            .undo(&mut self.settings.keybindings)
+        {
+            self.persist_global_keybindings();
+            cx.notify();
+        }
+    }
+
+    fn redo_global_keybinding(&mut self, cx: &mut Context<Self>) {
+        if self.keybinding_scope != sheetah_model::settings::SettingsScope::Global {
+            return;
+        }
+        if self
+            .global_settings_history
+            .redo(&mut self.settings.keybindings)
+        {
+            self.persist_global_keybindings();
+            cx.notify();
+        }
+    }
+
+    fn persist_global_keybindings(&self) {
+        let Some(path) = Settings::global_path() else {
+            return;
+        };
+        let mut global = Settings::load_from(Some(&path), None).unwrap_or_default();
+        global.keybindings = self.settings.keybindings.clone();
+        let _ = global.write_to(&path);
+    }
+
     /// Keep the tab list in step with the sessions: prune tabs whose document is gone, seed
     /// the first table tab when the session opens, and follow view switches that did not come
     /// from a tab click (keyboard navigation, palette flows). Only the tab *kind* is forced
@@ -475,6 +603,7 @@ impl SheetahApp {
                     open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Settings);
                 }
             }
+            AppView::Keybindings => {}
         }
     }
 
@@ -1047,6 +1176,65 @@ impl SheetahApp {
         };
         match view {
             AppView::Settings => return,
+            AppView::Keybindings => {
+                if blocked {
+                    return;
+                }
+                if let Some(id) = self.keybinding_capture {
+                    if key.eq_ignore_ascii_case("escape") {
+                        self.keybinding_capture = None;
+                        cx.notify();
+                        return;
+                    }
+                    // Press-to-record: build a chord from the keystroke.
+                    let name = key.to_ascii_lowercase();
+                    let chord_str = format!(
+                        "{}{}{}{}",
+                        if modifiers.control { "ctrl+" } else { "" },
+                        if modifiers.alt { "alt+" } else { "" },
+                        if modifiers.shift && name.len() > 1 {
+                            "shift+"
+                        } else {
+                            ""
+                        },
+                        name
+                    );
+                    if let Ok(chord) = chord_str.parse::<sheetah_model::settings::KeyChord>() {
+                        self.set_keybinding(id, chord, cx);
+                    }
+                    return;
+                }
+                if key.eq_ignore_ascii_case("escape") {
+                    self.open_settings(cx);
+                    return;
+                }
+                if modifiers.control && key.eq_ignore_ascii_case("z") {
+                    if modifiers.shift {
+                        self.redo_global_keybinding(cx);
+                    } else {
+                        self.undo_global_keybinding(cx);
+                    }
+                    return;
+                }
+                if key.eq_ignore_ascii_case("backspace") {
+                    self.keybinding_search.pop();
+                    cx.notify();
+                    return;
+                }
+                let text = key_char.unwrap_or(key).chars().collect::<String>();
+                if !modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.platform
+                    && !modifiers.function
+                {
+                    let text = if text.is_empty() { String::new() } else { text };
+                    if !text.is_empty() && !text.chars().any(char::is_control) {
+                        self.keybinding_search.push_str(&text.to_ascii_lowercase());
+                        cx.notify();
+                    }
+                }
+                return;
+            }
             AppView::Notes => {
                 // Notes owns its modifier policy: Ctrl runs shortcuts (S/V/A/Z/Y), Shift
                 // extends selections, and only Alt/Platform/Function stay blocked.
@@ -1219,6 +1407,10 @@ impl SheetahApp {
     /// `open_path_prompt_dialog` and `open_step_path_dialog`); cancelling
     /// the dialog leaves the typed prompt/step open as the fallback.
     fn run_command(&mut self, command: Command, cx: &mut Context<Self>) {
+        if matches!(command, Command::OpenKeybindingsPanel) {
+            self.open_keybindings_panel(cx);
+            return;
+        }
         // The type dropdown is window chrome, not session state: close it whenever a key begins,
         // commits, or cancels the column editor, and leave it open while its name is typed.
         if closes_column_dropdown(&command, self.workspace.spreadsheet().input_mode()) {
@@ -1752,6 +1944,7 @@ impl Render for SheetahApp {
             ),
             AppView::Notes => self.notes_main(&notes, cx),
             AppView::Settings => self.settings_main(&spreadsheet, cx),
+            AppView::Keybindings => self.keybindings_main(cx),
         };
         let mut content_row = div().flex().flex_1().min_h_0();
         if self.show_files {
@@ -1905,6 +2098,7 @@ impl SheetahApp {
             AppView::Tables => spreadsheet_status_line(spreadsheet, self.dialog_notice.as_deref()),
             AppView::Notes => notes_status_line(notes),
             AppView::Settings => "Settings".to_string(),
+            AppView::Keybindings => "Keyboard shortcuts".to_string(),
         };
         let palette_open =
             spreadsheet.command_palette.is_some() || spreadsheet.command_step.is_some();
@@ -2578,6 +2772,165 @@ impl SheetahApp {
     /// The Settings page, reached from the drawer footer's gear button: appearance and
     /// file-picker choices (applied immediately and persisted to the global settings file),
     /// then where this workspace's data lives.
+    fn keybindings_main(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme().clone();
+        let rows = self.settings.keybindings.binding_rows();
+        let query = self.keybinding_search.trim().to_ascii_lowercase();
+        let mut list = div().id("keybindings-list").flex().flex_col().gap_1();
+        for (ix, row) in rows.into_iter().enumerate() {
+            let action = row.action.to_string();
+            let chord = row.chord.to_string();
+            let command = row.command_id.unwrap_or("").to_string();
+            let hay = format!(
+                "{} {} {}",
+                action.to_ascii_lowercase(),
+                chord.to_ascii_lowercase(),
+                command.to_ascii_lowercase()
+            );
+            if !query.is_empty() && !hay.contains(&query) {
+                continue;
+            }
+            let conflicts = self.settings.keybindings.lookup_by_chord(&row.chord);
+            let conflict = conflicts.iter().any(|other| other.id != row.id);
+            let is_capture = self.keybinding_capture == Some(row.id);
+            let mut line = div()
+                .id(("keybinding-row", ix))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .bg(theme.surface);
+            line = line.child(div().flex_1().min_w_0().text_sm().child(action.clone()));
+            line = line.child(
+                div()
+                    .w(px(120.))
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(if is_capture {
+                        "Press keys...".to_string()
+                    } else {
+                        chord.clone()
+                    }),
+            );
+            if conflict {
+                let names: Vec<String> = conflicts
+                    .iter()
+                    .filter(|other| other.id != row.id)
+                    .map(|other| other.action.to_string())
+                    .collect();
+                line = line.child(
+                    div()
+                        .text_xs()
+                        .text_color(gpui::rgb(0xff6666))
+                        .child(format!("Conflicts: {}", names.join(", "))),
+                );
+            }
+            let id = row.id;
+            line = line.child(
+                div()
+                    .id(("keybinding-reset", ix))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .bg(theme.surface_hover)
+                    .text_xs()
+                    .child("Reset")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.reset_keybinding(id, cx);
+                    })),
+            );
+            let id = row.id;
+            line = line.child(
+                div()
+                    .id(("keybinding-capture", ix))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .bg(theme.accent)
+                    .text_color(theme.accent_foreground)
+                    .text_xs()
+                    .child(if is_capture { "Cancel" } else { "Record" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_keybinding_capture(id, cx);
+                    })),
+            );
+            list = list.child(line);
+        }
+
+        let scope_label = match self.keybinding_scope {
+            sheetah_model::settings::SettingsScope::Global => "Global",
+            sheetah_model::settings::SettingsScope::Workspace => "Workspace",
+        };
+        div()
+            .id("keybindings-main")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .child(div().text_xl().child("Keyboard shortcuts"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Remappable bindings only. Press Record, then a key chord."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(button(
+                        &theme,
+                        "Back to Settings",
+                        cx.listener(|this, _, _, cx| {
+                            this.open_settings(cx);
+                        }),
+                    ))
+                    .child(button(
+                        &theme,
+                        &format!("Scope: {scope_label}"),
+                        cx.listener(|this, _, _, cx| {
+                            this.toggle_keybinding_scope(cx);
+                        }),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Undo",
+                        cx.listener(|this, _, _, cx| {
+                            this.undo_global_keybinding(cx);
+                        }),
+                    ))
+                    .child(button(
+                        &theme,
+                        "Redo",
+                        cx.listener(|this, _, _, cx| {
+                            this.redo_global_keybinding(cx);
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "Search: {}",
+                                if self.keybinding_search.is_empty() {
+                                    "(type to filter)"
+                                } else {
+                                    &self.keybinding_search
+                                }
+                            )),
+                    ),
+            )
+            .child(list)
+    }
+
     fn settings_main(&self, state: &SpreadsheetState, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
 
@@ -2792,6 +3145,13 @@ impl SheetahApp {
                 div()
                     .flex()
                     .gap_2()
+                    .child(button(
+                        &theme,
+                        "Open panel…",
+                        cx.listener(|this, _, _, cx| {
+                            this.run_command(Command::OpenKeybindingsPanel, cx);
+                        }),
+                    ))
                     .child(button(
                         &theme,
                         "Look up…",
@@ -4834,6 +5194,7 @@ enum ScreenshotState {
     BurgundyTheme,
     ThemePicker,
     ReplaceBar,
+    KeybindingsPanel,
 }
 
 #[cfg(test)]
@@ -4854,6 +5215,7 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "theme-rip-and-tear" => ScreenshotState::RipAndTearTheme,
         "theme-burgundy" => ScreenshotState::BurgundyTheme,
         "theme-picker" => ScreenshotState::ThemePicker,
+        "keybindings" => ScreenshotState::KeybindingsPanel,
         _ => ScreenshotState::Default,
     }
 }
@@ -6974,6 +7336,13 @@ mod tests {
                 });
                 cx.run_until_parked();
             }
+            ScreenshotState::KeybindingsPanel => {
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.open_keybindings_panel(cx);
+                });
+                cx.run_until_parked();
+            }
             ScreenshotState::RipAndTearTheme | ScreenshotState::BurgundyTheme => {
                 // The palette was installed before the window opened; mirror
                 // it into the app's snapshot (without persisting, unlike a
@@ -7224,6 +7593,7 @@ mod tests {
                 &["gpui-command-palette.png"],
             ),
             (ScreenshotState::SettingsPage, &["gpui-settings.png"]),
+            (ScreenshotState::KeybindingsPanel, &["gpui-keybindings.png"]),
             (
                 ScreenshotState::RipAndTearTheme,
                 &["gpui-theme-rip-and-tear.png"],

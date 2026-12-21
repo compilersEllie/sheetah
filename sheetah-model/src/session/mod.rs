@@ -5035,6 +5035,9 @@ impl SpreadsheetSession {
                     format!("conflicts: {}", parts.join("; "))
                 };
             }
+            Command::OpenKeybindingsPanel => {
+                // Frontend-owned panel; no session state change.
+            }
             Command::CreateTable => self.create_table().await?,
             Command::BeginRename => self.begin_rename(),
             Command::BeginImportCsv => self.begin_import_csv(),

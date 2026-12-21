@@ -6,6 +6,7 @@ pub(crate) enum AppView {
     Tables,
     Notes,
     Settings,
+    Keybindings,
 }
 
 /// One open document (or the Settings page), mirroring the Parallax shell's tabs: tabs are

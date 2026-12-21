@@ -264,6 +264,7 @@ fn palette_entries_follow_the_active_table() {
             "keybindings.lookup",
             "keybindings.set",
             "keybindings.conflicts",
+            "keybindings.panel",
             "notes.migrate",
             "notes.choose_vault"
         ]
@@ -2506,10 +2507,8 @@ fn shortcut_reference_reflects_active_keybindings() {
             && row.chord == "ctrl+p"
             && row.command_id == Some("notes.quick_switch")
     }));
-    assert!(
-        rows.iter()
-            .any(|row| row.scope == "grid" && row.action == "Move up" && row.chord == "up")
-    );
+    // Only remappable/default bindings are listed (no fixed/unmappable keys).
+    assert!(!rows.iter().any(|row| row.action == "Move up"));
     assert!(!rows.iter().any(|row| row.action == "Move left (vim)"));
 
     // Active keymap override is reflected.
@@ -2520,8 +2519,6 @@ fn shortcut_reference_reflects_active_keybindings() {
         rows.iter()
             .any(|row| row.action == "Save" && row.chord == "ctrl+s")
     );
-    assert!(
-        rows.iter()
-            .any(|row| row.action == "Move left (vim)" && row.chord == "h")
-    );
+    // Vim fallback keys are not remappable bindings.
+    assert!(!rows.iter().any(|row| row.action == "Move left (vim)"));
 }
