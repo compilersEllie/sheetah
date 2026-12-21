@@ -405,6 +405,9 @@ pub struct NotesSession<S: NoteStore> {
     /// id = summary position), rebuilt only on invalidation — never per
     /// keystroke. See `ensure_search_cache`.
     search_cache: Arc<Mutex<Option<SearchCache>>>,
+    daily_note_format: Arc<Mutex<String>>,
+    daily_note_template_path: Arc<Mutex<Option<PathBuf>>>,
+    workspace_root: Arc<Mutex<Option<PathBuf>>>,
 }
 
 /// Cached full-text index: document ids index into `summaries`.
@@ -484,6 +487,9 @@ impl<S: NoteStore> Clone for NotesSession<S> {
             deleted_notes: Arc::clone(&self.deleted_notes),
             deleted_redo: Arc::clone(&self.deleted_redo),
             search_cache: Arc::clone(&self.search_cache),
+            daily_note_format: Arc::clone(&self.daily_note_format),
+            daily_note_template_path: Arc::clone(&self.daily_note_template_path),
+            workspace_root: Arc::clone(&self.workspace_root),
         }
     }
 }
@@ -504,7 +510,27 @@ impl<S: NoteStore> NotesSession<S> {
             deleted_notes: Arc::new(Mutex::new(VecDeque::new())),
             deleted_redo: Arc::new(Mutex::new(VecDeque::new())),
             search_cache: Arc::new(Mutex::new(None)),
+            daily_note_format: Arc::new(Mutex::new("[year]-[month]-[day]".to_owned())),
+            daily_note_template_path: Arc::new(Mutex::new(None)),
+            workspace_root: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn set_daily_note_config(
+        &self,
+        format: impl Into<String>,
+        template_path: Option<PathBuf>,
+        workspace_root: Option<PathBuf>,
+    ) {
+        *self
+            .daily_note_format
+            .lock()
+            .expect("daily note format lock") = format.into();
+        *self
+            .daily_note_template_path
+            .lock()
+            .expect("daily note template lock") = template_path;
+        *self.workspace_root.lock().expect("workspace root lock") = workspace_root;
     }
 
     /// Convenience constructor that also loads the note list.
@@ -1649,6 +1675,7 @@ impl<S: NoteStore> NotesSession<S> {
             NotesCommand::RandomNote { exclude } => self.random_note_excluding(&exclude).await?,
             NotesCommand::ToggleBookmark => self.toggle_bookmark(),
             NotesCommand::TogglePin => self.toggle_pin(),
+            NotesCommand::OpenDailyNote => self.open_daily_note().await?,
             NotesCommand::BeginTagFilter => self.begin_tag_filter(),
             NotesCommand::SetTagFilterDraft(text) => self.set_tag_filter_draft(text),
             NotesCommand::PushTagFilterChar(ch) => self.push_tag_filter_char(ch),
@@ -1888,6 +1915,78 @@ impl<S: NoteStore> NotesSession<S> {
         }
         self.refresh().await?;
         Ok(report)
+    }
+
+    fn daily_note_name(date: time::Date, format: &str) -> String {
+        let format = if format.trim().is_empty() {
+            "[year]-[month]-[day]"
+        } else {
+            format
+        };
+        #[allow(deprecated)]
+        let parsed = time::format_description::parse(format);
+        match parsed {
+            Ok(desc) => date.format(&desc).unwrap_or_else(|_| date.to_string()),
+            Err(_) => date.to_string(),
+        }
+    }
+
+    fn render_daily_note_template(template: &str, title: &str, date: &str) -> String {
+        template
+            .replace("{{title}}", title)
+            .replace("{{date}}", date)
+    }
+
+    pub async fn open_daily_note(&self) -> Result<()> {
+        let (format, template_path, workspace_root) = {
+            (
+                self.daily_note_format
+                    .lock()
+                    .expect("daily note format lock")
+                    .clone(),
+                self.daily_note_template_path
+                    .lock()
+                    .expect("daily note template lock")
+                    .clone(),
+                self.workspace_root
+                    .lock()
+                    .expect("workspace root lock")
+                    .clone(),
+            )
+        };
+        let date = time::OffsetDateTime::now_utc().date();
+        let title = Self::daily_note_name(date, &format);
+        let date_text = date.to_string();
+
+        let existing = {
+            let store = Arc::clone(&self.store);
+            let title = title.clone();
+            async move {
+                let store = store.read().await;
+                store.resolve_link(&title).await
+            }
+            .await?
+        };
+        if let Some(id) = existing {
+            self.select_note(id).await?;
+            return Ok(());
+        }
+
+        let template = if let Some(path) = template_path {
+            let resolved = if path.is_absolute() {
+                path
+            } else if let Some(root) = workspace_root {
+                root.join(path)
+            } else {
+                path
+            };
+            std::fs::read_to_string(&resolved)
+                .unwrap_or_else(|_| format!("---\ntitle: {title}\n---\n\n"))
+        } else {
+            format!("---\ntitle: {title}\n---\n\n")
+        };
+        let source = Self::render_daily_note_template(&template, &title, &date_text);
+        self.create_note(&title, source).await
     }
 
     pub async fn create_note(&self, name: &str, source: impl Into<String>) -> Result<()> {

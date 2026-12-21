@@ -757,6 +757,17 @@ pub struct NotesSettings {
     /// the workspace config file so bookmark state syncs across devices.
     #[serde(default)]
     pub user_state: std::collections::BTreeMap<String, NoteUserState>,
+    /// `time` crate format for daily note names (default: YYYY-MM-DD).
+    #[serde(default = "default_daily_note_format")]
+    pub daily_note_format: String,
+    /// Optional path to a note template file used for new daily notes. Relative
+    /// paths resolve from the workspace directory. Supports {{title}} and {{date}}.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_note_template_path: Option<PathBuf>,
+}
+
+fn default_daily_note_format() -> String {
+    "[year]-[month]-[day]".to_owned()
 }
 
 impl Default for NotesSettings {
@@ -766,6 +777,8 @@ impl Default for NotesSettings {
             vault_path: PathBuf::from(DEFAULT_NOTES_ROOT),
             last_opened: None,
             user_state: std::collections::BTreeMap::new(),
+            daily_note_format: default_daily_note_format(),
+            daily_note_template_path: None,
         }
     }
 }
