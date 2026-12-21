@@ -100,8 +100,8 @@ fn row_index_for_field(table: &crate::table::Table, field_id: u32) -> Option<Ind
 /// - tables present locally: row ids present in both are reported as keep-both
 ///   conflicts (local kept; conflict copy materialization pending). Row ids only
 ///   in the snapshot are reported as pending appends (no overwrite).
-pub async fn apply_snapshot_keep_both<C: Backend>(
-    cache: &mut C,
+pub async fn apply_snapshot_keep_both(
+    cache: &mut dyn Backend,
     snapshot: BackendSnapshot,
 ) -> Result<SyncReport> {
     let mut report = SyncReport::default();

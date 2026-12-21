@@ -14,6 +14,7 @@ async fn test_backend_new() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let backend = InMemoryBackend::new(options.clone());
     assert_eq!(backend.name(), "test");
@@ -27,6 +28,7 @@ async fn test_backend_insert_get() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
     let table_id = TableId::new(1);
@@ -44,6 +46,7 @@ async fn test_backend_get_mut() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
     let table_id = TableId::new(1);
@@ -61,6 +64,7 @@ async fn test_backend_get_mut_missing() {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
     let result = backend.get_mut(&TableId::new(999)).await;
@@ -73,6 +77,7 @@ async fn test_backend_get_data_missing_table() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let backend = InMemoryBackend::new(options);
     let table_id = TableId::new(1);
@@ -107,6 +112,7 @@ async fn test_backend_data_ops() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
 
@@ -161,6 +167,7 @@ async fn test_backend_set_data_dimension_mismatch_column() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
     let table_id = TableId::new(1);
@@ -200,6 +207,7 @@ async fn test_backend_set_data_dimension_mismatch_row() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
     let table_id = TableId::new(1);
@@ -237,6 +245,7 @@ async fn test_backend_set_data_missing_table() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
     let table_id = TableId::new(1);
@@ -256,6 +265,7 @@ async fn test_backend_add_row_missing_table() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
     let table_id = TableId::new(1);
@@ -271,6 +281,7 @@ async fn test_backend_add_column_missing_table() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
     let table_id = TableId::new(1);
@@ -286,6 +297,7 @@ async fn test_backend_add_row_column() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
 
@@ -344,6 +356,7 @@ async fn rename_field_preserves_the_stored_field_id() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
     let table_id = TableId::new(1);
@@ -376,6 +389,7 @@ async fn missing_tables_and_empty_grids_are_handled() -> Result<()> {
         name: "test".to_string(),
         version: "1".to_string(),
         relative_path: PathBuf::from("memory"),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
     let missing = TableId::new(999);
@@ -431,6 +445,7 @@ fn setup_backend() -> InMemoryBackend {
         name: "Test Backend".to_string(),
         version: "1.0.0".to_string(),
         relative_path: PathBuf::from("test_path"),
+        connection: None,
     })
 }
 #[tokio::test]
@@ -866,6 +881,7 @@ async fn test_get_direct() -> Result<()> {
         name: "test".to_string(),
         version: "1".to_string(),
         relative_path: std::path::PathBuf::from("."),
+        connection: None,
     });
     let table_id = TableId::new(1);
     let table = Table::unnamed();
@@ -882,6 +898,7 @@ async fn test_backend_get_data_missing_table_data() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
     let table_id = TableId::new(1);
@@ -921,6 +938,7 @@ async fn test_backend_add_row_missing_table_info() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
     let table_id = TableId::new(1);
@@ -1127,6 +1145,7 @@ async fn test_backend_add_column_missing_table_info() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
     let table_id = TableId::new(1);
@@ -1146,6 +1165,7 @@ async fn test_backend_destroy() -> Result<()> {
         name: "test".to_string(),
         version: "0".to_string(),
         relative_path: PathBuf::from("."),
+        connection: None,
     };
     let mut backend = InMemoryBackend::new(options);
     backend.destroy().await?;

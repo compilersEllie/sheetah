@@ -560,6 +560,7 @@ mod backend_note_store {
             name: "notes-test".to_string(),
             version: "0".to_string(),
             relative_path: "notes.sqlite".into(),
+            connection: None,
         });
         let handle: Arc<RwLock<dyn crate::backend::Backend>> = Arc::new(RwLock::new(backend));
         handle.write().await.setup().await.expect("backend setup");
@@ -842,6 +843,7 @@ mod backend_note_store {
                     name: "notes-sqlite".to_string(),
                     version: "0".to_string(),
                     relative_path: path,
+                    connection: None,
                 })));
             handle.write().await.setup().await.expect("sqlite setup");
             handle

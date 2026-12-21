@@ -1,4 +1,5 @@
 use crate::backend::Backend;
+use crate::editor::{Index, Pos, Rect, View};
 use crate::error::Result;
 use crate::table::{Table, TableId};
 use crate::tags::TagSummary;
@@ -79,6 +80,78 @@ pub struct SyncReport {
     pub conflicts: Vec<RowConflict>,
 }
 
+fn values2d_from_ref(
+    data: crate::value::Values2DRef<'_>,
+    columns: Index,
+    rows: Index,
+) -> Result<Values2D> {
+    let mut values = Vec::with_capacity((columns.raw() * rows.raw()) as usize);
+    for row in 0..rows.raw() {
+        for column in 0..columns.raw() {
+            values.push(data.get(Index::new(column), Index::new(row)).cloned());
+        }
+    }
+    Values2D::new(columns, rows, values)
+}
+
+/// Export a whole backend as a [`BackendSnapshot`] using the generic [`Backend`] API.
+///
+/// This is the v0 concrete snapshot encoding: table definitions + full typed cell
+/// data + tags + views + active table. It is backend-agnostic so any backend can
+/// be snapshotted without exposing storage internals.
+pub async fn export_backend_snapshot(backend: &dyn Backend) -> Result<BackendSnapshot> {
+    let mut tables = Vec::new();
+    for summary in backend.list_tables().await? {
+        let table = backend.get(&summary.id).await?.clone();
+        let dims = table.dims();
+        let data = if dims.column.raw() == 0 || dims.row.raw() == 0 {
+            Values2D::default()
+        } else {
+            let view = View {
+                table: summary.id,
+                cursor: Pos {
+                    column: Index::new(0),
+                    row: Index::new(0),
+                },
+                window: Rect {
+                    start: Pos {
+                        column: Index::new(0),
+                        row: Index::new(0),
+                    },
+                    columns: dims.column,
+                    rows: dims.row,
+                },
+                text_start: 0,
+                text_length: 0,
+                selected: Vec::new(),
+                shape: table.shape.clone(),
+            };
+            let data_ref = backend.get_data(&view).await?;
+            values2d_from_ref(data_ref, dims.column, dims.row)?
+        };
+        tables.push(TableSnapshot {
+            id: summary.id,
+            table,
+            data,
+        });
+    }
+
+    let tags = backend.list_tags().await?;
+    let mut views = Vec::new();
+    for table in &tables {
+        views.extend(backend.list_views(table.id).await?);
+    }
+    let active_table = backend.active_table().await?;
+    let cursor = None;
+    Ok(BackendSnapshot {
+        cursor,
+        tables,
+        tags,
+        views,
+        active_table,
+    })
+}
+
 /// Small generic replication/sync seam.
 ///
 /// Backends that can participate in remote sync implement this in addition to
@@ -141,5 +214,67 @@ mod tests {
             }],
         };
         assert_eq!(report.conflicts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn export_then_import_roundtrip_via_replication_sync() {
+        use crate::backend::BackendOptions;
+        use crate::backends::in_memory::InMemoryBackend;
+        use crate::shape::FieldInfo;
+        use crate::table::TableName;
+        use crate::value::{Value, Values2D};
+
+        let mut src = InMemoryBackend::new(BackendOptions::local_sqlite());
+        let mut table = Table::named(TableName {
+            name: Some("Sales".into()),
+            clash: 0,
+        });
+        let col = 10u32;
+        let row = 20u32;
+        table
+            .shape
+            .add_field(FieldInfo::new(col, Some("c".into()), 1i32.make_info()))
+            .unwrap();
+        table.shape.columns.add(None, col).unwrap();
+        table.shape.rows.add(None, row).unwrap();
+        let data = Values2D::new(Index::new(1), Index::new(1), vec![Box::new(42i32)]).unwrap();
+        let id = table.id();
+        src.insert_with_data(id, table, data).unwrap();
+
+        let snapshot = export_backend_snapshot(&src).await.unwrap();
+        assert_eq!(snapshot.tables.len(), 1);
+        assert_eq!(snapshot.tables[0].id, id);
+
+        let mut dst = InMemoryBackend::new(BackendOptions::local_sqlite());
+        let report = crate::cached_remote::apply_snapshot_keep_both(&mut dst, snapshot)
+            .await
+            .unwrap();
+        assert_eq!(report.tables_applied, 1);
+        assert!(report.conflicts.is_empty());
+        let listed = dst.list_tables().await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "Sales");
+
+        let view = View {
+            table: id,
+            cursor: Pos {
+                column: Index::new(0),
+                row: Index::new(0),
+            },
+            window: Rect {
+                start: Pos {
+                    column: Index::new(0),
+                    row: Index::new(0),
+                },
+                columns: Index::new(1),
+                rows: Index::new(1),
+            },
+            text_start: 0,
+            text_length: 0,
+            selected: Vec::new(),
+            shape: dst.get(&id).await.unwrap().shape.clone(),
+        };
+        let got = dst.get_data(&view).await.unwrap();
+        assert_eq!(got.get(Index::new(0), Index::new(0)).to_text(), "42");
     }
 }

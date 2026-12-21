@@ -50,6 +50,21 @@ impl InMemoryBackend {
         self.views = views;
     }
 
+    pub(crate) fn set_active_table_loaded(&mut self, table_id: Option<TableId>) {
+        self.active_table = table_id;
+    }
+
+    pub(crate) fn set_active_view_loaded(&mut self, table_id: TableId, view_id: Option<ViewId>) {
+        match view_id {
+            Some(view_id) => {
+                self.active_views.insert(table_id, view_id);
+            }
+            None => {
+                self.active_views.remove(&table_id);
+            }
+        }
+    }
+
     pub(crate) fn tables(&self) -> &HashMap<TableId, Table> {
         &self.tables
     }
@@ -817,6 +832,20 @@ impl Backend for InMemoryBackend {
         self.active_views.clear();
         self.tags.clear();
         Ok(())
+    }
+}
+
+#[async_trait]
+impl crate::sync::ReplicationSync for InMemoryBackend {
+    async fn export_snapshot(&self) -> Result<crate::sync::BackendSnapshot> {
+        crate::sync::export_backend_snapshot(self).await
+    }
+
+    async fn import_snapshot(
+        &mut self,
+        snapshot: crate::sync::BackendSnapshot,
+    ) -> Result<crate::sync::SyncReport> {
+        crate::cached_remote::apply_snapshot_keep_both(self, snapshot).await
     }
 }
 

@@ -7,6 +7,7 @@ use crate::tags::{TagSummary, TaggedItem};
 use crate::value::{Value, Values, Values2D, Values2DRef};
 use crate::view::{ViewDefinition, ViewId};
 use async_trait::async_trait;
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,6 +15,34 @@ use tokio::sync::RwLock;
 
 /// Default on-disk database for the shipped frontends, relative to the working directory.
 pub const DEFAULT_DATABASE_PATH: &str = "sheetah.sqlite";
+
+/// Non-secret connection details for a remote backend. Credentials are external
+/// to workspace/config storage: the config names where to read them, it does not
+/// contain them.
+#[derive(
+    Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteConnectionConfig {
+    pub host: String,
+    #[serde(default = "default_postgres_port")]
+    pub port: u16,
+    pub database: String,
+    pub user: String,
+    /// Name of the environment variable holding the password/secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_env: Option<String>,
+    /// TLS/SSL mode name (backend-specific; e.g. Postgres `prefer`/`require`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssl_mode: Option<String>,
+    /// Free-form backend-specific parameters (no secrets).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+}
+
+fn default_postgres_port() -> u16 {
+    5432
+}
 
 #[derive(
     Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, serde::Serialize, serde::Deserialize,
@@ -23,6 +52,9 @@ pub struct BackendOptions {
     pub version: String,
     // Do not store the absolute filepath in the backend itself.
     pub relative_path: PathBuf,
+    /// Optional remote connection reference (non-secret). Local backends ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<RemoteConnectionConfig>,
 }
 
 impl BackendOptions {
@@ -37,6 +69,7 @@ impl BackendOptions {
             name: "local".to_string(),
             version: "0".to_string(),
             relative_path: path.into(),
+            connection: None,
         }
     }
 }
@@ -488,6 +521,7 @@ mod tests {
                 name: "local".to_string(),
                 version: "0".to_string(),
                 relative_path: PathBuf::from("sheetah.sqlite"),
+                connection: None,
             }
         );
     }
