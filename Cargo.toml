@@ -15,4 +15,4 @@ inherits = "release"
 lto = "thin"
 
 [patch.crates-io]
-parallax-android = { git = "https://github.com/compilersEllie/parallax.git", branch = "fix/android-open-document-tree" }
+parallax-android = { git = "https://github.com/mimirsystems/parallax.git", branch = "fix/android-open-document-tree" }
