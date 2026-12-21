@@ -1485,6 +1485,97 @@ mod tests {
         Ok(())
     }
 
+    async fn run_native_script_trace(
+        session: &SpreadsheetSession,
+        settings: &Settings,
+        keys: &[sheetah_model::frontend::Key],
+    ) -> Result<Vec<sheetah_conformance::key_script::KeyStepTrace>, Box<dyn Error>> {
+        let mut trace = Vec::new();
+        for expected_key in keys {
+            let native = native_key_for_script(expected_key);
+            let translated = translate_key(native).expect("script key translates");
+            assert_eq!(&translated, expected_key);
+            let command = session.with_state(|state| {
+                settings.keybindings.command_for(
+                    state,
+                    &translated,
+                    sheetah_model::frontend::KeyModifiers::default(),
+                )
+            });
+            let outcome = match &command {
+                Some(command) => Some(session.dispatch(command.clone()).await?),
+                None => None,
+            };
+            trace.push(sheetah_conformance::key_script::KeyStepTrace {
+                key: translated,
+                command,
+                outcome,
+                state: session.state(),
+            });
+        }
+        Ok(trace)
+    }
+
+    fn assert_tui_golden(name: &str, actual: &str) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden")
+            .join(name);
+        if std::env::var_os("SHEETAH_UPDATE_GOLDENS").is_some() {
+            std::fs::create_dir_all(path.parent().expect("golden parent")).expect("mkdir");
+            std::fs::write(&path, actual).expect("write golden");
+            return;
+        }
+        let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "missing golden {} ({error}); run with SHEETAH_UPDATE_GOLDENS=1 to create it",
+                path.display()
+            )
+        });
+        assert_eq!(
+            actual,
+            expected,
+            "golden snapshot mismatch: {} (run with SHEETAH_UPDATE_GOLDENS=1 to accept)",
+            path.display()
+        );
+    }
+
+    #[tokio::test]
+    async fn canonical_key_scripts_match_shared_commands_and_trace_goldens()
+    -> Result<(), Box<dyn Error>> {
+        for script in sheetah_conformance::key_script::canonical_scripts() {
+            let (session, _db) = opened_session().await?;
+            let settings = Settings::default();
+            let trace = run_native_script_trace(&session, &settings, &script.keys).await?;
+            let commands: Vec<Option<_>> = trace.iter().map(|step| step.command.clone()).collect();
+            let expected: Vec<Option<_>> =
+                script.expected_commands.iter().cloned().map(Some).collect();
+            assert_eq!(commands, expected, "command mismatch for {}", script.name);
+            let actual = sheetah_conformance::key_script::format_trace(&trace);
+            // Cross-shell consumption: the TUI native-key adapter must produce
+            // the same command trace as the shared conformance golden.
+            let conformance_golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../sheetah-conformance/tests/golden")
+                .join(format!("{}_key_script_trace.txt", script.name));
+            let expected_trace = std::fs::read_to_string(&conformance_golden).unwrap_or_else(|e| {
+                panic!(
+                    "missing conformance golden {} ({e})",
+                    conformance_golden.display()
+                )
+            });
+            assert_eq!(
+                actual, expected_trace,
+                "TUI trace diverged from shared conformance golden for {}",
+                script.name
+            );
+            // Also keep a TUI-owned copy so TUI tests can run independently.
+            assert_tui_golden(
+                &format!("tui_{}_key_script_trace.txt", script.name),
+                &actual,
+            );
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn grid_keys_drive_the_shared_session() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
