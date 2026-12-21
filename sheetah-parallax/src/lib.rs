@@ -75,6 +75,11 @@ fn build_any_note_store(
 /// Translate a Parallax key event into the shared platform-neutral key used
 /// by the grid command keymap. This is the Parallax adapter for the
 /// `sheetah-conformance` key-script scripts.
+fn translate_ctrl_key(key: &str, key_char: Option<&str>) -> Option<sheetah_model::frontend::Key> {
+    let ch = key_char.or(Some(key)).and_then(|s| s.chars().next())?;
+    Some(sheetah_model::frontend::Key::char(ch.to_ascii_lowercase()))
+}
+
 fn translate_grid_key(key: &str, key_char: Option<&str>) -> Option<sheetah_model::frontend::Key> {
     match key.to_ascii_lowercase().as_str() {
         "left" => Some(sheetah_model::frontend::Key::Left),
@@ -7109,12 +7114,10 @@ impl Demo {
                     | sheetah_model::notes_command::NotesKeyAction::Paste => {}
                 }
             }
-            let Some(ch) = key_char.or(Some(key)).and_then(|s| s.chars().next()) else {
-                return;
-            };
-            let lower = ch.to_ascii_lowercase();
             if sheet_active || palette_open {
-                let k = sheetah_model::frontend::Key::char(lower);
+                let Some(k) = translate_ctrl_key(key, key_char) else {
+                    return;
+                };
                 let mods = sheetah_model::frontend::KeyModifiers {
                     ctrl: true,
                     ..Default::default()
@@ -8708,6 +8711,79 @@ mod tests {
             assert_eq!(
                 actual,
                 sheetah_conformance::notes_key_script::read_golden("notes_key_script_trace.txt")
+            );
+        });
+    }
+
+    #[test]
+    fn ctrl_key_paths_match_shared_spreadsheet_resolution() {
+        let dir =
+            std::env::temp_dir().join(format!("sheetah-parallax-ctrl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let session =
+            pollster::block_on(sheetah_model::frontend::local_workspace_at(&dir)).expect("open");
+        let settings = sheetah_model::frontend::Settings::default();
+        // native ctrl+z as Parallax does
+        let key = super::translate_ctrl_key("z", Some("z")).expect("ctrl key");
+        let cmd = session.with_state(|state| {
+            settings.keybindings.command_for(
+                state,
+                &key,
+                sheetah_model::frontend::KeyModifiers {
+                    ctrl: true,
+                    shift: false,
+                    alt: false,
+                },
+            )
+        });
+        assert_eq!(cmd, Some(sheetah_model::frontend::Command::Undo));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ctrl_notes_key_paths_match_shared_notes_resolution() {
+        let notes = sheetah_model::frontend::memory_notes();
+        pollster::block_on(async {
+            notes.open().await.expect("open");
+            notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::CreateNote {
+                    name: "Alpha".to_owned(),
+                    source: "---\ntitle: Alpha\n---\n\nHello.\n".to_owned(),
+                })
+                .await
+                .expect("create");
+            let settings = sheetah_model::frontend::Settings::default();
+            let state = notes.state();
+            let action = sheetah_model::notes_command::notes_key_action(
+                &state,
+                false,
+                true,
+                false,
+                "f",
+                None,
+                &settings.keybindings,
+            );
+            assert_eq!(
+                action,
+                sheetah_model::notes_command::NotesKeyAction::Command(
+                    sheetah_model::notes_command::NotesCommand::BeginFullTextSearch
+                )
+            );
+            let action = sheetah_model::notes_command::notes_key_action(
+                &state,
+                false,
+                true,
+                false,
+                "p",
+                None,
+                &settings.keybindings,
+            );
+            assert_eq!(
+                action,
+                sheetah_model::notes_command::NotesKeyAction::Command(
+                    sheetah_model::notes_command::NotesCommand::BeginQuickSwitch
+                )
             );
         });
     }

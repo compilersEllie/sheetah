@@ -94,8 +94,8 @@ Detail: [`contract_plan.md`](contract_plan.md),
       Remaining: expand canonical key scripts/goldens to cover remaining
       keymappable non-UI-control actions (more prompt modes, broader modifier
       chords, selection-jump/palette-run paths), add synthetic per-variant
-      coverage for notes/app commands, and cover Parallax non-grid ctrl/notes
-      native key paths beyond grid scripts.
+      coverage for notes/app commands, and broaden Parallax non-grid ctrl/notes
+      native-path trace coverage beyond the added ctrl/notes resolution tests.
 - [x] Phase 4: golden output snapshots (TUI `TestBackend` goldens first,
       then CLI).
 - [ ] Parallax `Frontend`-trait migration for the remaining capability
