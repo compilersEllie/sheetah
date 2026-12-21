@@ -485,6 +485,86 @@ fn desired_column_widths_handles_empty_grids_selection_and_caps() {
 }
 
 #[test]
+fn manual_column_width_overrides_auto_and_resets() {
+    let mut state = SpreadsheetState {
+        cells: vec![vec!["short".to_string(), "x".to_string()]],
+        column_names: vec!["A".to_string(), "B".to_string()],
+        column_schemas: vec![ColumnSchema::default(), ColumnSchema::default()],
+        column_widths: vec![Some(50), None],
+        ..SpreadsheetState::default()
+    };
+    let widths = state.desired_column_widths();
+    assert_eq!(widths[0], 50);
+    assert_eq!(widths[1], 10);
+    assert_eq!(state.desired_column_width(0), 50);
+    state.column_widths[0] = Some(2);
+    assert_eq!(state.desired_column_width(0), 4);
+    state.column_widths[0] = None;
+    assert_eq!(state.desired_column_width(0), 10);
+}
+
+#[tokio::test]
+async fn column_widths_persist_per_view_and_survive_structural_edits() -> Result<()> {
+    let path = sqlite_path("column-widths");
+    let options = BackendOptions {
+        name: "width-sqlite".to_string(),
+        version: "1".to_string(),
+        relative_path: path.clone(),
+    };
+    let store: Arc<RwLock<SqliteBackend>> =
+        Arc::new(RwLock::new(SqliteBackend::new(options.clone())));
+    let session = SpreadsheetSession::opened(store.clone()).await?;
+    let id = session.state().table_id.expect("opened table");
+
+    // Set a manual width, then widen via command.
+    session.set_column_width(1, Some(20)).await;
+    session.dispatch(Command::WidenColumn).await?; // widens selected column (0)
+    let state = session.state();
+    assert_eq!(
+        state.column_widths.get(0).copied().flatten(),
+        Some(state.auto_column_width(0) as u16 + 2)
+    );
+    assert_eq!(state.column_widths.get(1).copied().flatten(), Some(20));
+
+    // Reopen: widths restored from view spec.
+    drop(session);
+    drop(store);
+    let reopened =
+        SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
+            .await?;
+    let state = reopened.state();
+    assert_eq!(state.column_widths.get(1).copied().flatten(), Some(20));
+    assert!(state.column_widths.get(0).copied().flatten().is_some());
+
+    // Structural edits keep widths aligned by field id.
+    reopened.dispatch(Command::InsertColumnAt).await?; // inserts at selected column 0
+    let state = reopened.state();
+    assert_eq!(state.column_widths.len(), state.column_field_ids.len());
+    // original column 0 moved right by one insert
+    assert!(state.column_widths.iter().any(|w| *w == Some(20)));
+
+    // Delete a column removes its width.
+    let before = reopened.state().column_field_ids.len();
+    reopened.select_cell(0, 0);
+    // move selection to a column with width and delete it via command
+    let width_col = reopened
+        .state()
+        .column_widths
+        .iter()
+        .position(|w| w.is_some())
+        .unwrap_or(0) as u32;
+    reopened.select_cell(width_col, 0);
+    reopened.dispatch(Command::DeleteColumn).await?;
+    let state = reopened.state();
+    assert_eq!(state.column_field_ids.len(), before - 1);
+    assert_eq!(state.column_widths.len(), state.column_field_ids.len());
+
+    std::fs::remove_file(path).ok();
+    let _ = id;
+    Ok(())
+}
+
+#[test]
 fn capped_char_count_matches_full_count() {
     // Short path (exact count) and long path (capped leading-byte scan)
     // must agree below the cap, including multi-byte text over the

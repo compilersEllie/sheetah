@@ -32,6 +32,7 @@ fn view_spec_round_trips_sorts_and_filters() {
                 predicate: Predicate::NonBlank,
             },
         ],
+        column_widths: vec![(1, 24), (2, 10)],
     };
     let stored = serde_json::to_string(&spec).expect("serialize view spec");
     let restored: ViewSpec = serde_json::from_str(&stored).expect("deserialize view spec");

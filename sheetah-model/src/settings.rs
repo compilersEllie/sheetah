@@ -720,6 +720,9 @@ pub struct GridKeybindings {
     pub insert_column: KeyChord,
     pub move_column_left: KeyChord,
     pub move_column_right: KeyChord,
+    pub widen_column: KeyChord,
+    pub narrow_column: KeyChord,
+    pub reset_column_width: KeyChord,
     pub command_palette: KeyChord,
     pub undo: KeyChord,
     pub redo: KeyChord,
@@ -751,6 +754,9 @@ impl Default for GridKeybindings {
             insert_column: KeyChord::plain("C"),
             move_column_left: KeyChord::plain("<"),
             move_column_right: KeyChord::plain(">"),
+            widen_column: KeyChord::plain("+"),
+            narrow_column: KeyChord::plain("-"),
+            reset_column_width: KeyChord::plain("="),
             command_palette: KeyChord::plain(":"),
             undo: KeyChord::ctrl("z"),
             redo: KeyChord::ctrl_shift("z"),
@@ -825,6 +831,13 @@ impl GridKeybindings {
                 &self.move_column_right,
                 Command::MoveColumn(1),
             ),
+            ("widen_column", &self.widen_column, Command::WidenColumn),
+            ("narrow_column", &self.narrow_column, Command::NarrowColumn),
+            (
+                "reset_column_width",
+                &self.reset_column_width,
+                Command::ResetColumnWidth,
+            ),
             (
                 "command_palette",
                 &self.command_palette,
@@ -860,6 +873,9 @@ impl GridKeybindings {
             "insert_column" => self.insert_column = chord,
             "move_column_left" => self.move_column_left = chord,
             "move_column_right" => self.move_column_right = chord,
+            "widen_column" => self.widen_column = chord,
+            "narrow_column" => self.narrow_column = chord,
+            "reset_column_width" => self.reset_column_width = chord,
             "command_palette" => self.command_palette = chord,
             "undo" => self.undo = chord,
             "redo" => self.redo = chord,
@@ -997,13 +1013,16 @@ pub enum GridBindingId {
     InsertColumn,
     MoveColumnLeft,
     MoveColumnRight,
+    WidenColumn,
+    NarrowColumn,
+    ResetColumnWidth,
     CommandPalette,
     Undo,
     Redo,
 }
 
 impl GridBindingId {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 29] = [
         Self::Quit,
         Self::Save,
         Self::EditCell,
@@ -1027,6 +1046,9 @@ impl GridBindingId {
         Self::InsertColumn,
         Self::MoveColumnLeft,
         Self::MoveColumnRight,
+        Self::WidenColumn,
+        Self::NarrowColumn,
+        Self::ResetColumnWidth,
         Self::CommandPalette,
         Self::Undo,
         Self::Redo,
@@ -1057,6 +1079,9 @@ impl GridBindingId {
             Self::InsertColumn => "Insert column",
             Self::MoveColumnLeft => "Move column left",
             Self::MoveColumnRight => "Move column right",
+            Self::WidenColumn => "Widen column",
+            Self::NarrowColumn => "Narrow column",
+            Self::ResetColumnWidth => "Reset column width",
             Self::CommandPalette => "Command palette",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
@@ -1088,6 +1113,9 @@ impl GridBindingId {
             Self::InsertColumn => Some("column.insert"),
             Self::MoveColumnLeft => Some("column.move_left"),
             Self::MoveColumnRight => Some("column.move_right"),
+            Self::WidenColumn => Some("column.widen"),
+            Self::NarrowColumn => Some("column.narrow"),
+            Self::ResetColumnWidth => Some("column.reset-width"),
             Self::CommandPalette => Some("app.command_palette"),
             Self::Undo => Some("edit.undo"),
             Self::Redo => Some("edit.redo"),
@@ -1199,6 +1227,9 @@ impl GridKeybindings {
             GridBindingId::InsertColumn => &self.insert_column,
             GridBindingId::MoveColumnLeft => &self.move_column_left,
             GridBindingId::MoveColumnRight => &self.move_column_right,
+            GridBindingId::WidenColumn => &self.widen_column,
+            GridBindingId::NarrowColumn => &self.narrow_column,
+            GridBindingId::ResetColumnWidth => &self.reset_column_width,
             GridBindingId::CommandPalette => &self.command_palette,
             GridBindingId::Undo => &self.undo,
             GridBindingId::Redo => &self.redo,
@@ -1230,6 +1261,9 @@ impl GridKeybindings {
             GridBindingId::InsertColumn => self.insert_column = chord,
             GridBindingId::MoveColumnLeft => self.move_column_left = chord,
             GridBindingId::MoveColumnRight => self.move_column_right = chord,
+            GridBindingId::WidenColumn => self.widen_column = chord,
+            GridBindingId::NarrowColumn => self.narrow_column = chord,
+            GridBindingId::ResetColumnWidth => self.reset_column_width = chord,
             GridBindingId::CommandPalette => self.command_palette = chord,
             GridBindingId::Undo => self.undo = chord,
             GridBindingId::Redo => self.redo = chord,
@@ -1722,15 +1756,30 @@ impl FromStr for KeyChord {
         let mut ctrl = false;
         let mut shift = false;
         let mut alt = false;
-        let mut parts = input.split('+').map(str::trim).collect::<Vec<_>>();
-        let Some(raw_key) = parts.pop() else {
-            return Err(KeyChordParseError("empty key chord".to_owned()));
+        // A lone '+' is the plus key. "ctrl+" remains malformed (trailing delimiter, no key).
+        let (input_for_split, raw_key_is_plus) = if input.trim() == "+" {
+            ("", true)
+        } else {
+            (input, false)
         };
-        if raw_key.is_empty() {
-            return Err(KeyChordParseError(format!(
-                "key chord '{input}' has no key"
-            )));
-        }
+        let mut parts = input_for_split
+            .split('+')
+            .map(str::trim)
+            .filter(|part| !(raw_key_is_plus && part.is_empty()))
+            .collect::<Vec<_>>();
+        let raw_key = if raw_key_is_plus {
+            "+".to_string()
+        } else {
+            let Some(raw_key) = parts.pop() else {
+                return Err(KeyChordParseError("empty key chord".to_owned()));
+            };
+            if raw_key.is_empty() {
+                return Err(KeyChordParseError(format!(
+                    "key chord '{input}' has no key"
+                )));
+            }
+            raw_key.to_string()
+        };
         for modifier in parts {
             let modifier = modifier.to_ascii_lowercase();
             let flag = match modifier.as_str() {

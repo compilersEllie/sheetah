@@ -159,20 +159,9 @@ pub(super) enum ReplayAction {
         column: u32,
         text: String,
     },
-    ReplaceCells {
-        query: String,
-        replacement: String,
-        scope: crate::command::ReplaceScope,
-        mode: crate::command::ReplaceMode,
-        regex_capture_groups: bool,
-    },
-    ReplaceCurrentCell {
-        query: String,
-        replacement: String,
-        mode: crate::command::ReplaceMode,
-        regex_capture_groups: bool,
+    SetColumnWidth {
         column: u32,
-        row: u32,
+        width: Option<u16>,
     },
 }
 

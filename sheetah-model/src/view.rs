@@ -48,6 +48,10 @@ pub struct ViewSpec {
     /// to empty so definitions stored before filters existed still load.
     #[serde(default)]
     pub filters: Vec<ViewFilter>,
+    /// Manual column widths in character units, keyed by field id. Missing entries mean auto.
+    /// Defaults to empty so definitions stored before widths existed still load.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_widths: Vec<(FieldId, u16)>,
 }
 
 /// One filter rule: a row is visible only when `field`'s displayed value passes `predicate`.

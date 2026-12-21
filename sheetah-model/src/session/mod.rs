@@ -131,6 +131,9 @@ pub struct SpreadsheetState {
     /// Active display filters for this view, at most one per column. A row is visible only when
     /// it passes every filter.
     pub filters: Vec<ColumnFilter>,
+    /// Manual column widths in character units for the active view, aligned to columns.
+    /// `None` means auto (content-based).
+    pub column_widths: Vec<Option<u16>>,
     /// The column filter being typed, if any. A Grid sub-mode, like the tag-filter draft.
     pub filter_draft: Option<ColumnFilterDraft>,
     /// Display row index -> stored row index in `cells`: the list of visible rows, sorted then
@@ -366,9 +369,8 @@ impl SpreadsheetState {
         )
     }
 
-    /// Desired width in characters for a column: wide enough for its heading or any displayed
-    /// value, capped so one long cell cannot hide the rest of the grid.
-    pub fn desired_column_width(&self, column: u32) -> usize {
+    /// Auto-sized width in characters for a column, based on heading and displayed values.
+    pub fn auto_column_width(&self, column: u32) -> usize {
         let heading = capped_char_count(&self.column_heading(column));
         let value = self
             .cells
@@ -378,6 +380,15 @@ impl SpreadsheetState {
             .max()
             .unwrap_or(0);
         (heading.max(value) + 2).clamp(10, 32)
+    }
+
+    /// Effective width in characters for a column: the manual per-view width when set, otherwise
+    /// the auto-sized width.
+    pub fn desired_column_width(&self, column: u32) -> usize {
+        if let Some(width) = self.column_widths.get(column as usize).copied().flatten() {
+            return (width as usize).clamp(4, 120);
+        }
+        self.auto_column_width(column)
     }
 
     /// Desired widths for every column in one scan of the displayed cells.
@@ -395,6 +406,9 @@ impl SpreadsheetState {
             .into_iter()
             .enumerate()
             .map(|(column, value)| {
+                if let Some(width) = self.column_widths.get(column).copied().flatten() {
+                    return (width as usize).clamp(4, 120);
+                }
                 let heading = capped_char_count(&self.column_heading(column as u32));
                 (heading.max(value) + 2).clamp(10, 32)
             })
@@ -660,6 +674,7 @@ impl SpreadsheetSession {
                 active_view: ViewId::new(0),
                 sort: None,
                 filters: Vec::new(),
+                column_widths: vec![None; 4],
                 filter_draft: None,
                 row_order: (0..4).collect(),
                 cells_version: 0,
@@ -1302,6 +1317,45 @@ impl SpreadsheetSession {
         };
 
         // Persist the updated definition; the display state is already applied above.
+        self.persist_view(view).await;
+    }
+
+    /// Set (or clear) the manual width for a column, persist it in the active view, and report
+    /// the result. `None` restores auto-sizing.
+    pub async fn set_column_width(&self, column: u32, width: Option<u16>) {
+        let view = {
+            let mut state = self.state.lock().expect("session state lock");
+            if state.table_id.is_none() {
+                return;
+            }
+            if state.column_field_ids.get(column as usize).is_none() {
+                return;
+            }
+            if state.column_widths.len() != state.column_field_ids.len() {
+                state.column_widths = vec![None; state.column_field_ids.len()];
+            }
+            if let Some(slot) = state.column_widths.get_mut(column as usize) {
+                *slot = width.map(|value| value.clamp(4, 120));
+            }
+            let column_widths = state
+                .column_field_ids
+                .iter()
+                .zip(state.column_widths.iter())
+                .filter_map(|(field_id, width)| width.map(|width| (*field_id, width)))
+                .collect::<Vec<_>>();
+            let active_view = state.active_view;
+            if let Some(view) = state.views.iter_mut().find(|view| view.id == active_view) {
+                view.spec.column_widths = column_widths;
+                view.clone()
+            } else {
+                let id = state.table_id.expect("active table id");
+                let mut implicit = crate::view::ViewDefinition::implicit(id);
+                implicit.spec.column_widths = column_widths;
+                state.active_view = implicit.id;
+                state.views.push(implicit.clone());
+                implicit
+            }
+        };
         self.persist_view(view).await;
     }
 
@@ -2643,6 +2697,8 @@ impl SpreadsheetSession {
                 state.column_field_ids = field_ids;
                 state.column_names = names;
                 state.column_schemas = schemas;
+                let width_index = target.min(state.column_widths.len());
+                state.column_widths.insert(width_index, None);
                 remap_sort_column(state);
                 state.status = "saved".to_string();
             }),
@@ -2721,7 +2777,7 @@ impl SpreadsheetSession {
                     state.column_names = names;
                     state.column_schemas = schemas;
                     // The backend already dropped the field's stored view entries; the display
-                    // sort and filters are restored from the refreshed views like a load would.
+                    // sort, filters, and widths are restored from the refreshed views like a load would.
                     state.views = views;
                     state.sort = state
                         .active_view_definition()
@@ -2730,6 +2786,10 @@ impl SpreadsheetSession {
                         .active_view_definition()
                         .map(|view| restored_filters(view, &state.column_field_ids))
                         .unwrap_or_default();
+                    state.column_widths = state
+                        .active_view_definition()
+                        .map(|view| restored_column_widths(view, &state.column_field_ids))
+                        .unwrap_or_else(|| vec![None; state.column_field_ids.len()]);
                     recompute_row_order(state);
                     let columns = state.cells.first().map_or(0, Vec::len) as u32;
                     state.selected.column =
@@ -2782,6 +2842,10 @@ impl SpreadsheetSession {
                             let moved = cells.remove(source);
                             cells.insert(target, moved);
                         }
+                    }
+                    if source < state.column_widths.len() && target < state.column_widths.len() {
+                        let moved = state.column_widths.remove(source);
+                        state.column_widths.insert(target, moved);
                     }
                     state.column_field_ids = field_ids;
                     state.column_names = names;
@@ -4193,6 +4257,10 @@ impl SpreadsheetSession {
                 .active_view_definition()
                 .map(|view| restored_filters(view, &state.column_field_ids))
                 .unwrap_or_default();
+            state.column_widths = state
+                .active_view_definition()
+                .map(|view| restored_column_widths(view, &state.column_field_ids))
+                .unwrap_or_else(|| vec![None; state.column_field_ids.len()]);
             state.row_order = (0..state.cells.len() as u32).collect();
             recompute_row_order(state);
             let cols = state.cells.first().map_or(0, Vec::len) as u32;
@@ -4657,49 +4725,9 @@ impl SpreadsheetSession {
                 }
                 self.apply_filter().await
             }
-            ReplayAction::ReplaceCells {
-                query,
-                replacement,
-                scope,
-                mode,
-                regex_capture_groups,
-            } => {
-                let session = ReplaceSession {
-                    query: query.clone(),
-                    replacement: replacement.clone(),
-                    scope: *scope,
-                    mode: *mode,
-                    regex_capture_groups: *regex_capture_groups,
-                    current: None,
-                    match_count: 0,
-                    status: String::new(),
-                };
-                self.replace_all_in_active_table(&session).await.map(|_| ())
-            }
-            ReplayAction::ReplaceCurrentCell {
-                query,
-                replacement,
-                mode,
-                regex_capture_groups,
-                column,
-                row,
-            } => {
-                let session = ReplaceSession {
-                    query: query.clone(),
-                    replacement: replacement.clone(),
-                    scope: crate::command::ReplaceScope::Next,
-                    mode: *mode,
-                    regex_capture_groups: *regex_capture_groups,
-                    current: None,
-                    match_count: 0,
-                    status: String::new(),
-                };
-                let hit = CellHit {
-                    column: *column,
-                    row: *row,
-                    text: String::new(),
-                };
-                self.replace_one_hit(&session, &hit).await
+            ReplayAction::SetColumnWidth { column, width } => {
+                self.set_column_width(*column, *width).await;
+                Ok(())
             }
         }
     }
@@ -4989,6 +5017,47 @@ impl SpreadsheetSession {
                     self.move_column(from, to as u32).await?;
                 }
             }
+            Command::WidenColumn => {
+                let (column, current) = {
+                    let state = self.state.lock().expect("session state lock");
+                    let column = state.selected_column();
+                    let current = state
+                        .column_widths
+                        .get(column as usize)
+                        .copied()
+                        .flatten()
+                        .unwrap_or_else(|| state.auto_column_width(column) as u16);
+                    (column, current)
+                };
+                self.set_column_width(column, Some(current.saturating_add(2)))
+                    .await;
+            }
+            Command::NarrowColumn => {
+                let (column, current) = {
+                    let state = self.state.lock().expect("session state lock");
+                    let column = state.selected_column();
+                    let current = state
+                        .column_widths
+                        .get(column as usize)
+                        .copied()
+                        .flatten()
+                        .unwrap_or_else(|| state.auto_column_width(column) as u16);
+                    (column, current)
+                };
+                self.set_column_width(column, Some(current.max(6).saturating_sub(2)))
+                    .await;
+            }
+            Command::ResetColumnWidth => {
+                let column = self
+                    .state
+                    .lock()
+                    .expect("session state lock")
+                    .selected_column();
+                self.set_column_width(column, None).await;
+            }
+            Command::SetColumnWidth { column, width } => {
+                self.set_column_width(column, width).await;
+            }
             Command::StartEdit => self.start_edit(),
             Command::BeginColumnEditor => {
                 let column = self
@@ -5265,6 +5334,59 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
         Command::CycleSortAt(column) => {
             existing(ReplayAction::CycleSort { column: *column }, Guard::Data, 0)
         }
+        Command::WidenColumn => {
+            let column = state.selected.column.raw();
+            let current = state
+                .column_widths
+                .get(column as usize)
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| state.auto_column_width(column) as u16);
+            existing(
+                ReplayAction::SetColumnWidth {
+                    column,
+                    width: Some(current.saturating_add(2)),
+                },
+                Guard::Data,
+                0,
+            )
+        }
+        Command::NarrowColumn => {
+            let column = state.selected.column.raw();
+            let current = state
+                .column_widths
+                .get(column as usize)
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| state.auto_column_width(column) as u16);
+            existing(
+                ReplayAction::SetColumnWidth {
+                    column,
+                    width: Some(current.max(6).saturating_sub(2)),
+                },
+                Guard::Data,
+                0,
+            )
+        }
+        Command::ResetColumnWidth => {
+            let column = state.selected.column.raw();
+            existing(
+                ReplayAction::SetColumnWidth {
+                    column,
+                    width: None,
+                },
+                Guard::Data,
+                0,
+            )
+        }
+        Command::SetColumnWidth { column, width } => existing(
+            ReplayAction::SetColumnWidth {
+                column: *column,
+                width: *width,
+            },
+            Guard::Data,
+            0,
+        ),
         // `create_view`/`delete_view` bump every guard once when they run and
         // refuse (empty/duplicate name, last view) before bumping, so the
         // post-run comparison records only views that actually changed.
@@ -5274,47 +5396,6 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
             1,
         ),
         Command::DeleteView(id) => existing(ReplayAction::DeleteView { id: *id }, Guard::All, 1),
-        Command::ReplaceAll => {
-            let replace = state.replace.as_ref()?;
-            if replace.query.is_empty() {
-                return None;
-            }
-            if matches!(replace.scope, crate::command::ReplaceScope::Workspace) {
-                // Workspace replace can touch multiple tables; the single-table
-                // snapshot history cannot restore them atomically.
-                return None;
-            }
-            existing(
-                ReplayAction::ReplaceCells {
-                    query: replace.query.clone(),
-                    replacement: replace.replacement.clone(),
-                    scope: replace.scope,
-                    mode: replace.mode,
-                    regex_capture_groups: replace.regex_capture_groups,
-                },
-                Guard::Data,
-                1,
-            )
-        }
-        Command::ReplaceCurrent => {
-            let replace = state.replace.as_ref()?;
-            if replace.query.is_empty() {
-                return None;
-            }
-            let hit = replace.current.as_ref()?;
-            existing(
-                ReplayAction::ReplaceCurrentCell {
-                    query: replace.query.clone(),
-                    replacement: replace.replacement.clone(),
-                    mode: replace.mode,
-                    regex_capture_groups: replace.regex_capture_groups,
-                    column: hit.column,
-                    row: hit.row,
-                },
-                Guard::Data,
-                1,
-            )
-        }
         Command::Commit => match state.input_mode() {
             InputMode::Editing => existing(
                 ReplayAction::CommitEdit {
@@ -5521,9 +5602,9 @@ fn apply_loaded(
     state.column_field_ids = loaded.column_field_ids;
     state.column_names = loaded.column_names;
     state.column_schemas = loaded.column_schemas;
-    // Restore the active view's sort and filters through the loaded table's field ids; keys for
-    // fields the table no longer has are ignored so a stored view can never fail a load. The row
-    // order is recomputed from the restored sort.
+    // Restore the active view's sort, filters, and widths through the loaded table's field ids;
+    // keys for fields the table no longer has are ignored so a stored view can never fail a load.
+    // The row order is recomputed from the restored sort and filters.
     state.sort = state
         .active_view_definition()
         .and_then(|view| restored_sort(view, &state.column_field_ids));
@@ -5531,6 +5612,10 @@ fn apply_loaded(
         .active_view_definition()
         .map(|view| restored_filters(view, &state.column_field_ids))
         .unwrap_or_default();
+    state.column_widths = state
+        .active_view_definition()
+        .map(|view| restored_column_widths(view, &state.column_field_ids))
+        .unwrap_or_else(|| vec![None; state.column_field_ids.len()]);
     state.row_order = (0..state.cells.len() as u32).collect();
     recompute_row_order(state);
     state.column_editor = None;
@@ -5555,14 +5640,22 @@ fn take_field_id(state: &mut SpreadsheetState) -> FieldId {
     id
 }
 
-/// Apply the active view's stored spec to the display state: restore its sort and recompute
-/// the row order from it, keeping the selection on the same underlying row across the
-/// reorder, like `cycle_sort` does.
+/// Apply the active view's stored spec to the display state: restore its sort, filters, and
+/// column widths, then recompute the row order from it, keeping the selection on the same
+/// underlying row across the reorder, like `cycle_sort` does.
 fn apply_view_spec(state: &mut SpreadsheetState) {
     let selected_stored = state.stored_row(state.selected.row.raw());
     state.sort = state
         .active_view_definition()
         .and_then(|view| restored_sort(view, &state.column_field_ids));
+    state.filters = state
+        .active_view_definition()
+        .map(|view| restored_filters(view, &state.column_field_ids))
+        .unwrap_or_default();
+    state.column_widths = state
+        .active_view_definition()
+        .map(|view| restored_column_widths(view, &state.column_field_ids))
+        .unwrap_or_else(|| vec![None; state.column_field_ids.len()]);
     state.row_order = (0..state.cells.len() as u32).collect();
     recompute_row_order(state);
     state.selected.row = Index::new(
@@ -5693,6 +5786,24 @@ fn remap_sort_column(state: &mut SpreadsheetState) {
             .position(|id| *id == sort.field_id)? as u32;
         Some(ColumnSort { column, ..sort })
     });
+}
+
+/// Manual column widths for the current columns, restored from the view spec by field id.
+fn restored_column_widths(
+    view: &crate::view::ViewDefinition,
+    column_field_ids: &[FieldId],
+) -> Vec<Option<u16>> {
+    column_field_ids
+        .iter()
+        .map(|field_id| {
+            view.spec
+                .column_widths
+                .iter()
+                .rev()
+                .find(|(id, _)| id == field_id)
+                .map(|(_, width)| *width)
+        })
+        .collect()
 }
 
 /// Recompute the display row order from the active sort. Ties fall back to stored row order so

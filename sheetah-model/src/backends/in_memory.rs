@@ -704,6 +704,10 @@ impl Backend for InMemoryBackend {
                 view.spec
                     .sorts
                     .retain(|(existing, _)| *existing != field_id);
+                view.spec.filters.retain(|filter| filter.field != field_id);
+                view.spec
+                    .column_widths
+                    .retain(|(existing, _)| *existing != field_id);
             }
         }
         Ok(())
