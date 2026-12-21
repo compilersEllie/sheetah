@@ -69,8 +69,6 @@ struct SheetahApp {
     /// Outcome of the last native file dialog (picked path or the error it
     /// surfaced), shown beside the status line until the next command runs.
     dialog_notice: Option<String>,
-    /// Which field of the replace bar has focus when it is open.
-    replace_focus: ReplaceField,
     /// Palette pin/recent ordering state, shared semantics with Parallax via the
     /// model presentation helpers (pinned first, then MRU, for an empty query).
     pinned_commands: Vec<&'static str>,
@@ -80,15 +78,22 @@ struct SheetahApp {
     /// Uid of the selected note as last recorded in the global settings
     /// (`notes.last_opened`); render-time diffs record changes when they differ.
     last_recorded_note: Option<String>,
+    /// Active column-width drag, if any.
+    column_resize: Option<ColumnResizeDrag>,
     /// Scroll handle for the virtualized grid rows.
     grid_scroll_handle: UniformListScrollHandle,
-    keybinding_search: String,
-    keybinding_scope: sheetah_model::settings::SettingsScope,
-    keybinding_capture: Option<sheetah_model::settings::BindingId>,
-    global_settings_history: sheetah_model::SettingsUndoHistory,
     focus_handle: FocusHandle,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ColumnResizeDrag {
+    column: u32,
+    start_x: f32,
+    start_width_chars: u16,
+    last_x: f32,
+}
+
+/// A key press reduced to the platform-neutral key the shared keymap understands.
 /// Translate a GPUI keystroke into the platform-neutral [`Key`]. `blocked` marks modifiers the
 /// tables view does not bind, so modified combos never reach the shared keymap as text.
 fn translate_key(blocked: bool, key: &str, key_char: Option<&str>) -> Option<Key> {
@@ -192,22 +197,15 @@ impl SheetahApp {
             titlebar_drag_armed: false,
             column_dropdown_open: false,
             dialog_notice: None,
-            replace_focus: ReplaceField::Query,
             pinned_commands: Vec::new(),
             recent_commands: Vec::new(),
             table_trash: Vec::new(),
             table_trash_selected: 0,
             last_recorded_note,
+            column_resize: None,
             grid_scroll_handle: UniformListScrollHandle::default(),
-            keybinding_search: String::new(),
-            keybinding_scope: sheetah_model::settings::SettingsScope::Global,
-            keybinding_capture: None,
-            global_settings_history: sheetah_model::SettingsUndoHistory::default(),
             focus_handle: cx.focus_handle(),
         };
-        this.workspace
-            .notes()
-            .load_preferences_from_settings(&this.settings.notes);
         let first_backend = sheetah_model::frontend::BackendConfig {
             name: "local".to_string(),
             kind: "sqlite".to_string(),
@@ -3376,6 +3374,25 @@ impl SheetahApp {
                     .bg(theme.foreground)
                     .text_color(theme.background);
             }
+            header_cell = header_cell.child(
+                div()
+                    .id(format!("column-resize-{column}"))
+                    .ml_auto()
+                    .w(px(6.))
+                    .h(px(18.))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this: &mut Self, event: &MouseDownEvent, _, _| {
+                            this.column_resize = Some(ColumnResizeDrag {
+                                column: column_u32,
+                                start_x: f32::from(event.position.x),
+                                start_width_chars: width_chars_val,
+                                last_x: f32::from(event.position.x),
+                            });
+                        }),
+                    ),
+            );
             header = header.child(header_cell);
         }
 
@@ -3844,20 +3861,6 @@ impl SheetahApp {
                         "Export CSV",
                         Some(IconName::Upload),
                         cx.listener(Self::begin_export_csv),
-                    ))
-                    .child(ghost_icon_button(
-                        &theme,
-                        "random-table",
-                        "Random table",
-                        Some(IconName::Dice),
-                        cx.listener(|this: &mut Self, _, _, cx| {
-                            this.run_command(
-                                Command::RandomTable {
-                                    exclude: Vec::new(),
-                                },
-                                cx,
-                            );
-                        }),
                     )),
             );
 
@@ -3869,6 +3872,51 @@ impl SheetahApp {
             .flex_col()
             .gap_2()
             .p_4()
+            .on_mouse_move(
+                cx.listener(|this: &mut Self, event: &MouseMoveEvent, _, _| {
+                    if let Some(drag) = this.column_resize.as_mut() {
+                        drag.last_x = f32::from(event.position.x);
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this: &mut Self, _event: &MouseUpEvent, _, cx| {
+                    let Some(drag) = this.column_resize.take() else {
+                        return;
+                    };
+                    let dx = drag.last_x - drag.start_x;
+                    let char_w = this.settings.editor.column_width_per_char.max(1.0);
+                    let delta = (dx / char_w).round() as i32;
+                    let new_width = (drag.start_width_chars as i32 + delta).clamp(4, 120) as u16;
+                    this.run_command(
+                        Command::SetColumnWidth {
+                            column: drag.column,
+                            width: Some(new_width),
+                        },
+                        cx,
+                    );
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this: &mut Self, _event: &MouseUpEvent, _, cx| {
+                    let Some(drag) = this.column_resize.take() else {
+                        return;
+                    };
+                    let dx = drag.last_x - drag.start_x;
+                    let char_w = this.settings.editor.column_width_per_char.max(1.0);
+                    let delta = (dx / char_w).round() as i32;
+                    let new_width = (drag.start_width_chars as i32 + delta).clamp(4, 120) as u16;
+                    this.run_command(
+                        Command::SetColumnWidth {
+                            column: drag.column,
+                            width: Some(new_width),
+                        },
+                        cx,
+                    );
+                }),
+            )
             .child(stack)
             // While the column editor is open it takes the space the toolbar would,
             // keeping its Save/Cancel row in view instead of pushing it off-window.

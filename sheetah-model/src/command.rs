@@ -138,6 +138,17 @@ pub enum Command {
     DeleteColumn,
     /// Move the selected column by a delta; moves past either edge are ignored.
     MoveColumn(i32),
+    /// Widen the selected column's manual width by 2 character units.
+    WidenColumn,
+    /// Narrow the selected column's manual width by 2 character units (minimum 4).
+    NarrowColumn,
+    /// Clear the selected column's manual width so it auto-sizes to content.
+    ResetColumnWidth,
+    /// Set an explicit manual width for a column (or `None` to auto-size).
+    SetColumnWidth {
+        column: u32,
+        width: Option<u16>,
+    },
     StartEdit,
     BeginColumnEditor,
     /// Open the column editor for an absolute column.
@@ -413,6 +424,24 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             id: "column.edit",
             label: "Edit column",
             command: Command::BeginColumnEditor,
+            context: ActiveTableWithColumns,
+        },
+        PaletteEntry {
+            id: "column.widen",
+            label: "Widen column",
+            command: Command::WidenColumn,
+            context: ActiveTableWithColumns,
+        },
+        PaletteEntry {
+            id: "column.narrow",
+            label: "Narrow column",
+            command: Command::NarrowColumn,
+            context: ActiveTableWithColumns,
+        },
+        PaletteEntry {
+            id: "column.reset-width",
+            label: "Reset column width",
+            command: Command::ResetColumnWidth,
             context: ActiveTableWithColumns,
         },
         PaletteEntry {
@@ -1040,6 +1069,9 @@ fn keybinding_action_options(scope: &str) -> Vec<StepOption> {
             "insert_column",
             "move_column_left",
             "move_column_right",
+            "widen_column",
+            "narrow_column",
+            "reset_column_width",
             "command_palette",
             "undo",
             "redo",
@@ -1423,6 +1455,34 @@ pub fn shortcut_reference(keybindings: &crate::settings::Keybindings) -> Vec<Sho
     push("grid", "Undo", grid.undo.to_string(), Some("edit.undo"));
     push("grid", "Redo", grid.redo.to_string(), Some("edit.redo"));
 
+    // Fixed grid/navigation keys (not remappable).
+    for (action, chord) in [
+        ("Move up", "up"),
+        ("Move down", "down"),
+        ("Move left", "left"),
+        ("Move right", "right"),
+        ("Edit selected cell", "enter"),
+        ("Cancel / close editor", "escape"),
+        ("Widen column", "+"),
+        ("Narrow column", "-"),
+        ("Reset column width", "="),
+    ] {
+        push("grid", action, chord.to_string(), None);
+    }
+
+    if keybindings.vim_mode {
+        for (action, chord) in [
+            ("Move left (vim)", "h"),
+            ("Move down (vim)", "j"),
+            ("Move up (vim)", "k"),
+            ("Move right (vim)", "l"),
+            ("First row (vim)", "g"),
+            ("Last row (vim)", "G"),
+        ] {
+            push("grid", action, chord.to_string(), None);
+        }
+    }
+
     // Remappable notes bindings (active keymap).
     let notes = &keybindings.notes;
     push(
@@ -1547,6 +1607,9 @@ pub fn command_for_key(state: &SpreadsheetState, key: &Key) -> Option<Command> {
                 "C" => Some(Command::InsertColumnAt),
                 "<" => Some(Command::MoveColumn(-1)),
                 ">" => Some(Command::MoveColumn(1)),
+                "+" => Some(Command::WidenColumn),
+                "-" => Some(Command::NarrowColumn),
+                "=" => Some(Command::ResetColumnWidth),
                 ":" => Some(Command::BeginCommandPalette),
                 "q" => Some(Command::Quit),
                 _ => None,
