@@ -1107,6 +1107,7 @@ pub struct GridKeybindings {
     pub move_column_left: KeyChord,
     pub move_column_right: KeyChord,
     pub command_palette: KeyChord,
+    pub show_shortcuts: KeyChord,
     pub undo: KeyChord,
     pub redo: KeyChord,
 }
@@ -1138,6 +1139,7 @@ impl Default for GridKeybindings {
             move_column_left: KeyChord::plain("<"),
             move_column_right: KeyChord::plain(">"),
             command_palette: KeyChord::plain(":"),
+            show_shortcuts: KeyChord::plain("?"),
             undo: KeyChord::ctrl("z"),
             redo: KeyChord::ctrl_shift("z"),
         }
@@ -1216,6 +1218,11 @@ impl GridKeybindings {
                 &self.command_palette,
                 Command::BeginCommandPalette,
             ),
+            (
+                "show_shortcuts",
+                &self.show_shortcuts,
+                Command::ShowShortcutReference,
+            ),
             ("undo", &self.undo, Command::Undo),
             ("redo", &self.redo, Command::Redo),
         ]
@@ -1247,6 +1254,7 @@ impl GridKeybindings {
             "move_column_left" => self.move_column_left = chord,
             "move_column_right" => self.move_column_right = chord,
             "command_palette" => self.command_palette = chord,
+            "show_shortcuts" => self.show_shortcuts = chord,
             "undo" => self.undo = chord,
             "redo" => self.redo = chord,
             _ => {
@@ -1384,12 +1392,13 @@ pub enum GridBindingId {
     MoveColumnLeft,
     MoveColumnRight,
     CommandPalette,
+    ShowShortcuts,
     Undo,
     Redo,
 }
 
 impl GridBindingId {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Quit,
         Self::Save,
         Self::EditCell,
@@ -1414,6 +1423,7 @@ impl GridBindingId {
         Self::MoveColumnLeft,
         Self::MoveColumnRight,
         Self::CommandPalette,
+        Self::ShowShortcuts,
         Self::Undo,
         Self::Redo,
     ];
@@ -1444,6 +1454,7 @@ impl GridBindingId {
             Self::MoveColumnLeft => "Move column left",
             Self::MoveColumnRight => "Move column right",
             Self::CommandPalette => "Command palette",
+            Self::ShowShortcuts => "Keyboard shortcuts",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
         }
@@ -1475,6 +1486,7 @@ impl GridBindingId {
             Self::MoveColumnLeft => Some("column.move_left"),
             Self::MoveColumnRight => Some("column.move_right"),
             Self::CommandPalette => Some("app.command_palette"),
+            Self::ShowShortcuts => Some("app.shortcuts"),
             Self::Undo => Some("edit.undo"),
             Self::Redo => Some("edit.redo"),
         }
@@ -1586,6 +1598,7 @@ impl GridKeybindings {
             GridBindingId::MoveColumnLeft => &self.move_column_left,
             GridBindingId::MoveColumnRight => &self.move_column_right,
             GridBindingId::CommandPalette => &self.command_palette,
+            GridBindingId::ShowShortcuts => &self.show_shortcuts,
             GridBindingId::Undo => &self.undo,
             GridBindingId::Redo => &self.redo,
         }
@@ -1617,6 +1630,7 @@ impl GridKeybindings {
             GridBindingId::MoveColumnLeft => self.move_column_left = chord,
             GridBindingId::MoveColumnRight => self.move_column_right = chord,
             GridBindingId::CommandPalette => self.command_palette = chord,
+            GridBindingId::ShowShortcuts => self.show_shortcuts = chord,
             GridBindingId::Undo => self.undo = chord,
             GridBindingId::Redo => self.redo = chord,
         }

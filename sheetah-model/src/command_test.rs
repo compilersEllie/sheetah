@@ -2578,3 +2578,46 @@ fn random_palette_entries_are_contextual() {
         }
     );
 }
+
+#[tokio::test]
+async fn shortcut_reference_command_opens_palette_shortcuts_view() -> Result<()> {
+    let session = opened_session().await?;
+    session.dispatch(Command::ShowShortcutReference).await?;
+    let state = session.state();
+    assert_eq!(state.input_mode(), InputMode::CommandPalette);
+    let palette = state.command_palette.expect("palette open");
+    assert_eq!(palette.view, crate::command::PaletteView::Shortcuts);
+    assert!(palette.shortcuts.iter().any(|row| row.action == "Save"));
+    assert!(
+        palette
+            .shortcuts
+            .iter()
+            .any(|row| row.action == "Quick switch")
+    );
+
+    session
+        .dispatch(Command::InsertText("quick".to_string()))
+        .await?;
+    let state = session.state();
+    let palette = state.command_palette.expect("palette open");
+    assert!(!palette.shortcuts.is_empty());
+    assert!(
+        palette
+            .shortcuts
+            .iter()
+            .any(|row| row.action == "Quick switch")
+    );
+
+    session.dispatch(Command::Cancel).await?;
+    let state = session.state();
+    assert_eq!(state.input_mode(), InputMode::Grid);
+    assert!(state.command_palette.is_none());
+    Ok(())
+}
+#[tokio::test]
+async fn command_palette_offers_keyboard_shortcuts() -> Result<()> {
+    let session = opened_session().await?;
+    let entries = crate::command::palette_entries(&session.state());
+    assert!(entries.iter().any(|entry| entry.id == "app.shortcuts"));
+    Ok(())
+}
