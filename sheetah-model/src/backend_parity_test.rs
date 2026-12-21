@@ -13,6 +13,7 @@ fn opts(name: &str, path: std::path::PathBuf) -> BackendOptions {
         name: name.to_string(),
         version: "0".to_string(),
         relative_path: path,
+        connection: None,
     }
 }
 

@@ -7,7 +7,9 @@ use crate::table::TableId;
 
 /// An item that can be tagged. Tables are the first supported owner; the enum leaves room for
 /// saved views without changing the persisted owner key format.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(
+    Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum TaggedItem {
     Table(TableId),
 }
