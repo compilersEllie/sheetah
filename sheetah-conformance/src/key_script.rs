@@ -65,6 +65,50 @@ pub fn navigation_script_expected_commands() -> Vec<Command> {
     ]
 }
 
+/// Canonical delete-table script (keymappable grid command).
+pub fn delete_table_script_keys() -> Vec<Key> {
+    vec![Key::char('n'), Key::char('d')]
+}
+
+pub fn delete_table_script_expected_commands() -> Vec<Command> {
+    vec![Command::CreateTable, Command::DeleteTable]
+}
+
+/// Canonical prompt-flow script: open export/import prompts then cancel (keymappable).
+pub fn prompt_cancel_script_keys() -> Vec<Key> {
+    vec![Key::char('w'), Key::Escape, Key::char('i'), Key::Escape]
+}
+
+pub fn prompt_cancel_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::BeginExportCsv,
+        Command::Cancel,
+        Command::BeginImportCsv,
+        Command::Cancel,
+    ]
+}
+
+/// Canonical command-palette script: open, filter, move, cancel.
+pub fn palette_navigation_script_keys() -> Vec<Key> {
+    vec![
+        Key::char(':'),
+        Key::char('s'),
+        Key::Down,
+        Key::Up,
+        Key::Escape,
+    ]
+}
+
+pub fn palette_navigation_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::BeginCommandPalette,
+        Command::InsertText("s".to_string()),
+        Command::MovePaletteSelection(1),
+        Command::MovePaletteSelection(-1),
+        Command::Cancel,
+    ]
+}
+
 /// All canonical spreadsheet key scripts that every key-driven shell adapter
 /// should consume. Each script starts from a fresh default workspace in grid mode.
 pub fn canonical_scripts() -> Vec<NamedKeyScript> {
@@ -103,6 +147,21 @@ pub fn canonical_scripts() -> Vec<NamedKeyScript> {
             name: "navigation",
             keys: navigation_script_keys(),
             expected_commands: navigation_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "delete_table",
+            keys: delete_table_script_keys(),
+            expected_commands: delete_table_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "prompt_cancel",
+            keys: prompt_cancel_script_keys(),
+            expected_commands: prompt_cancel_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "palette_navigation",
+            keys: palette_navigation_script_keys(),
+            expected_commands: palette_navigation_script_expected_commands(),
         },
     ]
 }
