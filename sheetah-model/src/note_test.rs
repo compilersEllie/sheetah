@@ -1,7 +1,7 @@
 use crate::error::SheetahError;
 use crate::note::{
-    FrontmatterKey, LinkKind, NoteId, NoteUid, ensure_note_uid, normalize_note_id, parse_note,
-    retitle_source, rewrite_note_links, set_frontmatter_property,
+    FrontmatterKey, LinkKind, NoteId, NoteUid, ensure_note_uid, extract_headings,
+    normalize_note_id, parse_note, retitle_source, rewrite_note_links, set_frontmatter_property,
 };
 
 #[test]
@@ -317,4 +317,25 @@ fn retitle_source_updates_the_frontmatter_title() {
         retitle_source("Just a body.\n", "Journey"),
         "---\ntitle: Journey\n---\n\nJust a body.\n"
     );
+}
+
+#[test]
+fn extract_headings_returns_source_line_numbers() {
+    let source = "---\ntitle: Demo\n---\n\n# Top\n\nText\n\n## Sub section\n";
+    let headings = extract_headings(source);
+    assert_eq!(headings.len(), 2);
+    assert_eq!(headings[0].level, 1);
+    assert_eq!(headings[0].text, "Top");
+    assert_eq!(headings[0].line, 4);
+    assert_eq!(headings[1].level, 2);
+    assert_eq!(headings[1].text, "Sub section");
+    assert_eq!(headings[1].line, 8);
+}
+
+#[test]
+fn parse_note_includes_headings() {
+    let note = parse_note("demo", "# One\n\n## Two\n").expect("parse");
+    assert_eq!(note.headings.len(), 2);
+    assert_eq!(note.headings[0].text, "One");
+    assert_eq!(note.headings[1].text, "Two");
 }

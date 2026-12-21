@@ -75,10 +75,12 @@ pub use crate::workspace_session::WorkspaceSession;
 // Settings ----------------------------------------------------------------------------------
 
 pub use crate::settings::{
-    AppearanceSettings, BackendConfig, ColorMode, FilePickerMode, FilesSettings, KeyChord,
-    KeyModifiers, KeybindingConflict, KeybindingEntry, Keybindings, NoteStoreKind, NotesSettings,
-    Settings, WORKSPACE_CONFIG_FILE, WorkspaceConfig,
+    AppearanceSettings, BackendConfig, ColorMode, FilePickerMode, FilesSettings, I18nSettings,
+    KeyChord, KeyModifiers, KeybindingConflict, KeybindingEntry, Keybindings, LocalePreference,
+    NoteStoreKind, NotesSettings, Settings, WORKSPACE_CONFIG_FILE, WorkspaceConfig,
 };
+
+pub use crate::i18n;
 
 // Theme -----------------------------------------------------------------------------------
 
@@ -93,7 +95,7 @@ pub use crate::markdown::{
     rendered_source_lines, strip_task_marker, task_indent,
 };
 pub use crate::note::{
-    Frontmatter, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary, NoteUid,
+    Frontmatter, FrontmatterKey, LinkKind, NoteHeading, NoteId, NoteLink, NoteSummary, NoteUid,
     normalize_note_id,
 };
 pub use crate::note_search::SearchHit;

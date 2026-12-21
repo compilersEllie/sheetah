@@ -77,6 +77,8 @@ struct App {
     tree_prompt: Option<TreePrompt>,
     /// Truecolor palette from the shared theme, loaded from settings.
     palette: theme::Palette,
+    /// Resolved UI locale tag (e.g. `en`, `pt-BR`).
+    locale: String,
     /// Uid of the selected note as last recorded in the global settings
     /// (`notes.last_opened`); selection changes are recorded when they differ.
     last_recorded_note: Option<String>,
@@ -149,6 +151,11 @@ async fn run_tui(
     if let Some(vault) = vault {
         settings.notes.vault_path = vault;
     }
+    let detected_locale = sys_locale::get_locale();
+    let locale = sheetah_model::frontend::i18n::resolve_locale(
+        &settings.i18n.locale,
+        detected_locale.as_deref(),
+    );
     let spreadsheet =
         sheetah_model::frontend::local_at(settings.resolve_in_workspace(&settings.database.path));
     // Attach the workspace when configured (backend manager); opening still
@@ -214,6 +221,7 @@ async fn run_tui(
         tree_view,
         tree_prompt: None,
         palette: theme::Palette::load(&settings.appearance),
+        locale,
         last_recorded_note,
     };
 
@@ -340,11 +348,20 @@ async fn run_loop(
             app.last_recorded_note = selected_uid;
         }
         let tree_prompt = app.tree_prompt.as_ref().map(|p| match &p.kind {
-            TreePromptKind::CreateDir { .. } => format!("New folder name: {}_", p.draft),
-            TreePromptKind::Rename { .. } => format!("Rename to: {}_", p.draft),
-            TreePromptKind::Link { .. } => format!(
-                "Link target: select node then Enter (Esc cancel): {}_",
-                p.draft
+            TreePromptKind::CreateDir { .. } => sheetah_model::frontend::i18n::tf(
+                &app.locale,
+                sheetah_model::frontend::i18n::keys::TUI_PROMPT_NEW_FOLDER,
+                &[("value", &p.draft)],
+            ),
+            TreePromptKind::Rename { .. } => sheetah_model::frontend::i18n::tf(
+                &app.locale,
+                sheetah_model::frontend::i18n::keys::TUI_PROMPT_RENAME,
+                &[("value", &p.draft)],
+            ),
+            TreePromptKind::Link { .. } => sheetah_model::frontend::i18n::tf(
+                &app.locale,
+                sheetah_model::frontend::i18n::keys::TUI_PROMPT_LINK_TARGET,
+                &[("value", &p.draft)],
             ),
         });
         terminal.draw(|frame| match app.view {
@@ -357,6 +374,7 @@ async fn run_loop(
                     app.pane == Pane::Tree,
                     tree_prompt.as_deref(),
                     app.palette,
+                    &app.locale,
                 );
                 if app.show_table_trash {
                     let confirm = match app.table_trash_confirm {
@@ -378,6 +396,7 @@ async fn run_loop(
                 &app.workspace.notes().state(),
                 app.notes_scroll,
                 app.palette,
+                &app.locale,
             ),
         })?;
         match receiver.recv()? {
@@ -1018,6 +1037,43 @@ async fn handle_notes_key(
             }
             KeyCode::Char('d') => {
                 app.workspace.notes().delete_note().await?;
+                return Ok(false);
+            }
+            KeyCode::Char('o') => {
+                // Jump to next heading in the current note (outline navigation).
+                let (headings, line, offset) = app
+                    .workspace
+                    .notes()
+                    .with_state(|s| (s.headings.clone(), s.cursor.line, s.body_line_offset()));
+                if let Some(next) = headings
+                    .iter()
+                    .find(|h| h.line > line)
+                    .or_else(|| headings.first())
+                {
+                    app.workspace.notes().ensure_editing();
+                    let _ = offset;
+                    app.workspace.notes().cursor_to_line(next.line);
+                }
+                return Ok(false);
+            }
+            KeyCode::Char('m') => {
+                // Open next unlinked mention (cycles).
+                let (mentions, selected) = app
+                    .workspace
+                    .notes()
+                    .with_state(|s| (s.unlinked_mentions.clone(), s.selected.clone()));
+                if !mentions.is_empty() {
+                    let idx = selected
+                        .as_ref()
+                        .and_then(|id| mentions.iter().position(|m| &m.id == id))
+                        .map(|i| (i + 1) % mentions.len())
+                        .unwrap_or(0);
+                    let id = mentions[idx].id.clone();
+                    app.workspace
+                        .notes()
+                        .dispatch(sheetah_model::notes_command::NotesCommand::SelectNote(id))
+                        .await?;
+                }
                 return Ok(false);
             }
             KeyCode::Char('q') => return Ok(true),
@@ -2136,6 +2192,7 @@ mod tests {
                 tree_view,
                 tree_prompt: None,
                 palette: crate::theme::Palette::default(),
+                locale: "en".to_owned(),
                 last_recorded_note: None,
             },
             db,
@@ -2246,6 +2303,7 @@ mod tests {
             tree_view: TreeView::new(&WorkspaceTree::new()),
             tree_prompt: None,
             palette: crate::theme::Palette::default(),
+            locale: "en".to_owned(),
             last_recorded_note: None,
         };
         let alpha_uid = app
@@ -2615,49 +2673,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn notes_keybindings_respect_configured_quick_switch() -> Result<(), Box<dyn Error>> {
-        let notes_root = temp_notes_dir();
-        let mut store = FileNoteStore::new(&notes_root);
-        store
-            .put_note(
-                &note_id("Alpha"),
-                "---\ntitle: Alpha\n---\n\nBody\n".to_owned(),
-            )
-            .await?;
-        let (mut app, _db) = opened_app(store, notes_root).await?;
-
-        let mut settings = Settings::default();
-        settings.keybindings.notes.quick_switch = sheetah_model::frontend::KeyChord::ctrl("o");
-
-        // Enter notes view (grid -> tree -> notes).
-        super::handle_app_key(&mut app, key(KeyCode::Tab), &settings).await?;
-        super::handle_app_key(&mut app, key(KeyCode::Tab), &settings).await?;
-        assert_eq!(app.view, View::Notes);
-
-        // Default Ctrl+P should no longer trigger quick switch.
-        super::handle_app_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
-            &settings,
-        )
-        .await?;
-        assert_eq!(app.workspace.notes().state().search_mode, None);
-
-        // Rebound Ctrl+O should trigger quick switch.
-        super::handle_app_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
-            &settings,
-        )
-        .await?;
-        assert_eq!(
-            app.workspace.notes().state().search_mode,
-            Some(NotesSearchMode::Search)
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn notes_choose_vault_live_reloads_tui_store() -> Result<(), Box<dyn Error>> {
         let old_root = temp_notes_dir();
         let mut old_store = FileNoteStore::new(old_root.clone());
@@ -2733,6 +2748,49 @@ mod tests {
                 .state()
                 .status
                 .contains("content:// vault URIs are only supported on Android")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_keybindings_respect_configured_quick_switch() -> Result<(), Box<dyn Error>> {
+        let notes_root = temp_notes_dir();
+        let mut store = FileNoteStore::new(&notes_root);
+        store
+            .put_note(
+                &note_id("Alpha"),
+                "---\ntitle: Alpha\n---\n\nBody\n".to_owned(),
+            )
+            .await?;
+        let (mut app, _db) = opened_app(store, notes_root).await?;
+
+        let mut settings = Settings::default();
+        settings.keybindings.notes.quick_switch = sheetah_model::frontend::KeyChord::ctrl("o");
+
+        // Enter notes view (grid -> tree -> notes).
+        super::handle_app_key(&mut app, key(KeyCode::Tab), &settings).await?;
+        super::handle_app_key(&mut app, key(KeyCode::Tab), &settings).await?;
+        assert_eq!(app.view, View::Notes);
+
+        // Default Ctrl+P should no longer trigger quick switch.
+        super::handle_app_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+            &settings,
+        )
+        .await?;
+        assert_eq!(app.workspace.notes().state().search_mode, None);
+
+        // Rebound Ctrl+O should trigger quick switch.
+        super::handle_app_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+            &settings,
+        )
+        .await?;
+        assert_eq!(
+            app.workspace.notes().state().search_mode,
+            Some(NotesSearchMode::Search)
         );
         Ok(())
     }

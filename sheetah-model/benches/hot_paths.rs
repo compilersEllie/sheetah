@@ -828,6 +828,47 @@ fn hot_paths(c: &mut Criterion) {
             });
         });
     });
+
+    // Seeded-random command sequence (deterministic) representing random start states.
+    let random_session = runtime.block_on(async {
+        let session = memory();
+        session.open().await.expect("memory session opens");
+        for _ in 0..200 {
+            session.dispatch(Command::AddRow).await.expect("add row");
+        }
+        session
+    });
+    c.bench_function(
+        "command dispatch seeded-random sequence to ready (200 rows)",
+        |b| {
+            let mut rng: u64 = 0xC0FFEE;
+            b.iter(|| {
+                runtime.block_on(async {
+                    for _ in 0..8 {
+                        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        let cmd = match (rng >> 32) as u8 % 6 {
+                            0 => Command::MoveSelection {
+                                columns: 0,
+                                rows: 1,
+                            },
+                            1 => Command::MoveSelection {
+                                columns: 0,
+                                rows: -1,
+                            },
+                            2 => Command::StartEdit,
+                            3 => Command::SetDraftText("z".to_string()),
+                            4 => Command::Commit,
+                            _ => Command::Cancel,
+                        };
+                        let _ = random_session.dispatch(cmd).await;
+                    }
+                    // Ensure ready-state for next iteration.
+                    let _ = random_session.dispatch(Command::Cancel).await;
+                    let _ = random_session.dispatch(Command::Cancel).await;
+                });
+            });
+        },
+    );
 }
 
 criterion_group!(benches, hot_paths);

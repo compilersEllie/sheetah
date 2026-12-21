@@ -395,10 +395,14 @@ candidates.
       (`ACTION_SEND`/`SEND_MULTIPLE`, text/URLs/images/files) into a note,
       attachment, or table row, plus a quick-capture action; outbound sharing
       uses exported artifacts. Depends on §9.6.
-- [ ] **Localisation and internationalisation.** Externalize UI strings behind
+- [~] **Localisation and internationalisation.** Externalize UI strings behind
       an i18n key layer, add locale selection (`auto`/explicit), and support
       locale-aware date/number/currency display (pairs with cell formatting);
       include translation-contribution guidance and missing-key lint.
+  - [x] Scaffolding (this slice): `settings.i18n.locale` (`auto`/explicit, global+workspace overlay), model-owned key/catalog lookup (`sheetah-model/src/i18n.rs` + `assets/i18n/en.json`), off-the-shelf system locale detection via `sys-locale` in the TUI, TUI pilot wiring for a small string set, and missing-key tests.
+  - [x] Missing-key lint + contribution guidance: `scripts/check_i18n_keys.py` wired in CI and `docs/i18n.md`.
+  - [ ] Migrate remaining shell/model strings to i18n keys (GPUI/Parallax/CLI/model presentation/palette/errors) and add non-English catalogs.
+  - [ ] Locale-aware date/number/currency display (deferred; pairs with cell formatting).
 - [ ] **LTR/RTL and bidi support.** Bidi-aware text rendering/editing in
       notes/cells, UI direction setting (`auto`/LTR/RTL), and per-surface
       handling/golden tests where toolkit support differs (GPUI/TUI/Parallax).

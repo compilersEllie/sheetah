@@ -60,8 +60,9 @@ target note's body inline, one level deep, and task-list checkboxes are clickabl
 toggled marker back to the note file. Frontmatter renders as flat property rows above the body
 (Title, Tags, Aliases); clicking a row edits it inline, Enter saves, and Esc cancels. The
 frontmatter stays in the editor buffer when editing raw source. The drawer also carries the
-note `#tag` filter, the selected note's outgoing links and embeds, and its backlinks; clicking
-a link or backlink selects that note. The note actions (Save, Delete, Search, Random, Bookmark,
+note `#tag` filter, the selected note's outgoing links and embeds, its backlinks, unlinked
+mentions (plain-text title/alias mentions that do not already link to the note), and a clickable
+heading outline; clicking a link, backlink, mention, or outline heading navigates to that target. The note actions (Save, Delete, Search, Random, Bookmark,
 Pin, Trash) sit in a bottom row under the document, and the bottom bar shows the character/line
 count. Save/Delete/Search/Trash act on the selected note, Random opens a random visible note
 (avoiding open notes), and Bookmark/Pin toggle user-specific workspace note state. This image is

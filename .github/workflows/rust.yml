@@ -56,6 +56,10 @@ jobs:
     - name: Check command dispatch
       run: python3 scripts/check_command_dispatch.py
 
+    # Every i18n key must exist in the default English catalog.
+    - name: Check i18n keys
+      run: python3 scripts/check_i18n_keys.py
+
 
     # Docs-only changes still run this job, so the required "rust CI" check is
     # reported, but they stop here with success instead of installing packages

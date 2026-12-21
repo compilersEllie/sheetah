@@ -18,7 +18,7 @@ Run from the workspace root:
 - Release build: `cargo build --release --locked --verbose`
 - Test: `cargo test --locked --verbose`
 - Coverage (`sheetah-model`): `cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm`
-- Lint: `cargo clippy --all-features -- -D warnings`
+- Lint: `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
 - Format check: `cargo fmt --all -- --check`
 - Link check: `python3 scripts/check_links.py` (every relative Markdown link must resolve)
 
@@ -142,11 +142,6 @@ Status). From another machine over SSH:
   and leaving the PR ready for review are allowed; merging is not. "Upload the PR"
   means open it and stop. If approval is ambiguous, ask — CI passing is never
   approval. This rule overrides any earlier general instruction to ship.
-- **Use the `question` tool for questions/options/confirmations**: When you need the
-  user to choose, clarify, approve, or confirm anything, ask via the `question` tool
-  (with clear options where possible) instead of free-form back-and-forth. This keeps
-  decisions explicit and fast. If the choice is open-ended, still use the `question`
-  tool and rely on its built-in custom-answer path.
 - **Non-interactive git**: this environment has no interactive editor. Commands that
   would open one (e.g. `git rebase --continue`, `git commit` without `-m`, `git merge`
   without `--no-edit`) will hang. Use `GIT_EDITOR=true` (or `-c core.editor=true`) for

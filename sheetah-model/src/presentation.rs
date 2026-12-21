@@ -229,7 +229,7 @@ pub fn note_link_label(link: &NoteLink) -> String {
 pub fn frontmatter_panel_value(key: FrontmatterKey, frontmatter: &Frontmatter) -> String {
     let value = key.display_value(frontmatter);
     if value.is_empty() {
-        "empty".to_string()
+        crate::i18n::t("en", crate::i18n::keys::MODEL_CELL_EMPTY).to_string()
     } else {
         value
     }
@@ -238,7 +238,10 @@ pub fn frontmatter_panel_value(key: FrontmatterKey, frontmatter: &Frontmatter) -
 /// Placeholder text for the unified notes search field.
 pub fn search_placeholder(state: &NotesState) -> &'static str {
     match state.search_mode {
-        Some(NotesSearchMode::Search) => "Search notes by title, tag, or body…",
+        Some(NotesSearchMode::Search) => crate::i18n::t(
+            "en",
+            crate::i18n::keys::MODEL_SEARCH_QUICK_SWITCH_PLACEHOLDER,
+        ),
         None => "",
     }
 }
@@ -255,9 +258,9 @@ pub fn search_hit_detail(hit: &SearchHit) -> String {
 /// The message shown when a notes search has no results to list.
 pub fn search_empty_message(state: &NotesState) -> &'static str {
     if state.search_query.trim().is_empty() {
-        "Type to search titles, tags, and bodies"
+        crate::i18n::t("en", crate::i18n::keys::MODEL_SEARCH_PLACEHOLDER)
     } else {
-        "No matches"
+        crate::i18n::t("en", crate::i18n::keys::MODEL_SEARCH_NO_MATCHES)
     }
 }
 
@@ -271,7 +274,7 @@ pub fn next_note_name(notes: &[NoteSummary]) -> String {
     let mut index = 1u32;
     loop {
         let name = if index == 1 {
-            "Note".to_string()
+            crate::i18n::t("en", crate::i18n::keys::MODEL_NOTE_DEFAULT).to_string()
         } else {
             format!("Note {index}")
         };

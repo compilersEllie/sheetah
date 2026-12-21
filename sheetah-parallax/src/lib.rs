@@ -1911,16 +1911,56 @@ impl Demo {
     fn choose_notes_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "android")]
         {
-            let _ = window;
-            let _ = crate::android_saf::launch_open_document_tree();
-            // Also open prompt so the chosen URI can be pasted/confirmed.
+            let _ = crate::android_saf::take_picked_tree_uri();
+            match crate::android_saf::launch_open_document_tree(window) {
+                Ok(()) => {
+                    self.poll_picked_tree_uri(cx);
+                    return;
+                }
+                Err(error) => {
+                    log::warn!("native tree picker unavailable: {error}");
+                    self.workspace
+                        .spreadsheet()
+                        .set_status(format!("error: cannot open folder picker: {error}"));
+                    cx.notify();
+                    return;
+                }
+            }
         }
-        let _ = window;
-        self.dispatch_command(
-            Command::BeginMultiStep("notes.choose_vault"),
-            cx,
-            |_, cx| cx.notify(),
-        );
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = window;
+            self.dispatch_command(
+                Command::BeginMultiStep("notes.choose_vault"),
+                cx,
+                |_, cx| cx.notify(),
+            );
+        }
+    }
+
+    /// Apply a tree URI delivered by the Android runtime document-tree picker.
+    #[cfg(target_os = "android")]
+    fn poll_picked_tree_uri(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let uri = cx
+                .background_spawn(async move {
+                    for _ in 0..240 {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        if let Some(uri) = crate::android_saf::take_picked_tree_uri() {
+                            return Some(uri);
+                        }
+                    }
+                    None
+                })
+                .await;
+            let Some(uri) = uri else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.apply_notes_vault_choice(uri, cx);
+            });
+        })
+        .detach();
     }
 
     /// Dispatch one command on the worker, then apply `on_done` on its
@@ -4665,6 +4705,53 @@ impl Demo {
                             this.open_note(id.clone(), cx);
                         }))
                         .child(div().child(backlink.title.clone()))
+                        .into_any_element(),
+                );
+            }
+        }
+        if !state.unlinked_mentions.is_empty() {
+            rows.push(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Unlinked mentions")
+                    .into_any_element(),
+            );
+            for (mention_ix, mention) in state.unlinked_mentions.iter().enumerate() {
+                let id = mention.id.clone();
+                rows.push(
+                    div()
+                        .id(ElementId::named_usize("note-mention", mention_ix))
+                        .px_2()
+                        .py_1()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_note(id.clone(), cx);
+                        }))
+                        .child(div().child(mention.title.clone()))
+                        .into_any_element(),
+                );
+            }
+        }
+        if !state.headings.is_empty() {
+            rows.push(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Outline")
+                    .into_any_element(),
+            );
+            for (heading_ix, heading) in state.headings.iter().enumerate() {
+                let line = heading.line;
+                let indent = "  ".repeat(heading.level.saturating_sub(1) as usize);
+                rows.push(
+                    div()
+                        .id(ElementId::named_usize("note-heading", heading_ix))
+                        .px_2()
+                        .py_1()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.place_note_cursor(line, window, cx);
+                        }))
+                        .child(div().child(format!("{indent}{}", heading.text)))
                         .into_any_element(),
                 );
             }

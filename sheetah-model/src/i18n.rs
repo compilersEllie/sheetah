@@ -1,0 +1,223 @@
+//! Minimal localisation scaffolding.
+//!
+//! Off-the-shelf locale *detection* is provided by `sys-locale` in frontends; this module owns
+//! the model-side locale preference resolution and a small key -> string catalog. The default
+//! catalog is English (`assets/i18n/en.json`). Missing keys fall back to English, then to the key
+//! itself (so lookups never panic) and are caught by tests/lint.
+
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+/// Embedded English catalog (source of truth for the key set).
+pub const EN_JSON: &str = include_str!("../../assets/i18n/en.json");
+
+/// A flat string catalog for one locale.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Catalog {
+    locale: String,
+    messages: BTreeMap<String, String>,
+}
+
+impl Catalog {
+    /// Parse a flat JSON object (`{"key": "value"}`) into a catalog.
+    pub fn from_json(locale: impl Into<String>, json: &str) -> Result<Self, String> {
+        let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "i18n catalog must be a JSON object".to_owned())?;
+        let mut messages = BTreeMap::new();
+        for (key, value) in obj {
+            let text = value
+                .as_str()
+                .ok_or_else(|| format!("i18n key '{key}' must have a string value"))?;
+            messages.insert(key.clone(), text.to_owned());
+        }
+        Ok(Self {
+            locale: locale.into(),
+            messages,
+        })
+    }
+
+    /// The locale tag for this catalog.
+    pub fn locale(&self) -> &str {
+        &self.locale
+    }
+
+    /// Look up a key, returning `None` when missing.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.messages.get(key).map(String::as_str)
+    }
+
+    /// All keys in this catalog.
+    pub fn keys(&self) -> impl Iterator<Item = &str> + '_ {
+        self.messages.keys().map(String::as_str)
+    }
+
+    /// Number of messages.
+    pub fn len(&self) -> usize {
+        self.messages.len()
+    }
+
+    /// Whether the catalog is empty.
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+    }
+}
+
+/// The embedded English catalog.
+pub fn english_catalog() -> &'static Catalog {
+    static EN: OnceLock<Catalog> = OnceLock::new();
+    EN.get_or_init(|| {
+        Catalog::from_json("en", EN_JSON).expect("embedded en.json i18n catalog must be valid")
+    })
+}
+
+/// Resolve the best catalog for a locale tag.
+///
+/// Scaffolding: only the embedded English catalog is registered; unknown locales fall back to
+/// English. Future locales can be added as `assets/i18n/<tag>.json` and registered here.
+pub fn catalog_for(locale: &str) -> &'static Catalog {
+    let _ = locale;
+    english_catalog()
+}
+
+/// Look up a key for `locale`, falling back to English, then to the key itself.
+pub fn t<'a>(locale: &str, key: &'a str) -> &'a str {
+    if let Some(value) = catalog_for(locale).get(key) {
+        return value;
+    }
+    if let Some(value) = english_catalog().get(key) {
+        return value;
+    }
+    key
+}
+
+/// Look up a key and interpolate `{name}` placeholders from `args`.
+pub fn tf(locale: &str, key: &str, args: &[(&str, &str)]) -> String {
+    let mut out = t(locale, key).to_owned();
+    for (name, value) in args {
+        out = out.replace(&format!("{{{name}}}"), value);
+    }
+    out
+}
+
+/// Resolve an explicit/auto locale preference using an optional detected system locale.
+///
+/// `detected` should come from an off-the-shelf detector such as `sys-locale`.
+pub fn resolve_locale(
+    preference: &crate::settings::LocalePreference,
+    detected: Option<&str>,
+) -> String {
+    preference.resolve(detected).to_owned()
+}
+
+/// Known UI message keys used by the TUI pilot.
+pub mod keys {
+    pub const TUI_STATUS_HELP: &str = "tui.status.help";
+    pub const TUI_STATUS_NOTES: &str = "tui.status.notes";
+    pub const TUI_STATUS_TABLES: &str = "tui.status.tables";
+    pub const TUI_STATUS_TREE: &str = "tui.status.tree";
+    pub const TUI_STATUS_GRID: &str = "tui.status.grid";
+    pub const TUI_PROMPT_NEW_FOLDER: &str = "tui.prompt.new_folder";
+    pub const TUI_PROMPT_RENAME: &str = "tui.prompt.rename";
+    pub const TUI_PROMPT_LINK_TARGET: &str = "tui.prompt.link_target";
+    pub const TUI_LABEL_WORKSPACE: &str = "tui.label.workspace";
+    pub const TUI_LABEL_WORKSPACE_DEFAULT: &str = "tui.label.workspace_default";
+    pub const TUI_LABEL_GRID: &str = "tui.label.grid";
+    pub const TUI_LABEL_COLUMN: &str = "tui.label.column";
+    pub const TUI_LABEL_COMMANDS: &str = "tui.label.commands";
+    pub const TUI_LABEL_NO_MATCHING_COMMANDS: &str = "tui.label.no_matching_commands";
+    pub const TUI_LABEL_NO_MATCHING_CHOICES: &str = "tui.label.no_matching_choices";
+    pub const TUI_LABEL_TYPE_TO_FILTER: &str = "tui.label.type_to_filter";
+    pub const TUI_LABEL_TYPE_TO_ANSWER: &str = "tui.label.type_to_answer";
+    pub const TUI_LABEL_TREE_EMPTY: &str = "tui.label.tree_empty";
+    pub const TUI_HELP_LINE: &str = "tui.help.line";
+    pub const TUI_PROMPT_PATH_HINT: &str = "tui.prompt.path_hint";
+    pub const TUI_NOTES_LOADING: &str = "tui.notes.loading";
+    pub const TUI_NOTES_READY: &str = "tui.notes.ready";
+    pub const TUI_NOTES_NONE: &str = "tui.notes.none";
+    pub const NOTES_STATUS_SAVED: &str = "notes.status.saved";
+    pub const NOTES_STATUS_READY: &str = "notes.status.ready";
+    pub const NOTES_STATUS_RESTORED: &str = "notes.status.restored";
+    pub const NOTES_STATUS_BOOKMARKED: &str = "notes.status.bookmarked";
+    pub const NOTES_STATUS_BOOKMARK_REMOVED: &str = "notes.status.bookmark_removed";
+    pub const NOTES_STATUS_PINNED: &str = "notes.status.pinned";
+    pub const NOTES_STATUS_UNPINNED: &str = "notes.status.unpinned";
+    pub const MODEL_SEARCH_PLACEHOLDER: &str = "model.search.placeholder";
+    pub const MODEL_SEARCH_NO_MATCHES: &str = "model.search.no_matches";
+    pub const MODEL_SEARCH_QUICK_SWITCH_PLACEHOLDER: &str = "model.search.quick_switch_placeholder";
+    pub const MODEL_NOTE_DEFAULT: &str = "model.note.default";
+    pub const MODEL_CELL_EMPTY: &str = "model.cell.empty";
+    pub const STATUS_READY: &str = "status.ready";
+    pub const STATUS_SAVED: &str = "status.saved";
+    pub const STATUS_NOTES_VAULT_UNCHANGED: &str = "status.notes_vault_unchanged";
+    pub const STATUS_NOTES_VAULT_REQUESTED: &str = "status.notes_vault_requested";
+    pub const STATUS_NOTES_MIGRATION_REQUESTED: &str = "status.notes_migration_requested";
+    pub const STATUS_SEARCH_NO_MATCHES: &str = "status.search_no_matches";
+    pub const STATUS_REPLACE_NO_MORE_MATCHES: &str = "status.replace_no_more_matches";
+    pub const STATUS_REPLACE_NO_MATCHES: &str = "status.replace_no_matches";
+    pub const STATUS_REPLACE_MATCH_SELECTED: &str = "status.replace_match_selected";
+    pub const ERROR_VIEW_NAME_EMPTY: &str = "error.view_name_empty";
+    pub const ERROR_NAME_RESERVED: &str = "error.name_reserved";
+    pub const ERROR_VIEW_NAME_EXISTS: &str = "error.view_name_exists";
+    pub const ERROR_TABLE_NAME_EMPTY: &str = "error.table_name_empty";
+    pub const ERROR_TAG_REQUIRED: &str = "error.tag_required";
+    pub const ERROR_FILE_PATH_REQUIRED: &str = "error.file_path_required";
+    pub const ERROR_CANNOT_DELETE_LAST_VIEW: &str = "error.cannot_delete_last_view";
+
+    /// Keys that must exist in the default English catalog.
+    pub const ALL: &[&str] = &[
+        TUI_STATUS_HELP,
+        TUI_STATUS_NOTES,
+        TUI_STATUS_TABLES,
+        TUI_STATUS_TREE,
+        TUI_STATUS_GRID,
+        TUI_PROMPT_NEW_FOLDER,
+        TUI_PROMPT_RENAME,
+        TUI_PROMPT_LINK_TARGET,
+        TUI_LABEL_WORKSPACE,
+        TUI_LABEL_WORKSPACE_DEFAULT,
+        TUI_LABEL_GRID,
+        TUI_LABEL_COLUMN,
+        TUI_LABEL_COMMANDS,
+        TUI_LABEL_NO_MATCHING_COMMANDS,
+        TUI_LABEL_NO_MATCHING_CHOICES,
+        TUI_LABEL_TYPE_TO_FILTER,
+        TUI_LABEL_TYPE_TO_ANSWER,
+        TUI_LABEL_TREE_EMPTY,
+        TUI_HELP_LINE,
+        TUI_PROMPT_PATH_HINT,
+        TUI_NOTES_LOADING,
+        TUI_NOTES_READY,
+        TUI_NOTES_NONE,
+        NOTES_STATUS_SAVED,
+        NOTES_STATUS_READY,
+        NOTES_STATUS_RESTORED,
+        NOTES_STATUS_BOOKMARKED,
+        NOTES_STATUS_BOOKMARK_REMOVED,
+        NOTES_STATUS_PINNED,
+        NOTES_STATUS_UNPINNED,
+        MODEL_SEARCH_PLACEHOLDER,
+        MODEL_SEARCH_NO_MATCHES,
+        MODEL_SEARCH_QUICK_SWITCH_PLACEHOLDER,
+        MODEL_NOTE_DEFAULT,
+        MODEL_CELL_EMPTY,
+        STATUS_READY,
+        STATUS_SAVED,
+        STATUS_NOTES_VAULT_UNCHANGED,
+        STATUS_NOTES_VAULT_REQUESTED,
+        STATUS_NOTES_MIGRATION_REQUESTED,
+        STATUS_SEARCH_NO_MATCHES,
+        STATUS_REPLACE_NO_MORE_MATCHES,
+        STATUS_REPLACE_NO_MATCHES,
+        STATUS_REPLACE_MATCH_SELECTED,
+        ERROR_VIEW_NAME_EMPTY,
+        ERROR_NAME_RESERVED,
+        ERROR_VIEW_NAME_EXISTS,
+        ERROR_TABLE_NAME_EMPTY,
+        ERROR_TAG_REQUIRED,
+        ERROR_FILE_PATH_REQUIRED,
+        ERROR_CANNOT_DELETE_LAST_VIEW,
+    ];
+}

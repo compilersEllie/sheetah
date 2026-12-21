@@ -5050,8 +5050,7 @@ dependencies = [
 [[package]]
 name = "parallax-android"
 version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb9f95558c906981b7869f53c9d2eeacafcc08e9a6d9a00384066f6998c71efb"
+source = "git+https://github.com/mimirsystems/parallax.git?branch=fix%2Fandroid-open-document-tree#821993138050d894d03d6730121838775d881303"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -7166,6 +7165,7 @@ dependencies = [
  "markdown-editor",
  "ndk-context",
  "parallax",
+ "parallax-android",
  "pollster 0.4.0",
  "sheetah-conformance",
  "sheetah-model",
@@ -7181,6 +7181,7 @@ dependencies = [
  "ratatui",
  "sheetah-conformance",
  "sheetah-model",
+ "sys-locale",
  "tokio",
 ]
 

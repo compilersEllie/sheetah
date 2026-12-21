@@ -427,6 +427,47 @@ impl NoteStore for SafNoteStore {
         Ok(out)
     }
 
+    async fn unlinked_mentions(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
+        let docs = self.store.list_markdown_docs(&self.tree_uri).await?;
+        let mut parsed_notes: Vec<ParsedNote> = Vec::new();
+        for doc in docs {
+            let source = match self.store.read_doc(&doc.uri).await {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            let name = Self::note_name_from_doc(&doc.name);
+            let mut parsed = match parse_note(&name, &source) {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
+            let note_uid = match frontmatter_uid_status(&source) {
+                UidStatus::Present(u) => u,
+                _ => continue,
+            };
+            parsed.bind_uid(note_uid);
+            parsed_notes.push(parsed);
+        }
+        let Some(target_note) = parsed_notes.iter().find(|n| n.id.uid == *uid) else {
+            return Ok(Vec::new());
+        };
+        let names = crate::note_store::note_names(target_note);
+        let mention_terms = crate::note_store::mention_names(target_note);
+        let mut out: Vec<NoteSummary> = parsed_notes
+            .iter()
+            .filter(|n| {
+                n.id.uid != *uid
+                    && crate::note_store::is_unlinked_mention(n, &names, &mention_terms)
+            })
+            .map(|n| n.summary())
+            .collect();
+        out.sort_by(|l, r| {
+            l.id.name
+                .cmp(&r.id.name)
+                .then_with(|| l.id.uid.cmp(&r.id.uid))
+        });
+        Ok(out)
+    }
+
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
         let docs = self.store.list_markdown_docs(&self.tree_uri).await?;
         let mut parsed_notes: Vec<ParsedNote> = Vec::new();

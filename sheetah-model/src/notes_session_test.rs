@@ -440,6 +440,10 @@ impl NoteStore for GatedStore {
         self.inner.backlinks(uid).await
     }
 
+    async fn unlinked_mentions(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
+        self.inner.unlinked_mentions(uid).await
+    }
+
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
         self.inner.resolve_link(target).await
     }
@@ -477,6 +481,10 @@ impl NoteStore for CountingStore {
 
     async fn backlinks(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
         self.inner.backlinks(uid).await
+    }
+
+    async fn unlinked_mentions(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
+        self.inner.unlinked_mentions(uid).await
     }
 
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
@@ -2050,6 +2058,46 @@ async fn duplicate_uid_report_surfaces_in_session_state() {
     assert_eq!(state.selected.as_ref().map(|id| id.uid), Some(shared));
 
     let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn select_note_loads_headings_and_unlinked_mentions() {
+    let mut store = InMemoryNoteStore::new();
+    let target = store
+        .create_note("Target", "# Target\n\n## Details\n\nBody.\n".to_owned())
+        .await
+        .expect("target");
+    store
+        .create_note(
+            "Mentioner",
+            "This mentions Target in plain text.\n".to_owned(),
+        )
+        .await
+        .expect("mentioner");
+    store
+        .create_note("Linked", "This links to [[Target]].\n".to_owned())
+        .await
+        .expect("linked");
+    let store = Arc::new(RwLock::new(store));
+    let session = NotesSession::new(store);
+    session.open().await.expect("open");
+    session
+        .select_note(target.id.clone())
+        .await
+        .expect("select");
+
+    let state = session.state();
+    assert_eq!(state.headings.len(), 2);
+    assert_eq!(state.headings[0].text, "Target");
+    assert_eq!(state.headings[0].line, 0);
+    assert_eq!(state.headings[1].text, "Details");
+    assert_eq!(state.headings[1].line, 2);
+    let mentions: Vec<String> = state
+        .unlinked_mentions
+        .iter()
+        .map(|n| n.id.as_str().to_owned())
+        .collect();
+    assert_eq!(mentions, vec!["mentioner"]);
 }
 
 #[tokio::test]

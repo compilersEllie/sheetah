@@ -32,6 +32,7 @@ sheetah-conformance = { path = "../sheetah-conformance", version = "0.1.1-pre-al
 [target.'cfg(target_os = "android")'.dependencies]
 async-trait = "0.1.92"
 ndk-context = "0.1"
+parallax-android = "0.6.2"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 env_logger = "0.11"
