@@ -6241,16 +6241,9 @@ mod tests {
     fn key_script_translation_matches_shared_script_keys() {
         // Same canonical key scripts as sheetah-conformance: GPUI native key names/chars must
         // translate to the same platform-neutral Keys.
-        let scripts = [
-            sheetah_conformance::key_script::grid_script_keys(),
-            sheetah_conformance::key_script::cell_edit_script_keys(),
-            sheetah_conformance::key_script::rename_table_script_keys(),
-            sheetah_conformance::key_script::filter_script_keys(),
-            sheetah_conformance::key_script::sort_script_keys(),
-        ];
-        for script in scripts {
-            for expected in script {
-                let (key, key_char): (&str, Option<&str>) = match &expected {
+        for script in sheetah_conformance::key_script::canonical_scripts() {
+            for expected in &script.keys {
+                let (key, key_char): (&str, Option<&str>) = match expected {
                     Key::Text(text) if text == ":" => (":", Some(":")),
                     Key::Text(text) if text == " " => ("space", Some(" ")),
                     Key::Text(text) => (text.as_str(), None),
@@ -6266,9 +6259,190 @@ mod tests {
                     Key::End => ("end", None),
                     Key::Tab => ("tab", None),
                 };
-                assert_eq!(translate_key(false, key, key_char), Some(expected));
+                assert_eq!(
+                    translate_key(false, key, key_char),
+                    Some(expected.clone()),
+                    "script {} key translation mismatch for native {key:?}",
+                    script.name
+                );
             }
         }
+    }
+
+    #[test]
+    fn key_script_traces_match_shared_conformance() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            for script in sheetah_conformance::key_script::canonical_scripts() {
+                let id = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("time")
+                    .as_nanos();
+                let dir = std::env::temp_dir().join(format!(
+                    "sheetah-gpui-key-script-{}-{id}-{}",
+                    std::process::id(),
+                    script.name
+                ));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).expect("create temp dir");
+                let session = sheetah_model::frontend::local_workspace_at(&dir)
+                    .await
+                    .expect("open workspace");
+                let settings = sheetah_model::frontend::Settings::default();
+                let mut trace = Vec::new();
+                for expected in &script.keys {
+                    let (key, key_char): (&str, Option<&str>) = match expected {
+                        Key::Text(text) if text == ":" => (":", Some(":")),
+                        Key::Text(text) if text == " " => ("space", Some(" ")),
+                        Key::Text(text) => (text.as_str(), None),
+                        Key::Enter => ("enter", None),
+                        Key::Escape => ("escape", None),
+                        Key::Backspace => ("backspace", None),
+                        Key::Delete => ("delete", None),
+                        Key::Up => ("up", None),
+                        Key::Down => ("down", None),
+                        Key::Left => ("left", None),
+                        Key::Right => ("right", None),
+                        Key::Home => ("home", None),
+                        Key::End => ("end", None),
+                        Key::Tab => ("tab", None),
+                    };
+                    let translated =
+                        translate_key(false, key, key_char).expect("script key translates");
+                    assert_eq!(&translated, expected);
+                    let command = session.with_state(|state| {
+                        settings.keybindings.command_for(
+                            state,
+                            &translated,
+                            sheetah_model::frontend::KeyModifiers::default(),
+                        )
+                    });
+                    let outcome = match &command {
+                        Some(command) => {
+                            Some(session.dispatch(command.clone()).await.expect("dispatch"))
+                        }
+                        None => None,
+                    };
+                    trace.push(sheetah_conformance::key_script::KeyStepTrace {
+                        key: translated,
+                        command,
+                        outcome,
+                        state: session.state(),
+                    });
+                }
+                let commands: Vec<Option<_>> =
+                    trace.iter().map(|step| step.command.clone()).collect();
+                let expected_cmds: Vec<Option<_>> =
+                    script.expected_commands.iter().cloned().map(Some).collect();
+                assert_eq!(
+                    commands, expected_cmds,
+                    "command mismatch for {}",
+                    script.name
+                );
+                let actual = sheetah_conformance::key_script::format_trace(&trace);
+                let conformance_golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../sheetah-conformance/tests/golden")
+                    .join(format!("{}_key_script_trace.txt", script.name));
+                let expected_trace =
+                    std::fs::read_to_string(&conformance_golden).unwrap_or_else(|e| {
+                        panic!(
+                            "missing conformance golden {} ({e})",
+                            conformance_golden.display()
+                        )
+                    });
+                assert_eq!(
+                    actual, expected_trace,
+                    "GPUI trace diverged from shared conformance golden for {}",
+                    script.name
+                );
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        });
+    }
+
+    #[test]
+    fn notes_key_script_trace_matches_shared_conformance() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let session = sheetah_model::frontend::memory_notes();
+            session.open().await.expect("open notes");
+            session
+                .dispatch(sheetah_model::notes_command::NotesCommand::CreateNote {
+                    name: "Alpha".to_owned(),
+                    source: "---\ntitle: Alpha\n---\n\nHello.\n".to_owned(),
+                })
+                .await
+                .expect("create note");
+            let keys = sheetah_model::frontend::Settings::default().keybindings;
+            let trace = sheetah_conformance::notes_key_script::run_translated_notes_key_script(
+                &session,
+                &keys,
+                &sheetah_conformance::notes_key_script::list_edit_search_script_keys(),
+                |k| k.clone(),
+            )
+            .await;
+            let actions: Vec<_> = trace.iter().map(|step| step.action.clone()).collect();
+            assert_eq!(
+                actions,
+                sheetah_conformance::notes_key_script::list_edit_search_script_expected_commands()
+            );
+            let actual = sheetah_conformance::notes_key_script::format_trace(&trace);
+            assert_eq!(
+                actual,
+                sheetah_conformance::notes_key_script::read_golden("notes_key_script_trace.txt")
+            );
+        });
+    }
+
+    #[test]
+    fn undo_redo_key_script_trace_matches_shared_conformance() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let dir =
+                std::env::temp_dir().join(format!("sheetah-gpui-undo-redo-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let session = sheetah_model::frontend::local_workspace_at(&dir)
+                .await
+                .expect("open workspace");
+            let settings = sheetah_model::frontend::Settings::default();
+            let steps = sheetah_conformance::key_script::undo_redo_script_steps();
+            let trace = sheetah_conformance::key_script::run_translated_modifier_key_script(
+                &session,
+                &settings,
+                &steps,
+                |expected| {
+                    let (key, key_char): (&str, Option<&str>) = match expected {
+                        Key::Text(text) => (text.as_str(), None),
+                        _ => panic!("unexpected key in undo/redo script"),
+                    };
+                    translate_key(false, key, key_char).expect("script key translates")
+                },
+            )
+            .await;
+            let commands: Vec<Option<_>> = trace.iter().map(|s| s.command.clone()).collect();
+            let expected_cmds: Vec<Option<_>> =
+                sheetah_conformance::key_script::undo_redo_script_expected_commands()
+                    .into_iter()
+                    .map(Some)
+                    .collect();
+            assert_eq!(commands, expected_cmds);
+            let actual = sheetah_conformance::key_script::format_trace(&trace);
+            assert_eq!(
+                actual,
+                sheetah_conformance::key_script::read_golden("undo_redo_key_script_trace.txt")
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        });
     }
 
     #[test]

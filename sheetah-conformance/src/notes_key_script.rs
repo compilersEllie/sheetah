@@ -114,16 +114,28 @@ pub async fn run_notes_key_script(
     keys: &Keybindings,
     script: &[NotesKey],
 ) -> Vec<NotesKeyStepTrace> {
+    run_translated_notes_key_script(session, keys, script, |key| key.clone()).await
+}
+
+/// Like [`run_notes_key_script`] but each canonical key is first passed through
+/// `translate`, allowing a frontend adapter to prove its native-key translation.
+pub async fn run_translated_notes_key_script(
+    session: &MemoryNotesSession,
+    keys: &Keybindings,
+    script: &[NotesKey],
+    mut translate: impl FnMut(&NotesKey) -> NotesKey,
+) -> Vec<NotesKeyStepTrace> {
     let mut trace = Vec::new();
     for key in script {
+        let translated = translate(key);
         let state = session.state();
         let action = notes_key_action(
             &state,
             false,
-            key.ctrl,
-            key.shift,
-            &key.key,
-            key.key_char.as_deref(),
+            translated.ctrl,
+            translated.shift,
+            &translated.key,
+            translated.key_char.as_deref(),
             keys,
         );
         if let NotesKeyAction::Command(command) = &action {
@@ -133,10 +145,24 @@ pub async fn run_notes_key_script(
                 .expect("notes key script dispatch should not fail");
         }
         trace.push(NotesKeyStepTrace {
-            key: key.clone(),
+            key: translated,
             action,
             state: session.state(),
         });
     }
     trace
+}
+
+/// Read a conformance golden trace from this crate's `tests/golden` directory.
+pub fn read_golden(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("golden")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|err| {
+        panic!(
+            "missing golden {} ({err}); run with SHEETAH_UPDATE_GOLDENS=1 to create it",
+            path.display()
+        )
+    })
 }
