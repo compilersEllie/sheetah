@@ -1,0 +1,39 @@
+name: cog
+
+on:
+  pull_request:
+  # The merge queue validates queued PRs on merge-group refs, not PR refs.
+  # A required check that never reports on merge groups would stall every
+  # queue entry, so this workflow fires there too.
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cog-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cog:
+    # Same check name the cocogitto-bot reported, so "safe main" keeps one
+    # required context. The bot only reacted to pull-request events (and was
+    # detached by the org transfer); this workflow also reports on merge
+    # groups, so the required check works with the merge queue.
+    name: cog-status-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          # On PRs check the PR head, not GitHub's merge ref, so the check
+          # covers exactly the branch being proposed. On merge groups the
+          # group head already is github.sha; on dispatch the empty ref
+          # falls back to the selected ref.
+          ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.pull_request.head.sha }}
+
+      - name: Conventional commit check
+        uses: cocogitto/cocogitto-action@v4
+        with:
+          command: check
