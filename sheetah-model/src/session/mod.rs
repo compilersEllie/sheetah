@@ -1032,7 +1032,8 @@ impl SpreadsheetSession {
             crate::csv::write(&records)
         };
         std::fs::write(&path, text).map_err(|error| csv_io_error("write", &path, error))?;
-        self.state.lock().expect("session state lock").status = "saved".to_string();
+        self.state.lock().expect("session state lock").status =
+            crate::i18n::t("en", crate::i18n::keys::STATUS_SAVED).to_string();
         Ok(())
     }
 
@@ -1343,7 +1344,7 @@ impl SpreadsheetSession {
         state.editing = false;
         state.draft.clear();
         if state.status.starts_with("error:") {
-            state.status = "ready".to_string();
+            state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
         }
     }
 
@@ -1389,7 +1390,7 @@ impl SpreadsheetSession {
             return;
         }
         if state.status.starts_with("error:") {
-            state.status = "ready".to_string();
+            state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
         }
     }
 
@@ -1548,7 +1549,7 @@ impl SpreadsheetSession {
         self.set_status("loading");
         if requested_name.is_some_and(is_reserved_table_name) {
             let mut state = self.state.lock().expect("session state lock");
-            state.status = "error: that name is reserved".to_string();
+            state.status = crate::i18n::t("en", crate::i18n::keys::ERROR_NAME_RESERVED).to_string();
             return Ok(());
         }
         let result = async {
@@ -1646,11 +1647,13 @@ impl SpreadsheetSession {
             };
             let name = name.trim().to_string();
             if name.is_empty() {
-                state.status = "error: view name cannot be empty".to_string();
+                state.status =
+                    crate::i18n::t("en", crate::i18n::keys::ERROR_VIEW_NAME_EMPTY).to_string();
                 return Ok(());
             }
             if state.views.iter().any(|view| view.name == name) {
-                state.status = "error: a view with that name already exists".to_string();
+                state.status =
+                    crate::i18n::t("en", crate::i18n::keys::ERROR_VIEW_NAME_EXISTS).to_string();
                 return Ok(());
             }
             (table_id, name)
@@ -1692,7 +1695,7 @@ impl SpreadsheetSession {
                 state.views = views;
                 state.active_view = active_view;
                 apply_view_spec(state);
-                state.status = "saved".to_string();
+                state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_SAVED).to_string();
             }),
             Err(error) => self.apply_error(Guard::All, expected, error),
         }
@@ -1712,7 +1715,9 @@ impl SpreadsheetSession {
                 return Ok(());
             }
             if state.views.len() <= 1 {
-                state.status = "error: cannot delete the last view".to_string();
+                state.status =
+                    crate::i18n::t("en", crate::i18n::keys::ERROR_CANNOT_DELETE_LAST_VIEW)
+                        .to_string();
                 return Ok(());
             }
             let was_active = state.active_view == id;
@@ -1751,7 +1756,7 @@ impl SpreadsheetSession {
                 state.views = views;
                 state.active_view = active_view;
                 apply_view_spec(state);
-                state.status = "saved".to_string();
+                state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_SAVED).to_string();
             }),
             Err(error) => self.apply_error(Guard::All, expected, error),
         }
@@ -1795,7 +1800,7 @@ impl SpreadsheetSession {
         let mut state = self.state.lock().expect("session state lock");
         state.renaming_view = false;
         state.view_rename_draft.clear();
-        state.status = "ready".to_string();
+        state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
     }
 
     /// Commit the view rename draft. Invalid input stays in the draft with an error status so
@@ -1811,7 +1816,8 @@ impl SpreadsheetSession {
             };
             let name = state.view_rename_draft.trim().to_string();
             if name.is_empty() {
-                state.status = "error: view name cannot be empty".to_string();
+                state.status =
+                    crate::i18n::t("en", crate::i18n::keys::ERROR_VIEW_NAME_EMPTY).to_string();
                 return Ok(());
             }
             if state
@@ -1819,7 +1825,8 @@ impl SpreadsheetSession {
                 .iter()
                 .any(|other| other.id != view.id && other.name == name)
             {
-                state.status = "error: a view with that name already exists".to_string();
+                state.status =
+                    crate::i18n::t("en", crate::i18n::keys::ERROR_VIEW_NAME_EXISTS).to_string();
                 return Ok(());
             }
             view.name = name;
@@ -1845,7 +1852,7 @@ impl SpreadsheetSession {
                 state.views = views;
                 state.renaming_view = false;
                 state.view_rename_draft.clear();
-                state.status = "saved".to_string();
+                state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_SAVED).to_string();
             }),
             Err(error) => self.apply_error(Guard::Rename, expected, error),
         }
@@ -1887,13 +1894,13 @@ impl SpreadsheetSession {
         let mut state = self.state.lock().expect("session state lock");
         state.renaming = false;
         state.rename_draft.clear();
-        state.status = "ready".to_string();
+        state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
     }
 
     pub fn begin_tag_filter(&self) {
         let mut state = self.state.lock().expect("session state lock");
         state.tag_filter_editing = true;
-        state.status = "ready".to_string();
+        state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
     }
 
     pub fn push_tag_filter_char(&self, ch: char) {
@@ -1916,7 +1923,7 @@ impl SpreadsheetSession {
         let mut state = self.state.lock().expect("session state lock");
         state.tag_filter_editing = false;
         state.tag_filter_draft.clear();
-        state.status = "ready".to_string();
+        state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
     }
 
     pub async fn commit_rename(&self) -> Result<()> {
@@ -1927,11 +1934,13 @@ impl SpreadsheetSession {
             };
             let name = state.rename_draft.trim().to_string();
             if TableName::validate(&name).is_err() {
-                state.status = "error: table name cannot be empty".to_string();
+                state.status =
+                    crate::i18n::t("en", crate::i18n::keys::ERROR_TABLE_NAME_EMPTY).to_string();
                 return Ok(());
             }
             if is_reserved_table_name(&name) {
-                state.status = "error: that name is reserved".to_string();
+                state.status =
+                    crate::i18n::t("en", crate::i18n::keys::ERROR_NAME_RESERVED).to_string();
                 return Ok(());
             }
             (id, name)
@@ -1956,7 +1965,7 @@ impl SpreadsheetSession {
                 state.tables = tables;
                 state.renaming = false;
                 state.rename_draft.clear();
-                state.status = "saved".to_string();
+                state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_SAVED).to_string();
             }),
             Err(error) => self.apply_error(Guard::Rename, expected, error),
         }
@@ -1989,7 +1998,7 @@ impl SpreadsheetSession {
                 kind_index,
             });
             if state.status.starts_with("error:") {
-                state.status = "ready".to_string();
+                state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
             }
         }
         // Invalidate any in-flight cell edit so it cannot apply under the open editor.
@@ -2099,7 +2108,7 @@ impl SpreadsheetSession {
         self.bump(Guard::Data);
         let mut state = self.state.lock().expect("session state lock");
         if state.status.starts_with("error:") {
-            state.status = "ready".to_string();
+            state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
         }
     }
 
@@ -2351,7 +2360,7 @@ impl SpreadsheetSession {
         state.editing = false;
         state.draft.clear();
         if state.status.starts_with("error:") {
-            state.status = "ready".to_string();
+            state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
         }
     }
 
@@ -2598,7 +2607,7 @@ impl SpreadsheetSession {
                 state.selected.row =
                     Index::new(state.selected.row.raw().min(rows.saturating_sub(1)));
                 state.column_schemas = schemas;
-                state.status = "saved".to_string();
+                state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_SAVED).to_string();
             }),
             Err(error) => self.apply_error(Guard::Data, expected, error),
         }
@@ -2674,7 +2683,7 @@ impl SpreadsheetSession {
                 state.column_names = names;
                 state.column_schemas = schemas;
                 remap_sort_column(state);
-                state.status = "saved".to_string();
+                state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_SAVED).to_string();
             }),
             Err(error) => self.apply_error(Guard::Data, expected, error),
         }
@@ -2764,7 +2773,8 @@ impl SpreadsheetSession {
                     let columns = state.cells.first().map_or(0, Vec::len) as u32;
                     state.selected.column =
                         Index::new(state.selected.column.raw().min(columns.saturating_sub(1)));
-                    state.status = "saved".to_string();
+                    state.status =
+                        crate::i18n::t("en", crate::i18n::keys::STATUS_SAVED).to_string();
                 })
             }
             Err(error) => self.apply_error(Guard::Data, expected, error),
@@ -2831,7 +2841,8 @@ impl SpreadsheetSession {
                         selected
                     };
                     state.selected.column = Index::new(moved_to);
-                    state.status = "saved".to_string();
+                    state.status =
+                        crate::i18n::t("en", crate::i18n::keys::STATUS_SAVED).to_string();
                 })
             }
             Err(error) => self.apply_error(Guard::Data, expected, error),
@@ -2917,7 +2928,7 @@ impl SpreadsheetSession {
             .clone();
         let Some(tag) = parse_tag_query(&draft) else {
             let mut state = self.state.lock().expect("session state lock");
-            state.status = "error: enter a tag like #sales".to_string();
+            state.status = crate::i18n::t("en", crate::i18n::keys::ERROR_TAG_REQUIRED).to_string();
             return Ok(());
         };
         self.set_status("loading");
@@ -2937,7 +2948,8 @@ impl SpreadsheetSession {
                     state.tag_filter_draft =
                         format!("#{}", state.tag_filter.as_deref().unwrap_or(""));
                     state.tag_results = tag_results_from_items(&items, &tables);
-                    state.status = "ready".to_string();
+                    state.status =
+                        crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
                 });
                 Ok(())
             }
@@ -2955,7 +2967,7 @@ impl SpreadsheetSession {
         state.tag_filter_editing = false;
         state.tag_filter_draft.clear();
         state.tag_results.clear();
-        state.status = "ready".to_string();
+        state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
         Ok(())
     }
 
@@ -2980,7 +2992,7 @@ impl SpreadsheetSession {
                 if active == Some(table_id) {
                     state.selected_table_tags = table_tags;
                 }
-                state.status = "ready".to_string();
+                state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
                 Ok(())
             }
             Err(error) => {
@@ -3000,7 +3012,7 @@ impl SpreadsheetSession {
         .await;
         match result {
             Ok(()) => self.try_apply(Guard::Data, expected, |state| {
-                state.status = "saved".to_string();
+                state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_SAVED).to_string();
             }),
             Err(error) => self.apply_error(Guard::Data, expected, error),
         }
@@ -3031,7 +3043,7 @@ impl SpreadsheetSession {
         state.path_prompt = Some(kind);
         state.path_draft.clear();
         if state.status.starts_with("error:") {
-            state.status = "ready".to_string();
+            state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
         }
     }
 
@@ -3061,7 +3073,7 @@ impl SpreadsheetSession {
         let mut state = self.state.lock().expect("session state lock");
         state.path_prompt = None;
         state.path_draft.clear();
-        state.status = "ready".to_string();
+        state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
     }
 
     /// Run the open path prompt: import or export the CSV file at the typed path. A blank path
@@ -3074,7 +3086,8 @@ impl SpreadsheetSession {
             };
             let path = state.path_draft.trim().to_string();
             if path.is_empty() {
-                state.status = "error: enter a file path".to_string();
+                state.status =
+                    crate::i18n::t("en", crate::i18n::keys::ERROR_FILE_PATH_REQUIRED).to_string();
                 return Ok(());
             }
             (kind, path)
@@ -3185,7 +3198,7 @@ impl SpreadsheetSession {
             Ok(()) => self.try_apply(Guard::Data, expected, |state| {
                 state.path_prompt = None;
                 state.path_draft.clear();
-                state.status = "saved".to_string();
+                state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_SAVED).to_string();
             }),
             Err(error) => self.apply_error(Guard::Data, expected, error),
         }
@@ -3327,7 +3340,7 @@ impl SpreadsheetSession {
         let mut state = self.state.lock().expect("session state lock");
         state.command_step = None;
         if state.status.starts_with("error:") {
-            state.status = "ready".to_string();
+            state.status = crate::i18n::t("en", crate::i18n::keys::STATUS_READY).to_string();
         }
     }
 
@@ -3542,7 +3555,9 @@ impl SpreadsheetSession {
                 };
                 let mut state = self.state.lock().expect("session state lock");
                 state.notes_migrate_request = Some((mode, target));
-                state.status = "notes migration requested".to_string();
+                state.status =
+                    crate::i18n::t("en", crate::i18n::keys::STATUS_NOTES_MIGRATION_REQUESTED)
+                        .to_string();
                 Ok(())
             }
             "notes.choose_vault" => {
@@ -3552,10 +3567,14 @@ impl SpreadsheetSession {
                     .unwrap_or_default();
                 let mut state = self.state.lock().expect("session state lock");
                 if value.is_empty() {
-                    state.status = "notes vault unchanged".to_string();
+                    state.status =
+                        crate::i18n::t("en", crate::i18n::keys::STATUS_NOTES_VAULT_UNCHANGED)
+                            .to_string();
                 } else {
                     state.notes_vault_request = Some(value);
-                    state.status = "notes vault requested".to_string();
+                    state.status =
+                        crate::i18n::t("en", crate::i18n::keys::STATUS_NOTES_VAULT_REQUESTED)
+                            .to_string();
                 }
                 Ok(())
             }
@@ -3625,7 +3644,8 @@ impl SpreadsheetSession {
             return hits;
         }
         if hits.is_empty() {
-            state.status = "search: no matches".to_string();
+            state.status =
+                crate::i18n::t("en", crate::i18n::keys::STATUS_SEARCH_NO_MATCHES).to_string();
             return hits;
         }
         state.status = format!("search: {} match(es)", hits.len());
@@ -3736,11 +3756,13 @@ impl SpreadsheetSession {
             select_replace_hit(&mut state, &hit);
             if let Some(r) = state.replace.as_mut() {
                 r.current = Some(hit);
-                r.status = "replace: match selected".to_string();
+                r.status = crate::i18n::t("en", crate::i18n::keys::STATUS_REPLACE_MATCH_SELECTED)
+                    .to_string();
             }
         } else if let Some(r) = state.replace.as_mut() {
             r.current = None;
-            r.status = "replace: no matches".to_string();
+            r.status =
+                crate::i18n::t("en", crate::i18n::keys::STATUS_REPLACE_NO_MATCHES).to_string();
         }
     }
 
@@ -3758,7 +3780,8 @@ impl SpreadsheetSession {
             }
         } else if let Some(r) = state.replace.as_mut() {
             r.current = None;
-            r.status = "replace: no more matches".to_string();
+            r.status =
+                crate::i18n::t("en", crate::i18n::keys::STATUS_REPLACE_NO_MORE_MATCHES).to_string();
         }
     }
 

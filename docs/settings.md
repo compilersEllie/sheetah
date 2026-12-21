@@ -103,6 +103,21 @@ chosen workspace directory.
   theme's tokens onto its color tokens when one is picked, and exposes both choices in
   its Settings tab; see [`parallax_shell_spec.md`](parallax_shell_spec.md).
 
+### `i18n`
+
+- `locale`: `"auto"` (default) follows the system locale detected by the frontend (the TUI uses
+  `sys-locale`), falling back to English (`en`) when no locale can be detected. Set an explicit
+  BCP 47-style tag such as `"en-GB"` or `"pt-BR"` to force a locale. Unknown/unsupported locales
+  fall back to English at lookup time (missing keys never panic).
+
+```json
+{
+  "i18n": {
+    "locale": "auto"
+  }
+}
+```
+
 ### `files`
 
 - `file_picker`: `"system"` (default) opens the operating system's file/folder dialog for
