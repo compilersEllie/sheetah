@@ -705,7 +705,8 @@ impl<S: NoteStore> NotesSession<S> {
             Ok((note, view)) => {
                 self.try_apply(expected, |state| {
                     state.load_note(&note, view);
-                    state.status = "ready".to_owned();
+                    state.status =
+                        crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_READY).to_owned();
                 });
                 Ok(())
             }
@@ -958,11 +959,13 @@ impl<S: NoteStore> NotesSession<S> {
         if state.bookmarked.contains(&selected) {
             state.bookmarked.remove(&selected);
             state.unpinned_bookmarks.remove(&selected);
-            state.status = "bookmark removed".to_owned();
+            state.status =
+                crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_BOOKMARK_REMOVED).to_owned();
         } else {
             state.bookmarked.insert(selected);
             state.unpinned_bookmarks.remove(&selected);
-            state.status = "bookmarked".to_owned();
+            state.status =
+                crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_BOOKMARKED).to_owned();
         }
     }
 
@@ -978,11 +981,12 @@ impl<S: NoteStore> NotesSession<S> {
             if state.bookmarked.contains(&selected) {
                 state.unpinned_bookmarks.insert(selected);
             }
-            state.status = "unpinned".to_owned();
+            state.status =
+                crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_UNPINNED).to_owned();
         } else {
             state.pinned.insert(selected);
             state.unpinned_bookmarks.remove(&selected);
-            state.status = "pinned".to_owned();
+            state.status = crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_PINNED).to_owned();
         }
     }
 
@@ -1080,7 +1084,7 @@ impl<S: NoteStore> NotesSession<S> {
         state.cursor = clamp_cursor(&state.draft, state.cursor);
         state.editing = true;
         if state.status.starts_with("error:") {
-            state.status = "ready".to_owned();
+            state.status = crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_READY).to_owned();
         }
     }
 
@@ -1095,7 +1099,7 @@ impl<S: NoteStore> NotesSession<S> {
         state.cursor = Cursor::default();
         state.selection_anchor = None;
         if state.status.starts_with("error:") {
-            state.status = "ready".to_owned();
+            state.status = crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_READY).to_owned();
         }
         self.clear_history();
     }
@@ -1328,7 +1332,8 @@ impl<S: NoteStore> NotesSession<S> {
                     state.replace_notes(notes);
                     state.load_note(&note, view);
                     state.identity_report = report;
-                    state.status = "restored".to_owned();
+                    state.status =
+                        crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_RESTORED).to_owned();
                 });
                 self.clear_history();
                 true
@@ -1372,7 +1377,8 @@ impl<S: NoteStore> NotesSession<S> {
                         None => state.clear_note(),
                     }
                     state.identity_report = report;
-                    state.status = "saved".to_owned();
+                    state.status =
+                        crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_SAVED).to_owned();
                 });
                 deleted.trash_name = trashed.map(|entry| entry.trash_name);
                 self.clear_history();
@@ -1397,7 +1403,7 @@ impl<S: NoteStore> NotesSession<S> {
         state.cursor = Cursor::default();
         state.selection_anchor = None;
         if state.status.starts_with("error:") {
-            state.status = "ready".to_owned();
+            state.status = crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_READY).to_owned();
         }
         self.clear_history();
     }
@@ -1413,7 +1419,7 @@ impl<S: NoteStore> NotesSession<S> {
         state.tag_filter_editing = true;
         state.tag_filter_draft = draft_for(state.tag_filter.as_deref());
         if state.status.starts_with("error:") {
-            state.status = "ready".to_owned();
+            state.status = crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_READY).to_owned();
         }
     }
 
@@ -1443,7 +1449,7 @@ impl<S: NoteStore> NotesSession<S> {
         state.tag_filter_editing = false;
         state.tag_filter_draft = draft_for(state.tag_filter.as_deref());
         if state.status.starts_with("error:") {
-            state.status = "ready".to_owned();
+            state.status = crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_READY).to_owned();
         }
     }
 
@@ -1464,7 +1470,7 @@ impl<S: NoteStore> NotesSession<S> {
         state.tag_filter_draft = format!("#{tag}");
         state.tag_filter = Some(tag);
         state.tag_filter_editing = false;
-        state.status = "ready".to_owned();
+        state.status = crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_READY).to_owned();
         Ok(())
     }
 
@@ -1473,7 +1479,7 @@ impl<S: NoteStore> NotesSession<S> {
         state.tag_filter = None;
         state.tag_filter_editing = false;
         state.tag_filter_draft.clear();
-        state.status = "ready".to_owned();
+        state.status = crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_READY).to_owned();
         Ok(())
     }
 
@@ -1486,7 +1492,7 @@ impl<S: NoteStore> NotesSession<S> {
         state.search_results.clear();
         state.search_selected = 0;
         if state.status.starts_with("error:") {
-            state.status = "ready".to_owned();
+            state.status = crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_READY).to_owned();
         }
     }
 
@@ -1871,7 +1877,8 @@ impl<S: NoteStore> NotesSession<S> {
                     state.replace_notes(notes);
                     state.load_note(&note, view);
                     state.identity_report = report;
-                    state.status = "saved".to_owned();
+                    state.status =
+                        crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_SAVED).to_owned();
                 });
                 Ok(())
             }
@@ -2013,7 +2020,8 @@ impl<S: NoteStore> NotesSession<S> {
                     state.replace_notes(notes);
                     state.load_note(&note, view);
                     state.identity_report = report;
-                    state.status = "saved".to_owned();
+                    state.status =
+                        crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_SAVED).to_owned();
                 });
                 Ok(())
             }
@@ -2071,7 +2079,8 @@ impl<S: NoteStore> NotesSession<S> {
                         None => state.clear_note(),
                     }
                     state.identity_report = report;
-                    state.status = "saved".to_owned();
+                    state.status =
+                        crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_SAVED).to_owned();
                 });
                 push_deleted(
                     &self.deleted_notes,
@@ -2146,7 +2155,8 @@ impl<S: NoteStore> NotesSession<S> {
                     state.replace_notes(notes);
                     state.load_note(&note, view);
                     state.identity_report = report;
-                    state.status = "saved".to_owned();
+                    state.status =
+                        crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_SAVED).to_owned();
                 });
                 Ok(())
             }
@@ -2185,7 +2195,8 @@ impl<S: NoteStore> NotesSession<S> {
                     state.replace_notes(notes);
                     state.load_note(&note, view);
                     state.identity_report = report;
-                    state.status = "restored".to_owned();
+                    state.status =
+                        crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_RESTORED).to_owned();
                 });
                 Ok(())
             }

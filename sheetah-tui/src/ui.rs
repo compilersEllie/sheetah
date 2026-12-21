@@ -11,6 +11,7 @@ use ratatui::{
         Wrap,
     },
 };
+use sheetah_model::frontend::i18n;
 #[cfg(test)]
 use sheetah_model::frontend::{NotesSearchMode, PathPrompt};
 use sheetah_model::{
@@ -30,6 +31,7 @@ use sheetah_model::{
     },
 };
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     frame: &mut Frame,
     state: &SpreadsheetState,
@@ -38,6 +40,7 @@ pub fn draw(
     tree_focused: bool,
     tree_prompt: Option<&str>,
     palette: Palette,
+    locale: &str,
 ) {
     let vertical = Layout::default()
         .direction(Direction::Vertical)
@@ -50,7 +53,7 @@ pub fn draw(
 
     let status = match tree_prompt {
         Some(prompt) => prompt.to_string(),
-        None => status_line(state),
+        None => status_line(state, locale),
     };
     frame.render_widget(
         Paragraph::new(status).style(Style::default().fg(palette.muted_foreground)),
@@ -69,10 +72,11 @@ pub fn draw(
         tree_focused,
         body[0],
         palette,
+        locale,
     );
-    draw_grid(frame, state, body[1], palette);
+    draw_grid(frame, state, body[1], palette, locale);
 
-    if let Some(prompt) = path_prompt_line(state) {
+    if let Some(prompt) = path_prompt_line_localized(state, locale) {
         let area = Rect {
             x: body[1].x,
             y: body[1].bottom().saturating_sub(2),
@@ -84,16 +88,18 @@ pub fn draw(
             area,
         );
     }
-    draw_column_editor(frame, state, body[1], palette);
-    draw_command_palette(frame, state, body[1], palette);
-    draw_command_step(frame, state, body[1], palette);
+    draw_column_editor(frame, state, body[1], palette, locale);
+    draw_command_palette(frame, state, body[1], palette, locale);
+    draw_command_step(frame, state, body[1], palette, locale);
 
     frame.render_widget(
-        Paragraph::new(help_line()).style(Style::default().fg(palette.muted_foreground)),
+        Paragraph::new(help_line_localized(locale))
+            .style(Style::default().fg(palette.muted_foreground)),
         vertical[2],
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_tree(
     frame: &mut Frame,
     state: &SpreadsheetState,
@@ -102,6 +108,7 @@ fn draw_tree(
     focused: bool,
     area: Rect,
     palette: Palette,
+    locale: &str,
 ) {
     let mut items = Vec::new();
     let workspace_label = state
@@ -178,7 +185,7 @@ fn draw_tree(
         .as_ref()
         .and_then(|dir| dir.file_name())
         .map(|name| format!(" Workspace: {} ", name.to_string_lossy()))
-        .unwrap_or_else(|| " Workspace ".to_string());
+        .unwrap_or_else(|| i18n::t(locale, i18n::keys::TUI_LABEL_WORKSPACE_DEFAULT).to_string());
     let list = List::new(items).block(
         Block::default()
             .title(title)
@@ -246,7 +253,13 @@ fn visible_column_range(selected: usize, widths: &[u16], available: u16) -> (usi
     (start, end)
 }
 
-fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: Palette) {
+fn draw_grid(
+    frame: &mut Frame,
+    state: &SpreadsheetState,
+    area: Rect,
+    palette: Palette,
+    locale: &str,
+) {
     let columns = state.cells.first().map_or(0, Vec::len);
     let available_width = area.width.saturating_sub(2);
     let all_widths = state
@@ -311,7 +324,7 @@ fn draw_grid(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: P
         .into_iter()
         .map(Constraint::Length);
     let title = if columns == 0 {
-        " Grid ".to_string()
+        i18n::t(locale, i18n::keys::TUI_LABEL_GRID).to_string()
     } else {
         format!(
             " Grid  rows {}-{}/{}  cols {}-{}/{} ",
@@ -370,7 +383,7 @@ fn shrink_column_widths(mut widths: Vec<u16>, minimum: u16, mut excess: u16) -> 
     widths
 }
 
-pub fn status_line(state: &SpreadsheetState) -> String {
+pub fn status_line(state: &SpreadsheetState, _locale: &str) -> String {
     let mut line = format!(
         "Sheetah — {} — {} — {}",
         state.active_table_name(),
@@ -487,16 +500,19 @@ fn markdown_span_style(style: InlineStyle, base: Style, palette: Palette) -> Sty
     out
 }
 
-pub fn help_line() -> &'static str {
-    "↑↓←→ move  Enter edit  e column  o sort  / filter  : commands  n new  r rename  i import  w export  d delete  x delete row  X delete col  a row  A insert row  c col  C insert col  < > move col  s save  [ ] switch  Tab pane  v view  q quit"
+pub fn help_line_localized(locale: &str) -> &str {
+    i18n::t(locale, i18n::keys::TUI_HELP_LINE)
 }
 
 /// The line shown while a CSV path prompt is open: the operation, the typed draft, and how to
 /// finish or abandon it.
-pub fn path_prompt_line(state: &SpreadsheetState) -> Option<String> {
-    state
-        .path_prompt_label()
-        .map(|label| format!("{label}  (Enter run, Esc cancel)"))
+pub fn path_prompt_line_localized(state: &SpreadsheetState, locale: &str) -> Option<String> {
+    state.path_prompt_label().map(|label| {
+        format!(
+            "{label}{}",
+            i18n::t(locale, i18n::keys::TUI_PROMPT_PATH_HINT)
+        )
+    })
 }
 
 /// The column-heading editor is a name text field plus a keyboard-driven type dropdown.
@@ -519,7 +535,13 @@ pub fn column_editor_lines(state: &SpreadsheetState) -> Option<Vec<String>> {
     Some(lines)
 }
 
-fn draw_column_editor(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: Palette) {
+fn draw_column_editor(
+    frame: &mut Frame,
+    state: &SpreadsheetState,
+    area: Rect,
+    palette: Palette,
+    locale: &str,
+) {
     let Some(lines) = column_editor_lines(state) else {
         return;
     };
@@ -544,7 +566,7 @@ fn draw_column_editor(frame: &mut Frame, state: &SpreadsheetState, area: Rect, p
             )
             .block(
                 Block::default()
-                    .title(" Column ")
+                    .title(i18n::t(locale, i18n::keys::TUI_LABEL_COLUMN))
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(palette.foreground)),
             ),
@@ -553,31 +575,44 @@ fn draw_column_editor(frame: &mut Frame, state: &SpreadsheetState, area: Rect, p
 }
 
 /// Lines for the command palette popup: the query, the ranked entries, and the keys that drive it.
-pub fn command_palette_lines(state: &SpreadsheetState) -> Option<Vec<String>> {
+pub fn command_palette_lines(state: &SpreadsheetState, locale: &str) -> Option<Vec<String>> {
     let palette = state.command_palette.as_ref()?;
     let mut lines = vec![format!("> {}", palette.query), String::new()];
     if palette.entries.is_empty() {
-        lines.push("No matching commands".to_string());
+        lines.push(i18n::t(locale, i18n::keys::TUI_LABEL_NO_MATCHING_COMMANDS).to_string());
     } else {
         lines.extend(palette.entries.iter().enumerate().map(|(index, entry)| {
             let marker = if index == palette.selected { ">" } else { " " };
-            format!("{marker} {}", entry.label)
+            let key = format!("cmd.{}.label", entry.id);
+            format!("{marker} {}", i18n::t(locale, &key))
         }));
     }
-    lines.push("Type to filter  ↑↓ choose  Enter run  Esc close".to_string());
+    lines.push(i18n::t(locale, i18n::keys::TUI_LABEL_TYPE_TO_FILTER).to_string());
     Some(lines)
 }
 
-fn draw_command_palette(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: Palette) {
-    let Some(lines) = command_palette_lines(state) else {
+fn draw_command_palette(
+    frame: &mut Frame,
+    state: &SpreadsheetState,
+    area: Rect,
+    palette: Palette,
+    locale: &str,
+) {
+    let Some(lines) = command_palette_lines(state, locale) else {
         return;
     };
-    draw_popup(frame, &lines, " Commands ", area, palette);
+    draw_popup(
+        frame,
+        &lines,
+        i18n::t(locale, i18n::keys::TUI_LABEL_COMMANDS),
+        area,
+        palette,
+    );
 }
 
 /// Lines for the multi-step command popup: the flow title is the block title,
 /// then the prompt, the typed draft (or the filtered choices), and the keys.
-pub fn command_step_lines(state: &SpreadsheetState) -> Option<Vec<String>> {
+pub fn command_step_lines(state: &SpreadsheetState, locale: &str) -> Option<Vec<String>> {
     let step = state.command_step.as_ref()?;
     let mut lines = vec![
         step.prompt.clone(),
@@ -587,7 +622,7 @@ pub fn command_step_lines(state: &SpreadsheetState) -> Option<Vec<String>> {
     if !step.free_text {
         let options = step.filtered_options();
         if options.is_empty() {
-            lines.push("No matching choices".to_string());
+            lines.push(i18n::t(locale, i18n::keys::TUI_LABEL_NO_MATCHING_CHOICES).to_string());
         } else {
             lines.extend(options.iter().enumerate().map(|(index, option)| {
                 let marker = if index == step.selected { ">" } else { " " };
@@ -595,14 +630,14 @@ pub fn command_step_lines(state: &SpreadsheetState) -> Option<Vec<String>> {
             }));
         }
     }
-    lines.push("Type to answer/filter  ↑↓ choose  Enter next  Esc cancel".to_string());
+    lines.push(i18n::t(locale, i18n::keys::TUI_LABEL_TYPE_TO_ANSWER).to_string());
     Some(lines)
 }
 
 /// Styled lines for the theme-picker dropdown: the plain step lines, but
 /// each theme option carries a preview — an `Aa` chip in the candidate's
 /// own background/foreground plus an accent dot in its signature color.
-fn theme_step_lines(state: &SpreadsheetState) -> Vec<Line<'static>> {
+fn theme_step_lines(state: &SpreadsheetState, locale: &str) -> Vec<Line<'static>> {
     let Some(step) = state.command_step.as_ref() else {
         return Vec::new();
     };
@@ -613,7 +648,10 @@ fn theme_step_lines(state: &SpreadsheetState) -> Vec<Line<'static>> {
     ];
     let options = step.filtered_options();
     if options.is_empty() {
-        lines.push(Line::from("No matching choices"));
+        lines.push(Line::from(i18n::t(
+            locale,
+            i18n::keys::TUI_LABEL_NO_MATCHING_CHOICES,
+        )));
     } else {
         for (index, option) in options.iter().enumerate() {
             let marker = if index == step.selected { ">" } else { " " };
@@ -638,16 +676,28 @@ fn theme_step_lines(state: &SpreadsheetState) -> Vec<Line<'static>> {
     lines
 }
 
-fn draw_command_step(frame: &mut Frame, state: &SpreadsheetState, area: Rect, palette: Palette) {
+fn draw_command_step(
+    frame: &mut Frame,
+    state: &SpreadsheetState,
+    area: Rect,
+    palette: Palette,
+    locale: &str,
+) {
     let Some(step) = state.command_step.as_ref() else {
         return;
     };
     let title = format!(" {} ", step.title);
     if step.flow_id == "appearance.theme" && !step.free_text {
-        draw_styled_popup(frame, theme_step_lines(state), &title, area, palette);
+        draw_styled_popup(
+            frame,
+            theme_step_lines(state, locale),
+            &title,
+            area,
+            palette,
+        );
         return;
     }
-    let Some(lines) = command_step_lines(state) else {
+    let Some(lines) = command_step_lines(state, locale) else {
         return;
     };
     draw_popup(frame, &lines, &title, area, palette);
@@ -695,7 +745,13 @@ fn draw_styled_popup(
 }
 
 /// Draw the notes tab: the note list with links/backlinks, the rendered note, and chrome.
-pub fn draw_notes(frame: &mut Frame, state: &NotesState, scroll: u16, palette: Palette) {
+pub fn draw_notes(
+    frame: &mut Frame,
+    state: &NotesState,
+    scroll: u16,
+    palette: Palette,
+    _locale: &str,
+) {
     let vertical = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -1392,7 +1448,18 @@ mod tests {
         }
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
         terminal
-            .draw(|frame| draw(frame, state, &tree, &view, false, None, Palette::default()))
+            .draw(|frame| {
+                draw(
+                    frame,
+                    state,
+                    &tree,
+                    &view,
+                    false,
+                    None,
+                    Palette::default(),
+                    "en",
+                )
+            })
             .expect("draw");
         let buffer = terminal.backend().buffer();
         let mut lines = Vec::new();
@@ -1447,13 +1514,16 @@ mod tests {
     #[test]
     fn status_line_shows_active_table_view_and_status() {
         assert_eq!(
-            status_line(&state()),
+            status_line(&state(), "en"),
             "Sheetah — Budget — Q3 Summary — ready"
         );
 
         let mut state = state();
         state.views.clear();
-        assert_eq!(status_line(&state), "Sheetah — Budget — default — ready");
+        assert_eq!(
+            status_line(&state, "en"),
+            "Sheetah — Budget — default — ready"
+        );
     }
 
     #[test]
@@ -1464,7 +1534,7 @@ mod tests {
             text: "ell".to_string(),
         });
         assert_eq!(
-            status_line(&state),
+            status_line(&state, "en"),
             "Sheetah — Budget — Q3 Summary — ready — filter Note: ell"
         );
     }
@@ -1557,7 +1627,7 @@ mod tests {
 
     #[test]
     fn help_line_documents_every_command() {
-        let help = help_line();
+        let help = help_line_localized("en");
         for key in [
             "move", "edit", "column", "sort", "filter", "commands", "new", "rename", "import",
             "export", "delete", "row", "col", "insert", "save", "switch", "view", "quit",
@@ -1569,18 +1639,18 @@ mod tests {
     #[test]
     fn path_prompt_line_names_the_operation_and_the_draft() {
         let mut state = state();
-        assert_eq!(path_prompt_line(&state), None);
+        assert_eq!(path_prompt_line_localized(&state, "en"), None);
 
         state.path_prompt = Some(PathPrompt::ImportCsv);
         state.path_draft = "leads.csv".to_string();
         assert_eq!(
-            path_prompt_line(&state),
+            path_prompt_line_localized(&state, "en"),
             Some("Import CSV from: leads.csv  (Enter run, Esc cancel)".to_string())
         );
 
         state.path_prompt = Some(PathPrompt::ExportCsv);
         assert_eq!(
-            path_prompt_line(&state),
+            path_prompt_line_localized(&state, "en"),
             Some("Export CSV to: leads.csv  (Enter run, Esc cancel)".to_string())
         );
     }
@@ -1612,11 +1682,11 @@ mod tests {
 
     #[test]
     fn command_palette_lines_show_query_entries_and_selection() {
-        assert_eq!(command_palette_lines(&state()), None);
+        assert_eq!(command_palette_lines(&state(), "en"), None);
 
         let mut state = state();
         state.command_palette = Some(sheetah_model::frontend::CommandPalette::open(&state));
-        let lines = command_palette_lines(&state).expect("palette lines");
+        let lines = command_palette_lines(&state, "en").expect("palette lines");
         assert_eq!(lines[0], "> ");
         assert!(lines.iter().any(|line| line == "> New table"));
         assert!(lines.last().expect("hint").contains("Enter run"));
@@ -1625,7 +1695,7 @@ mod tests {
         palette.set_query("csv".to_string(), &state);
         palette.move_selection(1);
         state.command_palette = Some(palette);
-        let lines = command_palette_lines(&state).expect("palette lines");
+        let lines = command_palette_lines(&state, "en").expect("palette lines");
         assert!(lines.iter().any(|line| line == "> Export CSV"));
         assert!(lines.iter().any(|line| line == "  Import CSV"));
     }
@@ -1646,13 +1716,13 @@ mod tests {
         let mut palette = CommandPalette::open(&state);
         palette.set_query("zzz".to_string(), &state);
         state.command_palette = Some(palette);
-        let lines = command_palette_lines(&state).expect("palette lines");
+        let lines = command_palette_lines(&state, "en").expect("palette lines");
         assert!(lines.iter().any(|line| line == "No matching commands"));
 
         let mut palette = CommandPalette::open(&state);
         palette.move_selection(1);
         state.command_palette = Some(palette);
-        let lines = command_palette_lines(&state).expect("palette lines");
+        let lines = command_palette_lines(&state, "en").expect("palette lines");
         assert_eq!(
             lines.iter().filter(|line| line.starts_with("> ")).count(),
             2
@@ -1669,11 +1739,11 @@ mod tests {
 
     #[test]
     fn command_step_lines_show_prompt_choices_and_selection() {
-        assert_eq!(command_step_lines(&state()), None);
+        assert_eq!(command_step_lines(&state(), "en"), None);
 
         let mut choice = state();
         choice.command_step = sheetah_model::frontend::multi_step_flow("table.switch", &choice);
-        let lines = command_step_lines(&choice).expect("step lines");
+        let lines = command_step_lines(&choice, "en").expect("step lines");
         assert_eq!(lines[0], "Choose a table");
         assert!(lines.iter().any(|line| line == "> Budget"));
         assert!(lines.iter().any(|line| line == "  Notes"));
@@ -1681,7 +1751,7 @@ mod tests {
 
         let mut named = state();
         named.command_step = sheetah_model::frontend::multi_step_flow("table.new-named", &named);
-        let lines = command_step_lines(&named).expect("free-text step lines");
+        let lines = command_step_lines(&named, "en").expect("free-text step lines");
         assert_eq!(lines[0], "Table name");
         assert!(!lines.iter().any(|line| line.contains("Budget")));
     }
@@ -1690,7 +1760,7 @@ mod tests {
     fn theme_step_lines_carry_preview_swatches() {
         let mut themed = state();
         themed.command_step = sheetah_model::frontend::multi_step_flow("appearance.theme", &themed);
-        let lines = theme_step_lines(&themed);
+        let lines = theme_step_lines(&themed, "en");
         let rip_line = lines
             .iter()
             .find(|line| {
@@ -2001,7 +2071,7 @@ mod tests {
         let state = notes_state("# Heading\n\n- bullet\n");
         let mut terminal = Terminal::new(TestBackend::new(90, 20)).expect("test terminal");
         terminal
-            .draw(|frame| draw_notes(frame, &state, 0, Palette::default()))
+            .draw(|frame| draw_notes(frame, &state, 0, Palette::default(), "en"))
             .expect("draw");
         let screen: String = terminal
             .backend()
@@ -2061,7 +2131,7 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(80, 20)).expect("test terminal");
         terminal
-            .draw(|frame| draw_notes(frame, &state, 0, Palette::default()))
+            .draw(|frame| draw_notes(frame, &state, 0, Palette::default(), "en"))
             .expect("draw");
         let screen: String = terminal
             .backend()
@@ -2175,7 +2245,7 @@ mod tests {
         let state = notes_state("# Hello\n\nBody text.");
         let mut terminal = Terminal::new(TestBackend::new(80, 14)).expect("test terminal");
         terminal
-            .draw(|frame| draw_notes(frame, &state, 0, Palette::default()))
+            .draw(|frame| draw_notes(frame, &state, 0, Palette::default(), "en"))
             .expect("draw");
         let buffer = terminal.backend().buffer();
         let mut lines = Vec::new();

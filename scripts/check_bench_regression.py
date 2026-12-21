@@ -57,12 +57,17 @@ EXPECTED = [
     "vault list_notes (200 notes, warm cache)",
     "vault list_notes after one put_note (200 notes)",
     # Command->ready dispatch (docs/performance.md: command->ready).
+    "command dispatch MoveSelection (small 10 rows)",
+    "command dispatch MoveSelection (medium 200 rows)",
     "command dispatch MoveSelection (1k rows)",
+    "command dispatch edit cycle to ready (small 10 rows)",
+    "command dispatch edit cycle to ready (medium 200 rows)",
     "command dispatch edit cycle to ready (1k rows)",
     "command dispatch StartEdit (1k rows)",
     "command dispatch AddRow (1k rows)",
     "command dispatch palette open+type+cancel (1k rows)",
     "command dispatch Undo/Redo (1k rows)",
+    "command dispatch mixed sequence to ready (200 rows)",
     "command dispatch TreeCommand CreateDirectory (workspace)",
 ]
 
@@ -99,7 +104,11 @@ CEILINGS_NS = {
     "vault list_notes (200 notes, warm cache)": 10e6,
     "vault list_notes after one put_note (200 notes)": 10e6,
     # Dev-profile dispatch ceilings (generous; catch blowups, not noise).
+    "command dispatch MoveSelection (small 10 rows)": 50e6,
+    "command dispatch MoveSelection (medium 200 rows)": 50e6,
     "command dispatch MoveSelection (1k rows)": 50e6,
+    "command dispatch edit cycle to ready (small 10 rows)": 100e6,
+    "command dispatch edit cycle to ready (medium 200 rows)": 100e6,
     "command dispatch edit cycle to ready (1k rows)": 100e6,
     "command dispatch StartEdit (1k rows)": 50e6,
     "command dispatch AddRow (1k rows)": 100e6,
@@ -107,6 +116,8 @@ CEILINGS_NS = {
     # Undo/redo cycles 6 dispatches (select/edit/commit/undo/redo) on 1k rows;
     # dev-profile medians are noisy on shared runners, so keep generous headroom.
     "command dispatch Undo/Redo (1k rows)": 2000e6,
+    "command dispatch mixed sequence to ready (200 rows)": 2000e6,
+    "command dispatch seeded-random sequence to ready (200 rows)": 2000e6,
     "command dispatch TreeCommand CreateDirectory (workspace)": 100e6,
 }
 

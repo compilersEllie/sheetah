@@ -43,6 +43,7 @@ pub struct Settings {
     pub keybindings: Keybindings,
     pub replace: ReplaceSettings,
     pub debug: DebugSettings,
+    pub i18n: I18nSettings,
     /// Workspace directory chosen in settings, if any. The
     /// `SHEETAH_WORKSPACE_DIR` environment variable overrides it; with
     /// neither set, the working directory is the workspace.
@@ -885,6 +886,142 @@ pub struct DebugSettings {
     /// Show advanced/debug-only commands in palettes.
     pub show_advanced_commands: bool,
 }
+
+/// Localisation settings shared by the frontends.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct I18nSettings {
+    /// UI locale preference: `"auto"` follows the system locale, or an explicit
+    /// BCP 47-style tag such as `"en-GB"`.
+    pub locale: LocalePreference,
+}
+
+/// UI locale preference.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LocalePreference {
+    /// Follow the operating system / environment locale.
+    #[default]
+    Auto,
+    /// Use an explicit locale tag (normalized, e.g. `en-GB`).
+    Tag(String),
+}
+
+impl LocalePreference {
+    /// Whether this follows the system locale.
+    pub fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    /// The explicit locale tag, if any.
+    pub fn tag(&self) -> Option<&str> {
+        match self {
+            Self::Auto => None,
+            Self::Tag(tag) => Some(tag),
+        }
+    }
+
+    /// Resolve to a concrete locale tag. `Auto` uses `detected` (system locale)
+    /// when provided, otherwise English (`en`).
+    pub fn resolve<'a>(&'a self, detected: Option<&'a str>) -> &'a str {
+        match self {
+            Self::Auto => detected.filter(|v| !v.is_empty()).unwrap_or("en"),
+            Self::Tag(tag) => tag.as_str(),
+        }
+    }
+}
+
+impl fmt::Display for LocalePreference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Auto => f.write_str("auto"),
+            Self::Tag(tag) => f.write_str(tag),
+        }
+    }
+}
+
+impl FromStr for LocalePreference {
+    type Err = LocaleParseError;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        let raw = s.trim();
+        if raw.is_empty() {
+            return Err(LocaleParseError("locale must not be empty".to_owned()));
+        }
+        if raw.eq_ignore_ascii_case("auto") {
+            return Ok(Self::Auto);
+        }
+        let normalized = raw.replace('_', "-");
+        let mut parts = normalized.split('-');
+        let Some(first) = parts.next() else {
+            return Err(LocaleParseError(format!(
+                "invalid locale '{raw}': expected 'auto' or a BCP 47 tag like 'en-GB'"
+            )));
+        };
+        if first.is_empty()
+            || !(2..=8).contains(&first.len())
+            || !first.chars().all(|c| c.is_ascii_alphabetic())
+        {
+            return Err(LocaleParseError(format!(
+                "invalid locale '{raw}': expected 'auto' or a BCP 47 tag like 'en-GB'"
+            )));
+        }
+        let mut out = Vec::new();
+        out.push(first.to_ascii_lowercase());
+        for part in parts {
+            if part.is_empty() || part.len() > 8 || !part.chars().all(|c| c.is_ascii_alphanumeric())
+            {
+                return Err(LocaleParseError(format!(
+                    "invalid locale '{raw}': expected 'auto' or a BCP 47 tag like 'en-GB'"
+                )));
+            }
+            let canon = if part.len() == 4 && part.chars().all(|c| c.is_ascii_alphabetic()) {
+                let mut chars = part.chars();
+                let first = chars.next().unwrap().to_ascii_uppercase();
+                let rest: String = chars.map(|c| c.to_ascii_lowercase()).collect();
+                format!("{first}{rest}")
+            } else if part.len() == 2 && part.chars().all(|c| c.is_ascii_alphabetic())
+                || (part.len() == 3 && part.chars().all(|c| c.is_ascii_digit()))
+            {
+                part.to_ascii_uppercase()
+            } else {
+                part.to_ascii_lowercase()
+            };
+            out.push(canon);
+        }
+        Ok(Self::Tag(out.join("-")))
+    }
+}
+
+impl Serialize for LocalePreference {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for LocalePreference {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        raw.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// Error returned when a locale preference cannot be parsed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocaleParseError(pub String);
+
+impl fmt::Display for LocaleParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LocaleParseError {}
 
 /// How a frontend asks the user for a file or folder path.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
