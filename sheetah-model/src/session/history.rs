@@ -163,20 +163,22 @@ pub(super) enum ReplayAction {
         column: u32,
         width: Option<u16>,
     },
-    ReplaceCells {
+    /// Replace the current selected match in the replace session.
+    ReplaceCurrent {
+        query: String,
+        replacement: String,
+        mode: crate::command::ReplaceMode,
+        regex_capture_groups: bool,
+        row: u32,
+        column: u32,
+    },
+    /// Replace all matches in scope with one history entry.
+    ReplaceAll {
         query: String,
         replacement: String,
         scope: crate::command::ReplaceScope,
         mode: crate::command::ReplaceMode,
         regex_capture_groups: bool,
-    },
-    ReplaceCurrentCell {
-        query: String,
-        replacement: String,
-        mode: crate::command::ReplaceMode,
-        regex_capture_groups: bool,
-        column: u32,
-        row: u32,
     },
 }
 

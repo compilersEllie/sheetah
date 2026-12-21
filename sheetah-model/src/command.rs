@@ -58,6 +58,8 @@ pub enum ReplaceScope {
     /// Step one match at a time (default).
     #[default]
     Next,
+    /// Apply across visible rows in the active view.
+    View,
     /// Apply across the active table.
     Table,
     /// Apply across all tables in all workspace backends.
