@@ -89,8 +89,11 @@ Detail: [`contract_plan.md`](contract_plan.md),
       command-coverage test dispatches every spreadsheet `Command` variant
       (`sheetah-conformance/tests/command_coverage.rs`); synthesized command-
       sequence goldens also cover replace and multi-step flows
-      (`sheetah-conformance/tests/command_sequence.rs`). Parallax has a
-      `translate_grid_key` adapter used by grid key handling.
+      (`sheetah-conformance/tests/command_sequence.rs`); synthetic dispatch
+      coverage also exercises all `NotesCommand` variants and `AppCommand`/
+      settings-command construction (`notes_command_coverage.rs`,
+      `app_command_coverage.rs`). Parallax has a `translate_grid_key` adapter
+      used by grid key handling.
       Remaining: expand canonical key scripts/goldens to cover remaining
       keymappable non-UI-control actions (more prompt modes, broader modifier
       chords, selection-jump/palette-run paths), add synthetic per-variant
