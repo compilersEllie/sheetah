@@ -1,0 +1,1 @@
+00 key=Text("o") cmd=CycleSort outcome=Continue mode=Grid editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)

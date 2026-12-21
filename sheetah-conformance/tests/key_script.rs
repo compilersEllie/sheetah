@@ -260,3 +260,71 @@ async fn undo_redo_modifier_script_drives_shared_session() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn canonical_scripts_match_expected_commands_and_have_names() {
+    let scripts = sheetah_conformance::key_script::canonical_scripts();
+    let names: Vec<&str> = scripts.iter().map(|s| s.name).collect();
+    assert_eq!(
+        names,
+        vec!["grid", "cell_edit", "rename_table", "filter", "sort"]
+    );
+    for script in &scripts {
+        assert_eq!(
+            script.keys.len(),
+            script.expected_commands.len(),
+            "{}",
+            script.name
+        );
+    }
+}
+
+async fn assert_script_trace_golden(script: &sheetah_conformance::key_script::NamedKeyScript) {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+    let trace = run_key_script(&session, &settings, &script.keys).await;
+    let commands: Vec<Option<Command>> = trace.iter().map(|step| step.command.clone()).collect();
+    let expected: Vec<Option<Command>> =
+        script.expected_commands.iter().cloned().map(Some).collect();
+    assert_eq!(commands, expected, "command mismatch for {}", script.name);
+    let actual = sheetah_conformance::key_script::format_trace(&trace);
+    assert_trace_golden(&format!("{}_key_script_trace.txt", script.name), &actual);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn cell_edit_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "cell_edit")
+        .expect("cell_edit script");
+    assert_script_trace_golden(&script).await;
+}
+
+#[tokio::test]
+async fn rename_table_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "rename_table")
+        .expect("rename_table script");
+    assert_script_trace_golden(&script).await;
+}
+
+#[tokio::test]
+async fn filter_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "filter")
+        .expect("filter script");
+    assert_script_trace_golden(&script).await;
+}
+
+#[tokio::test]
+async fn sort_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "sort")
+        .expect("sort script");
+    assert_script_trace_golden(&script).await;
+}
