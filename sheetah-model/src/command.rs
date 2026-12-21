@@ -1308,7 +1308,7 @@ pub fn shortcut_reference(keybindings: &crate::settings::Keybindings) -> Vec<Sho
 
     // Remappable grid bindings (active keymap).
     let grid = &keybindings.grid;
-    let grid_bindings: [(&str, &crate::settings::KeyChord, &str, Option<&'static str>); 24] = [
+    let grid_bindings: [(&str, &crate::settings::KeyChord, &str, Option<&'static str>); 27] = [
         ("Quit", &grid.quit, "Quit", Some("app.quit")),
         ("Save", &grid.save, "Save", Some("file.save")),
         (
@@ -1418,6 +1418,24 @@ pub fn shortcut_reference(keybindings: &crate::settings::Keybindings) -> Vec<Sho
             Some("column.move_right"),
         ),
         (
+            "Widen column",
+            &grid.widen_column,
+            "Widen column",
+            Some("column.widen"),
+        ),
+        (
+            "Narrow column",
+            &grid.narrow_column,
+            "Narrow column",
+            Some("column.narrow"),
+        ),
+        (
+            "Reset column width",
+            &grid.reset_column_width,
+            "Reset column width",
+            Some("column.reset-width"),
+        ),
+        (
             "Command palette",
             &grid.command_palette,
             "Open command palette",
@@ -1430,34 +1448,6 @@ pub fn shortcut_reference(keybindings: &crate::settings::Keybindings) -> Vec<Sho
     }
     push("grid", "Undo", grid.undo.to_string(), Some("edit.undo"));
     push("grid", "Redo", grid.redo.to_string(), Some("edit.redo"));
-
-    // Fixed grid/navigation keys (not remappable).
-    for (action, chord) in [
-        ("Move up", "up"),
-        ("Move down", "down"),
-        ("Move left", "left"),
-        ("Move right", "right"),
-        ("Edit selected cell", "enter"),
-        ("Cancel / close editor", "escape"),
-        ("Widen column", "+"),
-        ("Narrow column", "-"),
-        ("Reset column width", "="),
-    ] {
-        push("grid", action, chord.to_string(), None);
-    }
-
-    if keybindings.vim_mode {
-        for (action, chord) in [
-            ("Move left (vim)", "h"),
-            ("Move down (vim)", "j"),
-            ("Move up (vim)", "k"),
-            ("Move right (vim)", "l"),
-            ("First row (vim)", "g"),
-            ("Last row (vim)", "G"),
-        ] {
-            push("grid", action, chord.to_string(), None);
-        }
-    }
 
     // Remappable notes bindings (active keymap).
     let notes = &keybindings.notes;
