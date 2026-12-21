@@ -23,12 +23,11 @@ use sheetah_model::frontend::{
     ordered_entry_indexes, record_recent, render_markdown_cached, search_empty_message,
     search_hit_detail, search_placeholder, selected_cell_address, selection_range,
     spreadsheet_status_line, strip_task_marker, task_indent, toggle_pin, ColorMode,
-    ColumnAlignment, ColumnKind, Command, CommandPalette, CommandStep,
-    FilePickerMode, FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers,
-    LinkKind, MarkdownLine, MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId, NodeKind,
-    NoteId, NoteTransclusion, NotesState, PathPrompt, ReplaceMode, ReplaceScope,
-    Settings, SpreadsheetSession, SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition,
-    ViewId, WorkspaceTree,
+    ColumnAlignment, ColumnKind, Command, CommandPalette, CommandStep, FilePickerMode,
+    FrontmatterKey, InlineStyle, InputMode, Key, KeyModifiers, LinkKind, MarkdownLine,
+    MarkdownLineKind, MarkdownSpan, MarkdownTableRow, NodeId, NodeKind, NoteId, NoteTransclusion,
+    NotesState, PathPrompt, ReplaceMode, ReplaceScope, Settings, SpreadsheetSession,
+    SpreadsheetState, TableId, TaskMarker, TreeView, ViewDefinition, ViewId, WorkspaceTree,
 };
 #[cfg(test)]
 use sheetah_model::frontend::{ColumnEditor, NoteLink, NoteSummary, NotesSearchMode};
@@ -89,7 +88,6 @@ struct SheetahApp {
     global_settings_history: sheetah_model::SettingsUndoHistory,
     focus_handle: FocusHandle,
 }
-
 
 /// Translate a GPUI keystroke into the platform-neutral [`Key`]. `blocked` marks modifiers the
 /// tables view does not bind, so modified combos never reach the shared keymap as text.
