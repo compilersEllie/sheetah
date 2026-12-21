@@ -556,11 +556,13 @@ struct FsEntry {
 }
 
 /// What answering from the filesystem browser means: the workspace step
-/// takes the browsed folder, an import takes the tapped file, and an
-/// export takes the browsed folder plus the suggested file name.
+/// takes the browsed folder, an import takes the tapped file, an export
+/// takes the browsed folder plus the suggested file name, and a vault
+/// choice takes the browsed folder as the notes vault path.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FsBrowserAction {
     Workspace,
+    Vault,
     Import,
     Export,
 }
@@ -2266,6 +2268,17 @@ impl Demo {
                         cx.stop_propagation();
                         match action {
                             FsBrowserAction::Workspace => this.use_fs_browser_dir(cx),
+                            FsBrowserAction::Vault => {
+                                let Some(dir) = this.fs_browser_dir.clone() else {
+                                    return;
+                                };
+                                this.dispatch_command(
+                                    Command::SetDraftText(dir.to_string_lossy().into_owned()),
+                                    cx,
+                                    |_, cx| cx.notify(),
+                                );
+                                this.dispatch_command(Command::Commit, cx, |_, cx| cx.notify());
+                            }
                             FsBrowserAction::Export => {
                                 let Some(dir) = this.fs_browser_dir.clone() else {
                                     return;
@@ -2333,16 +2346,18 @@ impl Demo {
         let sync = self.workspace.spreadsheet().with_state(|state| {
             state.command_step.as_ref().map(|step| {
                 (
-                    (step.flow_id == "workspace.switch" || step.flow_id == "workspace.create")
+                    (step.flow_id == "workspace.switch"
+                        || step.flow_id == "workspace.create"
+                        || step.flow_id == "notes.choose_vault")
                         && step.free_text,
                     command_step_signature(state),
                 )
             })
         });
-        let Some((is_workspace_step, signature)) = sync else {
+        let Some((is_dir_step, signature)) = sync else {
             return;
         };
-        if !is_workspace_step || signature == step_before {
+        if !is_dir_step || signature == step_before {
             return;
         }
         self.ensure_fs_browser();
@@ -5001,14 +5016,20 @@ impl Demo {
                 );
             }
         }
-        // The workspace-directory step browses the real filesystem (the
-        // folders this build can actually read/write) instead of relying on
-        // a typed path, with read errors shown inline.
+        // Directory steps browse the real filesystem (the folders this
+        // build can actually read/write) instead of relying on a typed
+        // path, with read errors shown inline.
         let browser_rows = if (step.flow_id == "workspace.switch"
-            || step.flow_id == "workspace.create")
+            || step.flow_id == "workspace.create"
+            || step.flow_id == "notes.choose_vault")
             && step.free_text
         {
-            self.fs_browser_rows(cx, FsBrowserAction::Workspace)
+            let action = if step.flow_id == "notes.choose_vault" {
+                FsBrowserAction::Vault
+            } else {
+                FsBrowserAction::Workspace
+            };
+            self.fs_browser_rows(cx, action)
         } else {
             Vec::new()
         };
