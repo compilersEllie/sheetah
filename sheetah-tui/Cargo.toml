@@ -20,6 +20,7 @@ sheetah-model = { path = "../sheetah-model", version = "0.1.1-pre-alpha", defaul
 notify = "8"
 crossterm = "0.29"
 ratatui = "0.30"
+sys-locale = "0.3"
 tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread", "sync"] }
 
 [dev-dependencies]

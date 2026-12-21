@@ -77,6 +77,8 @@ struct App {
     tree_prompt: Option<TreePrompt>,
     /// Truecolor palette from the shared theme, loaded from settings.
     palette: theme::Palette,
+    /// Resolved UI locale tag (e.g. `en`, `pt-BR`).
+    locale: String,
     /// Uid of the selected note as last recorded in the global settings
     /// (`notes.last_opened`); selection changes are recorded when they differ.
     last_recorded_note: Option<String>,
@@ -149,6 +151,11 @@ async fn run_tui(
     if let Some(vault) = vault {
         settings.notes.vault_path = vault;
     }
+    let detected_locale = sys_locale::get_locale();
+    let locale = sheetah_model::frontend::i18n::resolve_locale(
+        &settings.i18n.locale,
+        detected_locale.as_deref(),
+    );
     let spreadsheet =
         sheetah_model::frontend::local_at(settings.resolve_in_workspace(&settings.database.path));
     // Attach the workspace when configured (backend manager); opening still
@@ -214,6 +221,7 @@ async fn run_tui(
         tree_view,
         tree_prompt: None,
         palette: theme::Palette::load(&settings.appearance),
+        locale,
         last_recorded_note,
     };
 
@@ -340,11 +348,20 @@ async fn run_loop(
             app.last_recorded_note = selected_uid;
         }
         let tree_prompt = app.tree_prompt.as_ref().map(|p| match &p.kind {
-            TreePromptKind::CreateDir { .. } => format!("New folder name: {}_", p.draft),
-            TreePromptKind::Rename { .. } => format!("Rename to: {}_", p.draft),
-            TreePromptKind::Link { .. } => format!(
-                "Link target: select node then Enter (Esc cancel): {}_",
-                p.draft
+            TreePromptKind::CreateDir { .. } => sheetah_model::frontend::i18n::tf(
+                &app.locale,
+                sheetah_model::frontend::i18n::keys::TUI_PROMPT_NEW_FOLDER,
+                &[("value", &p.draft)],
+            ),
+            TreePromptKind::Rename { .. } => sheetah_model::frontend::i18n::tf(
+                &app.locale,
+                sheetah_model::frontend::i18n::keys::TUI_PROMPT_RENAME,
+                &[("value", &p.draft)],
+            ),
+            TreePromptKind::Link { .. } => sheetah_model::frontend::i18n::tf(
+                &app.locale,
+                sheetah_model::frontend::i18n::keys::TUI_PROMPT_LINK_TARGET,
+                &[("value", &p.draft)],
             ),
         });
         terminal.draw(|frame| match app.view {
@@ -357,6 +374,7 @@ async fn run_loop(
                     app.pane == Pane::Tree,
                     tree_prompt.as_deref(),
                     app.palette,
+                    &app.locale,
                 );
                 if app.show_table_trash {
                     let confirm = match app.table_trash_confirm {
@@ -378,6 +396,7 @@ async fn run_loop(
                 &app.workspace.notes().state(),
                 app.notes_scroll,
                 app.palette,
+                &app.locale,
             ),
         })?;
         match receiver.recv()? {
@@ -2100,6 +2119,7 @@ mod tests {
                 tree_view,
                 tree_prompt: None,
                 palette: crate::theme::Palette::default(),
+                locale: "en".to_owned(),
                 last_recorded_note: None,
             },
             db,
@@ -2210,6 +2230,7 @@ mod tests {
             tree_view: TreeView::new(&WorkspaceTree::new()),
             tree_prompt: None,
             palette: crate::theme::Palette::default(),
+            locale: "en".to_owned(),
             last_recorded_note: None,
         };
         let alpha_uid = app

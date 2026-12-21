@@ -64,6 +64,10 @@ fn defaults_are_the_shipped_values() {
     assert_eq!(settings.keybindings.grid.quit, KeyChord::plain("q"));
     assert_eq!(settings.keybindings.grid.next_table, KeyChord::plain("]"));
     assert_eq!(settings.keybindings.notes.save, KeyChord::ctrl("s"));
+    assert_eq!(
+        settings.i18n.locale,
+        crate::settings::LocalePreference::Auto
+    );
 }
 
 #[test]
@@ -175,6 +179,7 @@ fn defaults_serialize_as_a_complete_document() {
     assert_eq!(value["files"]["file_picker"], "system");
     assert_eq!(value["keybindings"]["grid"]["save"], "s");
     assert_eq!(value["keybindings"]["notes"]["quick_switch"], "ctrl+p");
+    assert_eq!(value["i18n"]["locale"], "auto");
 }
 
 #[test]
@@ -922,6 +927,81 @@ fn keybinding_lookup_and_settings_command() {
         settings.keybindings.notes.save,
         NotesKeybindings::default().save
     );
+}
+
+#[test]
+fn locale_preference_parses_auto_and_tags() {
+    use crate::settings::LocalePreference;
+    assert_eq!(
+        "auto".parse::<LocalePreference>().unwrap(),
+        LocalePreference::Auto
+    );
+    assert_eq!(
+        "AUTO".parse::<LocalePreference>().unwrap(),
+        LocalePreference::Auto
+    );
+    assert_eq!(
+        "en-GB".parse::<LocalePreference>().unwrap(),
+        LocalePreference::Tag("en-GB".to_owned())
+    );
+    assert_eq!(
+        "pt_br".parse::<LocalePreference>().unwrap(),
+        LocalePreference::Tag("pt-BR".to_owned())
+    );
+    assert_eq!(
+        "zh-hant-tw".parse::<LocalePreference>().unwrap(),
+        LocalePreference::Tag("zh-Hant-TW".to_owned())
+    );
+    assert_eq!(LocalePreference::Auto.to_string(), "auto");
+    assert_eq!(
+        LocalePreference::Tag("en-GB".to_owned()).to_string(),
+        "en-GB"
+    );
+}
+
+#[test]
+fn locale_preference_rejects_invalid_values() {
+    use crate::settings::LocalePreference;
+    for bad in [
+        "",
+        " ",
+        "en_GB!",
+        "123",
+        "en-",
+        "-en",
+        "en--GB",
+        "not a locale!",
+    ] {
+        assert!(
+            bad.parse::<LocalePreference>().is_err(),
+            "{bad} should fail"
+        );
+    }
+}
+
+#[test]
+fn locale_setting_loads_from_partial_overlay_and_null_resets() {
+    use crate::settings::LocalePreference;
+    let dir = TempDir::new("locale");
+    let global = dir.write("settings.json", r#"{"i18n":{"locale":"en-GB"}}"#);
+    let settings = Settings::load_from(Some(&global), None).expect("locale settings load");
+    assert_eq!(
+        settings.i18n.locale,
+        LocalePreference::Tag("en-GB".to_owned())
+    );
+
+    let workspace = dir.write("workspace.json", r#"{"i18n":{"locale":"fr"}}"#);
+    let merged = Settings::load_from(Some(&global), Some(&workspace)).expect("locale merge");
+    assert_eq!(merged.i18n.locale, LocalePreference::Tag("fr".to_owned()));
+
+    let reset = dir.write("reset.json", r#"{"i18n":{"locale":null}}"#);
+    let reset = Settings::load_from(Some(&global), Some(&reset)).expect("locale reset");
+    assert_eq!(reset.i18n.locale, LocalePreference::Auto);
+
+    let bad = dir.write("bad.json", r#"{"i18n":{"locale":"bad locale!"}}"#);
+    let err = Settings::load_from(Some(&bad), None).expect_err("invalid locale should fail");
+    let msg = settings_error(err);
+    assert!(msg.contains("bad.json"));
 }
 
 #[test]

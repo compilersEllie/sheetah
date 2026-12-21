@@ -40,6 +40,9 @@ mod executor_test;
 mod formula;
 #[cfg(test)]
 mod formula_test;
+pub mod i18n;
+#[cfg(test)]
+mod i18n_test;
 mod markdown;
 #[cfg(test)]
 mod markdown_test;

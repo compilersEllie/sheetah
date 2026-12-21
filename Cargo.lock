@@ -7181,6 +7181,7 @@ dependencies = [
  "ratatui",
  "sheetah-conformance",
  "sheetah-model",
+ "sys-locale",
  "tokio",
 ]
 
