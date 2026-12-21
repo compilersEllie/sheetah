@@ -1020,6 +1020,43 @@ async fn handle_notes_key(
                 app.workspace.notes().delete_note().await?;
                 return Ok(false);
             }
+            KeyCode::Char('o') => {
+                // Jump to next heading in the current note (outline navigation).
+                let (headings, line, offset) = app
+                    .workspace
+                    .notes()
+                    .with_state(|s| (s.headings.clone(), s.cursor.line, s.body_line_offset()));
+                if let Some(next) = headings
+                    .iter()
+                    .find(|h| h.line > line)
+                    .or_else(|| headings.first())
+                {
+                    app.workspace.notes().ensure_editing();
+                    let _ = offset;
+                    app.workspace.notes().cursor_to_line(next.line);
+                }
+                return Ok(false);
+            }
+            KeyCode::Char('m') => {
+                // Open next unlinked mention (cycles).
+                let (mentions, selected) = app
+                    .workspace
+                    .notes()
+                    .with_state(|s| (s.unlinked_mentions.clone(), s.selected.clone()));
+                if !mentions.is_empty() {
+                    let idx = selected
+                        .as_ref()
+                        .and_then(|id| mentions.iter().position(|m| &m.id == id))
+                        .map(|i| (i + 1) % mentions.len())
+                        .unwrap_or(0);
+                    let id = mentions[idx].id.clone();
+                    app.workspace
+                        .notes()
+                        .dispatch(sheetah_model::notes_command::NotesCommand::SelectNote(id))
+                        .await?;
+                }
+                return Ok(false);
+            }
             KeyCode::Char('q') => return Ok(true),
             _ => {}
         }
@@ -2579,49 +2616,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn notes_keybindings_respect_configured_quick_switch() -> Result<(), Box<dyn Error>> {
-        let notes_root = temp_notes_dir();
-        let mut store = FileNoteStore::new(&notes_root);
-        store
-            .put_note(
-                &note_id("Alpha"),
-                "---\ntitle: Alpha\n---\n\nBody\n".to_owned(),
-            )
-            .await?;
-        let (mut app, _db) = opened_app(store, notes_root).await?;
-
-        let mut settings = Settings::default();
-        settings.keybindings.notes.quick_switch = sheetah_model::frontend::KeyChord::ctrl("o");
-
-        // Enter notes view (grid -> tree -> notes).
-        super::handle_app_key(&mut app, key(KeyCode::Tab), &settings).await?;
-        super::handle_app_key(&mut app, key(KeyCode::Tab), &settings).await?;
-        assert_eq!(app.view, View::Notes);
-
-        // Default Ctrl+P should no longer trigger quick switch.
-        super::handle_app_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
-            &settings,
-        )
-        .await?;
-        assert_eq!(app.workspace.notes().state().search_mode, None);
-
-        // Rebound Ctrl+O should trigger quick switch.
-        super::handle_app_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
-            &settings,
-        )
-        .await?;
-        assert_eq!(
-            app.workspace.notes().state().search_mode,
-            Some(NotesSearchMode::Search)
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn notes_choose_vault_live_reloads_tui_store() -> Result<(), Box<dyn Error>> {
         let old_root = temp_notes_dir();
         let mut old_store = FileNoteStore::new(old_root.clone());
@@ -2697,6 +2691,49 @@ mod tests {
                 .state()
                 .status
                 .contains("content:// vault URIs are only supported on Android")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_keybindings_respect_configured_quick_switch() -> Result<(), Box<dyn Error>> {
+        let notes_root = temp_notes_dir();
+        let mut store = FileNoteStore::new(&notes_root);
+        store
+            .put_note(
+                &note_id("Alpha"),
+                "---\ntitle: Alpha\n---\n\nBody\n".to_owned(),
+            )
+            .await?;
+        let (mut app, _db) = opened_app(store, notes_root).await?;
+
+        let mut settings = Settings::default();
+        settings.keybindings.notes.quick_switch = sheetah_model::frontend::KeyChord::ctrl("o");
+
+        // Enter notes view (grid -> tree -> notes).
+        super::handle_app_key(&mut app, key(KeyCode::Tab), &settings).await?;
+        super::handle_app_key(&mut app, key(KeyCode::Tab), &settings).await?;
+        assert_eq!(app.view, View::Notes);
+
+        // Default Ctrl+P should no longer trigger quick switch.
+        super::handle_app_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+            &settings,
+        )
+        .await?;
+        assert_eq!(app.workspace.notes().state().search_mode, None);
+
+        // Rebound Ctrl+O should trigger quick switch.
+        super::handle_app_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+            &settings,
+        )
+        .await?;
+        assert_eq!(
+            app.workspace.notes().state().search_mode,
+            Some(NotesSearchMode::Search)
         );
         Ok(())
     }

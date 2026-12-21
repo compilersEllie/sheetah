@@ -4639,6 +4639,53 @@ impl Demo {
                 );
             }
         }
+        if !state.unlinked_mentions.is_empty() {
+            rows.push(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Unlinked mentions")
+                    .into_any_element(),
+            );
+            for (mention_ix, mention) in state.unlinked_mentions.iter().enumerate() {
+                let id = mention.id.clone();
+                rows.push(
+                    div()
+                        .id(ElementId::named_usize("note-mention", mention_ix))
+                        .px_2()
+                        .py_1()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_note(id.clone(), cx);
+                        }))
+                        .child(div().child(mention.title.clone()))
+                        .into_any_element(),
+                );
+            }
+        }
+        if !state.headings.is_empty() {
+            rows.push(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Outline")
+                    .into_any_element(),
+            );
+            for (heading_ix, heading) in state.headings.iter().enumerate() {
+                let line = heading.line;
+                let indent = "  ".repeat(heading.level.saturating_sub(1) as usize);
+                rows.push(
+                    div()
+                        .id(ElementId::named_usize("note-heading", heading_ix))
+                        .px_2()
+                        .py_1()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.place_note_cursor(line, window, cx);
+                        }))
+                        .child(div().child(format!("{indent}{}", heading.text)))
+                        .into_any_element(),
+                );
+            }
+        }
         rows.push(self.notes_trash_section(&state, cx));
         if source.is_empty() {
             if cursor_line == Some(0) {

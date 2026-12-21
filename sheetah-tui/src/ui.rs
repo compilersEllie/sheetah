@@ -758,7 +758,7 @@ pub fn notes_help_line(state: &NotesState) -> &'static str {
         NotesInputMode::TagFilter => "type #tag  Enter apply  Esc cancel",
         NotesInputMode::Search => "type to search  ↑↓ move  Enter open  Esc close",
         _ => {
-            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  b bookmark  p pin  r random  f follow  d delete  Ctrl+Z undo  Tab tables  q quit"
+            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  b bookmark  p pin  r random  f follow  o outline  m mention  d delete  Ctrl+Z undo  Tab tables  q quit"
         }
     }
 }
@@ -802,7 +802,8 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
         return;
     }
     let links_height = (state.links.len() as u16 + 2).min(area.height / 3);
-    let backlinks_height = (state.backlinks.len() as u16 + 2).min(area.height / 3);
+    let backlinks_height =
+        ((state.backlinks.len() + state.unlinked_mentions.len()) as u16 + 2).min(area.height / 3);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -852,7 +853,7 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
         &mut list_state,
     );
 
-    let links: Vec<ListItem> = state
+    let mut links: Vec<ListItem> = state
         .links
         .iter()
         .map(|link| {
@@ -861,25 +862,40 @@ fn draw_notes_sidebar(frame: &mut Frame, state: &NotesState, area: Rect, palette
             ListItem::new(format!("{marker} {label}"))
         })
         .collect();
+    if !state.headings.is_empty() {
+        if !links.is_empty() {
+            links.push(ListItem::new("— Outline —"));
+        }
+        for heading in &state.headings {
+            let indent = "  ".repeat(heading.level.saturating_sub(1) as usize);
+            links.push(ListItem::new(format!("{indent}# {}", heading.text)));
+        }
+    }
     frame.render_widget(
         List::new(links).block(
             Block::default()
-                .title(" Links ")
+                .title(" Links / Outline ")
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(palette.border)),
         ),
         chunks[1],
     );
 
-    let backlinks: Vec<ListItem> = state
+    let mut backlinks: Vec<ListItem> = state
         .backlinks
         .iter()
         .map(|note| ListItem::new(format!("← {}", note.title)))
         .collect();
+    backlinks.extend(
+        state
+            .unlinked_mentions
+            .iter()
+            .map(|note| ListItem::new(format!("~ {}", note.title))),
+    );
     frame.render_widget(
         List::new(backlinks).block(
             Block::default()
-                .title(" Backlinks ")
+                .title(" Backlinks / Mentions ")
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(palette.border)),
         ),

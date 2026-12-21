@@ -7,8 +7,8 @@ Notes — Trip — ready
 │                          │Body text.
 │                          │
 └──────────────────────────┘
-┌ Links ───────────────────┐
+┌ Links / Outline ─────────┐
 └──────────────────────────┘
-┌ Backlinks ───────────────┐
+┌ Backlinks / Mentions ────┐
 └──────────────────────────┘
 ↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  b bookmark  p pin  r random
