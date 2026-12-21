@@ -69,6 +69,8 @@ struct SheetahApp {
     /// Outcome of the last native file dialog (picked path or the error it
     /// surfaced), shown beside the status line until the next command runs.
     dialog_notice: Option<String>,
+    /// Which field of the replace bar has focus when it is open.
+    replace_focus: ReplaceField,
     /// Palette pin/recent ordering state, shared semantics with Parallax via the
     /// model presentation helpers (pinned first, then MRU, for an empty query).
     pinned_commands: Vec<&'static str>,
@@ -82,6 +84,10 @@ struct SheetahApp {
     column_resize: Option<ColumnResizeDrag>,
     /// Scroll handle for the virtualized grid rows.
     grid_scroll_handle: UniformListScrollHandle,
+    keybinding_search: String,
+    keybinding_scope: sheetah_model::settings::SettingsScope,
+    keybinding_capture: Option<sheetah_model::settings::BindingId>,
+    global_settings_history: sheetah_model::SettingsUndoHistory,
     focus_handle: FocusHandle,
 }
 
@@ -93,7 +99,6 @@ struct ColumnResizeDrag {
     last_x: f32,
 }
 
-/// A key press reduced to the platform-neutral key the shared keymap understands.
 /// Translate a GPUI keystroke into the platform-neutral [`Key`]. `blocked` marks modifiers the
 /// tables view does not bind, so modified combos never reach the shared keymap as text.
 fn translate_key(blocked: bool, key: &str, key_char: Option<&str>) -> Option<Key> {
@@ -197,6 +202,7 @@ impl SheetahApp {
             titlebar_drag_armed: false,
             column_dropdown_open: false,
             dialog_notice: None,
+            replace_focus: ReplaceField::Query,
             pinned_commands: Vec::new(),
             recent_commands: Vec::new(),
             table_trash: Vec::new(),
@@ -204,8 +210,15 @@ impl SheetahApp {
             last_recorded_note,
             column_resize: None,
             grid_scroll_handle: UniformListScrollHandle::default(),
+            keybinding_search: String::new(),
+            keybinding_scope: sheetah_model::settings::SettingsScope::Global,
+            keybinding_capture: None,
+            global_settings_history: sheetah_model::SettingsUndoHistory::default(),
             focus_handle: cx.focus_handle(),
         };
+        this.workspace
+            .notes()
+            .load_preferences_from_settings(&this.settings.notes);
         let first_backend = sheetah_model::frontend::BackendConfig {
             name: "local".to_string(),
             kind: "sqlite".to_string(),
@@ -3248,6 +3261,7 @@ impl SheetahApp {
         for (column, width_chars) in &column_widths {
             let column = *column;
             let column_u32 = column as u32;
+            let width_chars_val = *width_chars as u16;
             let width = px(*width_chars as f32 * self.settings.editor.column_width_per_char);
             let editing = editor_column == Some(column_u32);
             let chip_color = if editing {
