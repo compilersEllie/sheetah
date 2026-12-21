@@ -5,7 +5,7 @@ authors = ["Ellie Pratt <ellie@skfl.tech>"]
 edition = "2024"
 description = "Shared spreadsheet/database domain model, storage backends, and session for Sheetah"
 license = "MIT"
-repository = "https://github.com/compilersEllie/sheetah"
+repository = "https://github.com/mimirsystems/sheetah"
 keywords = ["spreadsheet", "database", "sqlite", "pkm", "grid"]
 categories = ["database", "data-structures"]
 
