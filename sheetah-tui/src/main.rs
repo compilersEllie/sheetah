@@ -485,17 +485,37 @@ async fn sync_notes_vault_request(app: &mut App) {
     if vault.is_empty() {
         return;
     }
+    if vault.starts_with("content://") && !cfg!(target_os = "android") {
+        app.workspace.spreadsheet().set_status(
+            "error: content:// vault URIs are only supported on Android (use a filesystem path)"
+                .to_string(),
+        );
+        return;
+    }
+    let vault_path = PathBuf::from(&vault);
     if let Some(dir) = app.workspace.spreadsheet().workspace_dir() {
         let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |settings| {
-            settings.notes.vault_path = PathBuf::from(&vault);
+            settings.notes.vault_path = vault_path.clone();
         });
     }
     app.workspace
         .spreadsheet()
-        .set_notes_vault_path(Some(PathBuf::from(&vault)));
+        .set_notes_vault_path(Some(vault_path.clone()));
+    let notes = sheetah_model::frontend::shared_local_notes(vault_path.clone());
+    app.workspace.replace_notes(notes);
+    if let Err(error) = app.workspace.notes().open().await {
+        app.workspace
+            .spreadsheet()
+            .set_status(format!("error: {error}"));
+        return;
+    }
+    app.note_store_kind = sheetah_model::frontend::NoteStoreKind::File;
+    if let Some(tx) = &app.vault_watch {
+        let _ = tx.send(WatchCommand::Watch(vault_path));
+    }
     app.workspace
         .spreadsheet()
-        .set_status("notes vault saved (restart TUI to apply)".to_string());
+        .set_status("notes vault updated".to_string());
 }
 
 async fn sync_notes_migrate_request(app: &mut App) {
@@ -1462,6 +1482,97 @@ mod tests {
         );
         assert!(!super::handle_key(&session, original, &settings).await?);
         assert_eq!(session.state().cells.len(), rows_after_rebound);
+        Ok(())
+    }
+
+    async fn run_native_script_trace(
+        session: &SpreadsheetSession,
+        settings: &Settings,
+        keys: &[sheetah_model::frontend::Key],
+    ) -> Result<Vec<sheetah_conformance::key_script::KeyStepTrace>, Box<dyn Error>> {
+        let mut trace = Vec::new();
+        for expected_key in keys {
+            let native = native_key_for_script(expected_key);
+            let translated = translate_key(native).expect("script key translates");
+            assert_eq!(&translated, expected_key);
+            let command = session.with_state(|state| {
+                settings.keybindings.command_for(
+                    state,
+                    &translated,
+                    sheetah_model::frontend::KeyModifiers::default(),
+                )
+            });
+            let outcome = match &command {
+                Some(command) => Some(session.dispatch(command.clone()).await?),
+                None => None,
+            };
+            trace.push(sheetah_conformance::key_script::KeyStepTrace {
+                key: translated,
+                command,
+                outcome,
+                state: session.state(),
+            });
+        }
+        Ok(trace)
+    }
+
+    fn assert_tui_golden(name: &str, actual: &str) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden")
+            .join(name);
+        if std::env::var_os("SHEETAH_UPDATE_GOLDENS").is_some() {
+            std::fs::create_dir_all(path.parent().expect("golden parent")).expect("mkdir");
+            std::fs::write(&path, actual).expect("write golden");
+            return;
+        }
+        let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "missing golden {} ({error}); run with SHEETAH_UPDATE_GOLDENS=1 to create it",
+                path.display()
+            )
+        });
+        assert_eq!(
+            actual,
+            expected,
+            "golden snapshot mismatch: {} (run with SHEETAH_UPDATE_GOLDENS=1 to accept)",
+            path.display()
+        );
+    }
+
+    #[tokio::test]
+    async fn canonical_key_scripts_match_shared_commands_and_trace_goldens()
+    -> Result<(), Box<dyn Error>> {
+        for script in sheetah_conformance::key_script::canonical_scripts() {
+            let (session, _db) = opened_session().await?;
+            let settings = Settings::default();
+            let trace = run_native_script_trace(&session, &settings, &script.keys).await?;
+            let commands: Vec<Option<_>> = trace.iter().map(|step| step.command.clone()).collect();
+            let expected: Vec<Option<_>> =
+                script.expected_commands.iter().cloned().map(Some).collect();
+            assert_eq!(commands, expected, "command mismatch for {}", script.name);
+            let actual = sheetah_conformance::key_script::format_trace(&trace);
+            // Cross-shell consumption: the TUI native-key adapter must produce
+            // the same command trace as the shared conformance golden.
+            let conformance_golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../sheetah-conformance/tests/golden")
+                .join(format!("{}_key_script_trace.txt", script.name));
+            let expected_trace = std::fs::read_to_string(&conformance_golden).unwrap_or_else(|e| {
+                panic!(
+                    "missing conformance golden {} ({e})",
+                    conformance_golden.display()
+                )
+            });
+            assert_eq!(
+                actual, expected_trace,
+                "TUI trace diverged from shared conformance golden for {}",
+                script.name
+            );
+            // Also keep a TUI-owned copy so TUI tests can run independently.
+            assert_tui_golden(
+                &format!("tui_{}_key_script_trace.txt", script.name),
+                &actual,
+            );
+        }
         Ok(())
     }
 
@@ -2490,6 +2601,86 @@ mod tests {
         assert_eq!(
             app.workspace.notes().state().search_mode,
             Some(NotesSearchMode::Search)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_choose_vault_live_reloads_tui_store() -> Result<(), Box<dyn Error>> {
+        let old_root = temp_notes_dir();
+        let mut old_store = FileNoteStore::new(old_root.clone());
+        old_store
+            .create_note("Old", "---\ntitle: Old\n---\n\nold body\n".to_string())
+            .await?;
+        let (mut app, _db) = opened_app(old_store, old_root).await?;
+
+        let new_root = temp_notes_dir();
+        let mut new_store = FileNoteStore::new(new_root.clone());
+        new_store
+            .create_note("New", "---\ntitle: New\n---\n\nnew body\n".to_string())
+            .await?;
+
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::BeginMultiStep("notes.choose_vault"))
+            .await?;
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::InsertText(new_root.to_string_lossy().to_string()))
+            .await?;
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::Commit)
+            .await?;
+
+        sync_notes_vault_request(&mut app).await;
+
+        let state = app.workspace.notes().state();
+        assert_eq!(state.notes.len(), 1);
+        assert_eq!(state.notes[0].title, "New");
+        assert_eq!(
+            app.workspace.spreadsheet().state().status,
+            "notes vault updated"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_choose_vault_rejects_content_uri_on_non_android_tui()
+    -> Result<(), Box<dyn Error>> {
+        let old_root = temp_notes_dir();
+        let mut old_store = FileNoteStore::new(old_root.clone());
+        old_store
+            .create_note("Old", "---\ntitle: Old\n---\n\nold body\n".to_string())
+            .await?;
+        let (mut app, _db) = opened_app(old_store, old_root).await?;
+
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::BeginMultiStep("notes.choose_vault"))
+            .await?;
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::InsertText(
+                "content://com.example/tree/abc".to_string(),
+            ))
+            .await?;
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::Commit)
+            .await?;
+
+        sync_notes_vault_request(&mut app).await;
+
+        let state = app.workspace.notes().state();
+        assert_eq!(state.notes.len(), 1);
+        assert_eq!(state.notes[0].title, "Old");
+        assert!(
+            app.workspace
+                .spreadsheet()
+                .state()
+                .status
+                .contains("content:// vault URIs are only supported on Android")
         );
         Ok(())
     }

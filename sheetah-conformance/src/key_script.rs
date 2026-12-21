@@ -10,6 +10,46 @@ use sheetah_model::frontend::{
     Command, CommandOutcome, Key, KeyModifiers, Settings, SpreadsheetSession, SpreadsheetState,
 };
 
+/// A named canonical key script with its expected resolved commands.
+#[derive(Clone, Debug)]
+pub struct NamedKeyScript {
+    pub name: &'static str,
+    pub keys: Vec<Key>,
+    pub expected_commands: Vec<Command>,
+}
+
+/// All canonical spreadsheet key scripts that every key-driven shell adapter
+/// should consume. Each script starts from a fresh default workspace in grid mode.
+pub fn canonical_scripts() -> Vec<NamedKeyScript> {
+    vec![
+        NamedKeyScript {
+            name: "grid",
+            keys: grid_script_keys(),
+            expected_commands: grid_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "cell_edit",
+            keys: cell_edit_script_keys(),
+            expected_commands: cell_edit_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "rename_table",
+            keys: rename_table_script_keys(),
+            expected_commands: rename_table_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "filter",
+            keys: filter_script_keys(),
+            expected_commands: filter_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "sort",
+            keys: sort_script_keys(),
+            expected_commands: sort_script_expected_commands(),
+        },
+    ]
+}
+
 /// Canonical spreadsheet key script used by cross-shell conformance adapters.
 ///
 /// Scenario: create a table, add a row and column, open/close the column

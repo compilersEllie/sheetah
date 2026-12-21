@@ -1,0 +1,7 @@
+00 key=Enter cmd=StartEdit outcome=Continue mode=Editing editing=true renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+01 key=Text("1") cmd=InsertText("1") outcome=Continue mode=Editing editing=true renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+02 key=Enter cmd=Commit outcome=Continue mode=Grid editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+03 key=Right cmd=MoveSelection { columns: 1, rows: 0 } outcome=Continue mode=Grid editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 1)
+04 key=Enter cmd=StartEdit outcome=Continue mode=Editing editing=true renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 1)
+05 key=Text("x") cmd=InsertText("x") outcome=Continue mode=Editing editing=true renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 1)
+06 key=Escape cmd=Cancel outcome=Continue mode=Grid editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 1)

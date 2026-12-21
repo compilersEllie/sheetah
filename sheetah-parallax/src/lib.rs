@@ -269,6 +269,25 @@ const LINE_SENTINEL: &str = "\u{200b}";
 
 /// Whether a pretty link destination is an internal note link a tap should
 /// follow (external URLs and table references are not note follows).
+fn note_marker(bookmarked: bool, pinned: bool) -> &'static str {
+    match (bookmarked, pinned) {
+        (true, true) => "★ ",
+        (true, false) => "☆ ",
+        (false, true) => "↑ ",
+        (false, false) => "",
+    }
+}
+
+fn open_note_names(panes: &[Pane]) -> Vec<String> {
+    panes
+        .iter()
+        .filter_map(|pane| match pane {
+            Pane::Note(name) => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn followable_note_link_dest(dest: &str) -> bool {
     !dest.is_empty()
         && !dest.starts_with("http://")
@@ -1598,6 +1617,7 @@ async fn open_sessions<S: sheetah_model::frontend::NoteStore + Send + Sync>(
     if let Err(error) = notes.open().await {
         log::error!("open the notes session failed: {error}");
     }
+    notes.load_preferences_from_settings(&root.settings.notes);
     session
 }
 
@@ -1824,10 +1844,18 @@ impl Demo {
         let notes_for_open = notes.clone();
         self.workspace.replace_notes(notes);
         let store = self.tree_store.clone();
+        let prefs_dir = self.persistent_dir.clone();
         self.run_on_worker(
             cx,
             async move {
                 let _ = notes_for_open.open().await;
+                #[cfg(feature = "backend-sqlite")]
+                if let Some(dir) = prefs_dir {
+                    let mut settings =
+                        sheetah_model::frontend::Settings::load().unwrap_or_default();
+                    let _ = settings.overlay_workspace_config(&dir);
+                    notes_for_open.load_preferences_from_settings(&settings.notes);
+                }
                 let mut loaded = WorkspaceTree::new();
                 if let Some(store) = store {
                     let _ = store.load(&mut loaded).await;
@@ -3141,10 +3169,18 @@ impl Demo {
         let notes_for_open = notes.clone();
         self.workspace.replace_notes(notes);
         let last_opened = self.last_recorded_note.clone();
+        let prefs_dir = self.persistent_dir.clone();
         self.run_on_worker(
             cx,
             async move {
                 let _ = notes_for_open.open().await;
+                #[cfg(feature = "backend-sqlite")]
+                if let Some(dir) = prefs_dir {
+                    let mut settings =
+                        sheetah_model::frontend::Settings::load().unwrap_or_default();
+                    let _ = settings.overlay_workspace_config(&dir);
+                    notes_for_open.load_preferences_from_settings(&settings.notes);
+                }
                 if notes_for_open.with_state(|state| state.notes.is_empty()) {
                     for (id, source) in SAMPLE_NOTES {
                         let _ = notes_for_open.create_note(id, source).await;
@@ -3478,10 +3514,16 @@ impl Demo {
             self.workspace.spreadsheet().active_backend_sync(),
         ));
         let store = self.tree_store.clone();
+        let dir_for_prefs = workspace_dir.clone();
         self.run_on_worker(
             cx,
             async move {
                 let _ = notes_for_open.open().await;
+                if let Some(dir) = dir_for_prefs {
+                    let mut settings = Settings::load().unwrap_or_default();
+                    let _ = settings.overlay_workspace_config(&dir);
+                    notes_for_open.load_preferences_from_settings(&settings.notes);
+                }
                 let mut loaded = WorkspaceTree::new();
                 if let Some(store) = store {
                     let _ = store.load(&mut loaded).await;
@@ -4760,6 +4802,65 @@ impl Demo {
         );
     }
 
+    fn random_note(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        let exclude_names = open_note_names(&self.tabs);
+        self.run_on_worker(
+            cx,
+            async move {
+                let exclude = notes.with_state(|state| {
+                    exclude_names
+                        .iter()
+                        .filter_map(|name| {
+                            state
+                                .notes
+                                .iter()
+                                .find(|note| note.id.as_str() == name)
+                                .map(|note| note.id.uid)
+                        })
+                        .collect::<Vec<_>>()
+                });
+                let _ = notes
+                    .dispatch(sheetah_model::notes_command::NotesCommand::RandomNote { exclude })
+                    .await;
+            },
+            |this, cx, ()| {
+                this.editing_line = None;
+                this.sync_note_tab_to_selection(cx);
+                cx.notify();
+            },
+        );
+    }
+
+    fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
+        self.workspace.notes().toggle_bookmark();
+        self.persist_note_preferences();
+        cx.notify();
+    }
+
+    fn toggle_pin(&mut self, cx: &mut Context<Self>) {
+        self.workspace.notes().toggle_pin();
+        self.persist_note_preferences();
+        cx.notify();
+    }
+
+    #[cfg(feature = "backend-sqlite")]
+    fn persist_note_preferences(&self) {
+        let Some(dir) = self.persistent_dir.clone() else {
+            return;
+        };
+        let state = self.workspace.notes().note_user_state();
+        std::thread::spawn(move || {
+            let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |settings| {
+                let user = sheetah_model::frontend::NotesSettings::local_user_key();
+                settings.notes.set_note_user_state(user, state);
+            });
+        });
+    }
+
+    #[cfg(not(feature = "backend-sqlite"))]
+    fn persist_note_preferences(&self) {}
+
     /// Create a note and show it in the editor.
     fn new_note(&mut self, cx: &mut Context<Self>) {
         let name = self.workspace.notes().next_note_name();
@@ -5302,6 +5403,22 @@ impl Demo {
             .notes()
             .with_state(|state| state.search_mode.is_some());
 
+        let note_markers: std::collections::BTreeMap<String, String> =
+            self.workspace.notes().with_state(|state| {
+                state
+                    .notes
+                    .iter()
+                    .filter_map(|n| {
+                        let marker =
+                            note_marker(state.is_bookmarked(&n.id.uid), state.is_pinned(&n.id.uid));
+                        if marker.is_empty() {
+                            return None;
+                        }
+                        Some((n.id.as_str().to_owned(), marker.to_owned()))
+                    })
+                    .collect()
+            });
+
         let tree: Vec<AnyElement> = rows
             .into_iter()
             .enumerate()
@@ -5316,6 +5433,13 @@ impl Demo {
                 let path = row.path;
                 let rename_path = path.clone();
                 let delete_path = path.clone();
+                let label = path_label(&self.tree, &path);
+                let note_marker = match activation_for_label(&label) {
+                    TreeActivation::Note(name) => {
+                        note_markers.get(&name).cloned().unwrap_or_default()
+                    }
+                    _ => String::new(),
+                };
                 div()
                     .flex()
                     .items_center()
@@ -5326,7 +5450,12 @@ impl Demo {
                         line.bg(primary).text_color(primary_foreground)
                     })
                     .child(div().text_sm().child(marker))
-                    .child(div().flex_1().text_sm().child(row.name.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .child(format!("{note_marker}{}", row.name.clone())),
+                    )
                     // Rename + delete only on the last-tapped (focused) entry.
                     .when(is_entry_selected, |line| {
                         line.child(
@@ -6697,60 +6826,73 @@ impl Demo {
 
         // Ctrl/cmd shortcuts (keyboard support for Parallax).
         if ctrl {
+            if note_active {
+                let notes_state = self.workspace.notes().state();
+                let settings = sheetah_model::frontend::Settings::load().unwrap_or_default();
+                let action = sheetah_model::notes_command::notes_key_action(
+                    &notes_state,
+                    false,
+                    true,
+                    modifiers.shift,
+                    &key.to_ascii_lowercase(),
+                    key_char,
+                    &settings.keybindings,
+                );
+                match action {
+                    sheetah_model::notes_command::NotesKeyAction::Command(command) => {
+                        use sheetah_model::notes_command::NotesCommand as MC;
+                        match command {
+                            MC::BeginFullTextSearch => {
+                                self.open_note_search(cx);
+                                return;
+                            }
+                            MC::Save | MC::CommitEdit => {
+                                let notes = self.workspace.notes().clone();
+                                self.run_on_worker(
+                                    cx,
+                                    async move {
+                                        let _ = notes.dispatch(MC::CommitEdit).await;
+                                    },
+                                    |_, cx, ()| cx.notify(),
+                                );
+                                return;
+                            }
+                            MC::Undo => {
+                                let notes = self.workspace.notes().clone();
+                                self.run_on_worker(
+                                    cx,
+                                    async move {
+                                        let _ = notes.dispatch(MC::Undo).await;
+                                    },
+                                    |_, cx, ()| cx.notify(),
+                                );
+                                return;
+                            }
+                            MC::Redo => {
+                                let notes = self.workspace.notes().clone();
+                                self.run_on_worker(
+                                    cx,
+                                    async move {
+                                        let _ = notes.dispatch(MC::Redo).await;
+                                    },
+                                    |_, cx, ()| cx.notify(),
+                                );
+                                return;
+                            }
+                            // Other model-resolved note commands: fall through so
+                            // spreadsheet/global handling is unchanged for now.
+                            _ => {}
+                        }
+                    }
+                    sheetah_model::notes_command::NotesKeyAction::Ignore
+                    | sheetah_model::notes_command::NotesKeyAction::Notify
+                    | sheetah_model::notes_command::NotesKeyAction::Paste => {}
+                }
+            }
             let Some(ch) = key_char.or(Some(key)).and_then(|s| s.chars().next()) else {
                 return;
             };
             let lower = ch.to_ascii_lowercase();
-            if note_active {
-                match lower {
-                    's' => {
-                        let notes = self.workspace.notes().clone();
-                        self.run_on_worker(
-                            cx,
-                            async move {
-                                let _ = notes
-                                    .dispatch(
-                                        sheetah_model::notes_command::NotesCommand::CommitEdit,
-                                    )
-                                    .await;
-                            },
-                            |_, cx, ()| cx.notify(),
-                        );
-                        return;
-                    }
-                    'f' => {
-                        self.open_note_search(cx);
-                        return;
-                    }
-                    'z' => {
-                        let notes = self.workspace.notes().clone();
-                        self.run_on_worker(
-                            cx,
-                            async move {
-                                let _ = notes
-                                    .dispatch(sheetah_model::notes_command::NotesCommand::Undo)
-                                    .await;
-                            },
-                            |_, cx, ()| cx.notify(),
-                        );
-                        return;
-                    }
-                    'y' => {
-                        let notes = self.workspace.notes().clone();
-                        self.run_on_worker(
-                            cx,
-                            async move {
-                                let _ = notes
-                                    .dispatch(sheetah_model::notes_command::NotesCommand::Redo)
-                                    .await;
-                            },
-                            |_, cx, ()| cx.notify(),
-                        );
-                        return;
-                    }
-                    _ => {}
-                }
-            }
             if sheet_active || palette_open {
                 let k = sheetah_model::frontend::Key::char(lower);
                 let mods = sheetah_model::frontend::KeyModifiers {
@@ -7143,6 +7285,37 @@ impl Render for Demo {
                                         this.create_table_now(cx)
                                     })),
                             )
+                            .when(note_active, |row| {
+                                row.child(
+                                    Button::new("random-note")
+                                        .size(ControlSize::Small)
+                                        .variant(ButtonVariant::Ghost)
+                                        .child("🎲")
+                                        .on_click(
+                                            cx.listener(|this, _, _window, cx| {
+                                                this.random_note(cx)
+                                            }),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("toggle-bookmark")
+                                        .size(ControlSize::Small)
+                                        .variant(ButtonVariant::Ghost)
+                                        .child("☆")
+                                        .on_click(cx.listener(|this, _, _window, cx| {
+                                            this.toggle_bookmark(cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("toggle-pin")
+                                        .size(ControlSize::Small)
+                                        .variant(ButtonVariant::Ghost)
+                                        .child("↑")
+                                        .on_click(
+                                            cx.listener(|this, _, _window, cx| this.toggle_pin(cx)),
+                                        ),
+                                )
+                            })
                             .child(
                                 Button::new("palette")
                                     .size(ControlSize::Small)
@@ -8331,5 +8504,24 @@ mod tests {
             .expect("open editor")
             .kind_index;
         assert_eq!(after, (before + 1) % ColumnKind::OPTIONS.len());
+    }
+
+    #[test]
+    fn note_marker_reflects_bookmark_and_pin_state() {
+        assert_eq!(note_marker(true, true), "★ ");
+        assert_eq!(note_marker(true, false), "☆ ");
+        assert_eq!(note_marker(false, true), "↑ ");
+        assert_eq!(note_marker(false, false), "");
+    }
+
+    #[test]
+    fn open_note_names_collects_only_note_panes() {
+        let panes = vec![
+            Pane::Note("inbox".to_owned()),
+            Pane::Settings,
+            Pane::Note("guide".to_owned()),
+            Pane::File(vec![0, 1]),
+        ];
+        assert_eq!(open_note_names(&panes), vec!["inbox", "guide"]);
     }
 }

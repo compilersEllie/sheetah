@@ -1399,24 +1399,33 @@ impl SheetahApp {
                 if let Some(vault) = this.workspace.spreadsheet().take_notes_vault_request() {
                     let vault = vault.trim().to_string();
                     if !vault.is_empty() {
-                        if let Some(dir) = this.workspace.spreadsheet().workspace_dir() {
-                            let _ = sheetah_model::frontend::WorkspaceConfig::update_at(
-                                &dir,
-                                |settings| {
-                                    settings.notes.vault_path = std::path::PathBuf::from(&vault);
-                                    if vault.starts_with("content://") {
-                                        settings.notes.store =
-                                            sheetah_model::frontend::NoteStoreKind::File;
-                                    }
-                                },
+                        if vault.starts_with("content://") && !cfg!(target_os = "android") {
+                            this.workspace.spreadsheet().set_status(
+                                "error: content:// vault URIs are only supported on Android (use a filesystem path)"
+                                    .to_string(),
                             );
+                        } else {
+                            let vault_path = std::path::PathBuf::from(&vault);
+                            if let Some(dir) = this.workspace.spreadsheet().workspace_dir() {
+                                let _ = sheetah_model::frontend::WorkspaceConfig::update_at(
+                                    &dir,
+                                    |settings| {
+                                        settings.notes.vault_path = vault_path.clone();
+                                        if vault.starts_with("content://") {
+                                            settings.notes.store =
+                                                sheetah_model::frontend::NoteStoreKind::File;
+                                        }
+                                    },
+                                );
+                            }
+                            this.workspace
+                                .spreadsheet()
+                                .set_notes_vault_path(Some(vault_path.clone()));
+                            this.reopen_notes_vault(vault_path, cx);
+                            this.workspace
+                                .spreadsheet()
+                                .set_status("notes vault updated".to_string());
                         }
-                        this.workspace
-                            .spreadsheet()
-                            .set_notes_vault_path(Some(std::path::PathBuf::from(&vault)));
-                        this.workspace.spreadsheet().set_status(
-                            "notes vault saved (reload workspace to apply in GPUI)".to_string(),
-                        );
                     }
                 }
                 this.sync_notes_workspace(cx);
@@ -3167,15 +3176,19 @@ impl SheetahApp {
     }
 
     fn apply_vault(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        self.settings.notes.vault_path = dir.clone();
         Settings::update_global(|settings| settings.notes.vault_path = dir.clone());
+        self.reopen_notes_vault(dir, cx);
+    }
+
+    fn reopen_notes_vault(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        self.settings.notes.vault_path = dir.clone();
         let notes = sheetah_model::frontend::notes_for(
             self.settings.notes.store,
             dir.clone(),
             self.workspace.spreadsheet().active_backend_sync(),
         );
         let notes_handle = notes.clone();
-        self.workspace.rebind_notes(notes);
+        self.workspace.replace_notes(notes);
         let last_opened = self.settings.notes.last_opened.clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes_handle.open().await;

@@ -1,0 +1,142 @@
+//! Shared notes key-script conformance harness.
+//!
+//! Notes frontends resolve keys through [`sheetah_model::notes_command::notes_key_action`] and
+//! dispatch the resulting [`sheetah_model::notes_command::NotesCommand`] through
+//! [`sheetah_model::frontend::NotesSession`]. Running the same script at the model level gives
+//! the canonical action trace and resulting state that shell adapters must match.
+
+use sheetah_model::frontend::{Keybindings, MemoryNotesSession, NotesState};
+use sheetah_model::notes_command::{NotesCommand, NotesKeyAction, notes_key_action};
+
+/// One key input in a notes key script.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NotesKey {
+    pub key: String,
+    pub key_char: Option<String>,
+    pub ctrl: bool,
+    pub shift: bool,
+}
+
+impl NotesKey {
+    pub fn named(key: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            key_char: None,
+            ctrl: false,
+            shift: false,
+        }
+    }
+
+    pub fn ch(ch: impl Into<String>) -> Self {
+        let ch = ch.into();
+        Self {
+            key: ch.clone(),
+            key_char: Some(ch),
+            ctrl: false,
+            shift: false,
+        }
+    }
+
+    pub fn ctrl(key: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            key_char: None,
+            ctrl: true,
+            shift: false,
+        }
+    }
+}
+
+/// Canonical notes script: edit/save, open quick switch, type, cancel, create a note.
+///
+/// Precondition: a note is selected in list mode.
+pub fn list_edit_search_script_keys() -> Vec<NotesKey> {
+    vec![
+        NotesKey::named("enter"),
+        NotesKey::ch("!"),
+        NotesKey::ctrl("s"),
+        NotesKey::ctrl("p"),
+        NotesKey::ch("A"),
+        NotesKey::named("escape"),
+        NotesKey::named("n"),
+    ]
+}
+
+/// Expected actions for [`list_edit_search_script_keys`].
+pub fn list_edit_search_script_expected_commands() -> Vec<NotesKeyAction> {
+    vec![
+        NotesKeyAction::Command(NotesCommand::StartEdit),
+        NotesKeyAction::Command(NotesCommand::InsertText("!".to_owned())),
+        NotesKeyAction::Command(NotesCommand::Save),
+        NotesKeyAction::Command(NotesCommand::BeginQuickSwitch),
+        NotesKeyAction::Command(NotesCommand::PushSearchChar('A')),
+        NotesKeyAction::Command(NotesCommand::CancelSearch),
+        NotesKeyAction::Command(NotesCommand::NewNote),
+    ]
+}
+
+/// One observed step when a notes key is applied.
+#[derive(Clone, Debug)]
+pub struct NotesKeyStepTrace {
+    pub key: NotesKey,
+    pub action: NotesKeyAction,
+    pub state: NotesState,
+}
+
+/// Stable text fixture format for a notes key-script trace.
+pub fn format_trace(trace: &[NotesKeyStepTrace]) -> String {
+    let mut out = String::new();
+    for (i, step) in trace.iter().enumerate() {
+        out.push_str(&format!(
+            "{i:02} key={} ctrl={} shift={} char={:?} action={:?} mode={:?} editing={} notes={} selected={} search={} query={:?}\n",
+            step.key.key,
+            step.key.ctrl,
+            step.key.shift,
+            step.key.key_char,
+            step.action,
+            step.state.input_mode(),
+            step.state.editing,
+            step.state.notes.len(),
+            step.state.selected.is_some(),
+            step.state.search_mode.is_some(),
+            step.state.search_query,
+        ));
+    }
+    out
+}
+
+/// Run `keys` through the shared notes key resolver and dispatch model commands.
+///
+/// `blocked` is `false` for every step (matching an unfocused-overlay shell state). Frontend-only
+/// actions like [`NotesKeyAction::Paste`] are recorded but not dispatched.
+pub async fn run_notes_key_script(
+    session: &MemoryNotesSession,
+    keys: &Keybindings,
+    script: &[NotesKey],
+) -> Vec<NotesKeyStepTrace> {
+    let mut trace = Vec::new();
+    for key in script {
+        let state = session.state();
+        let action = notes_key_action(
+            &state,
+            false,
+            key.ctrl,
+            key.shift,
+            &key.key,
+            key.key_char.as_deref(),
+            keys,
+        );
+        if let NotesKeyAction::Command(command) = &action {
+            session
+                .dispatch(command.clone())
+                .await
+                .expect("notes key script dispatch should not fail");
+        }
+        trace.push(NotesKeyStepTrace {
+            key: key.clone(),
+            action,
+            state: session.state(),
+        });
+    }
+    trace
+}
