@@ -2535,11 +2535,12 @@ mod tests {
             .await?;
         app.workspace
             .spreadsheet()
-            .dispatch(Command::InsertText(
-                new_root.to_string_lossy().to_string(),
-            ))
+            .dispatch(Command::InsertText(new_root.to_string_lossy().to_string()))
             .await?;
-        app.workspace.spreadsheet().dispatch(Command::Commit).await?;
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::Commit)
+            .await?;
 
         sync_notes_vault_request(&mut app).await;
 
@@ -2554,8 +2555,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn notes_choose_vault_rejects_content_uri_on_non_android_tui() -> Result<(), Box<dyn Error>>
-    {
+    async fn notes_choose_vault_rejects_content_uri_on_non_android_tui()
+    -> Result<(), Box<dyn Error>> {
         let old_root = temp_notes_dir();
         let mut old_store = FileNoteStore::new(old_root.clone());
         old_store
@@ -2573,19 +2574,23 @@ mod tests {
                 "content://com.example/tree/abc".to_string(),
             ))
             .await?;
-        app.workspace.spreadsheet().dispatch(Command::Commit).await?;
+        app.workspace
+            .spreadsheet()
+            .dispatch(Command::Commit)
+            .await?;
 
         sync_notes_vault_request(&mut app).await;
 
         let state = app.workspace.notes().state();
         assert_eq!(state.notes.len(), 1);
         assert_eq!(state.notes[0].title, "Old");
-        assert!(app
-            .workspace
-            .spreadsheet()
-            .state()
-            .status
-            .contains("content:// vault URIs are only supported on Android"));
+        assert!(
+            app.workspace
+                .spreadsheet()
+                .state()
+                .status
+                .contains("content:// vault URIs are only supported on Android")
+        );
         Ok(())
     }
 
