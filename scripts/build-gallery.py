@@ -358,6 +358,23 @@ ENTRIES = [
         "detail": "screenshots.md#gpui-settings-tab",
     },
     {
+        "file": "docs/screenshots/gpui-keybindings.png",
+        "title": "Keyboard shortcuts panel",
+        "surface": "desktop",
+        "capability": "Settings & storage",
+        "golden": True,
+        "state": "Keyboard shortcuts panel",
+        "caption": (
+            "The frontend-owned Keyboard Shortcuts panel (opened from "
+            "Settings or the command palette) lists remappable "
+            "bindings only. It supports lookup/filter, press-to-record "
+            "capture, conflict display, per-binding reset, and a "
+            "Global/Workspace scope toggle (default Global)."
+        ),
+        "trigger": "Click Open panel… in Settings, or run the Keyboard shortcuts command.",
+        "detail": "screenshots.md#gpui-settings-tab",
+    },
+    {
         "file": "docs/screenshots/gpui-theme-rip-and-tear.png",
         "title": "Rip and Tear theme",
         "surface": "desktop",
