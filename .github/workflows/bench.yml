@@ -9,13 +9,12 @@ on:
       - "Cargo.lock"
       - "Cargo.toml"
       - ".github/workflows/bench.yml"
-  pull_request:
-    paths:
-      - "sheetah-model/**"
-      - "scripts/check_bench_regression.py"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - ".github/workflows/bench.yml"
+  # Benches are expensive (~11 min) and advisory, so branches no longer pay
+  # for them: they run on the merge group (the exact state about to land)
+  # and on push to main. The merge_group event supports only branch
+  # filters, so relevance is detected inside the job instead of by a
+  # trigger paths filter.
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -44,9 +43,39 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Detect bench-relevant changes
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "bench=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${{ github.event_name }}" = "merge_group" ]; then
+            base="${{ github.event.merge_group.base_sha }}"
+            head="${{ github.event.merge_group.head_sha }}"
+          else
+            base="${{ github.event.before }}"
+            head="${{ github.sha }}"
+          fi
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            # A new branch or an unknown parent: run the benches.
+            echo "bench=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$base" "$head")
+          echo "Changed files:"
+          echo "$changed" | sed '/^$/d' | head -30
+          if echo "$changed" | grep -qE '^(sheetah-model/|scripts/check_bench_regression\.py$|Cargo\.(toml|lock)$|\.github/workflows/bench\.yml$)'; then
+            echo "bench=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "bench=false" >> "$GITHUB_OUTPUT"
+            echo "No bench-relevant changes; skipping benches."
+          fi
+
       - uses: swatinem/rust-cache@v2
+        if: steps.changes.outputs.bench == 'true'
         with:
-          # Only main saves; PRs restore main's cache to avoid evicting it.
+          # Only main saves; other refs restore main's cache to avoid evicting it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
           # Keep bench artifacts isolated from the main rust CI cache.
           shared-key: bench
@@ -56,6 +85,7 @@ jobs:
       # timings. Criterion's bencher output is machine-readable, and the dev
       # profile reuses the test build.
       - name: Benchmark regression check
+        if: steps.changes.outputs.bench == 'true'
         run: |
           # rust-cache can restore a partial criterion baseline; start clean so
           # criterion never tries to compare against missing sample files.

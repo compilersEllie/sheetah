@@ -83,6 +83,29 @@ regenerated screenshots.
   wider wordmark decision), and the settled tagline appears in the home
   `<title>`/og:title and the site footer.
 
+## Generated brand art (2026-12-21)
+
+`scripts/render-brand.py` regenerates the brand art straight from the settled
+geometry above, in lockstep with the canonical SVG master:
+
+- `assets/branding/icon.png` — 1024×1024 flat hero render of the mark
+  (press/social use; not wired into packaging or the app).
+- `site/social-preview.png` — the 1200×630 og:image/Twitter card and the
+  upload source for the GitHub repository social preview (Settings → General
+  → Social preview; GitHub exposes no API for that upload). Lowercase
+  `sheetah` wordmark, the settled tagline and `mimir.systems` over a faint
+  cell-grid wash. IBM Plex Sans is the intended face, with Noto/DejaVu as
+  reproducible fallbacks on stock runners.
+
+The image API was tried first and blocked by an org spend limit; the
+deterministic render is more faithful to the strict-90° direction anyway.
+The launcher and packaging icons are untouched: the full-bleed
+`packaging/icons/sheetah.svg` master remains canonical (cargo-parallax reads
+the Android adaptive-icon background from its top-left pixel) and the GPUI
+titlebar keeps `rising-bars.svg`. Swapping the in-app raster
+(`sheetah-gpui/assets/icons/sheetah-app.png`) would drift every golden
+screenshot and is deliberately out of scope here.
+
 ## Remaining
 
 - Decide the Warm Pelt promotion (above) as its own change — deliberately not coupled to the icon.
