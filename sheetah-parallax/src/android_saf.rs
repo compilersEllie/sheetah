@@ -311,9 +311,48 @@ impl SafOps for AndroidSafBridge {
     }
 }
 
+use std::sync::{Mutex, OnceLock};
+
+fn picked_tree_uri_slot() -> &'static Mutex<Option<String>> {
+    static SLOT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// Store a tree URI returned by the Android document picker.
+pub fn set_picked_tree_uri(uri: String) {
+    if let Ok(mut slot) = picked_tree_uri_slot().lock() {
+        *slot = Some(uri);
+    }
+}
+
+/// Take a pending tree URI returned by the Android document picker, if any.
+pub fn take_picked_tree_uri() -> Option<String> {
+    picked_tree_uri_slot()
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+}
+
+/// JNI callback hook: the Android runtime/activity result bridge can call this
+/// when ACTION_OPEN_DOCUMENT_TREE returns a tree URI. This is in-repo plumbing;
+/// a runtime that does not call it leaves the manual-paste prompt as fallback.
+#[no_mangle]
+pub extern "system" fn Java_sheetah_parallax_SafResult_onTreeUri(
+    mut env: JNIEnv,
+    _class: JObject,
+    uri: JString,
+) {
+    if let Ok(uri) = env.get_string(&uri) {
+        let uri = uri.to_string_lossy().into_owned();
+        if !uri.is_empty() {
+            set_picked_tree_uri(uri);
+        }
+    }
+}
+
 /// Best-effort launch of ACTION_OPEN_DOCUMENT_TREE so the user can pick a vault.
-/// The selected URI cannot be captured in-app yet (no onActivityResult hook), so
-/// the user may need to paste the URI into the vault prompt.
+/// If the runtime delivers the result via [`Java_sheetah_parallax_SafResult_onTreeUri`],
+/// the UI polls and consumes it; otherwise the user may paste the URI into the prompt.
 pub fn launch_open_document_tree() -> Result<(), String> {
     with_env(|env, activity| {
         let action = jstring(env, "android.intent.action.OPEN_DOCUMENT_TREE")?;

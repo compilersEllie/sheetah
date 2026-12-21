@@ -1882,8 +1882,24 @@ impl Demo {
         #[cfg(target_os = "android")]
         {
             let _ = window;
+            // Clear any stale picker result before launching a new one.
+            let _ = crate::android_saf::take_picked_tree_uri();
             let _ = crate::android_saf::launch_open_document_tree();
-            // Also open prompt so the chosen URI can be pasted/confirmed.
+            // Receive the picked tree URI via the in-repo JNI callback slot
+            // (android_saf::Java_sheetah_parallax_SafResult_onTreeUri). Until the
+            // Parallax/Android runtime calls that hook, the prompt below remains
+            // the manual paste/confirm fallback.
+            let (tx, rx) = std::sync::mpsc::channel::<String>();
+            std::thread::spawn(move || {
+                for _ in 0..240 {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    if let Some(uri) = crate::android_saf::take_picked_tree_uri() {
+                        let _ = tx.send(uri);
+                        break;
+                    }
+                }
+            });
+            self.poll_picked_tree_uri(rx, cx);
         }
         let _ = window;
         self.dispatch_command(
@@ -1891,6 +1907,28 @@ impl Demo {
             cx,
             |_, cx| cx.notify(),
         );
+    }
+
+    /// Apply a tree URI delivered by the Android picker runtime (see
+    /// `android_saf` JNI slot). Injects it into the open `notes.choose_vault`
+    /// prompt so the normal command/prompt flow applies it.
+    #[cfg(target_os = "android")]
+    fn poll_picked_tree_uri(
+        &mut self,
+        rx: std::sync::mpsc::Receiver<String>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let uri = cx.background_spawn(async move { rx.recv().ok() }).await;
+            let Some(uri) = uri else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.dispatch_command(Command::SetDraftText(uri), cx, |_, cx| cx.notify());
+                this.dispatch_command(Command::Commit, cx, |_, cx| cx.notify());
+            });
+        })
+        .detach();
     }
 
     /// Dispatch one command on the worker, then apply `on_done` on its
