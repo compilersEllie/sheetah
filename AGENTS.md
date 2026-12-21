@@ -18,7 +18,7 @@ Run from the workspace root:
 - Release build: `cargo build --release --locked --verbose`
 - Test: `cargo test --locked --verbose`
 - Coverage (`sheetah-model`): `cargo tarpaulin -p sheetah-model --locked --out Stdout --engine llvm`
-- Lint: `cargo clippy --all-features -- -D warnings`
+- Lint: `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
 - Format check: `cargo fmt --all -- --check`
 - Link check: `python3 scripts/check_links.py` (every relative Markdown link must resolve)
 
