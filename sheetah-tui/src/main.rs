@@ -1510,6 +1510,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn notes_key_script_trace_matches_shared_conformance() -> Result<(), Box<dyn Error>> {
+        let session = sheetah_model::frontend::memory_notes();
+        session.open().await?;
+        session
+            .dispatch(sheetah_model::notes_command::NotesCommand::CreateNote {
+                name: "Alpha".to_owned(),
+                source: "---\ntitle: Alpha\n---\n\nHello.\n".to_owned(),
+            })
+            .await?;
+        let keys = Settings::default().keybindings;
+        let trace = sheetah_conformance::notes_key_script::run_translated_notes_key_script(
+            &session,
+            &keys,
+            &sheetah_conformance::notes_key_script::list_edit_search_script_keys(),
+            |k| k.clone(),
+        )
+        .await;
+        let actions: Vec<_> = trace.iter().map(|step| step.action.clone()).collect();
+        assert_eq!(
+            actions,
+            sheetah_conformance::notes_key_script::list_edit_search_script_expected_commands()
+        );
+        let actual = sheetah_conformance::notes_key_script::format_trace(&trace);
+        assert_eq!(
+            actual,
+            sheetah_conformance::notes_key_script::read_golden("notes_key_script_trace.txt")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn undo_redo_key_script_trace_matches_shared_conformance() -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let settings = Settings::default();
+        let steps = sheetah_conformance::key_script::undo_redo_script_steps();
+        let trace = sheetah_conformance::key_script::run_translated_modifier_key_script(
+            &session,
+            &settings,
+            &steps,
+            |expected| {
+                let native = native_key_for_script(expected);
+                let translated = translate_key(native).expect("script key translates");
+                assert_eq!(&translated, expected);
+                translated
+            },
+        )
+        .await;
+        let commands: Vec<Option<_>> = trace.iter().map(|s| s.command.clone()).collect();
+        let expected_cmds: Vec<Option<_>> =
+            sheetah_conformance::key_script::undo_redo_script_expected_commands()
+                .into_iter()
+                .map(Some)
+                .collect();
+        assert_eq!(commands, expected_cmds);
+        let actual = sheetah_conformance::key_script::format_trace(&trace);
+        assert_eq!(
+            actual,
+            sheetah_conformance::key_script::read_golden("undo_redo_key_script_trace.txt")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn undo_redo_modifier_script_matches_shared_model_trace() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
         let settings = Settings::default();
@@ -1557,37 +1620,6 @@ mod tests {
         Ok(())
     }
 
-    async fn run_native_script_trace(
-        session: &SpreadsheetSession,
-        settings: &Settings,
-        keys: &[sheetah_model::frontend::Key],
-    ) -> Result<Vec<sheetah_conformance::key_script::KeyStepTrace>, Box<dyn Error>> {
-        let mut trace = Vec::new();
-        for expected_key in keys {
-            let native = native_key_for_script(expected_key);
-            let translated = translate_key(native).expect("script key translates");
-            assert_eq!(&translated, expected_key);
-            let command = session.with_state(|state| {
-                settings.keybindings.command_for(
-                    state,
-                    &translated,
-                    sheetah_model::frontend::KeyModifiers::default(),
-                )
-            });
-            let outcome = match &command {
-                Some(command) => Some(session.dispatch(command.clone()).await?),
-                None => None,
-            };
-            trace.push(sheetah_conformance::key_script::KeyStepTrace {
-                key: translated,
-                command,
-                outcome,
-                state: session.state(),
-            });
-        }
-        Ok(trace)
-    }
-
     fn assert_tui_golden(name: &str, actual: &str) {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/golden")
@@ -1617,23 +1649,27 @@ mod tests {
         for script in sheetah_conformance::key_script::canonical_scripts() {
             let (session, _db) = opened_session().await?;
             let settings = Settings::default();
-            let trace = run_native_script_trace(&session, &settings, &script.keys).await?;
+            let trace = sheetah_conformance::key_script::run_translated_key_script(
+                &session,
+                &settings,
+                &script.keys,
+                |expected_key| {
+                    let native = native_key_for_script(expected_key);
+                    let translated = translate_key(native).expect("script key translates");
+                    assert_eq!(&translated, expected_key);
+                    translated
+                },
+            )
+            .await;
             let commands: Vec<Option<_>> = trace.iter().map(|step| step.command.clone()).collect();
             let expected: Vec<Option<_>> =
                 script.expected_commands.iter().cloned().map(Some).collect();
             assert_eq!(commands, expected, "command mismatch for {}", script.name);
             let actual = sheetah_conformance::key_script::format_trace(&trace);
-            // Cross-shell consumption: the TUI native-key adapter must produce
-            // the same command trace as the shared conformance golden.
-            let conformance_golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../sheetah-conformance/tests/golden")
-                .join(format!("{}_key_script_trace.txt", script.name));
-            let expected_trace = std::fs::read_to_string(&conformance_golden).unwrap_or_else(|e| {
-                panic!(
-                    "missing conformance golden {} ({e})",
-                    conformance_golden.display()
-                )
-            });
+            let expected_trace = sheetah_conformance::key_script::read_golden(&format!(
+                "{}_key_script_trace.txt",
+                script.name
+            ));
             assert_eq!(
                 actual, expected_trace,
                 "TUI trace diverged from shared conformance golden for {}",

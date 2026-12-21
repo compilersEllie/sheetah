@@ -1,0 +1,5 @@
+00 key=Text("n") cmd=CreateTable outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=4 cols=4 selected=(0, 0)
+01 key=Text("A") cmd=InsertRowAt outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=5 cols=4 selected=(0, 0)
+02 key=Text("C") cmd=InsertColumnAt outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=5 cols=5 selected=(0, 0)
+03 key=Text("x") cmd=DeleteRow outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=4 cols=5 selected=(0, 0)
+04 key=Text("X") cmd=DeleteColumn outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=4 cols=4 selected=(0, 0)

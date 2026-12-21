@@ -1,0 +1,7 @@
+00 key=Text("n") cmd=CreateTable outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=4 cols=4 selected=(0, 0)
+01 key=Text("]") cmd=SelectAdjacentTable(1) outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=4 cols=4 selected=(0, 0)
+02 key=Text("[") cmd=SelectAdjacentTable(-1) outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=4 cols=4 selected=(0, 0)
+03 key=Text("v") cmd=SelectAdjacentView(1) outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=4 cols=4 selected=(0, 0)
+04 key=Text(">") cmd=MoveColumn(1) outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=4 cols=4 selected=(0, 1)
+05 key=Text("<") cmd=MoveColumn(-1) outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=4 cols=4 selected=(0, 0)
+06 key=Text("q") cmd=Quit outcome=Quit mode=Grid editing=false renaming=false palette=false tables=2 rows=4 cols=4 selected=(0, 0)
