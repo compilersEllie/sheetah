@@ -79,6 +79,8 @@ pub trait NoteStore: Debug + Send + Sync {
         bodies
     }
     async fn backlinks(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>>;
+    /// Notes that mention this note's title/aliases in plain text but do not link to it.
+    async fn unlinked_mentions(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>>;
     /// Resolve a link target to the note it points at. A parseable uid string wins first
     /// (stored-id resolution order), then the normalized name and frontmatter aliases.
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>>;
@@ -111,7 +113,7 @@ pub trait NoteStore: Debug + Send + Sync {
 }
 
 /// Every normalized name a note answers to: its cached name plus each normalized alias.
-fn note_names(note: &ParsedNote) -> Vec<String> {
+pub(crate) fn note_names(note: &ParsedNote) -> Vec<String> {
     let mut names = vec![note.id.as_str().to_owned()];
     for alias in &note.frontmatter.aliases {
         if let Some(slug) = normalize_note_id(alias) {
@@ -125,6 +127,65 @@ fn is_backlink(note: &ParsedNote, names: &[String]) -> bool {
     note.links
         .iter()
         .any(|link| link.kind == LinkKind::Note && names.contains(&link.target))
+}
+
+pub(crate) fn mention_names(note: &ParsedNote) -> Vec<String> {
+    let mut names = Vec::new();
+    // Prefer human-facing title/aliases; include slug only when it is meaningful.
+    for raw in
+        std::iter::once(note.title().to_owned()).chain(note.frontmatter.aliases.iter().cloned())
+    {
+        let trimmed = raw.trim();
+        if trimmed.chars().count() >= 3 {
+            names.push(trimmed.to_ascii_lowercase());
+        }
+    }
+    let slug = note.id.as_str().trim();
+    if slug.chars().count() >= 4 {
+        names.push(slug.to_ascii_lowercase());
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn contains_mention_term(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let idx = start + pos;
+        let before = haystack[..idx].chars().next_back();
+        let after = haystack[idx + needle.len()..].chars().next();
+        let boundary_before = before.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        let boundary_after = after.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        if boundary_before && boundary_after {
+            return true;
+        }
+        start = idx + needle.len().max(1);
+        if start > haystack.len() {
+            break;
+        }
+    }
+    false
+}
+
+pub(crate) fn is_unlinked_mention(
+    note: &ParsedNote,
+    names: &[String],
+    mention_terms: &[String],
+) -> bool {
+    if names.is_empty() || mention_terms.is_empty() {
+        return false;
+    }
+    if is_backlink(note, names) {
+        return false;
+    }
+    let body = note.body.to_ascii_lowercase();
+    mention_terms
+        .iter()
+        .any(|term| contains_mention_term(&body, term))
 }
 
 /// Sort summaries by cached name (then uid), the order note lists have always shown.
@@ -245,6 +306,22 @@ impl NoteStore for InMemoryNoteStore {
             .collect();
         sort_summaries(&mut backlinks);
         Ok(backlinks)
+    }
+
+    async fn unlinked_mentions(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
+        let all = self.all_notes();
+        let Some(target_note) = all.iter().find(|note| note.id.uid == *uid) else {
+            return Ok(Vec::new());
+        };
+        let names = note_names(target_note);
+        let mention_terms = mention_names(target_note);
+        let mut mentions: Vec<_> = all
+            .iter()
+            .filter(|note| note.id.uid != *uid && is_unlinked_mention(note, &names, &mention_terms))
+            .map(|note| note.summary())
+            .collect();
+        sort_summaries(&mut mentions);
+        Ok(mentions)
     }
 
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
@@ -1073,6 +1150,27 @@ impl NoteStore for FileNoteStore {
         Ok(backlinks)
     }
 
+    async fn unlinked_mentions(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
+        let snapshot = self.snapshot().await?;
+        let Some(&target_index) = snapshot.by_uid.get(uid) else {
+            return Ok(Vec::new());
+        };
+        let target = &snapshot.notes[target_index];
+        let names = note_names(target);
+        let mention_terms = mention_names(target);
+        let mut mentions: Vec<_> = snapshot
+            .notes
+            .iter()
+            .enumerate()
+            .filter(|(index, note)| {
+                *index != target_index && is_unlinked_mention(note, &names, &mention_terms)
+            })
+            .map(|(_, note)| note.summary())
+            .collect();
+        sort_summaries(&mut mentions);
+        Ok(mentions)
+    }
+
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
         let snapshot = self.snapshot().await?;
         if let Ok(uid) = NoteUid::parse(target)
@@ -1586,6 +1684,28 @@ impl NoteStore for BackendNoteStore {
         Ok(backlinks)
     }
 
+    async fn unlinked_mentions(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
+        let backend = self.active_backend().await;
+        let backend = backend.read().await;
+        let Some(table) = find_reserved_table(&*backend, RESERVED_NOTES_TABLE).await? else {
+            return Ok(Vec::new());
+        };
+        let rows = scan_rows(&*backend, &table, &self.report).await?;
+        let all = parse_rows(&rows);
+        let Some(target_note) = all.iter().find(|note| note.id.uid == *uid) else {
+            return Ok(Vec::new());
+        };
+        let names = note_names(target_note);
+        let mention_terms = mention_names(target_note);
+        let mut mentions: Vec<_> = all
+            .iter()
+            .filter(|note| note.id.uid != *uid && is_unlinked_mention(note, &names, &mention_terms))
+            .map(|note| note.summary())
+            .collect();
+        sort_summaries(&mut mentions);
+        Ok(mentions)
+    }
+
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
         let backend = self.active_backend().await;
         let backend = backend.read().await;
@@ -1869,6 +1989,15 @@ impl NoteStore for AnyNoteStore {
             Self::Memory(store) => store.backlinks(uid).await,
             Self::Backend(store) => store.backlinks(uid).await,
             Self::Saf(store) => store.backlinks(uid).await,
+        }
+    }
+
+    async fn unlinked_mentions(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
+        match self {
+            Self::File(store) => store.unlinked_mentions(uid).await,
+            Self::Memory(store) => store.unlinked_mentions(uid).await,
+            Self::Backend(store) => store.unlinked_mentions(uid).await,
+            Self::Saf(store) => store.unlinked_mentions(uid).await,
         }
     }
 

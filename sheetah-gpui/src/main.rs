@@ -575,6 +575,17 @@ impl SheetahApp {
         });
     }
 
+    fn jump_note_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::CursorToLine(
+                    line,
+                ))
+                .await;
+        });
+    }
+
     fn create_note(&mut self, cx: &mut Context<Self>) {
         let name = self.workspace.notes().next_note_name();
         let source = format!("---\ntitle: {name}\n---\n\n");
@@ -2335,6 +2346,51 @@ impl SheetahApp {
                         }))
                         .child(icon(IconName::Backlink, theme.muted_foreground, 12.0))
                         .child(div().text_sm().child(backlink.title.clone())),
+                );
+            }
+        }
+        if !notes.unlinked_mentions.is_empty() {
+            drawer = drawer.child(div().text_sm().child("Unlinked mentions"));
+            for mention in &notes.unlinked_mentions {
+                let id = mention.id.clone();
+                drawer = drawer.child(
+                    div()
+                        .id(format!("note-mention-{}", mention.id))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_hover))
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            this.select_note(id.clone(), cx);
+                        }))
+                        .child(icon(IconName::Link, theme.muted_foreground, 12.0))
+                        .child(div().text_sm().child(mention.title.clone())),
+                );
+            }
+        }
+        if !notes.headings.is_empty() {
+            drawer = drawer.child(div().text_sm().child("Outline"));
+            for (index, heading) in notes.headings.iter().enumerate() {
+                let line = heading.line;
+                let indent = "  ".repeat(heading.level.saturating_sub(1) as usize);
+                let label = format!("{indent}{}", heading.text);
+                drawer = drawer.child(
+                    div()
+                        .id(format!("note-heading-{index}-{}", heading.line))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_hover))
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            this.jump_note_to_line(line, cx);
+                        }))
+                        .child(div().text_sm().child(label)),
                 );
             }
         }

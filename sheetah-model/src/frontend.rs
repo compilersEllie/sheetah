@@ -92,7 +92,7 @@ pub use crate::markdown::{
     rendered_source_lines, strip_task_marker, task_indent,
 };
 pub use crate::note::{
-    Frontmatter, FrontmatterKey, LinkKind, NoteId, NoteLink, NoteSummary, NoteUid,
+    Frontmatter, FrontmatterKey, LinkKind, NoteHeading, NoteId, NoteLink, NoteSummary, NoteUid,
     normalize_note_id,
 };
 pub use crate::note_search::SearchHit;

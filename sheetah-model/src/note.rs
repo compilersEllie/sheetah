@@ -329,6 +329,17 @@ impl NoteLink {
     }
 }
 
+/// A Markdown heading extracted from a note body.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NoteHeading {
+    /// Heading level (1-6).
+    pub level: u8,
+    /// Plain heading text.
+    pub text: String,
+    /// 0-based line index in the full note source (including frontmatter).
+    pub line: usize,
+}
+
 /// Read-only view of a note source string.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParsedNote {
@@ -337,6 +348,8 @@ pub struct ParsedNote {
     pub source: String,
     pub body: String,
     pub links: Vec<NoteLink>,
+    /// Markdown headings in source order.
+    pub headings: Vec<NoteHeading>,
     /// Table references parsed from embeds, `sheetah:` links and fenced blocks.
     pub table_references: Vec<crate::reference::TableReference>,
 }
@@ -394,12 +407,14 @@ pub fn parse_note(raw_name: impl AsRef<str>, source: &str) -> Result<ParsedNote>
         name: provisional.name,
     };
     let links = collect_links(body);
+    let headings = extract_headings(source);
     Ok(ParsedNote {
         id,
         frontmatter,
         source: source.to_owned(),
         body: body.to_owned(),
         links,
+        headings,
         table_references: crate::reference::parse_table_references(source),
     })
 }
@@ -743,6 +758,51 @@ fn clean_media_path(target: &str) -> Option<String> {
 pub fn resolve_media_path(root: &Path, target: &str) -> Option<PathBuf> {
     let target = clean_media_path(target)?;
     Some(root.join(target))
+}
+
+/// Extract Markdown headings from a note source. Line numbers are 0-based in the
+/// full source (including frontmatter), so they can be passed to cursor/scroll APIs.
+pub fn extract_headings(source: &str) -> Vec<NoteHeading> {
+    let (body, body_line_offset) = split_body(source);
+    let mut headings = Vec::new();
+    let mut in_heading: Option<(u8, usize, String)> = None;
+    for (event, range) in Parser::new(body).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                let level = match level {
+                    pulldown_cmark::HeadingLevel::H1 => 1,
+                    pulldown_cmark::HeadingLevel::H2 => 2,
+                    pulldown_cmark::HeadingLevel::H3 => 3,
+                    pulldown_cmark::HeadingLevel::H4 => 4,
+                    pulldown_cmark::HeadingLevel::H5 => 5,
+                    pulldown_cmark::HeadingLevel::H6 => 6,
+                };
+                in_heading = Some((level, range.start, String::new()));
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some((level, start, text)) = in_heading.take() {
+                    let line =
+                        body_line_offset + body[..start.min(body.len())].matches('\n').count();
+                    let text = text.trim().to_owned();
+                    if !text.is_empty() {
+                        headings.push(NoteHeading { level, text, line });
+                    }
+                }
+            }
+            Event::Text(text) | Event::Code(text) => {
+                if let Some((_, _, buf)) = &mut in_heading {
+                    buf.push_str(&text);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if let Some((_, _, buf)) = &mut in_heading {
+                    buf.push(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+    headings
 }
 
 fn is_external_target(target: &str) -> bool {

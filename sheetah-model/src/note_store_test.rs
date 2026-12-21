@@ -963,3 +963,48 @@ async fn file_store_purge_all_trash() {
     assert!(store.list_trash().await.unwrap().is_empty());
     let _ = tokio::fs::remove_dir_all(&root).await;
 }
+
+#[tokio::test]
+async fn unlinked_mentions_find_plain_text_references() {
+    let mut store = InMemoryNoteStore::new();
+    let target = store
+        .create_note(
+            "Project Alpha",
+            "---\ntitle: Project Alpha\naliases: [Alpha]\n---\n\nDetails.\n".to_owned(),
+        )
+        .await
+        .expect("target");
+    let _linker = store
+        .create_note("Linked", "See [[Project Alpha]].\n".to_owned())
+        .await
+        .expect("linker");
+    let _mentioner = store
+        .create_note(
+            "Mentioner",
+            "We should revisit Project Alpha soon.\n".to_owned(),
+        )
+        .await
+        .expect("mentioner");
+    let _alias_mentioner = store
+        .create_note("Alias", "Alpha is important.\n".to_owned())
+        .await
+        .expect("alias mentioner");
+    let _other = store
+        .create_note("Other", "Nothing to see here.\n".to_owned())
+        .await
+        .expect("other");
+    let _partial = store
+        .create_note("Partial", "Alphabet soup is not a mention.\n".to_owned())
+        .await
+        .expect("partial");
+
+    let mentions = store
+        .unlinked_mentions(&target.id.uid)
+        .await
+        .expect("mentions");
+    let names: Vec<String> = mentions
+        .into_iter()
+        .map(|n| n.id.as_str().to_owned())
+        .collect();
+    assert_eq!(names, vec!["alias", "mentioner"]);
+}
