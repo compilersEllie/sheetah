@@ -29,8 +29,11 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 - [ ] Workspace-directory browsing without a platform folder picker
       (in-app over readable roots today; the platform layer has none,
       and SAF tree URIs cannot back the path-based stores).
-- [ ] Vault picker (config file / workspace attach only today; see the
-      Parallax vault choice in §9 slice 1).
+- [~] Vault picker: in-app folder browser wired to `notes.choose_vault`
+      (native UI, no paste). Android also launches the system SAF tree
+      picker with in-repo JNI result-capture plumbing; automatic SAF
+      result delivery still needs Parallax/GPUI Android runtime
+      `onActivityResult` forwarding.
 - [ ] Screenshot harness parity (capture script + emulator captures
       exist; GPUI/TUI harnesses are the covered baseline).
 - [ ] File launching via Android intents/share sheet (document-picker
@@ -133,9 +136,10 @@ Detail: [`workspace_tree.md`](workspace_tree.md) §9.
       ⏳/🚧).
 - [ ] Node links/backlinks UI in GPUI and Parallax (Link/Unlink commands
       exist in the model; the `node-links` capability is unclaimed).
-- [ ] Wire `TreePersistence` + `WorkspaceSession` in the GPUI and
-      Parallax shells (model shipped; GPUI ⏳, Parallax ⏳ — Parallax via
-      the slice 7 renderer).
+- [x] Wire `TreePersistence` + `WorkspaceSession` in the GPUI and
+      Parallax shells (GPUI loads persisted tree and sets session
+      persistence; Parallax attaches session persistence on startup/vault
+      change/workspace rebind).
 
 ## 5. Cross-surface notes ↔ tables
 
@@ -215,14 +219,18 @@ its detail. The desktop markdown-notes workflow already works (vault files,
 watcher resync, unified search, backlinks, live-preview editing); these
 slices close what still blocks primary, multi-device, attachment-rich use.
 
-1. [ ] **Persistence completion.** Before anything is backed up or synced,
+1. [~] **Persistence completion.** Before anything is backed up or synced,
        the state itself must persist completely and uniformly: directories,
        links and file ids across launches (§4 slice 8), notes behind the
        `Backend` like tables (§5 `BackendNoteStore`), and a real vault
        choice on Parallax instead of config-file/app-private defaults
        (§1.1, §3 vault row). Backup of shell-local or launch-volatile state
-       does not count. Landed so far: `BackendNoteStore` (§5) and tree persistence
-       (§4 slice 8); the Parallax vault choice remains.
+       does not count. Landed so far: `BackendNoteStore` (§5), tree
+       persistence (§4 slice 8), and shell `TreePersistence`/`WorkspaceSession`
+       wiring in TUI/GPUI/Parallax. Parallax now has a native in-app folder
+       browser for vault choice (plus SAF launch with in-repo JNI result
+       plumbing); automatic SAF result capture still needs Parallax/GPUI
+       Android runtime `onActivityResult` forwarding.
 2. [ ] **Backup/restore (Borg, encrypted repos).** Data safety before
        primary use; also the prerequisite for trusting any later sync.
        Depends on slice 1: back up the persisted, uniform state, not
