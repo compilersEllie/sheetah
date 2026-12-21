@@ -173,6 +173,8 @@ pub enum Command {
     /// `Commit` dispatch can race the selection. Out-of-range taps and a
     /// closed palette are no-ops.
     RunPaletteEntryAt(usize),
+    /// Open the keyboard-shortcut reference in the command palette.
+    ShowShortcutReference,
     /// Start the multi-step command flow registered under this id (see
     /// [`multi_step_flow`]). Steps are answered with `Commit` until the flow
     /// finishes and runs its final action.
@@ -331,7 +333,16 @@ impl PaletteEntry {
 /// Every command the palette offers for the current state, in display order.
 /// Entries are filtered by their [`CommandContext`], so the palette never
 /// offers a command that cannot run now.
+/// All command palette entries, regardless of current context.
+pub fn all_palette_entries() -> Vec<PaletteEntry> {
+    palette_entries_for_state(None)
+}
+
 pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
+    palette_entries_for_state(Some(state))
+}
+
+fn palette_entries_for_state(state: Option<&SpreadsheetState>) -> Vec<PaletteEntry> {
     use CommandContext::{
         ActiveTable, ActiveTableWithColumns, Always, AnyTable, MultipleBackends, MultipleTables,
         RedoAvailable, TagFilterActive, UndoAvailable, WorkspaceAttached,
@@ -520,9 +531,9 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
             context: Always,
         },
         PaletteEntry {
-            id: "keybindings.panel",
+            id: "app.shortcuts",
             label: "Keyboard shortcuts",
-            command: Command::OpenKeybindingsPanel,
+            command: Command::ShowShortcutReference,
             context: Always,
         },
         PaletteEntry {
@@ -572,7 +583,7 @@ pub fn palette_entries(state: &SpreadsheetState) -> Vec<PaletteEntry> {
     ];
     entries
         .into_iter()
-        .filter(|entry| entry.is_available(state))
+        .filter(|entry| state.is_none_or(|s| entry.is_available(s)))
         .collect()
 }
 
@@ -597,11 +608,21 @@ pub fn matching_palette_entries(query: &str, state: &SpreadsheetState) -> Vec<Pa
     scored.into_iter().map(|(_, _, entry)| entry).collect()
 }
 
+/// What the command palette is showing.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PaletteView {
+    #[default]
+    Commands,
+    Shortcuts,
+}
+
 /// Open command palette: the query, the matching entries, and the highlighted row.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CommandPalette {
+    pub view: PaletteView,
     pub query: String,
     pub entries: Vec<PaletteEntry>,
+    pub shortcuts: Vec<ShortcutRef>,
     pub selected: usize,
 }
 
@@ -609,31 +630,88 @@ impl CommandPalette {
     /// Open with every entry available in `state` and nothing typed.
     pub fn open(state: &SpreadsheetState) -> Self {
         Self {
+            view: PaletteView::Commands,
             query: String::new(),
             entries: palette_entries(state),
+            shortcuts: Vec::new(),
             selected: 0,
         }
     }
 
-    /// Replace the query and re-rank entries, resetting the highlight to the best match.
+    /// Open the keyboard-shortcut reference inside the command palette so the
+    /// palette query/selection UI can be reused for filtering.
+    pub fn open_shortcuts(keybindings: &crate::settings::Keybindings) -> Self {
+        Self {
+            view: PaletteView::Shortcuts,
+            query: String::new(),
+            entries: Vec::new(),
+            shortcuts: shortcut_reference(keybindings),
+            selected: 0,
+        }
+    }
+
+    /// Replace the query and re-rank entries/rows, resetting the highlight.
     pub fn set_query(&mut self, query: String, state: &SpreadsheetState) {
         self.query = query;
-        self.entries = matching_palette_entries(&self.query, state);
+        match self.view {
+            PaletteView::Commands => {
+                self.entries = matching_palette_entries(&self.query, state);
+            }
+            PaletteView::Shortcuts => {
+                let keybindings = crate::settings::Settings::load()
+                    .unwrap_or_default()
+                    .keybindings;
+                let all = shortcut_reference(&keybindings);
+                let q = self.query.trim();
+                self.shortcuts = if q.is_empty() {
+                    all
+                } else {
+                    all.into_iter()
+                        .filter(|row| {
+                            fuzzy_score(q, &row.action).is_some()
+                                || fuzzy_score(q, row.scope).is_some()
+                                || fuzzy_score(q, &row.chord).is_some()
+                                || row
+                                    .command_id
+                                    .is_some_and(|id| fuzzy_score(q, id).is_some())
+                        })
+                        .collect()
+                };
+            }
+        }
         self.selected = 0;
     }
 
-    /// Move the highlight by `delta`, wrapping around the results.
+    /// Move the highlight by `delta`, wrapping around the visible rows.
     pub fn move_selection(&mut self, delta: i32) {
-        if self.entries.is_empty() {
+        let len = self.visible_len();
+        if len == 0 {
             self.selected = 0;
             return;
         }
-        let length = self.entries.len() as i32;
+        let length = len as i32;
         self.selected = (self.selected as i32 + delta).rem_euclid(length) as usize;
     }
 
+    pub fn visible_len(&self) -> usize {
+        match self.view {
+            PaletteView::Commands => self.entries.len(),
+            PaletteView::Shortcuts => self.shortcuts.len(),
+        }
+    }
+
     pub fn selected_entry(&self) -> Option<&PaletteEntry> {
-        self.entries.get(self.selected)
+        match self.view {
+            PaletteView::Commands => self.entries.get(self.selected),
+            PaletteView::Shortcuts => None,
+        }
+    }
+
+    pub fn selected_shortcut(&self) -> Option<&ShortcutRef> {
+        match self.view {
+            PaletteView::Shortcuts => self.shortcuts.get(self.selected),
+            PaletteView::Commands => None,
+        }
     }
 }
 
@@ -1300,7 +1378,7 @@ pub fn shortcut_reference(keybindings: &crate::settings::Keybindings) -> Vec<Sho
 
     // Remappable grid bindings (active keymap).
     let grid = &keybindings.grid;
-    let grid_bindings: [(&str, &crate::settings::KeyChord, &str, Option<&'static str>); 24] = [
+    let grid_bindings: [(&str, &crate::settings::KeyChord, &str, Option<&'static str>); 25] = [
         ("Quit", &grid.quit, "Quit", Some("app.quit")),
         ("Save", &grid.save, "Save", Some("file.save")),
         (
@@ -1415,6 +1493,12 @@ pub fn shortcut_reference(keybindings: &crate::settings::Keybindings) -> Vec<Sho
             "Open command palette",
             Some("app.command_palette"),
         ),
+        (
+            "Keyboard shortcuts",
+            &grid.show_shortcuts,
+            "Open keyboard shortcuts",
+            Some("app.shortcuts"),
+        ),
     ];
     // undo/redo are remappable too but listed separately to keep the array simple.
     for (action, chord, _label, command_id) in grid_bindings {
@@ -1449,6 +1533,40 @@ pub fn shortcut_reference(keybindings: &crate::settings::Keybindings) -> Vec<Sho
         notes.new_note.to_string(),
         Some("notes.new"),
     );
+
+    // Draft/prompt editing keys shared by modes.
+    for (action, chord) in [
+        ("Confirm draft / run selection", "enter"),
+        ("Cancel draft / close", "escape"),
+        ("Delete previous character", "backspace"),
+        ("Delete next character", "delete"),
+    ] {
+        push("editing", action, chord.to_string(), None);
+    }
+
+    // Unbound command-registry actions (discoverable in palette, no direct keybinding).
+    let mut seen_ids = std::collections::HashSet::new();
+    for row in &rows {
+        if let Some(id) = row.command_id {
+            seen_ids.insert(id);
+        }
+    }
+    // Some commands are represented by remappable bindings but not a single palette id.
+    let mut unbound: Vec<ShortcutRef> = Vec::new();
+    for entry in all_palette_entries() {
+        if seen_ids.contains(entry.id) {
+            continue;
+        }
+        unbound.push(ShortcutRef {
+            scope: "command",
+            action: entry.label.to_string(),
+            chord: "(palette)".to_string(),
+            command_id: Some(entry.id),
+        });
+        seen_ids.insert(entry.id);
+    }
+    unbound.sort_by(|a, b| a.action.to_lowercase().cmp(&b.action.to_lowercase()));
+    rows.extend(unbound);
 
     rows
 }

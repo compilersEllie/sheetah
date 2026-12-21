@@ -3945,67 +3945,130 @@ impl SheetahApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let mut rows: Vec<AnyElement> = Vec::new();
-        if palette.entries.is_empty() {
-            rows.push(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("No matching commands")
-                    .into_any_element(),
-            );
-        } else {
-            // With an empty query, pinned then recent commands lead (shared ordering
-            // with Parallax); a typed query uses the session's ranking as-is.
-            let ordered: Vec<usize> = if palette.query.is_empty() {
-                ordered_entry_indexes(
-                    &palette.entries,
-                    &self.pinned_commands,
-                    &self.recent_commands,
-                )
-            } else {
-                (0..palette.entries.len()).collect()
-            };
-            for index in ordered {
-                let entry = &palette.entries[index];
-                let entry_id = entry.id;
-                let is_pinned = self.pinned_commands.contains(&entry_id);
-                let mut row = div()
-                    .id(format!("command-{}", entry.id))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .child(
+        let (title, hint) = match palette.view {
+            sheetah_model::PaletteView::Commands => (
+                "Commands",
+                "Type to filter · ↑↓ choose · Enter run · Esc close",
+            ),
+            sheetah_model::PaletteView::Shortcuts => (
+                "Keyboard shortcuts",
+                "Type to filter · ↑↓ scroll · Esc close",
+            ),
+        };
+
+        match palette.view {
+            sheetah_model::PaletteView::Commands => {
+                if palette.entries.is_empty() {
+                    rows.push(
                         div()
-                            .id(format!("command-run-{index}"))
-                            .flex_1()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                                this.run_command(Command::RunPaletteEntryAt(index), cx);
-                            }))
-                            .child(entry.label),
-                    )
-                    .child(
-                        div()
-                            .id(format!("command-pin-{index}"))
                             .text_sm()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
-                                toggle_pin(&mut this.pinned_commands, entry_id);
-                                cx.notify();
-                            }))
-                            .child(if is_pinned { "★" } else { "☆" }),
+                            .text_color(theme.muted_foreground)
+                            .child("No matching commands")
+                            .into_any_element(),
                     );
-                row = if index == palette.selected {
-                    row.bg(theme.accent).text_color(theme.accent_foreground)
                 } else {
-                    row.hover(|style| style.bg(theme.surface_hover))
-                };
-                rows.push(row.into_any_element());
+                    // With an empty query, pinned then recent commands lead (shared ordering
+                    // with Parallax); a typed query uses the session's ranking as-is.
+                    let ordered: Vec<usize> = if palette.query.is_empty() {
+                        ordered_entry_indexes(
+                            &palette.entries,
+                            &self.pinned_commands,
+                            &self.recent_commands,
+                        )
+                    } else {
+                        (0..palette.entries.len()).collect()
+                    };
+                    for index in ordered {
+                        let entry = &palette.entries[index];
+                        let entry_id = entry.id;
+                        let is_pinned = self.pinned_commands.contains(&entry_id);
+                        let mut row = div()
+                            .id(format!("command-{}", entry.id))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .child(
+                                div()
+                                    .id(format!("command-run-{index}"))
+                                    .flex_1()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                                        this.run_command(Command::RunPaletteEntryAt(index), cx);
+                                    }))
+                                    .child(entry.label),
+                            )
+                            .child(
+                                div()
+                                    .id(format!("command-pin-{index}"))
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                                        toggle_pin(&mut this.pinned_commands, entry_id);
+                                        cx.notify();
+                                    }))
+                                    .child(if is_pinned { "★" } else { "☆" }),
+                            );
+                        row = if index == palette.selected {
+                            row.bg(theme.accent).text_color(theme.accent_foreground)
+                        } else {
+                            row.hover(|style| style.bg(theme.surface_hover))
+                        };
+                        rows.push(row.into_any_element());
+                    }
+                }
+            }
+            sheetah_model::PaletteView::Shortcuts => {
+                if palette.shortcuts.is_empty() {
+                    rows.push(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("No matching shortcuts")
+                            .into_any_element(),
+                    );
+                } else {
+                    for (index, shortcut) in palette.shortcuts.iter().enumerate() {
+                        let mut row = div()
+                            .id(format!("shortcut-{index}"))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!("[{}]", shortcut.scope)),
+                                    )
+                                    .child(div().text_sm().child(shortcut.action.clone())),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child(shortcut.chord.clone()),
+                            );
+                        row = if index == palette.selected {
+                            row.bg(theme.selected)
+                        } else {
+                            row.hover(|style| style.bg(theme.surface_hover))
+                        };
+                        rows.push(row.into_any_element());
+                    }
+                }
             }
         }
+
         div()
             .id("command-palette")
             .flex()
@@ -4017,6 +4080,13 @@ impl SheetahApp {
             .border_color(theme.border)
             .bg(theme.editor_background)
             .max_h(px(320.))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .px_2()
+                    .child(title),
+            )
             .child(
                 div()
                     .id("command-palette-scroll")
@@ -4042,12 +4112,10 @@ impl SheetahApp {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Type to filter · ↑↓ choose · Enter run · Esc close"),
+                    .child(hint),
             )
     }
 
-    /// One step of a multi-step command as a sheet: the prompt, the filtered choices
-    /// (clickable as well as Enter-runnable), and the typed draft field at the bottom.
     fn command_step_panel(
         &self,
         step: &CommandStep,
@@ -5202,6 +5270,7 @@ enum ScreenshotState {
     Formula,
     CsvPathPrompt,
     CommandPalette,
+    KeyboardShortcuts,
     SettingsPage,
     RipAndTearTheme,
     BurgundyTheme,
@@ -5225,6 +5294,7 @@ fn screenshot_state(value: &str) -> ScreenshotState {
         "formula" => ScreenshotState::Formula,
         "csv-path-prompt" => ScreenshotState::CsvPathPrompt,
         "command-palette" => ScreenshotState::CommandPalette,
+        "keyboard-shortcuts" => ScreenshotState::KeyboardShortcuts,
         "settings" => ScreenshotState::SettingsPage,
         "theme-rip-and-tear" => ScreenshotState::RipAndTearTheme,
         "theme-burgundy" => ScreenshotState::BurgundyTheme,
@@ -6719,6 +6789,10 @@ mod tests {
             screenshot_state("command-palette"),
             ScreenshotState::CommandPalette
         );
+        assert_eq!(
+            screenshot_state("keyboard-shortcuts"),
+            ScreenshotState::KeyboardShortcuts
+        );
         assert_eq!(screenshot_state("default"), ScreenshotState::Default);
         assert_eq!(screenshot_state(""), ScreenshotState::Default);
         assert_eq!(screenshot_state("bogus"), ScreenshotState::Default);
@@ -7572,6 +7646,29 @@ mod tests {
                 });
                 cx.run_until_parked();
             }
+            ScreenshotState::KeyboardShortcuts => {
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    this.workspace.spreadsheet().show_shortcut_reference();
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let app = window.entity(&cx).expect("screenshot entity");
+                app.update(&mut cx, |this, cx| {
+                    let open = this
+                        .workspace
+                        .spreadsheet()
+                        .state()
+                        .command_palette
+                        .as_ref()
+                        .is_some_and(|p| p.view == sheetah_model::PaletteView::Shortcuts);
+                    if !open {
+                        this.workspace.spreadsheet().show_shortcut_reference();
+                        cx.notify();
+                    }
+                });
+                cx.run_until_parked();
+            }
             ScreenshotState::SettingsPage => {
                 let app = window.entity(&cx).expect("screenshot entity");
                 app.update(&mut cx, |this, cx| {
@@ -7835,6 +7932,10 @@ mod tests {
             (
                 ScreenshotState::CommandPalette,
                 &["gpui-command-palette.png"],
+            ),
+            (
+                ScreenshotState::KeyboardShortcuts,
+                &["gpui-keyboard-shortcuts.png"],
             ),
             (ScreenshotState::SettingsPage, &["gpui-settings.png"]),
             (ScreenshotState::KeybindingsPanel, &["gpui-keybindings.png"]),
