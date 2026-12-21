@@ -471,6 +471,19 @@ pub(super) enum Guard {
     Rename,
 }
 
+fn replace_row_allowed(
+    state: &SpreadsheetState,
+    scope: crate::command::ReplaceScope,
+    row: u32,
+) -> bool {
+    match scope {
+        crate::command::ReplaceScope::View => {
+            state.row_order.binary_search(&row).is_ok() || state.row_order.contains(&row)
+        }
+        _ => true,
+    }
+}
+
 fn count_replace_matches_in_state(state: &SpreadsheetState, replace: &ReplaceSession) -> usize {
     use crate::search_index::{parse_search_query, replace_matches};
     if replace.query.is_empty() {
@@ -479,6 +492,9 @@ fn count_replace_matches_in_state(state: &SpreadsheetState, replace: &ReplaceSes
     let query = parse_search_query(&replace.query);
     let mut count = 0usize;
     for (row, row_cells) in state.cells.iter().enumerate() {
+        if !replace_row_allowed(state, replace.scope, row as u32) {
+            continue;
+        }
         for (column, text) in row_cells.iter().enumerate() {
             let is_formula = state.formulas.contains_key(&(column as u32, row as u32));
             let include = match replace.mode {
@@ -521,6 +537,9 @@ fn find_next_replace_match(
     let query = parse_search_query(&replace.query);
     let mut positions: Vec<(u32, u32, String)> = Vec::new();
     for (row, row_cells) in state.cells.iter().enumerate() {
+        if !replace_row_allowed(state, replace.scope, row as u32) {
+            continue;
+        }
         for (column, text) in row_cells.iter().enumerate() {
             let is_formula = state.formulas.contains_key(&(column as u32, row as u32));
             let include = match replace.mode {
@@ -3825,7 +3844,9 @@ impl SpreadsheetSession {
                 self.replace_all_in_workspace_active_backend(&replace)
                     .await?
             }
-            crate::command::ReplaceScope::Next | crate::command::ReplaceScope::Table => {
+            crate::command::ReplaceScope::Next
+            | crate::command::ReplaceScope::Table
+            | crate::command::ReplaceScope::View => {
                 self.replace_all_in_active_table(&replace).await?
             }
         };
@@ -4136,6 +4157,9 @@ impl SpreadsheetSession {
             let rows = state.cells.len() as u32;
             let mut out = Vec::new();
             for (row, row_cells) in state.cells.iter().enumerate() {
+                if !replace_row_allowed(&state, replace.scope, row as u32) {
+                    continue;
+                }
                 for (column, text) in row_cells.iter().enumerate() {
                     let is_formula = state.formulas.contains_key(&(column as u32, row as u32));
                     let include = match replace.mode {
@@ -4772,6 +4796,60 @@ impl SpreadsheetSession {
             ReplayAction::SetColumnWidth { column, width } => {
                 self.set_column_width(*column, *width).await;
                 Ok(())
+            }
+            ReplayAction::ReplaceCurrent {
+                query,
+                replacement,
+                mode,
+                regex_capture_groups,
+                row,
+                column,
+            } => {
+                let replace = ReplaceSession {
+                    query: query.clone(),
+                    replacement: replacement.clone(),
+                    scope: crate::command::ReplaceScope::Next,
+                    mode: *mode,
+                    regex_capture_groups: *regex_capture_groups,
+                    current: Some(CellHit {
+                        column: *column,
+                        row: *row,
+                        text: String::new(),
+                    }),
+                    match_count: 0,
+                    status: String::new(),
+                };
+                self.replace_one_hit(
+                    &replace,
+                    &CellHit {
+                        column: *column,
+                        row: *row,
+                        text: String::new(),
+                    },
+                )
+                .await
+            }
+            ReplayAction::ReplaceAll {
+                query,
+                replacement,
+                scope,
+                mode,
+                regex_capture_groups,
+            } => {
+                {
+                    let mut state = self.state.lock().expect("session state lock");
+                    state.replace = Some(ReplaceSession {
+                        query: query.clone(),
+                        replacement: replacement.clone(),
+                        scope: *scope,
+                        mode: *mode,
+                        regex_capture_groups: *regex_capture_groups,
+                        current: None,
+                        match_count: 0,
+                        status: String::new(),
+                    });
+                }
+                self.replace_all().await
             }
         }
     }
@@ -5431,6 +5509,40 @@ fn history_plan(command: &Command, state: &SpreadsheetState) -> Option<HistoryPl
             Guard::Data,
             0,
         ),
+        Command::ReplaceCurrent => {
+            let replace = state.replace.as_ref()?;
+            let hit = replace.current.as_ref()?;
+            existing(
+                ReplayAction::ReplaceCurrent {
+                    query: replace.query.clone(),
+                    replacement: replace.replacement.clone(),
+                    mode: replace.mode,
+                    regex_capture_groups: replace.regex_capture_groups,
+                    row: hit.row,
+                    column: hit.column,
+                },
+                Guard::Data,
+                1,
+            )
+        }
+        Command::ReplaceAll => {
+            let replace = state.replace.as_ref()?;
+            // Workspace scope touches multiple tables; single-table restore can't undo it safely.
+            if matches!(replace.scope, crate::command::ReplaceScope::Workspace) {
+                return None;
+            }
+            existing(
+                ReplayAction::ReplaceAll {
+                    query: replace.query.clone(),
+                    replacement: replace.replacement.clone(),
+                    scope: replace.scope,
+                    mode: replace.mode,
+                    regex_capture_groups: replace.regex_capture_groups,
+                },
+                Guard::Data,
+                1,
+            )
+        }
         // `create_view`/`delete_view` bump every guard once when they run and
         // refuse (empty/duplicate name, last view) before bumping, so the
         // post-run comparison records only views that actually changed.

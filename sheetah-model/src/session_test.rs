@@ -4683,3 +4683,53 @@ async fn reserved_table_names_are_rejected_for_create_and_rename() -> Result<()>
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn replace_all_in_table_is_one_undo_entry() -> Result<()> {
+    let session = SpreadsheetSession::opened(backend()).await?;
+    session.select_cell(0, 0);
+    session.start_edit();
+    session.set_edit_draft("11");
+    session.commit_edit().await?;
+    session.select_cell(1, 0);
+    session.start_edit();
+    session.set_edit_draft("11");
+    session.commit_edit().await?;
+    session.select_cell(0, 1);
+    session.start_edit();
+    session.set_edit_draft("22");
+    session.commit_edit().await?;
+
+    assert_eq!(session.state().cells[0][0], "11");
+    assert_eq!(session.state().cells[0][1], "11");
+
+    session.dispatch(Command::BeginReplace).await?;
+    session
+        .dispatch(Command::ReplaceSetQuery("11".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetReplacement("33".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetScope(
+            crate::command::ReplaceScope::Table,
+        ))
+        .await?;
+    let state = session.state();
+    let replace = state.replace.as_ref().expect("replace session");
+    assert_eq!(replace.match_count, 2);
+
+    session.dispatch(Command::ReplaceAll).await?;
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "33");
+    assert_eq!(state.cells[0][1], "33");
+    assert_eq!(state.cells[1][0], "22");
+
+    // One undo restores the whole replace-all.
+    session.dispatch(Command::Undo).await?;
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "11");
+    assert_eq!(state.cells[0][1], "11");
+    assert_eq!(state.cells[1][0], "22");
+    Ok(())
+}
