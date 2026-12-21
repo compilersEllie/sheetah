@@ -1674,6 +1674,20 @@ fn flush_full_connection(sqlite: &mut Connection, memory: &InMemoryBackend) -> R
         .map_err(|error| backend_error("commit sqlite transaction", error))
 }
 
+#[async_trait]
+impl crate::sync::ReplicationSync for SqliteBackend {
+    async fn export_snapshot(&self) -> Result<crate::sync::BackendSnapshot> {
+        crate::sync::export_backend_snapshot(self).await
+    }
+
+    async fn import_snapshot(
+        &mut self,
+        snapshot: crate::sync::BackendSnapshot,
+    ) -> Result<crate::sync::SyncReport> {
+        crate::cached_remote::apply_snapshot_keep_both(self, snapshot).await
+    }
+}
+
 #[cfg(test)]
 #[path = "sqlite_test.rs"]
 mod tests;

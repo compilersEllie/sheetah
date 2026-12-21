@@ -21,6 +21,7 @@ fn backend(name: &str) -> Arc<RwLock<InMemoryBackend>> {
         name: name.to_string(),
         version: "1".to_string(),
         relative_path: PathBuf::from("memory"),
+        connection: None,
     })))
 }
 
@@ -701,6 +702,7 @@ async fn opened_sqlite(path: &std::path::Path) -> Result<SpreadsheetSession> {
         name: "ctx-sqlite".to_string(),
         version: "1".to_string(),
         relative_path: path.to_path_buf(),
+        connection: None,
     }))))
     .await
 }
@@ -936,6 +938,7 @@ fn flush_load_round_trip_holds_after_random_commands() {
                         name: "rt".to_string(),
                         version: "1".to_string(),
                         relative_path: path.clone(),
+                        connection: None,
                     })))
                 };
                 let session = SpreadsheetSession::opened(make()).await.unwrap();

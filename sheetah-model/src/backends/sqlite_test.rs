@@ -13,6 +13,7 @@ fn options(path: &Path) -> BackendOptions {
         name: "local".to_string(),
         version: "0".to_string(),
         relative_path: path.to_path_buf(),
+        connection: None,
     }
 }
 

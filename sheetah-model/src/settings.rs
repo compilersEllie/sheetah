@@ -282,31 +282,7 @@ pub struct BackendConfig {
     pub cache: Option<CacheConfig>,
 }
 
-/// Non-secret connection details for a remote backend. Credentials are external
-/// to the workspace config: the config names where to read them, it does not
-/// contain them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RemoteConnectionConfig {
-    pub host: String,
-    #[serde(default = "default_postgres_port")]
-    pub port: u16,
-    pub database: String,
-    pub user: String,
-    /// Name of the environment variable holding the password/secret.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub password_env: Option<String>,
-    /// TLS/SSL mode name (backend-specific; e.g. Postgres `prefer`/`require`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ssl_mode: Option<String>,
-    /// Free-form backend-specific parameters (no secrets).
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub params: std::collections::BTreeMap<String, String>,
-}
-
-fn default_postgres_port() -> u16 {
-    5432
-}
+pub use crate::backend::RemoteConnectionConfig;
 
 /// How a remote backend synchronizes with its local cache.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -394,7 +370,136 @@ impl BackendConfig {
             name: self.name.clone(),
             version: self.version.clone(),
             relative_path: self.relative_path.clone(),
+            connection: self.connection.clone(),
         }
+    }
+
+    /// True when this config describes a remote/network backend (not a local
+    /// SQLite/memory file backend).
+    pub fn is_remote(&self) -> bool {
+        matches!(self.kind.as_str(), "postgres") || self.connection.is_some()
+    }
+
+    /// True when this backend mount requires a local cache.
+    pub fn requires_local_cache(&self) -> bool {
+        self.is_remote()
+    }
+
+    /// The local cache path to use for this backend, when present.
+    pub fn local_cache_path(&self) -> Option<&Path> {
+        self.cache
+            .as_ref()
+            .and_then(|cache| cache.path.as_deref())
+            .or(Some(self.relative_path.as_path()))
+            .filter(|_| self.requires_local_cache())
+    }
+
+    /// Validate remote/cache config invariants. This does not check secrets by
+    /// value (the config schema has no secret fields); it rejects obviously
+    /// unsafe connection params and missing required remote/cache fields.
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            return Err(settings_error("backend name must not be empty"));
+        }
+        if self.kind.trim().is_empty() {
+            return Err(settings_error(format!(
+                "backend '{}': kind must not be empty",
+                self.name
+            )));
+        }
+        if !self.is_remote() {
+            return Ok(());
+        }
+
+        let connection = self.connection.as_ref().ok_or_else(|| {
+            settings_error(format!(
+                "backend '{}': remote kind '{}' requires a connection config (non-secret reference)",
+                self.name, self.kind
+            ))
+        })?;
+        if connection.host.trim().is_empty() {
+            return Err(settings_error(format!(
+                "backend '{}': remote connection host must not be empty",
+                self.name
+            )));
+        }
+        if connection.database.trim().is_empty() {
+            return Err(settings_error(format!(
+                "backend '{}': remote connection database must not be empty",
+                self.name
+            )));
+        }
+        if connection.user.trim().is_empty() {
+            return Err(settings_error(format!(
+                "backend '{}': remote connection user must not be empty",
+                self.name
+            )));
+        }
+        for key in connection.params.keys() {
+            let lowered = key.to_ascii_lowercase();
+            if matches!(
+                lowered.as_str(),
+                "password" | "pass" | "token" | "secret" | "api_key" | "apikey"
+            ) {
+                return Err(settings_error(format!(
+                    "backend '{}': connection param '{}' looks like a secret; store credentials outside workspace config",
+                    self.name, key
+                )));
+            }
+        }
+
+        let cache = self.cache.as_ref().ok_or_else(|| {
+            settings_error(format!(
+                "backend '{}': remote kind '{}' requires a local SQLite cache config",
+                self.name, self.kind
+            ))
+        })?;
+        if cache.mode != CacheMode::Sqlite {
+            return Err(settings_error(format!(
+                "backend '{}': mounted remotes require cache.mode = \"sqlite\"",
+                self.name
+            )));
+        }
+        let cache_path = cache
+            .path
+            .as_deref()
+            .unwrap_or(self.relative_path.as_path());
+        if cache_path.as_os_str().is_empty() {
+            return Err(settings_error(format!(
+                "backend '{}': remote cache path must not be empty",
+                self.name
+            )));
+        }
+        Ok(())
+    }
+
+    /// For a remote+cached backend, return the local SQLite cache backend config
+    /// that should be mounted as the workspace's working backend. The original
+    /// remote config remains the source of truth for sync metadata.
+    pub fn mounted_cache_backend_config(&self) -> Result<Option<Self>> {
+        if !self.is_remote() {
+            return Ok(None);
+        }
+        self.validate()?;
+        let cache = self.cache.as_ref().ok_or_else(|| {
+            settings_error(format!(
+                "backend '{}': remote backend is missing cache config",
+                self.name
+            ))
+        })?;
+        let path = cache
+            .path
+            .clone()
+            .unwrap_or_else(|| self.relative_path.clone());
+        Ok(Some(Self {
+            name: self.name.clone(),
+            kind: "sqlite".to_string(),
+            version: self.version.clone(),
+            relative_path: path,
+            connection: None,
+            sync: None,
+            cache: None,
+        }))
     }
 }
 
@@ -420,6 +525,22 @@ impl Default for WorkspaceConfig {
 }
 
 impl WorkspaceConfig {
+    /// Validate workspace config invariants (backend names unique, remote
+    /// backends have required cache/connection config, 0..N backends allowed).
+    pub fn validate(&self) -> Result<()> {
+        let mut names = std::collections::BTreeSet::new();
+        for backend in &self.backends {
+            if !names.insert(backend.name.clone()) {
+                return Err(settings_error(format!(
+                    "duplicate backend name '{}'",
+                    backend.name
+                )));
+            }
+            backend.validate()?;
+        }
+        Ok(())
+    }
+
     /// Path of the workspace config (relative to the working directory).
     pub fn path() -> PathBuf {
         PathBuf::from(WORKSPACE_CONFIG_FILE)
@@ -434,8 +555,10 @@ impl WorkspaceConfig {
                 path.display()
             ))
         })?;
-        serde_json::from_str(&source)
-            .map_err(|error| settings_error(format!("{}: {error}", path.display())))
+        let config: Self = serde_json::from_str(&source)
+            .map_err(|error| settings_error(format!("{}: {error}", path.display())))?;
+        config.validate()?;
+        Ok(config)
     }
 
     /// Load the workspace config at `path`, or the local default when the file

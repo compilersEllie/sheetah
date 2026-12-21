@@ -329,6 +329,17 @@ impl NoteLink {
     }
 }
 
+/// A Markdown heading extracted from a note body.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NoteHeading {
+    /// Heading level (1-6).
+    pub level: u8,
+    /// Plain heading text.
+    pub text: String,
+    /// 0-based line index in the full note source (including frontmatter).
+    pub line: usize,
+}
+
 /// Read-only view of a note source string.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParsedNote {
@@ -337,6 +348,8 @@ pub struct ParsedNote {
     pub source: String,
     pub body: String,
     pub links: Vec<NoteLink>,
+    /// Markdown headings in source order.
+    pub headings: Vec<NoteHeading>,
     /// Table references parsed from embeds, `sheetah:` links and fenced blocks.
     pub table_references: Vec<crate::reference::TableReference>,
 }
@@ -400,6 +413,7 @@ pub fn parse_note(raw_name: impl AsRef<str>, source: &str) -> Result<ParsedNote>
         source: source.to_owned(),
         body: body.to_owned(),
         links,
+        headings: Vec::new(),
         table_references: crate::reference::parse_table_references(source),
     })
 }
