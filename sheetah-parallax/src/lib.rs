@@ -5771,6 +5771,13 @@ impl Demo {
             .workspace
             .notes()
             .with_state(|state| state.search_mode.is_some());
+        let note_status = if matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))) {
+            let source = self.workspace.notes().state().displayed_source().to_string();
+            let (chars, line_count) = note_counts(&source);
+            format!("{chars} chars · {line_count} lines")
+        } else {
+            String::new()
+        };
 
         let tree: Vec<AnyElement> = rows
             .into_iter()
@@ -5946,6 +5953,14 @@ impl Demo {
                             })),
                     ),
             )
+            .when(!note_status.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().colors.muted_foreground)
+                        .child(note_status.clone()),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -7436,18 +7451,6 @@ impl Render for Demo {
             || self.palette_flow.is_some()
             || note_search_active
             || tag_filter_editing;
-        let note_status = if note_active {
-            let source = self
-                .workspace
-                .notes()
-                .state()
-                .displayed_source()
-                .to_string();
-            let (chars, line_count) = note_counts(&source);
-            format!("{chars} chars · {line_count} lines")
-        } else {
-            String::new()
-        };
         let content = match self.tabs.get(self.active_tab) {
             Some(Pane::Note(_)) => self.notes_tab(window, cx),
             Some(Pane::Sheet(_)) => self.sheet_tab(cx),
@@ -7569,13 +7572,6 @@ impl Render for Demo {
                                         cx.notify();
                                     })),
                             )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(colors.muted_foreground)
-                                    .overflow_hidden()
-                                    .child(note_status),
-                            ),
                     )
                     // Right: new + commands.
                     .child(
