@@ -3859,7 +3859,11 @@ impl Demo {
         };
         self.palette_flow = Some(PaletteFlow {
             id: "rename-entry".to_string(),
-            title: "Rename".to_string(),
+            title: sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_RENAME,
+            )
+            .to_string(),
             prompt: "Rename to".to_string(),
             options: Vec::new(),
             answers: vec![source],
@@ -5984,7 +5988,14 @@ impl Demo {
                     .child(
                         Button::new("note-search-open")
                             .size(ControlSize::Small)
-                            .child(if note_search_active { "Close" } else { "Open" })
+                            .child(if note_search_active {
+                                sheetah_model::frontend::i18n::t(
+                                    "en",
+                                    sheetah_model::frontend::i18n::keys::UI_CLOSE,
+                                )
+                            } else {
+                                "Open"
+                            })
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 if this
                                     .workspace
@@ -6124,7 +6135,10 @@ impl Demo {
                     Some(RenameTarget::Sheet(_)) => "Rename sheet",
                     Some(RenameTarget::Directory(_)) => "Rename folder",
                     Some(RenameTarget::File(_)) => "Rename file",
-                    None => "Rename",
+                    None => sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_RENAME,
+                    ),
                 };
                 menu.child(div().text_sm().child(heading)).child(
                     div()

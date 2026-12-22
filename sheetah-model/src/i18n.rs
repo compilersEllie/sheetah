@@ -149,6 +149,20 @@ pub mod keys {
     pub const MODEL_SEARCH_QUICK_SWITCH_PLACEHOLDER: &str = "model.search.quick_switch_placeholder";
     pub const MODEL_NOTE_DEFAULT: &str = "model.note.default";
     pub const MODEL_CELL_EMPTY: &str = "model.cell.empty";
+    pub const UI_SETTINGS: &str = "ui.settings";
+    pub const UI_FILES: &str = "ui.files";
+    pub const UI_NOTES: &str = "ui.notes";
+    pub const UI_TABLES: &str = "ui.tables";
+    pub const UI_SAVE: &str = "ui.save";
+    pub const UI_CANCEL: &str = "ui.cancel";
+    pub const UI_RECORD: &str = "ui.record";
+    pub const UI_SEARCH: &str = "ui.search";
+    pub const UI_CLOSE: &str = "ui.close";
+    pub const UI_DELETE: &str = "ui.delete";
+    pub const UI_RENAME: &str = "ui.rename";
+    pub const UI_OPEN: &str = "ui.open";
+    pub const UI_BACK: &str = "ui.back";
+    pub const UI_NEW_NOTE: &str = "ui.new_note";
     pub const STATUS_READY: &str = "status.ready";
     pub const STATUS_SAVED: &str = "status.saved";
     pub const STATUS_NOTES_VAULT_UNCHANGED: &str = "status.notes_vault_unchanged";
@@ -203,6 +217,20 @@ pub mod keys {
         MODEL_SEARCH_QUICK_SWITCH_PLACEHOLDER,
         MODEL_NOTE_DEFAULT,
         MODEL_CELL_EMPTY,
+        UI_SETTINGS,
+        UI_FILES,
+        UI_NOTES,
+        UI_TABLES,
+        UI_SAVE,
+        UI_CANCEL,
+        UI_RECORD,
+        UI_SEARCH,
+        UI_CLOSE,
+        UI_DELETE,
+        UI_RENAME,
+        UI_OPEN,
+        UI_BACK,
+        UI_NEW_NOTE,
         STATUS_READY,
         STATUS_SAVED,
         STATUS_NOTES_VAULT_UNCHANGED,

@@ -123,5 +123,11 @@
   "flow.replace.confirm.title": "Replace all",
   "flow.replace.confirm.prompt": "Replace all matches? (yes/no)",
   "flow.workspace.create.title": "Create workspace",
-  "flow.workspace.create.prompt": "Workspace directory"
+  "flow.workspace.create.prompt": "Workspace directory",
+  "ui.close": "Close",
+  "ui.delete": "Delete",
+  "ui.rename": "Rename",
+  "ui.open": "Open",
+  "ui.back": "Back",
+  "ui.new_note": "New note"
 }

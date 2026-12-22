@@ -4361,7 +4361,10 @@ impl SheetahApp {
                     .child(ghost_button(
                         theme,
                         "replace-close",
-                        "Close",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_CLOSE,
+                        ),
                         cx.listener(|this: &mut Self, _, _, cx| {
                             this.run_command(Command::ReplaceClose, cx);
                         }),
@@ -4431,7 +4434,10 @@ impl SheetahApp {
                                     ))
                                     .child(icon_button(
                                         &theme,
-                                        "Delete",
+                                        sheetah_model::frontend::i18n::t(
+                                            "en",
+                                            sheetah_model::frontend::i18n::keys::UI_DELETE,
+                                        ),
                                         Some(IconName::Trash),
                                         cx.listener(|this: &mut Self, _, _, cx| {
                                             this.delete_selected_note(cx);
@@ -5384,7 +5390,10 @@ impl SheetahApp {
                 .child(div().child("Trash"))
                 .child(icon_button(
                     theme,
-                    "Close",
+                    sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_CLOSE,
+                    ),
                     None,
                     cx.listener(|this: &mut Self, _, _, cx| this.hide_notes_trash(cx)),
                 ))
