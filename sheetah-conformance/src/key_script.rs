@@ -109,6 +109,75 @@ pub fn palette_navigation_script_expected_commands() -> Vec<Command> {
     ]
 }
 
+/// Column editor mode key interactions (keymappable in mode).
+pub fn column_editor_script_keys() -> Vec<Key> {
+    vec![
+        Key::char('e'),
+        Key::char('A'),
+        Key::Backspace,
+        Key::Delete,
+        Key::Down,
+        Key::Up,
+        Key::Enter,
+    ]
+}
+
+pub fn column_editor_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::BeginColumnEditor,
+        Command::InsertText("A".to_string()),
+        Command::Backspace,
+        Command::DeleteForward,
+        Command::CycleColumnKind(1),
+        Command::CycleColumnKind(-1),
+        Command::Commit,
+    ]
+}
+
+/// Tag filter mode key interactions.
+pub fn tag_filter_script_keys() -> Vec<Key> {
+    vec![
+        Key::char('t'),
+        Key::char('s'),
+        Key::Backspace,
+        Key::char('x'),
+        Key::Enter,
+    ]
+}
+
+pub fn tag_filter_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::BeginTagFilter,
+        Command::InsertText("s".to_string()),
+        Command::Backspace,
+        Command::InsertText("x".to_string()),
+        Command::Commit,
+    ]
+}
+
+/// Editing mode key interactions (backspace/deleteforward/commit).
+pub fn editing_keys_script_keys() -> Vec<Key> {
+    vec![
+        Key::Enter,
+        Key::char('1'),
+        Key::char('2'),
+        Key::Backspace,
+        Key::Delete,
+        Key::Enter,
+    ]
+}
+
+pub fn editing_keys_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::StartEdit,
+        Command::InsertText("1".to_string()),
+        Command::InsertText("2".to_string()),
+        Command::Backspace,
+        Command::DeleteForward,
+        Command::Commit,
+    ]
+}
+
 /// All canonical spreadsheet key scripts that every key-driven shell adapter
 /// should consume. Each script starts from a fresh default workspace in grid mode.
 pub fn canonical_scripts() -> Vec<NamedKeyScript> {
@@ -162,6 +231,21 @@ pub fn canonical_scripts() -> Vec<NamedKeyScript> {
             name: "palette_navigation",
             keys: palette_navigation_script_keys(),
             expected_commands: palette_navigation_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "column_editor",
+            keys: column_editor_script_keys(),
+            expected_commands: column_editor_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "tag_filter",
+            keys: tag_filter_script_keys(),
+            expected_commands: tag_filter_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "editing_keys",
+            keys: editing_keys_script_keys(),
+            expected_commands: editing_keys_script_expected_commands(),
         },
     ]
 }

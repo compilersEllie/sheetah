@@ -1,0 +1,7 @@
+00 key=Text("e") cmd=BeginColumnEditor outcome=Continue mode=ColumnEditor editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+01 key=Text("A") cmd=InsertText("A") outcome=Continue mode=ColumnEditor editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+02 key=Backspace cmd=Backspace outcome=Continue mode=ColumnEditor editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+03 key=Delete cmd=DeleteForward outcome=Continue mode=ColumnEditor editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+04 key=Down cmd=CycleColumnKind(1) outcome=Continue mode=ColumnEditor editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+05 key=Up cmd=CycleColumnKind(-1) outcome=Continue mode=ColumnEditor editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+06 key=Enter cmd=Commit outcome=Continue mode=Grid editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)

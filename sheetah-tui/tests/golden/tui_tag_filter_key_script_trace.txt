@@ -1,0 +1,5 @@
+00 key=Text("t") cmd=BeginTagFilter outcome=Continue mode=Grid editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+01 key=Text("s") cmd=InsertText("s") outcome=Continue mode=Grid editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+02 key=Backspace cmd=Backspace outcome=Continue mode=Grid editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+03 key=Text("x") cmd=InsertText("x") outcome=Continue mode=Grid editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+04 key=Enter cmd=Commit outcome=Continue mode=Grid editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)

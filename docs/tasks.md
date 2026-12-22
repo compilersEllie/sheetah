@@ -83,8 +83,8 @@ Detail: [`contract_plan.md`](contract_plan.md),
       native key translation + shared keybinding resolve/dispatch and assert
       command sequences plus shared command-trace goldens (`sheetah-conformance`
       golden traces for grid/cell-edit/rename/filter/sort/structural_edit/
-      navigation/delete_table/prompt_cancel/palette_navigation and modifier
-      undo/redo). Notes key-script golden is also consumed by TUI/GPUI/Parallax
+      navigation/delete_table/prompt_cancel/palette_navigation/column_editor/
+      tag_filter/editing_keys and modifier undo/redo). Notes key-script golden is also consumed by TUI/GPUI/Parallax
       adapter tests via the shared notes runner. A synthetic model-level
       command-coverage test dispatches every spreadsheet `Command` variant
       (`sheetah-conformance/tests/command_coverage.rs`); synthesized command-
