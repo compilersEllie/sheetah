@@ -6037,7 +6037,6 @@ impl Demo {
                             ),
                     ),
             )
-            .child(self.render_workspace_tree(cx))
             .child(
                 div()
                     .flex()
@@ -6123,18 +6122,6 @@ impl Demo {
                                 ),
                         )
                     })
-                    .when(
-                        !tag_filter_editing && tag_filter_active.is_none(),
-                        |block| {
-                            let label = if tag_filter_draft.is_empty() {
-                                "No tag filter".to_string()
-                            } else {
-                                format!("Draft: {}", tag_filter_draft)
-                            };
-                            let _ = label;
-                            block
-                        },
-                    )
                     .when(tag_filter_active.is_some(), |block| {
                         let label = tag_filter_active
                             .as_ref()
@@ -6185,15 +6172,21 @@ impl Demo {
                     ),
             )
             .child(
-                ScrollView::new("file-tree")
+                ScrollView::new("sidebar-tree")
                     .flex_1()
                     .min_h_0()
-                    .child(div().flex().flex_col().children(tree)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(self.render_workspace_tree(cx))
+                            .children(tree)
+                            .when(matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))), |panel| {
+                                let state = self.workspace.notes().state();
+                                panel.child(self.notes_trash_section(&state, cx))
+                            }),
+                    ),
             )
-            .when(matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))), |panel| {
-                let state = self.workspace.notes().state();
-                panel.child(self.notes_trash_section(&state, cx))
-            })
             .child(div().h(px(1.)).bg(cx.theme().colors.border))
             .when(!conversion_errors.is_empty(), |menu| {
                 let count = conversion_errors.len();
