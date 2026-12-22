@@ -5771,13 +5771,6 @@ impl Demo {
             .workspace
             .notes()
             .with_state(|state| state.search_mode.is_some());
-        let note_status = if matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))) {
-            let source = self.workspace.notes().state().displayed_source().to_string();
-            let (chars, line_count) = note_counts(&source);
-            format!("{chars} chars · {line_count} lines")
-        } else {
-            String::new()
-        };
 
         let tree: Vec<AnyElement> = rows
             .into_iter()
@@ -5953,12 +5946,40 @@ impl Demo {
                             })),
                     ),
             )
-            .when(!note_status.is_empty(), |panel| {
+            .when(matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))), |panel| {
+                let (bookmarked, pinned) = self.workspace.notes().with_state(|state| {
+                    state
+                        .selected
+                        .as_ref()
+                        .map(|id| (state.is_bookmarked(&id.uid), state.is_pinned(&id.uid)))
+                        .unwrap_or((false, false))
+                });
                 panel.child(
                     div()
-                        .text_xs()
-                        .text_color(cx.theme().colors.muted_foreground)
-                        .child(note_status.clone()),
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("random-note")
+                                .size(ControlSize::Small)
+                                .variant(ButtonVariant::Ghost)
+                                .child(icon("dice", cx))
+                                .on_click(cx.listener(|this, _, _window, cx| this.random_note(cx))),
+                        )
+                        .child(
+                            Button::new("toggle-bookmark")
+                                .size(ControlSize::Small)
+                                .variant(if bookmarked { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                                .child(icon("bookmark", cx))
+                                .on_click(cx.listener(|this, _, _window, cx| this.toggle_bookmark(cx))),
+                        )
+                        .child(
+                            Button::new("toggle-pin")
+                                .size(ControlSize::Small)
+                                .variant(if pinned { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                                .child(icon("pin", cx))
+                                .on_click(cx.listener(|this, _, _window, cx| this.toggle_pin(cx))),
+                        ),
                 )
             })
             .child(
@@ -7572,6 +7593,19 @@ impl Render for Demo {
                                         cx.notify();
                                     })),
                             )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(colors.muted_foreground)
+                                    .overflow_hidden()
+                                    .child(if note_active {
+                                        let source = self.workspace.notes().state().displayed_source().to_string();
+                                        let (chars, line_count) = note_counts(&source);
+                                        format!("{chars} chars · {line_count} lines")
+                                    } else {
+                                        String::new()
+                                    }),
+                            ),
                     )
                     // Right: new + commands.
                     .child(
@@ -7597,48 +7631,7 @@ impl Render for Demo {
                                         this.create_table_now(cx)
                                     })),
                             )
-                            .when(note_active, |row| {
-                                let (bookmarked, pinned) = self.workspace.notes().with_state(|state| {
-                                    state
-                                        .selected
-                                        .as_ref()
-                                        .map(|id| (state.is_bookmarked(&id.uid), state.is_pinned(&id.uid)))
-                                        .unwrap_or((false, false))
-                                });
-                                row.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            Button::new("random-note")
-                                                .size(ControlSize::Small)
-                                                .variant(ButtonVariant::Ghost)
-                                                .child(icon("dice", cx))
-                                                .on_click(cx.listener(|this, _, _window, cx| {
-                                                    this.random_note(cx)
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("toggle-bookmark")
-                                                .size(ControlSize::Small)
-                                                .variant(if bookmarked { ButtonVariant::Primary } else { ButtonVariant::Ghost })
-                                                .child(icon("bookmark", cx))
-                                                .on_click(cx.listener(|this, _, _window, cx| {
-                                                    this.toggle_bookmark(cx)
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("toggle-pin")
-                                                .size(ControlSize::Small)
-                                                .variant(if pinned { ButtonVariant::Primary } else { ButtonVariant::Ghost })
-                                                .child(icon("pin", cx))
-                                                .on_click(cx.listener(|this, _, _window, cx| {
-                                                    this.toggle_pin(cx)
-                                                })),
-                                        ),
-                                )
-                            })
+
 
                             .child(
                                 Button::new("palette")
