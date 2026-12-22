@@ -129,5 +129,6 @@
   "ui.rename": "Rename",
   "ui.open": "Open",
   "ui.back": "Back",
-  "ui.new_note": "New note"
+  "ui.new_note": "New note",
+  "status.replaced_occurrences": "replaced {occurrences} occurrence(s) in {cells} cell(s)"
 }

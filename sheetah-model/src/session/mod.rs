@@ -4261,7 +4261,14 @@ impl SpreadsheetSession {
             };
         });
         Ok(if skipped == 0 {
-            format!("replaced {replaced_occurrences} occurrence(s) in {replaced_cells} cell(s)")
+            crate::i18n::tf(
+                "en",
+                crate::i18n::keys::STATUS_REPLACED_OCCURRENCES,
+                &[
+                    ("occurrences", &replaced_occurrences.to_string()),
+                    ("cells", &replaced_cells.to_string()),
+                ],
+            )
         } else {
             format!(
                 "replaced {replaced_occurrences} occurrence(s) in {replaced_cells} cell(s), skipped {skipped}: {}",

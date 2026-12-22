@@ -172,6 +172,7 @@ pub mod keys {
     pub const STATUS_REPLACE_NO_MORE_MATCHES: &str = "status.replace_no_more_matches";
     pub const STATUS_REPLACE_NO_MATCHES: &str = "status.replace_no_matches";
     pub const STATUS_REPLACE_MATCH_SELECTED: &str = "status.replace_match_selected";
+    pub const STATUS_REPLACED_OCCURRENCES: &str = "status.replaced_occurrences";
     pub const ERROR_VIEW_NAME_EMPTY: &str = "error.view_name_empty";
     pub const ERROR_NAME_RESERVED: &str = "error.name_reserved";
     pub const ERROR_VIEW_NAME_EXISTS: &str = "error.view_name_exists";
@@ -240,6 +241,7 @@ pub mod keys {
         STATUS_REPLACE_NO_MORE_MATCHES,
         STATUS_REPLACE_NO_MATCHES,
         STATUS_REPLACE_MATCH_SELECTED,
+        STATUS_REPLACED_OCCURRENCES,
         ERROR_VIEW_NAME_EMPTY,
         ERROR_NAME_RESERVED,
         ERROR_VIEW_NAME_EXISTS,
