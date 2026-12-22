@@ -6190,6 +6190,10 @@ impl Demo {
                     .min_h_0()
                     .child(div().flex().flex_col().children(tree)),
             )
+            .when(matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))), |panel| {
+                let state = self.workspace.notes().state();
+                panel.child(self.notes_trash_section(&state, cx))
+            })
             .child(div().h(px(1.)).bg(cx.theme().colors.border))
             .when(!conversion_errors.is_empty(), |menu| {
                 let count = conversion_errors.len();
