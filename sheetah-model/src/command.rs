@@ -654,7 +654,7 @@ pub struct CommandStep {
     /// The flow this step belongs to (`table.export`, ...).
     pub flow_id: &'static str,
     /// Short heading shown above the prompt.
-    pub title: &'static str,
+    pub title: String,
     /// The current question.
     pub prompt: String,
     /// Typed text: the free-text answer, or the filter over `options`.
@@ -736,14 +736,14 @@ fn table_step_options(state: &SpreadsheetState) -> Vec<StepOption> {
 pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep> {
     fn step(
         flow_id: &'static str,
-        title: &'static str,
+        title: &str,
         prompt: &str,
         options: Vec<StepOption>,
         free_text: bool,
     ) -> CommandStep {
         CommandStep {
             flow_id,
-            title,
+            title: title.to_string(),
             prompt: prompt.to_string(),
             draft: String::new(),
             answers: Vec::new(),
@@ -756,8 +756,8 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
     match id {
         "table.new-named" => Some(step(
             "table.new-named",
-            "New named table",
-            "Table name",
+            crate::i18n::t("en", "flow.table.new-named.title"),
+            crate::i18n::t("en", "flow.table.new-named.prompt"),
             Vec::new(),
             true,
         )),
@@ -787,8 +787,8 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
         }
         "table.search" => Some(step(
             "table.search",
-            "Search cells",
-            "Search (/regex/ supported)",
+            crate::i18n::t("en", "flow.table.search.title"),
+            crate::i18n::t("en", "flow.table.search.prompt"),
             Vec::new(),
             true,
         )),
@@ -883,8 +883,8 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
         }
         "notes.migrate" => Some(step(
             "notes.migrate",
-            "Migrate notes",
-            "Copy or move notes?",
+            crate::i18n::t("en", "flow.notes.migrate.title"),
+            crate::i18n::t("en", "flow.notes.migrate.prompt"),
             vec![
                 StepOption {
                     label: "Copy (keep source)".to_string(),
@@ -899,8 +899,8 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
         )),
         "notes.choose_vault" => Some(step(
             "notes.choose_vault",
-            "Choose notes vault",
-            "Vault path or content:// URI",
+            crate::i18n::t("en", "flow.notes.choose_vault.title"),
+            crate::i18n::t("en", "flow.notes.choose_vault.prompt"),
             Vec::new(),
             true,
         )),
@@ -928,8 +928,8 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
         }
         "keybindings.lookup" => Some(step(
             "keybindings.lookup",
-            "Look up keybinding",
-            "Look up by",
+            crate::i18n::t("en", "flow.keybindings.lookup.title"),
+            crate::i18n::t("en", "flow.keybindings.lookup.prompt"),
             vec![
                 StepOption {
                     label: "Command (show its hotkey)".to_string(),
@@ -944,8 +944,8 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
         )),
         "keybindings.set" => Some(step(
             "keybindings.set",
-            "Set keybinding",
-            "Scope",
+            crate::i18n::t("en", "flow.keybindings.set.title"),
+            crate::i18n::t("en", "flow.keybindings.set.prompt"),
             vec![
                 StepOption {
                     label: "Grid".to_string(),
@@ -960,8 +960,8 @@ pub fn multi_step_flow(id: &str, state: &SpreadsheetState) -> Option<CommandStep
         )),
         "workspace.create" => Some(CommandStep {
             flow_id: "workspace.create",
-            title: "Create workspace",
-            prompt: "Workspace directory".to_string(),
+            title: crate::i18n::t("en", "flow.workspace.create.title").to_string(),
+            prompt: crate::i18n::t("en", "flow.workspace.create.prompt").to_string(),
             draft: String::new(),
             answers: Vec::new(),
             options: Vec::new(),
@@ -1074,7 +1074,7 @@ pub fn next_command_step(
     ) -> CommandStep {
         CommandStep {
             flow_id,
-            title,
+            title: title.to_string(),
             prompt: prompt.to_string(),
             draft: String::new(),
             answers,
@@ -1107,8 +1107,8 @@ pub fn next_command_step(
         )),
         "backend.add" if answers.len() == 1 => Some(follow(
             "backend.add",
-            "Add backend",
-            "Backend name",
+            crate::i18n::t("en", "flow.backend.add.title"),
+            crate::i18n::t("en", "flow.backend.add.prompt"),
             answers,
             Vec::new(),
             true,

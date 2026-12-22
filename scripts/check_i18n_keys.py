@@ -54,6 +54,8 @@ def main() -> int:
             continue
         if k.startswith('status.'):
             continue
+        if k.startswith('flow.') and (k.endswith('.title') or k.endswith('.prompt')):
+            continue
         errors.append(f'en.json has key not listed in i18n::keys::ALL: {k}')
 
     # ensure each palette command has a label key

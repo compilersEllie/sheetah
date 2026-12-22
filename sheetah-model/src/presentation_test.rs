@@ -221,7 +221,7 @@ fn shell_chrome_strings_are_shared() {
     assert_eq!(command_step_signature(&state), None);
     state.command_step = Some(CommandStep {
         flow_id: "table.export",
-        title: "Export",
+        title: "Export".to_string(),
         prompt: "Path".to_string(),
         draft: String::new(),
         answers: vec!["Sheet1".to_string()],
