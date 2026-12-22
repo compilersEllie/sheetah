@@ -299,15 +299,6 @@ const LINE_SENTINEL: &str = "\u{200b}";
 
 /// Whether a pretty link destination is an internal note link a tap should
 /// follow (external URLs and table references are not note follows).
-fn note_marker(bookmarked: bool, pinned: bool) -> &'static str {
-    match (bookmarked, pinned) {
-        (true, true) => "★ ",
-        (true, false) => "☆ ",
-        (false, true) => "↑ ",
-        (false, false) => "",
-    }
-}
-
 fn open_note_names(panes: &[Pane]) -> Vec<String> {
     panes
         .iter()
@@ -5778,22 +5769,6 @@ impl Demo {
             .notes()
             .with_state(|state| state.search_mode.is_some());
 
-        let note_markers: std::collections::BTreeMap<String, String> =
-            self.workspace.notes().with_state(|state| {
-                state
-                    .notes
-                    .iter()
-                    .filter_map(|n| {
-                        let marker =
-                            note_marker(state.is_bookmarked(&n.id.uid), state.is_pinned(&n.id.uid));
-                        if marker.is_empty() {
-                            return None;
-                        }
-                        Some((n.id.as_str().to_owned(), marker.to_owned()))
-                    })
-                    .collect()
-            });
-
         let tree: Vec<AnyElement> = rows
             .into_iter()
             .enumerate()
@@ -5808,13 +5783,6 @@ impl Demo {
                 let path = row.path;
                 let rename_path = path.clone();
                 let delete_path = path.clone();
-                let label = path_label(&self.tree, &path);
-                let note_marker = match activation_for_label(&label) {
-                    TreeActivation::Note(name) => {
-                        note_markers.get(&name).cloned().unwrap_or_default()
-                    }
-                    _ => String::new(),
-                };
                 div()
                     .flex()
                     .items_center()
@@ -5829,7 +5797,7 @@ impl Demo {
                         div()
                             .flex_1()
                             .text_sm()
-                            .child(format!("{note_marker}{}", row.name.clone())),
+                            .child(row.name.clone()),
                     )
                     // Rename + delete only on the last-tapped (focused) entry.
                     .when(is_entry_selected, |line| {
@@ -7631,11 +7599,18 @@ impl Render for Demo {
                                     })),
                             )
                             .when(note_active, |row| {
+                                let (bookmarked, pinned) = self.workspace.notes().with_state(|state| {
+                                    state
+                                        .selected
+                                        .as_ref()
+                                        .map(|id| (state.is_bookmarked(&id.uid), state.is_pinned(&id.uid)))
+                                        .unwrap_or((false, false))
+                                });
                                 row.child(
                                     Button::new("random-note")
                                         .size(ControlSize::Small)
                                         .variant(ButtonVariant::Ghost)
-                                        .child("🎲")
+                                        .child(icon("dice", cx))
                                         .on_click(
                                             cx.listener(|this, _, _window, cx| {
                                                 this.random_note(cx)
@@ -7645,8 +7620,8 @@ impl Render for Demo {
                                 .child(
                                     Button::new("toggle-bookmark")
                                         .size(ControlSize::Small)
-                                        .variant(ButtonVariant::Ghost)
-                                        .child("☆")
+                                        .variant(if bookmarked { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                                        .child(icon("bookmark", cx))
                                         .on_click(cx.listener(|this, _, _window, cx| {
                                             this.toggle_bookmark(cx)
                                         })),
@@ -7654,8 +7629,8 @@ impl Render for Demo {
                                 .child(
                                     Button::new("toggle-pin")
                                         .size(ControlSize::Small)
-                                        .variant(ButtonVariant::Ghost)
-                                        .child("↑")
+                                        .variant(if pinned { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                                        .child(icon("pin", cx))
                                         .on_click(
                                             cx.listener(|this, _, _window, cx| this.toggle_pin(cx)),
                                         ),
