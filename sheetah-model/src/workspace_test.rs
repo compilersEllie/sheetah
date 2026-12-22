@@ -824,6 +824,7 @@ async fn config_round_trips_live_backends() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "backend-sqlite")]
 #[tokio::test]
 async fn open_config_mounts_remote_postgres_via_local_sqlite_cache() -> Result<()> {
     use crate::settings::{
@@ -977,6 +978,7 @@ fn workspace_config_rejects_secret_connection_params() {
     assert!(err.to_string().contains("looks like a secret"));
 }
 
+#[cfg(feature = "backend-sqlite")]
 #[tokio::test]
 async fn remote_mount_pull_from_replication_sync_remote() -> Result<()> {
     use crate::backend::BackendOptions;
