@@ -4768,7 +4768,6 @@ impl Demo {
                 );
             }
         }
-        rows.push(self.notes_trash_section(&state, cx));
         if source.is_empty() {
             if cursor_line == Some(0) {
                 let colors = cx.theme().colors;
