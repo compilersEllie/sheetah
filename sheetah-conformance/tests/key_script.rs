@@ -280,7 +280,8 @@ async fn canonical_scripts_match_expected_commands_and_have_names() {
             "palette_navigation",
             "column_editor",
             "tag_filter",
-            "editing_keys"
+            "editing_keys",
+            "palette_run"
         ]
     );
     for script in &scripts {
@@ -413,6 +414,26 @@ async fn editing_keys_key_script_trace_matches_golden() {
         .find(|s| s.name == "editing_keys")
         .expect("editing_keys script");
     assert_script_trace_golden(&script).await;
+}
+
+#[tokio::test]
+async fn palette_run_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "palette_run")
+        .expect("palette_run script");
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+    let trace = run_key_script(&session, &settings, &script.keys).await;
+    let commands: Vec<Option<Command>> = trace.iter().map(|step| step.command.clone()).collect();
+    let expected: Vec<Option<Command>> =
+        script.expected_commands.iter().cloned().map(Some).collect();
+    assert_eq!(commands, expected, "command mismatch for {}", script.name);
+    let actual = sheetah_conformance::key_script::format_trace(&trace);
+    assert_trace_golden(&format!("{}_key_script_trace.txt", script.name), &actual);
+    assert_eq!(session.state().status, "no keybinding conflicts");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]

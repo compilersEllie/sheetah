@@ -178,6 +178,39 @@ pub fn editing_keys_script_expected_commands() -> Vec<Command> {
     ]
 }
 
+/// Deterministic palette run: filter to a unique entry, then Enter to run it.
+pub fn palette_run_script_keys() -> Vec<Key> {
+    vec![
+        Key::char(':'),
+        Key::char('c'),
+        Key::char('o'),
+        Key::char('n'),
+        Key::char('f'),
+        Key::char('l'),
+        Key::char('i'),
+        Key::char('c'),
+        Key::char('t'),
+        Key::char('s'),
+        Key::Enter,
+    ]
+}
+
+pub fn palette_run_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::BeginCommandPalette,
+        Command::InsertText("c".to_string()),
+        Command::InsertText("o".to_string()),
+        Command::InsertText("n".to_string()),
+        Command::InsertText("f".to_string()),
+        Command::InsertText("l".to_string()),
+        Command::InsertText("i".to_string()),
+        Command::InsertText("c".to_string()),
+        Command::InsertText("t".to_string()),
+        Command::InsertText("s".to_string()),
+        Command::Commit,
+    ]
+}
+
 /// All canonical spreadsheet key scripts that every key-driven shell adapter
 /// should consume. Each script starts from a fresh default workspace in grid mode.
 pub fn canonical_scripts() -> Vec<NamedKeyScript> {
@@ -246,6 +279,11 @@ pub fn canonical_scripts() -> Vec<NamedKeyScript> {
             name: "editing_keys",
             keys: editing_keys_script_keys(),
             expected_commands: editing_keys_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "palette_run",
+            keys: palette_run_script_keys(),
+            expected_commands: palette_run_script_expected_commands(),
         },
     ]
 }
