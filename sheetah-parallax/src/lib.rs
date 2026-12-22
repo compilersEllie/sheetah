@@ -3314,7 +3314,6 @@ impl Demo {
         use parallax::gpui::{InteractiveElement, IntoElement, ParentElement, Styled, div, px};
         let rows = self.tree_view.rows().to_vec();
         let mut out = div().flex().flex_col().gap_1();
-        out = out.child(div().text_xs().child("Workspace tree"));
         for (ix, row) in rows.iter().enumerate() {
             let Some(node) = self.workspace.tree().node(&row.id).cloned() else {
                 continue;
