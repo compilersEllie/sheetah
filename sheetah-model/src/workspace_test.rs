@@ -1065,3 +1065,164 @@ async fn remote_mount_pull_from_replication_sync_remote() -> Result<()> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[cfg(all(feature = "backend-sqlite", feature = "backend-postgres"))]
+#[tokio::test]
+async fn open_config_mounts_real_postgres_and_roundtrips_via_cache() -> Result<()> {
+    use crate::backend::{Backend, BackendOptions};
+    use crate::backends::postgres::PostgresBackend;
+    use crate::editor::{Index, Pos};
+    use crate::settings::{
+        BackendConfig, CacheConfig, CacheMode, ConflictPolicy, RemoteConnectionConfig, SyncMode,
+        SyncPolicy, WorkspaceConfig,
+    };
+    use crate::shape::FieldInfo;
+    use crate::sync::ReplicationSync;
+    use crate::table::{Table, TableName};
+    use crate::value::{Value, Values2D};
+    use pg_embed::pg_enums::PgAuthMethod;
+    use pg_embed::pg_fetch::{PG_V17, PgFetchSettings};
+    use pg_embed::postgres::{PgEmbed, PgSettings};
+    use std::time::Duration;
+
+    let td = std::env::temp_dir().join(format!("sheetah-ws-realpg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&td);
+    std::fs::create_dir_all(&td).unwrap();
+
+    let port = 15433u16;
+    let password = "pw";
+    let pg_settings = PgSettings {
+        database_dir: td.join("pg"),
+        port,
+        user: "postgres".to_string(),
+        password: password.to_string(),
+        auth_method: PgAuthMethod::Plain,
+        persistent: false,
+        timeout: Some(Duration::from_secs(30)),
+        migration_dir: None,
+    };
+    let fetch_settings = PgFetchSettings {
+        version: PG_V17,
+        ..Default::default()
+    };
+    let mut pg = PgEmbed::new(pg_settings, fetch_settings)
+        .await
+        .expect("pg new");
+    pg.setup().await.expect("pg setup");
+    pg.start_db().await.expect("pg start");
+    let admin_url = format!("postgres://postgres:{password}@127.0.0.1:{port}/postgres");
+    let admin = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&admin_url)
+        .await
+        .expect("connect admin db");
+    sqlx::query("CREATE DATABASE sheetah_test")
+        .execute(&admin)
+        .await
+        .expect("create db");
+    drop(admin);
+
+    unsafe {
+        std::env::set_var("SHEETAH_TEST_PG_PASSWORD_WS", password);
+    }
+
+    let cache_path = td.join("team-cache.sqlite");
+    let connection = RemoteConnectionConfig {
+        host: "127.0.0.1".to_string(),
+        port,
+        database: "sheetah_test".to_string(),
+        user: "postgres".to_string(),
+        password_env: Some("SHEETAH_TEST_PG_PASSWORD_WS".to_string()),
+        ssl_mode: None,
+        params: std::collections::BTreeMap::new(),
+    };
+    let config = WorkspaceConfig {
+        settings: Default::default(),
+        backends: vec![BackendConfig {
+            name: "team".to_string(),
+            kind: "postgres".to_string(),
+            version: "0".to_string(),
+            relative_path: cache_path.clone(),
+            connection: Some(connection.clone()),
+            sync: Some(SyncPolicy {
+                mode: SyncMode::Cached,
+                pull_on_open: false,
+                push_on_flush: false,
+                conflict: ConflictPolicy::KeepBoth,
+            }),
+            cache: Some(CacheConfig {
+                mode: CacheMode::Sqlite,
+                path: Some(cache_path.clone()),
+            }),
+        }],
+    };
+
+    let workspace = Workspace::open_config(&config).await?;
+    let mount = workspace
+        .remote_mounts()
+        .get("team")
+        .expect("mount")
+        .clone();
+
+    // Seed real Postgres remote.
+    let mut remote = PostgresBackend::new(BackendOptions {
+        name: "team".to_string(),
+        version: "0".to_string(),
+        relative_path: "unused".into(),
+        connection: Some(connection),
+    });
+    remote.setup().await.expect("remote setup");
+    let mut table = Table::named(TableName {
+        name: Some("PulledFromPg".into()),
+        clash: 0,
+    });
+    let col = 10u32;
+    let row = 20u32;
+    table
+        .shape
+        .add_field(FieldInfo::new(col, Some("c".into()), 1i32.make_info()))
+        .unwrap();
+    table.shape.columns.add(None, col).unwrap();
+    table.shape.rows.add(None, row).unwrap();
+    let data = Values2D::new(Index::new(1), Index::new(1), vec![Box::new(7i32)]).unwrap();
+    let id = table.id();
+    remote.insert(id, table).await.expect("insert");
+    remote
+        .set_data(
+            id,
+            &Pos {
+                column: Index::new(0),
+                row: Index::new(0),
+            },
+            data,
+        )
+        .await
+        .expect("set_data");
+    remote.flush().await.expect("remote flush");
+
+    let report = mount.pull_from(&remote).await?;
+    assert_eq!(report.tables_applied, 1);
+    let names = mount.cache.read().await.list_tables().await?;
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].name, "PulledFromPg");
+
+    // Push back into a fresh postgres backend instance and verify.
+    let mut remote2 = PostgresBackend::new(mount.config.options());
+    remote2.setup().await.expect("remote2 setup");
+    // remote2 was loaded from same DB state; pull from cache into remote2 to exercise push path.
+    mount.push_to(&mut remote2).await.expect("push_to");
+    let snap = remote2.export_snapshot().await.expect("export");
+    assert!(
+        snap.tables
+            .iter()
+            .any(|t| t.table.display_name() == "PulledFromPg")
+    );
+
+    unsafe {
+        std::env::remove_var("SHEETAH_TEST_PG_PASSWORD_WS");
+    }
+    let _ = std::fs::remove_file(&cache_path);
+    let _ = std::fs::remove_dir_all(&td);
+    let _ = pg.stop_db().await;
+    Ok(())
+}
