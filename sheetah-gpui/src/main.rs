@@ -1568,9 +1568,13 @@ impl SheetahApp {
         }
         // (success label, failure label) for the status-line notice.
         let (picked_label, failed_label) = match (step.flow_id, step.answers.len()) {
-            ("workspace.switch", 1) | ("workspace.create", 0) => {
-                ("Workspace", "Workspace switch failed")
-            }
+            ("workspace.switch", 1) | ("workspace.create", 0) => (
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_WORKSPACE,
+                ),
+                "Workspace switch failed",
+            ),
             ("table.import", 1) => ("Imported", "Import failed"),
             ("table.export", 1) => ("Exported to", "Export failed"),
             ("backend.add", 2) => ("Backend added", "Add backend failed"),
@@ -2801,7 +2805,10 @@ impl SheetahApp {
 
         let scope_label = match self.keybinding_scope {
             sheetah_model::settings::SettingsScope::Global => "Global",
-            sheetah_model::settings::SettingsScope::Workspace => "Workspace",
+            sheetah_model::settings::SettingsScope::Workspace => sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_WORKSPACE,
+            ),
         };
         div()
             .id("keybindings-main")
@@ -3748,7 +3755,10 @@ impl SheetahApp {
                     ))
                     .child(icon_button(
                         &theme,
-                        "Column",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_COLUMN,
+                        ),
                         Some(IconName::ColumnPlus),
                         cx.listener(Self::add_column),
                     ))
@@ -4279,7 +4289,10 @@ impl SheetahApp {
                     ))
                     .child(scope_button(
                         "replace-scope-table",
-                        "Table",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_TABLE,
+                        ),
                         ReplaceScope::Table,
                         replace.scope == ReplaceScope::Table,
                         cx,

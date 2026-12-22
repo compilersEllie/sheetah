@@ -130,5 +130,11 @@
   "ui.open": "Open",
   "ui.back": "Back",
   "ui.new_note": "New note",
-  "status.replaced_occurrences": "replaced {occurrences} occurrence(s) in {cells} cell(s)"
+  "status.replaced_occurrences": "replaced {occurrences} occurrence(s) in {cells} cell(s)",
+  "ui.workspace": "Workspace",
+  "ui.table": "Table",
+  "ui.column": "Column",
+  "ui.view": "View",
+  "ui.filter": "Filter",
+  "ui.sort": "Sort"
 }

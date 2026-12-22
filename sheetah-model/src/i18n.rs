@@ -163,6 +163,12 @@ pub mod keys {
     pub const UI_OPEN: &str = "ui.open";
     pub const UI_BACK: &str = "ui.back";
     pub const UI_NEW_NOTE: &str = "ui.new_note";
+    pub const UI_WORKSPACE: &str = "ui.workspace";
+    pub const UI_TABLE: &str = "ui.table";
+    pub const UI_COLUMN: &str = "ui.column";
+    pub const UI_VIEW: &str = "ui.view";
+    pub const UI_FILTER: &str = "ui.filter";
+    pub const UI_SORT: &str = "ui.sort";
     pub const STATUS_READY: &str = "status.ready";
     pub const STATUS_SAVED: &str = "status.saved";
     pub const STATUS_NOTES_VAULT_UNCHANGED: &str = "status.notes_vault_unchanged";
@@ -232,6 +238,12 @@ pub mod keys {
         UI_OPEN,
         UI_BACK,
         UI_NEW_NOTE,
+        UI_WORKSPACE,
+        UI_TABLE,
+        UI_COLUMN,
+        UI_VIEW,
+        UI_FILTER,
+        UI_SORT,
         STATUS_READY,
         STATUS_SAVED,
         STATUS_NOTES_VAULT_UNCHANGED,
