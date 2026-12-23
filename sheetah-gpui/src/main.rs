@@ -1482,7 +1482,10 @@ impl SheetahApp {
             PathPrompt::ImportCsv => {
                 cx.spawn(async move |this, cx| {
                     let picked = rfd::AsyncFileDialog::new()
-                        .set_title("Import CSV")
+                        .set_title(sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_IMPORT_CSV,
+                        ))
                         .pick_file()
                         .await
                         .map(|file| file.path().to_path_buf());
@@ -1514,7 +1517,10 @@ impl SheetahApp {
                     csv_file_name_for_table(&self.workspace.spreadsheet().active_table_name());
                 cx.spawn(async move |this, cx| {
                     let picked = rfd::AsyncFileDialog::new()
-                        .set_title("Export CSV")
+                        .set_title(sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_EXPORT_CSV,
+                        ))
                         .set_directory(&directory)
                         .set_file_name(&suggested)
                         .save_file()
@@ -1612,7 +1618,10 @@ impl SheetahApp {
             ("table.import", 1) => {
                 cx.spawn(async move |this, cx| {
                     let picked = rfd::AsyncFileDialog::new()
-                        .set_title("Import CSV")
+                        .set_title(sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_IMPORT_CSV,
+                        ))
                         .pick_file()
                         .await
                         .map(|file| file.path().to_path_buf());
@@ -1629,7 +1638,10 @@ impl SheetahApp {
             ("table.export", 1) => {
                 cx.spawn(async move |this, cx| {
                     let picked = rfd::AsyncFileDialog::new()
-                        .set_title("Export CSV")
+                        .set_title(sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_EXPORT_CSV,
+                        ))
                         .set_directory(&directory)
                         .set_file_name("export.csv")
                         .save_file()
@@ -3951,14 +3963,20 @@ impl SheetahApp {
                     .child(ghost_icon_button(
                         &theme,
                         "import-csv",
-                        "Import CSV",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_IMPORT_CSV,
+                        ),
                         Some(IconName::Download),
                         cx.listener(Self::begin_import_csv),
                     ))
                     .child(ghost_icon_button(
                         &theme,
                         "export-csv",
-                        "Export CSV",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_EXPORT_CSV,
+                        ),
                         Some(IconName::Upload),
                         cx.listener(Self::begin_export_csv),
                     ))
