@@ -628,7 +628,6 @@ impl BackendConfig {
             cache: None,
         }))
     }
-
 }
 
 /// The single-file configuration of one workspace: the resolved settings plus
