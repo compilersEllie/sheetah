@@ -507,11 +507,7 @@ fn manual_column_width_overrides_auto_and_resets() {
 #[tokio::test]
 async fn column_widths_persist_per_view_and_survive_structural_edits() -> Result<()> {
     let path = sqlite_path("column-widths");
-    let options = BackendOptions {
-        name: "width-sqlite".to_string(),
-        version: "1".to_string(),
-        relative_path: path.clone(),
-    };
+    let options = BackendOptions::local_sqlite_at(path.clone());
     let store: Arc<RwLock<SqliteBackend>> =
         Arc::new(RwLock::new(SqliteBackend::new(options.clone())));
     let session = SpreadsheetSession::opened(store.clone()).await?;
