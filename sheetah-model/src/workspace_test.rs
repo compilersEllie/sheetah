@@ -925,7 +925,10 @@ fn workspace_config_rejects_remote_without_cache() {
 
     let err = config.validate().unwrap_err();
     let msg = err.to_string();
-    assert!(msg.contains("cache") && (msg.contains("required") || msg.contains("requires")), "{msg}");
+    assert!(
+        msg.contains("cache") && (msg.contains("required") || msg.contains("requires")),
+        "{msg}"
+    );
 }
 
 #[test]
@@ -976,7 +979,10 @@ fn workspace_config_rejects_secret_connection_params() {
     };
     let err = config.validate().unwrap_err();
     let msg = err.to_string();
-    assert!(msg.contains("secret") || msg.contains("not allowed"), "{msg}");
+    assert!(
+        msg.contains("secret") || msg.contains("not allowed"),
+        "{msg}"
+    );
 }
 
 #[cfg(feature = "backend-sqlite")]
