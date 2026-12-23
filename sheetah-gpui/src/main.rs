@@ -1579,11 +1579,41 @@ impl SheetahApp {
                     "en",
                     sheetah_model::frontend::i18n::keys::UI_WORKSPACE,
                 ),
-                "Workspace switch failed",
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_WORKSPACE_SWITCH_FAILED,
+                ),
             ),
-            ("table.import", 1) => ("Imported", "Import failed"),
-            ("table.export", 1) => ("Exported to", "Export failed"),
-            ("backend.add", 2) => ("Backend added", "Add backend failed"),
+            ("table.import", 1) => (
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_IMPORTED,
+                ),
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_IMPORT_FAILED,
+                ),
+            ),
+            ("table.export", 1) => (
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_EXPORTED_TO,
+                ),
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_EXPORT_FAILED,
+                ),
+            ),
+            ("backend.add", 2) => (
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_BACKEND_ADDED,
+                ),
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_ADD_BACKEND_FAILED,
+                ),
+            ),
             _ => return,
         };
         let directory = self

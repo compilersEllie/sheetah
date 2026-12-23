@@ -219,6 +219,13 @@ pub mod keys {
     pub const UI_CREATE_WORKSPACE: &str = "ui.create_workspace";
     pub const UI_SWITCH_WORKSPACE: &str = "ui.switch_workspace";
     pub const UI_ADD_BACKEND: &str = "ui.add_backend";
+    pub const UI_WORKSPACE_SWITCH_FAILED: &str = "ui.workspace_switch_failed";
+    pub const UI_IMPORTED: &str = "ui.imported";
+    pub const UI_IMPORT_FAILED: &str = "ui.import_failed";
+    pub const UI_EXPORTED_TO: &str = "ui.exported_to";
+    pub const UI_EXPORT_FAILED: &str = "ui.export_failed";
+    pub const UI_BACKEND_ADDED: &str = "ui.backend_added";
+    pub const UI_ADD_BACKEND_FAILED: &str = "ui.add_backend_failed";
     pub const STATUS_READY: &str = "status.ready";
     pub const STATUS_SAVED: &str = "status.saved";
     pub const STATUS_NOTES_VAULT_UNCHANGED: &str = "status.notes_vault_unchanged";
@@ -344,6 +351,13 @@ pub mod keys {
         UI_CREATE_WORKSPACE,
         UI_SWITCH_WORKSPACE,
         UI_ADD_BACKEND,
+        UI_WORKSPACE_SWITCH_FAILED,
+        UI_IMPORTED,
+        UI_IMPORT_FAILED,
+        UI_EXPORTED_TO,
+        UI_EXPORT_FAILED,
+        UI_BACKEND_ADDED,
+        UI_ADD_BACKEND_FAILED,
         STATUS_READY,
         STATUS_SAVED,
         STATUS_NOTES_VAULT_UNCHANGED,

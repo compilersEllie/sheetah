@@ -186,5 +186,12 @@
   "ui.set": "Set…",
   "ui.create_workspace": "Create workspace",
   "ui.switch_workspace": "Switch workspace",
-  "ui.add_backend": "Add backend"
+  "ui.add_backend": "Add backend",
+  "ui.workspace_switch_failed": "Workspace switch failed",
+  "ui.imported": "Imported",
+  "ui.import_failed": "Import failed",
+  "ui.exported_to": "Exported to",
+  "ui.export_failed": "Export failed",
+  "ui.backend_added": "Backend added",
+  "ui.add_backend_failed": "Add backend failed"
 }
