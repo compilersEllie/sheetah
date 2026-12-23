@@ -5925,7 +5925,30 @@ impl Demo {
                     .items_center()
                     .gap_2()
                     .child(rising_bars(28.))
-                    .child(div().flex_1().text_sm().child("Files"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_sm().child(workspace_label))
+                            .child(div().text_xs().text_color(cx.theme().colors.muted_foreground).child("Workspace")),
+                    )
+                    .child(
+                        Button::new("workspace-switch")
+                            .size(ControlSize::Small)
+                            .child("Switch")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.dispatch_command(
+                                    Command::BeginMultiStep("workspace.switch"),
+                                    cx,
+                                    |this, cx| {
+                                        this.show_menu = false;
+                                        cx.notify();
+                                    },
+                                );
+                            })),
+                    )
                     .child(
                         Button::new("choose-notes-vault")
                             .size(ControlSize::Small)
@@ -5971,62 +5994,6 @@ impl Demo {
                         ),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().colors.border)
-                    .bg(cx.theme().colors.surface)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_sm()
-                            .child("⌂")
-                            .child(div().flex_1().child(workspace_label)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("workspace-switch")
-                                    .size(ControlSize::Small)
-                                    .child("⇄ Switch")
-                                    .on_click(cx.listener(|this, _, _window, cx| {
-                                        this.dispatch_command(
-                                            Command::BeginMultiStep("workspace.switch"),
-                                            cx,
-                                            |this, cx| {
-                                                this.show_menu = false;
-                                                cx.notify();
-                                            },
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new("workspace-create")
-                                    .size(ControlSize::Small)
-                                    .child("+ New")
-                                    .on_click(cx.listener(|this, _, _window, cx| {
-                                        this.dispatch_command(
-                                            Command::BeginMultiStep("workspace.create"),
-                                            cx,
-                                            |this, cx| {
-                                                this.show_menu = false;
-                                                cx.notify();
-                                            },
-                                        );
-                                    })),
-                            ),
-                    ),
-            )
             .child(
                 div()
                     .flex()
