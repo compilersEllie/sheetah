@@ -1840,6 +1840,7 @@ impl Demo {
 
     fn apply_notes_vault_choice(&mut self, vault: String, cx: &mut Context<Self>) {
         let vault = vault.trim().to_string();
+        log::info!("sheetah: applying notes vault choice: {vault}");
         if vault.is_empty() {
             return;
         }
@@ -1906,6 +1907,7 @@ impl Demo {
             let _ = crate::android_saf::take_picked_tree_uri();
             match crate::android_saf::launch_open_document_tree(window) {
                 Ok(()) => {
+                    log::info!("sheetah: launched SAF tree picker, polling for result");
                     self.poll_picked_tree_uri(cx);
                     return;
                 }
@@ -1932,6 +1934,7 @@ impl Demo {
                     .await;
                 let uri = crate::android_saf::take_picked_tree_uri();
                 if let Some(uri) = uri {
+                    log::info!("sheetah: received SAF tree uri: {uri}");
                     let _ = this.update(cx, |this, cx| {
                         this.apply_notes_vault_choice(uri, cx);
                     });
