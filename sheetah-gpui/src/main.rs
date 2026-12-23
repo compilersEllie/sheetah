@@ -5385,6 +5385,26 @@ fn theme_preview_chip(candidate: &Theme) -> Div {
         )
 }
 
+struct ButtonTooltip {
+    text: String,
+}
+
+impl Render for ButtonTooltip {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        div()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .text_xs()
+            .text_color(theme.foreground)
+            .child(self.text.clone())
+    }
+}
+
 fn button(
     theme: &Theme,
     label: impl Into<String>,
@@ -5415,9 +5435,19 @@ fn icon_button(
         .cursor_pointer()
         .on_click(listener);
     if let Some(name) = icon_name {
-        element = element.child(icon(name, theme.foreground, 14.0));
+        let tooltip = label.clone();
+        element = element
+            .child(icon(name, theme.foreground, 14.0))
+            .tooltip(move |_, cx| {
+                cx.new(|_| ButtonTooltip {
+                    text: tooltip.clone(),
+                })
+                .into()
+            });
+    } else {
+        element = element.child(label);
     }
-    element.child(label)
+    element
 }
 
 /// The primary action in a form: the owned accent fill (see `docs/branding.md`),
@@ -5444,9 +5474,19 @@ fn primary_icon_button(
         .cursor_pointer()
         .on_click(listener);
     if let Some(name) = icon_name {
-        element = element.child(icon(name, theme.accent_foreground, 14.0));
+        let tooltip = label.clone();
+        element = element
+            .child(icon(name, theme.accent_foreground, 14.0))
+            .tooltip(move |_, cx| {
+                cx.new(|_| ButtonTooltip {
+                    text: tooltip.clone(),
+                })
+                .into()
+            });
+    } else {
+        element = element.child(label);
     }
-    element.child(label)
+    element
 }
 
 /// A quiet text button for the sheet's secondary structural row: no fill until hovered.
@@ -5467,6 +5507,7 @@ fn ghost_icon_button(
     icon_name: Option<IconName>,
     listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let label = label.into();
     let mut element = div()
         .id(id)
         .flex()
@@ -5481,9 +5522,19 @@ fn ghost_icon_button(
         .cursor_pointer()
         .on_click(listener);
     if let Some(name) = icon_name {
-        element = element.child(icon(name, theme.muted_foreground, 14.0));
+        let tooltip = label.clone();
+        element = element
+            .child(icon(name, theme.muted_foreground, 14.0))
+            .tooltip(move |_, cx| {
+                cx.new(|_| ButtonTooltip {
+                    text: tooltip.clone(),
+                })
+                .into()
+            });
+    } else {
+        element = element.child(label);
     }
-    element.child(label.into())
+    element
 }
 
 fn field_label(theme: &Theme, label: &'static str) -> impl IntoElement {
