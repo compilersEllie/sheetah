@@ -53,6 +53,7 @@
   "cmd.keybindings.set.label": "Set keybinding…",
   "cmd.keybindings.conflicts.label": "Show keybinding conflicts",
   "cmd.keybindings.panel.label": "Keyboard shortcuts",
+  "cmd.app.shortcuts.label": "Keyboard shortcuts",
   "cmd.notes.migrate.label": "Migrate notes…",
   "cmd.notes.choose_vault.label": "Choose notes vault…",
   "cmd.file.random.label": "Random file",

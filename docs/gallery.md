@@ -14,8 +14,8 @@ Prefer browsing? The same manifest renders a standalone
 [HTML gallery](gallery.html) — open it directly (relative image
 paths, no build step) and filter by surface.
 
-**40 views** · 41 committed PNGs (one golden is
-committed under two filenames) · 20 CI-golden renders · 20 desktop (verified) · 8 terminal · 11 android · 1 legacy
+**41 views** · 42 committed PNGs (one golden is
+committed under two filenames) · 21 CI-golden renders · 21 desktop (verified) · 8 terminal · 11 android · 1 legacy
 
 ## At a glance
 
@@ -27,7 +27,7 @@ Capability rows link to the shot that shows it on each surface.
 | Typed columns & schema | [Typed headings: inferred and manual schema](#typed-headings-inferred-and-manual-schema)<br>[Column editor](#column-editor) | [Column editor in the terminal](#column-editor-in-the-terminal)<br>[Manual schema in the terminal](#manual-schema-in-the-terminal) | [Column editor on Android](#column-editor-on-android) |
 | Sorting & filtering | [View sort ascending](#view-sort-ascending)<br>[View sort descending](#view-sort-descending)<br>[Column filter draft](#column-filter-draft)<br>[Find and replace bar](#find-and-replace-bar) | [View sort ascending in the terminal](#view-sort-ascending-in-the-terminal)<br>[View sort descending in the terminal](#view-sort-descending-in-the-terminal) |  |
 | Formulas & CSV | [Formulas](#formulas)<br>[CSV import prompt](#csv-import-prompt) |  |  |
-| Command palette | [Command palette](#command-palette) | [Command palette in the terminal](#command-palette-in-the-terminal) | [Command palette on Android](#command-palette-on-android) |
+| Command palette | [Command palette](#command-palette)<br>[Keyboard shortcuts](#keyboard-shortcuts) | [Command palette in the terminal](#command-palette-in-the-terminal) | [Command palette on Android](#command-palette-on-android) |
 | Validation & editing safety |  | [Invalid drafts stay editable](#invalid-drafts-stay-editable) |  |
 | Notes & PKM | [Notes: rendered Markdown and PKM links](#notes-rendered-markdown-and-pkm-links)<br>[Notes: trash (restore or purge)](#notes-trash-restore-or-purge)<br>[Notes editor: live preview with cursor](#notes-editor-live-preview-with-cursor) |  | [Note editor on Android](#note-editor-on-android)<br>[Rendered guide note on Android](#rendered-guide-note-on-android)<br>[Tappable links and backlinks on Android](#tappable-links-and-backlinks-on-android) |
 | Note search & switching | [Notes quick switcher](#notes-quick-switcher)<br>[Full-text note search](#full-text-note-search) |  |  |
@@ -35,7 +35,7 @@ Capability rows link to the shot that shows it on each surface.
 
 ## Contents
 
-- [Desktop app, screen by screen](#desktop-app-screen-by-screen) (20 views)
+- [Desktop app, screen by screen](#desktop-app-screen-by-screen) (21 views)
 - [Terminal app](#terminal-app) (8 views)
 - [Android app (experimental)](#android-app-experimental) (11 views)
 - [Where it started](#where-it-started) (1 view)
@@ -145,6 +145,16 @@ Import CSV opens a path prompt above the sheet's toolbar (leads.csv here); Enter
 Pressing : in the grid (or the Rising Bars button, from any tab) opens the shared command palette as a bottom sheet: fuzzy-filtered ranked rows (csv leaves Import CSV and Export CSV) above the query field. Up/Down chooses, Enter runs, Esc closes; the star toggles a pin, and pinned then recently-run commands lead when the query is empty. It is the same command list behind the terminal app, the CLI, and the Android app.
 
 *Get there:* Press : in the grid, or click the Rising Bars commands button. [Full caption and regeneration](screenshots.md#command-palette)
+
+### Keyboard shortcuts
+
+![Keyboard shortcuts](screenshots/gpui-keyboard-shortcuts.png)
+
+**Desktop (verified)** · CI golden · `Keyboard shortcuts` · capability: Command palette
+
+The command palette can show a keyboard-shortcut reference generated from the active keymap: remappable grid/notes bindings, fixed navigation/editing keys, and unbound command-registry actions (listed under mapped ones). Typing filters by action, scope, or chord; Up/Down scrolls; Esc closes.
+
+*Get there:* Press ? in the grid, or run Keyboard shortcuts from the command palette. [Full caption and regeneration](screenshots.md#keyboard-shortcuts)
 
 ### Notes: rendered Markdown and PKM links
 
