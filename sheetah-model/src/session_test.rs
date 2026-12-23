@@ -12,6 +12,7 @@ fn backend() -> Arc<RwLock<InMemoryBackend>> {
         name: "session-test".to_string(),
         version: "1".to_string(),
         relative_path: PathBuf::from("memory"),
+        connection: None,
     })))
 }
 
@@ -840,6 +841,7 @@ async fn sqlite_session_persists_edits_for_any_frontend() -> Result<()> {
         name: "session-sqlite".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let session =
         SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
@@ -917,6 +919,7 @@ async fn sqlite_invalid_edit_can_be_corrected_and_committed() -> Result<()> {
         name: "invalid-edit".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     })));
     let store: Arc<RwLock<dyn Backend>> = store;
     let session = SpreadsheetSession::opened(Arc::clone(&store)).await?;
@@ -1191,6 +1194,7 @@ async fn manual_override_survives_a_restart() -> Result<()> {
         name: "schema-sqlite".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let session =
         SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
@@ -1598,6 +1602,7 @@ async fn open_and_save_report_sqlite_setup_failures() -> Result<()> {
         name: "session-test".to_string(),
         version: "1".to_string(),
         relative_path: PathBuf::from("/dev/null/sheetah.sqlite"),
+        connection: None,
     };
     let store = Arc::new(RwLock::new(SqliteBackend::new(options())));
     let session = SpreadsheetSession::new(store);
@@ -1917,6 +1922,7 @@ async fn view_sorts_survive_a_full_restart() -> Result<()> {
         name: "view-restart".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let session =
         SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
@@ -2435,6 +2441,7 @@ async fn each_table_restores_its_own_active_view_and_sort_across_a_restart() -> 
         name: "view-active-restart".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let store = Arc::new(RwLock::new(SqliteBackend::new(options.clone())));
     let session = SpreadsheetSession::opened(store.clone()).await?;
@@ -2864,6 +2871,7 @@ async fn view_filters_survive_a_full_restart() -> Result<()> {
         name: "view-filter-restart".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let session =
         SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
@@ -2944,6 +2952,7 @@ async fn sqlite_session(name: &str) -> Result<(SpreadsheetSession, PathBuf)> {
         name: format!("{name}-sqlite"),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let session =
         SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
@@ -3111,6 +3120,7 @@ async fn imported_tables_survive_a_full_restart() -> Result<()> {
         name: "import-sqlite".to_string(),
         version: "1".to_string(),
         relative_path: database.clone(),
+        connection: None,
     };
     let reopened =
         SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options)))).await?;
@@ -3180,6 +3190,7 @@ async fn switch_backend_preserves_each_backends_tables() -> Result<()> {
                     name: name.to_string(),
                     version: "0".to_string(),
                     relative_path: PathBuf::from(name),
+                    connection: None,
                 },
             )
             .await?;
@@ -3329,6 +3340,7 @@ async fn persist_workspace_config_writes_backend_list() -> Result<()> {
                 name: "alpha".to_string(),
                 version: "0".to_string(),
                 relative_path: PathBuf::from("alpha.db"),
+                connection: None,
             },
         )
         .await?;
@@ -3593,6 +3605,7 @@ async fn formulas_persist_as_text_and_recalculate_on_load() -> Result<()> {
         name: "formula-restart".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let session =
         SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
@@ -3640,6 +3653,7 @@ async fn non_formula_equals_leading_text_reloads_as_ordinary_text() -> Result<()
         name: "equals-text".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     // Seed a `=`-leading cell that is not a formula, the way an older build would have.
     let store = Arc::new(RwLock::new(SqliteBackend::new(options.clone())));
@@ -3963,6 +3977,7 @@ async fn row_deletion_survives_a_restart() -> Result<()> {
         name: "row-delete-sqlite".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let session =
         SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
@@ -3991,6 +4006,7 @@ async fn column_delete_survives_a_restart() -> Result<()> {
         name: "column-delete-sqlite".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let session =
         SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
@@ -4025,6 +4041,7 @@ async fn column_reorder_survives_a_restart() -> Result<()> {
         name: "column-reorder-sqlite".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let session =
         SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
@@ -4057,6 +4074,7 @@ async fn reopened_backend_table(path: &std::path::Path, id: TableId) -> Table {
         name: "reopened-sqlite".to_string(),
         version: "1".to_string(),
         relative_path: path.to_path_buf(),
+        connection: None,
     });
     reloaded.setup().await.expect("reopen sqlite database");
     reloaded.get(&id).await.expect("reopened table").clone()
@@ -4068,6 +4086,7 @@ async fn sqlite_reload_matches_the_live_mirror_after_each_command() -> Result<()
         name: "mirror-sqlite".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let store: Arc<RwLock<SqliteBackend>> =
         Arc::new(RwLock::new(SqliteBackend::new(options.clone())));
@@ -4133,6 +4152,7 @@ async fn structural_commands_agree_across_backends() -> Result<()> {
             name: "cross-backend-sqlite".to_string(),
             version: "1".to_string(),
             relative_path: path.clone(),
+            connection: None,
         }))))
         .await?;
 
@@ -4205,6 +4225,7 @@ async fn sqlite_undo_and_redo_persist_on_disk() -> Result<()> {
         name: "undo-sqlite".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let session =
         SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
@@ -4242,6 +4263,7 @@ async fn sqlite_undo_delete_table_restores_views_and_tags_on_disk() -> Result<()
         name: "undo-delete-sqlite".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let session =
         SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
@@ -4300,6 +4322,7 @@ async fn sqlite_undo_add_row_persists_the_restored_shape() -> Result<()> {
         name: "undo-add-row-sqlite".to_string(),
         version: "1".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let session =
         SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
@@ -4530,6 +4553,7 @@ async fn stale_dispatched_command_does_not_record_history() -> Result<()> {
             name: "gated-test".to_string(),
             version: "1".to_string(),
             relative_path: PathBuf::from("memory"),
+            connection: None,
         }),
         entered: Arc::clone(&entered),
         release: Arc::clone(&release),
@@ -4570,6 +4594,7 @@ async fn sqlite_persists_note_references() -> Result<()> {
         name: "note-ref".to_string(),
         version: "0".to_string(),
         relative_path: path.clone(),
+        connection: None,
     };
     let session =
         SpreadsheetSession::opened(Arc::new(RwLock::new(SqliteBackend::new(options.clone()))))
@@ -4613,6 +4638,7 @@ async fn reserved_notes_table_stays_hidden_from_the_session() -> Result<()> {
             name: "reserved-notes".to_string(),
             version: "0".to_string(),
             relative_path: "reserved.sqlite".into(),
+            connection: None,
         })));
     {
         let mut notes = BackendNoteStore::new(Arc::clone(&handle));

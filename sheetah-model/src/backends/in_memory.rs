@@ -3,7 +3,6 @@ use crate::editor::{Index, Pos, View};
 use crate::error::{Result, SheetahError};
 use crate::schema::{ColumnKind, ColumnSchema, SchemaSource, infer_column, is_blank, is_formula};
 use crate::shape::{FieldId, FieldInfo};
-use crate::sync::{BackendSnapshot, ReplicationSync, SyncReport};
 use crate::table::{Table, TableId, TableName};
 use crate::tags::{TagSummary, TaggedItem, normalize_tag};
 use crate::value::ValueInfo;
@@ -49,6 +48,21 @@ impl InMemoryBackend {
     /// Replace every stored view. Used when a persistent backend loads its mirror.
     pub(crate) fn replace_views(&mut self, views: Vec<ViewDefinition>) {
         self.views = views;
+    }
+
+    pub(crate) fn set_active_table_loaded(&mut self, table_id: Option<TableId>) {
+        self.active_table = table_id;
+    }
+
+    pub(crate) fn set_active_view_loaded(&mut self, table_id: TableId, view_id: Option<ViewId>) {
+        match view_id {
+            Some(view_id) => {
+                self.active_views.insert(table_id, view_id);
+            }
+            None => {
+                self.active_views.remove(&table_id);
+            }
+        }
     }
 
     pub(crate) fn tables(&self) -> &HashMap<TableId, Table> {
@@ -825,17 +839,20 @@ impl Backend for InMemoryBackend {
     }
 }
 
-#[cfg(test)]
-#[path = "in_memory_test.rs"]
-mod tests;
-
 #[async_trait]
-impl ReplicationSync for InMemoryBackend {
-    async fn export_snapshot(&self) -> Result<BackendSnapshot> {
+impl crate::sync::ReplicationSync for InMemoryBackend {
+    async fn export_snapshot(&self) -> Result<crate::sync::BackendSnapshot> {
         crate::sync::export_backend_snapshot(self).await
     }
 
-    async fn import_snapshot(&mut self, snapshot: BackendSnapshot) -> Result<SyncReport> {
+    async fn import_snapshot(
+        &mut self,
+        snapshot: crate::sync::BackendSnapshot,
+    ) -> Result<crate::sync::SyncReport> {
         crate::cached_remote::apply_snapshot_keep_both(self, snapshot).await
     }
 }
+
+#[cfg(test)]
+#[path = "in_memory_test.rs"]
+mod tests;

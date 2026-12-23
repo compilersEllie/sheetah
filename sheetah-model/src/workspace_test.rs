@@ -229,6 +229,7 @@ async fn workspace_management() -> Result<()> {
                 name: "test".to_string(),
                 version: "0.1.0".to_string(),
                 relative_path: PathBuf::new().join(".test"),
+                connection: None,
             },
         )
         .await?;
@@ -379,6 +380,7 @@ async fn workspace_create_backend_duplicate() -> Result<()> {
                     name: "test".to_string(),
                     version: "0.1.0".to_string(),
                     relative_path: PathBuf::new().join(".test"),
+                    connection: None,
                 },
             )
             .await
@@ -392,6 +394,7 @@ async fn workspace_create_backend_duplicate() -> Result<()> {
                     name: "test".to_string(),
                     version: "0.1.0".to_string(),
                     relative_path: PathBuf::new().join(".test"),
+                    connection: None,
                 },
             )
             .await
@@ -411,6 +414,7 @@ async fn workspace_create_backend_nonexistent() -> Result<()> {
                     name: "test".to_string(),
                     version: "0.1.0".to_string(),
                     relative_path: PathBuf::new().join(".test"),
+                    connection: None,
                 },
             )
             .await
@@ -442,6 +446,7 @@ async fn workspace_create_and_get_table() -> Result<()> {
                 name: "test".to_string(),
                 version: "0.1.0".to_string(),
                 relative_path: PathBuf::new().join(".test"),
+                connection: None,
             },
         )
         .await?;
@@ -471,6 +476,7 @@ async fn workspace_create_table_duplicate() -> Result<()> {
                 name: "test".to_string(),
                 version: "0.1.0".to_string(),
                 relative_path: PathBuf::new().join(".test"),
+                connection: None,
             },
         )
         .await?;
@@ -492,6 +498,7 @@ fn options(name: &str) -> BackendOptions {
         name: name.to_string(),
         version: "0.1.0".to_string(),
         relative_path: PathBuf::new().join(".test"),
+        connection: None,
     }
 }
 
@@ -814,5 +821,246 @@ async fn config_round_trips_live_backends() -> Result<()> {
     assert_eq!(backends.len(), 2);
     assert!(backends.contains_key("alpha"));
     assert!(backends.contains_key("beta"));
+    Ok(())
+}
+
+#[cfg(feature = "backend-sqlite")]
+#[tokio::test]
+async fn open_config_mounts_remote_postgres_via_local_sqlite_cache() -> Result<()> {
+    use crate::settings::{
+        BackendConfig, CacheConfig, CacheMode, ConflictPolicy, RemoteConnectionConfig, SyncMode,
+        SyncPolicy, WorkspaceConfig,
+    };
+
+    let dir = std::env::temp_dir().join(format!(
+        "sheetah-remote-cache-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cache_path = dir.join("team-cache.sqlite");
+
+    let config = WorkspaceConfig {
+        settings: Default::default(),
+        backends: vec![BackendConfig {
+            name: "team".to_string(),
+            kind: "postgres".to_string(),
+            version: "0".to_string(),
+            relative_path: cache_path.clone(),
+            connection: Some(RemoteConnectionConfig {
+                host: "db.example.internal".to_string(),
+                port: 5432,
+                database: "sheetah".to_string(),
+                user: "sheetah_app".to_string(),
+                password_env: Some("SHEETAH_TEAM_DB_PASSWORD".to_string()),
+                ssl_mode: Some("require".to_string()),
+                params: std::collections::BTreeMap::new(),
+            }),
+            sync: Some(SyncPolicy {
+                mode: SyncMode::Cached,
+                pull_on_open: true,
+                push_on_flush: false,
+                conflict: ConflictPolicy::KeepBoth,
+            }),
+            cache: Some(CacheConfig {
+                mode: CacheMode::Sqlite,
+                path: Some(cache_path.clone()),
+            }),
+        }],
+    };
+
+    let workspace = Workspace::open_config(&config).await?;
+    let backend = workspace.get_backend("team")?;
+    let name = backend.read().await.name().to_string();
+    assert_eq!(name, "team");
+    // Original remote config is preserved for sync metadata.
+    let configs = workspace.backend_configs();
+    assert_eq!(configs.len(), 1);
+    assert_eq!(configs[0].kind, "postgres");
+    assert!(configs[0].connection.is_some());
+    assert!(configs[0].cache.is_some());
+    let mounts = workspace.remote_mounts();
+    assert_eq!(mounts.len(), 1);
+    let mount = mounts.get("team").expect("remote mount");
+    assert_eq!(mount.config.kind, "postgres");
+
+    let _ = std::fs::remove_file(&cache_path);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn workspace_config_rejects_remote_without_cache() {
+    use crate::settings::{
+        BackendConfig, RemoteConnectionConfig, SyncMode, SyncPolicy, WorkspaceConfig,
+    };
+
+    let config = WorkspaceConfig {
+        settings: Default::default(),
+        backends: vec![BackendConfig {
+            name: "team".to_string(),
+            kind: "postgres".to_string(),
+            version: "0".to_string(),
+            relative_path: PathBuf::from(".sheetah/cache/team.sqlite"),
+            connection: Some(RemoteConnectionConfig {
+                host: "db.example.internal".to_string(),
+                port: 5432,
+                database: "sheetah".to_string(),
+                user: "sheetah_app".to_string(),
+                password_env: Some("SHEETAH_TEAM_DB_PASSWORD".to_string()),
+                ssl_mode: None,
+                params: std::collections::BTreeMap::new(),
+            }),
+            sync: Some(SyncPolicy {
+                mode: SyncMode::Cached,
+                pull_on_open: false,
+                push_on_flush: false,
+                conflict: Default::default(),
+            }),
+            cache: None,
+        }],
+    };
+
+    let err = config.validate().unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("requires a local SQLite cache"), "{msg}");
+}
+
+#[test]
+fn workspace_config_rejects_duplicate_backend_names() {
+    use crate::settings::{BackendConfig, WorkspaceConfig};
+
+    let config = WorkspaceConfig {
+        settings: Default::default(),
+        backends: vec![
+            BackendConfig::local_default(),
+            BackendConfig::local_default(),
+        ],
+    };
+    let err = config.validate().unwrap_err();
+    assert!(err.to_string().contains("duplicate backend name"));
+}
+
+#[test]
+fn workspace_config_rejects_secret_connection_params() {
+    use crate::settings::{
+        BackendConfig, CacheConfig, CacheMode, RemoteConnectionConfig, WorkspaceConfig,
+    };
+
+    let mut params = std::collections::BTreeMap::new();
+    params.insert("password".to_string(), "oops".to_string());
+    let config = WorkspaceConfig {
+        settings: Default::default(),
+        backends: vec![BackendConfig {
+            name: "team".to_string(),
+            kind: "postgres".to_string(),
+            version: "0".to_string(),
+            relative_path: PathBuf::from("cache.sqlite"),
+            connection: Some(RemoteConnectionConfig {
+                host: "db.example.internal".to_string(),
+                port: 5432,
+                database: "sheetah".to_string(),
+                user: "sheetah_app".to_string(),
+                password_env: None,
+                ssl_mode: None,
+                params,
+            }),
+            sync: None,
+            cache: Some(CacheConfig {
+                mode: CacheMode::Sqlite,
+                path: Some(PathBuf::from("cache.sqlite")),
+            }),
+        }],
+    };
+    let err = config.validate().unwrap_err();
+    assert!(err.to_string().contains("looks like a secret"));
+}
+
+#[cfg(feature = "backend-sqlite")]
+#[tokio::test]
+async fn remote_mount_pull_from_replication_sync_remote() -> Result<()> {
+    use crate::backend::BackendOptions;
+    use crate::backends::in_memory::InMemoryBackend;
+    use crate::editor::Index;
+    use crate::settings::{
+        BackendConfig, CacheConfig, CacheMode, ConflictPolicy, RemoteConnectionConfig, SyncMode,
+        SyncPolicy, WorkspaceConfig,
+    };
+    use crate::shape::FieldInfo;
+    use crate::value::{Value, Values2D};
+
+    let dir = std::env::temp_dir().join(format!(
+        "sheetah-remote-mount-pull-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cache_path = dir.join("team-cache.sqlite");
+
+    let config = WorkspaceConfig {
+        settings: Default::default(),
+        backends: vec![BackendConfig {
+            name: "team".to_string(),
+            kind: "postgres".to_string(),
+            version: "0".to_string(),
+            relative_path: cache_path.clone(),
+            connection: Some(RemoteConnectionConfig {
+                host: "db.example.internal".to_string(),
+                port: 5432,
+                database: "sheetah".to_string(),
+                user: "sheetah_app".to_string(),
+                password_env: Some("SHEETAH_TEAM_DB_PASSWORD".to_string()),
+                ssl_mode: None,
+                params: std::collections::BTreeMap::new(),
+            }),
+            sync: Some(SyncPolicy {
+                mode: SyncMode::Cached,
+                pull_on_open: false,
+                push_on_flush: false,
+                conflict: ConflictPolicy::KeepBoth,
+            }),
+            cache: Some(CacheConfig {
+                mode: CacheMode::Sqlite,
+                path: Some(cache_path.clone()),
+            }),
+        }],
+    };
+
+    let workspace = Workspace::open_config(&config).await?;
+    let mount = workspace
+        .remote_mounts()
+        .get("team")
+        .expect("mount")
+        .clone();
+
+    let mut remote = InMemoryBackend::new(BackendOptions::local_sqlite());
+    let mut table = Table::named(TableName {
+        name: Some("Pulled".into()),
+        clash: 0,
+    });
+    let col = 10u32;
+    let row = 20u32;
+    table
+        .shape
+        .add_field(FieldInfo::new(col, Some("c".into()), 1i32.make_info()))
+        .unwrap();
+    table.shape.columns.add(None, col).unwrap();
+    table.shape.rows.add(None, row).unwrap();
+    let data = Values2D::new(Index::new(1), Index::new(1), vec![Box::new(9i32)]).unwrap();
+    let id = table.id();
+    remote.insert_with_data(id, table, data).unwrap();
+
+    let report = mount.pull_from(&remote).await?;
+    assert_eq!(report.tables_applied, 1);
+    let names = mount.cache.read().await.list_tables().await?;
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].name, "Pulled");
+
+    let _ = std::fs::remove_file(&cache_path);
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

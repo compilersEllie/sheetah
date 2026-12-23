@@ -19,6 +19,7 @@ fn backend() -> Arc<RwLock<InMemoryBackend>> {
         name: "command-test".to_string(),
         version: "1".to_string(),
         relative_path: PathBuf::from("memory"),
+        connection: None,
     })))
 }
 
@@ -1733,6 +1734,7 @@ async fn workspace_session() -> Result<SpreadsheetSession> {
                     name: name.to_string(),
                     version: "0".to_string(),
                     relative_path: PathBuf::from(name),
+                    connection: None,
                 },
             )
             .await?;

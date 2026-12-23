@@ -38,9 +38,8 @@ impl ViewId {
 }
 
 /// How a view is calculated, in the storage format. The first members are the sort key list and
-/// the row filters; derivations and chart fragments follow the same pattern so the definition
-/// column can grow without schema churn.
-#[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// row filters; derivations and chart fragments follow the same pattern so the definition can grow.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ViewSpec {
     /// Field sort keys applied in order.
     pub sorts: Vec<(FieldId, SortOrder)>,
@@ -117,7 +116,7 @@ pub fn parse_filter_text(text: &str) -> Option<Predicate> {
 }
 
 /// A stored view: a named way of presenting one base table.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ViewDefinition {
     pub id: ViewId,
     pub table_id: TableId,

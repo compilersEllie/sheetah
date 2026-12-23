@@ -186,6 +186,7 @@ pub fn memory() -> MemorySession {
             name: "memory".to_string(),
             version: "0".to_string(),
             relative_path: PathBuf::from("memory"),
+            connection: None,
         },
     ))))
 }
