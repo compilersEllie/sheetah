@@ -10,6 +10,9 @@ table.save           Save
 row.add              Add row
 column.add           Add column
 column.edit          Edit column
+column.widen         Widen column
+column.narrow        Narrow column
+column.reset-width   Reset column width
 column.sort          Cycle sort
 column.filter        Filter column
 cell.edit            Edit cell
