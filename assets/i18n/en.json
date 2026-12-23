@@ -136,5 +136,10 @@
   "ui.column": "Column",
   "ui.view": "View",
   "ui.filter": "Filter",
-  "ui.sort": "Sort"
+  "ui.sort": "Sort",
+  "ui.name": "Name",
+  "ui.type": "Type",
+  "ui.row": "Row",
+  "ui.rows": "Rows",
+  "ui.value": "Value"
 }

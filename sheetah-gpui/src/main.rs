@@ -3523,7 +3523,13 @@ impl SheetahApp {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(field_label(&theme, "Name"))
+                        .child(field_label(
+                            &theme,
+                            sheetah_model::frontend::i18n::t(
+                                "en",
+                                sheetah_model::frontend::i18n::keys::UI_NAME,
+                            ),
+                        ))
                         .child(
                             div()
                                 .id("column-name-field")
@@ -3542,7 +3548,13 @@ impl SheetahApp {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(field_label(&theme, "Type"))
+                        .child(field_label(
+                            &theme,
+                            sheetah_model::frontend::i18n::t(
+                                "en",
+                                sheetah_model::frontend::i18n::keys::UI_TYPE,
+                            ),
+                        ))
                         .child(
                             div()
                                 .id("column-type-dropdown")
@@ -3749,7 +3761,10 @@ impl SheetahApp {
                     .gap_2()
                     .child(icon_button(
                         &theme,
-                        "Row",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_ROW,
+                        ),
                         Some(IconName::RowPlus),
                         cx.listener(Self::add_row),
                     ))
@@ -6591,7 +6606,11 @@ mod tests {
     fn pure_element_builders_can_be_constructed_without_a_window() {
         let theme = Theme::default_theme();
         let _ = button(&theme, "Save", |_, _, _| {}).into_element();
-        let _ = field_label(&theme, "Name").into_element();
+        let _ = field_label(
+            &theme,
+            sheetah_model::frontend::i18n::t("en", sheetah_model::frontend::i18n::keys::UI_NAME),
+        )
+        .into_element();
         let _ = section_label(&theme, IconName::Table, "Tables");
         let _ = rendered_markdown("# Heading\n\n**bold** and `code`", &theme);
         let _ = rendered_markdown(

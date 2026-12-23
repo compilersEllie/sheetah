@@ -169,6 +169,11 @@ pub mod keys {
     pub const UI_VIEW: &str = "ui.view";
     pub const UI_FILTER: &str = "ui.filter";
     pub const UI_SORT: &str = "ui.sort";
+    pub const UI_NAME: &str = "ui.name";
+    pub const UI_TYPE: &str = "ui.type";
+    pub const UI_ROW: &str = "ui.row";
+    pub const UI_ROWS: &str = "ui.rows";
+    pub const UI_VALUE: &str = "ui.value";
     pub const STATUS_READY: &str = "status.ready";
     pub const STATUS_SAVED: &str = "status.saved";
     pub const STATUS_NOTES_VAULT_UNCHANGED: &str = "status.notes_vault_unchanged";
@@ -244,6 +249,11 @@ pub mod keys {
         UI_VIEW,
         UI_FILTER,
         UI_SORT,
+        UI_NAME,
+        UI_TYPE,
+        UI_ROW,
+        UI_ROWS,
+        UI_VALUE,
         STATUS_READY,
         STATUS_SAVED,
         STATUS_NOTES_VAULT_UNCHANGED,
