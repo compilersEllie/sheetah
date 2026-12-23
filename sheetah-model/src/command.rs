@@ -58,6 +58,8 @@ pub enum ReplaceScope {
     /// Step one match at a time (default).
     #[default]
     Next,
+    /// Apply across visible rows in the active view.
+    View,
     /// Apply across the active table.
     Table,
     /// Apply across all tables in all workspace backends.
@@ -448,6 +450,12 @@ fn palette_entries_for_state(state: Option<&SpreadsheetState>) -> Vec<PaletteEnt
             id: "cell.search",
             label: "Search cells…",
             command: Command::BeginMultiStep("table.search"),
+            context: ActiveTableWithColumns,
+        },
+        PaletteEntry {
+            id: "cell.replace",
+            label: "Find and replace…",
+            command: Command::BeginReplace,
             context: ActiveTableWithColumns,
         },
         PaletteEntry {

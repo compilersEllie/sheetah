@@ -82,6 +82,8 @@ struct App {
     /// Uid of the selected note as last recorded in the global settings
     /// (`notes.last_opened`); selection changes are recorded when they differ.
     last_recorded_note: Option<String>,
+    /// When replace bar is open: false edits query, true edits replacement.
+    replace_editing_replacement: bool,
 }
 
 /// Events driving the interactive loop: terminal input and debounced
@@ -223,6 +225,7 @@ async fn run_tui(
         palette: theme::Palette::load(&settings.appearance),
         locale,
         last_recorded_note,
+        replace_editing_replacement: false,
     };
 
     let (event_tx, event_rx) = std::sync::mpsc::channel::<AppEvent>();
@@ -470,6 +473,13 @@ async fn handle_app_key(
                 app.table_trash_confirm = None;
                 return Ok(false);
             }
+            // Replace bar is a frontend-owned mini-mode: it dispatches model commands.
+            if !spreadsheet_modal
+                && app.pane == Pane::Grid
+                && app.workspace.spreadsheet().state().replace.is_some()
+            {
+                return handle_replace_key(app, key).await;
+            }
             match app.pane {
                 // Command steps/palette/path prompts opened from the tree pane
                 // (e.g. workspace switch/create) need the spreadsheet handler.
@@ -495,6 +505,99 @@ async fn handle_app_key(
     sync_notes_vault_request(app).await;
     sync_random_file_request(app);
     result
+}
+
+async fn handle_replace_key(app: &mut App, key: KeyEvent) -> Result<bool, Box<dyn Error>> {
+    use sheetah_model::frontend::{Command, ReplaceMode, ReplaceScope};
+    let Some(replace) = app.workspace.spreadsheet().state().replace.clone() else {
+        return Ok(false);
+    };
+    match (key.modifiers, key.code) {
+        (_, KeyCode::Esc) => {
+            app.replace_editing_replacement = false;
+            app.workspace
+                .spreadsheet()
+                .dispatch(Command::ReplaceClose)
+                .await?;
+        }
+        (_, KeyCode::Tab) => {
+            app.replace_editing_replacement = !app.replace_editing_replacement;
+        }
+        (_, KeyCode::Enter) => {
+            app.workspace
+                .spreadsheet()
+                .dispatch(Command::ReplaceFindNext)
+                .await?;
+        }
+        (m, KeyCode::Char('r')) if m.contains(KeyModifiers::CONTROL) => {
+            app.workspace
+                .spreadsheet()
+                .dispatch(Command::ReplaceCurrent)
+                .await?;
+        }
+        (m, KeyCode::Char('a')) if m.contains(KeyModifiers::CONTROL) => {
+            app.workspace
+                .spreadsheet()
+                .dispatch(Command::ReplaceAll)
+                .await?;
+        }
+        (m, KeyCode::Char('s')) if m.contains(KeyModifiers::CONTROL) => {
+            let next = match replace.scope {
+                ReplaceScope::Next => ReplaceScope::View,
+                ReplaceScope::View => ReplaceScope::Table,
+                ReplaceScope::Table => ReplaceScope::Workspace,
+                ReplaceScope::Workspace => ReplaceScope::Next,
+            };
+            app.workspace
+                .spreadsheet()
+                .dispatch(Command::ReplaceSetScope(next))
+                .await?;
+        }
+        (m, KeyCode::Char('m')) if m.contains(KeyModifiers::CONTROL) => {
+            let next = match replace.mode {
+                ReplaceMode::Values => ReplaceMode::Formulas,
+                ReplaceMode::Formulas => ReplaceMode::Both,
+                ReplaceMode::Both => ReplaceMode::Values,
+            };
+            app.workspace
+                .spreadsheet()
+                .dispatch(Command::ReplaceSetMode(next))
+                .await?;
+        }
+        (_, KeyCode::Backspace) => {
+            let mut text = if app.replace_editing_replacement {
+                replace.replacement.clone()
+            } else {
+                replace.query.clone()
+            };
+            text.pop();
+            let cmd = if app.replace_editing_replacement {
+                Command::ReplaceSetReplacement(text)
+            } else {
+                Command::ReplaceSetQuery(text)
+            };
+            app.workspace.spreadsheet().dispatch(cmd).await?;
+        }
+        (_, KeyCode::Char(c))
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            let mut text = if app.replace_editing_replacement {
+                replace.replacement.clone()
+            } else {
+                replace.query.clone()
+            };
+            text.push(c);
+            let cmd = if app.replace_editing_replacement {
+                Command::ReplaceSetReplacement(text)
+            } else {
+                Command::ReplaceSetQuery(text)
+            };
+            app.workspace.spreadsheet().dispatch(cmd).await?;
+        }
+        _ => {}
+    }
+    Ok(false)
 }
 
 async fn sync_notes_vault_request(app: &mut App) {
@@ -2196,6 +2299,7 @@ mod tests {
                 palette: crate::theme::Palette::default(),
                 locale: "en".to_owned(),
                 last_recorded_note: None,
+                replace_editing_replacement: false,
             },
             db,
         ))
@@ -2307,6 +2411,7 @@ mod tests {
             palette: crate::theme::Palette::default(),
             locale: "en".to_owned(),
             last_recorded_note: None,
+            replace_editing_replacement: false,
         };
         let alpha_uid = app
             .workspace

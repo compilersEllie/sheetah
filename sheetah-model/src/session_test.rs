@@ -4706,3 +4706,102 @@ async fn random_table_prefers_non_active_respects_exclude_and_records_no_history
     assert_eq!(session.state().table_id, Some(other));
     Ok(())
 }
+
+#[tokio::test]
+async fn replace_all_in_table_is_one_undo_entry() -> Result<()> {
+    let session = SpreadsheetSession::opened(backend()).await?;
+    session.select_cell(0, 0);
+    session.start_edit();
+    session.set_edit_draft("11");
+    session.commit_edit().await?;
+    session.select_cell(1, 0);
+    session.start_edit();
+    session.set_edit_draft("11");
+    session.commit_edit().await?;
+    session.select_cell(0, 1);
+    session.start_edit();
+    session.set_edit_draft("22");
+    session.commit_edit().await?;
+
+    assert_eq!(session.state().cells[0][0], "11");
+    assert_eq!(session.state().cells[0][1], "11");
+
+    session.dispatch(Command::BeginReplace).await?;
+    session
+        .dispatch(Command::ReplaceSetQuery("11".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetReplacement("33".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetScope(
+            crate::command::ReplaceScope::Table,
+        ))
+        .await?;
+    let state = session.state();
+    let replace = state.replace.as_ref().expect("replace session");
+    assert_eq!(replace.match_count, 2);
+
+    session.dispatch(Command::ReplaceAll).await?;
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "33");
+    assert_eq!(state.cells[0][1], "33");
+    assert_eq!(state.cells[1][0], "22");
+
+    // One undo restores the whole replace-all.
+    session.dispatch(Command::Undo).await?;
+    let state = session.state();
+    assert_eq!(state.cells[0][0], "11");
+    assert_eq!(state.cells[0][1], "11");
+    assert_eq!(state.cells[1][0], "22");
+    Ok(())
+}
+
+#[tokio::test]
+async fn replace_all_view_scope_only_touches_visible_rows() -> Result<()> {
+    let session = SpreadsheetSession::opened(backend()).await?;
+    // Rows: (col0,col1) = (1,1), (1,2), (1,1), (1,2)
+    for (row, vals) in [
+        (0u32, ["1", "1"]),
+        (1, ["1", "2"]),
+        (2, ["1", "1"]),
+        (3, ["1", "2"]),
+    ] {
+        for (col, val) in vals.into_iter().enumerate() {
+            session.select_cell(col as u32, row);
+            session.start_edit();
+            session.set_edit_draft(val);
+            session.commit_edit().await?;
+        }
+    }
+
+    // Hide rows where column B != 1 (keeps rows 0 and 2).
+    session.begin_filter(1);
+    for ch in "=1".chars() {
+        session.push_filter_char(ch);
+    }
+    session.apply_filter().await?;
+    assert_eq!(session.state().row_order, vec![0, 2]);
+
+    session.dispatch(Command::BeginReplace).await?;
+    session
+        .dispatch(Command::ReplaceSetQuery("1".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetReplacement("9".to_string()))
+        .await?;
+    session
+        .dispatch(Command::ReplaceSetScope(crate::command::ReplaceScope::View))
+        .await?;
+    let state = session.state();
+    let replace = state.replace.as_ref().expect("replace session");
+    assert_eq!(replace.match_count, 4); // two visible rows * two columns
+
+    session.dispatch(Command::ReplaceAll).await?;
+    let state = session.state();
+    assert_eq!(&state.cells[0][..2], &["9".to_string(), "9".to_string()]);
+    assert_eq!(&state.cells[1][..2], &["1".to_string(), "2".to_string()]); // hidden, unchanged
+    assert_eq!(&state.cells[2][..2], &["9".to_string(), "9".to_string()]);
+    assert_eq!(&state.cells[3][..2], &["1".to_string(), "2".to_string()]); // hidden, unchanged
+    Ok(())
+}

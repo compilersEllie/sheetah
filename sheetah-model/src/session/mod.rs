@@ -460,6 +460,17 @@ pub(super) enum Guard {
     Rename,
 }
 
+fn replace_row_allowed(
+    state: &SpreadsheetState,
+    scope: crate::command::ReplaceScope,
+    row: u32,
+) -> bool {
+    match scope {
+        crate::command::ReplaceScope::View => state.row_order.contains(&row),
+        _ => true,
+    }
+}
+
 fn count_replace_matches_in_state(state: &SpreadsheetState, replace: &ReplaceSession) -> usize {
     use crate::search_index::{parse_search_query, replace_matches};
     if replace.query.is_empty() {
@@ -468,6 +479,9 @@ fn count_replace_matches_in_state(state: &SpreadsheetState, replace: &ReplaceSes
     let query = parse_search_query(&replace.query);
     let mut count = 0usize;
     for (row, row_cells) in state.cells.iter().enumerate() {
+        if !replace_row_allowed(state, replace.scope, row as u32) {
+            continue;
+        }
         for (column, text) in row_cells.iter().enumerate() {
             let is_formula = state.formulas.contains_key(&(column as u32, row as u32));
             let include = match replace.mode {
@@ -510,6 +524,9 @@ fn find_next_replace_match(
     let query = parse_search_query(&replace.query);
     let mut positions: Vec<(u32, u32, String)> = Vec::new();
     for (row, row_cells) in state.cells.iter().enumerate() {
+        if !replace_row_allowed(state, replace.scope, row as u32) {
+            continue;
+        }
         for (column, text) in row_cells.iter().enumerate() {
             let is_formula = state.formulas.contains_key(&(column as u32, row as u32));
             let include = match replace.mode {
@@ -3827,7 +3844,9 @@ impl SpreadsheetSession {
                 self.replace_all_in_workspace_active_backend(&replace)
                     .await?
             }
-            crate::command::ReplaceScope::Next | crate::command::ReplaceScope::Table => {
+            crate::command::ReplaceScope::Next
+            | crate::command::ReplaceScope::View
+            | crate::command::ReplaceScope::Table => {
                 self.replace_all_in_active_table(&replace).await?
             }
         };
@@ -4138,6 +4157,9 @@ impl SpreadsheetSession {
             let rows = state.cells.len() as u32;
             let mut out = Vec::new();
             for (row, row_cells) in state.cells.iter().enumerate() {
+                if !replace_row_allowed(&state, replace.scope, row as u32) {
+                    continue;
+                }
                 for (column, text) in row_cells.iter().enumerate() {
                     let is_formula = state.formulas.contains_key(&(column as u32, row as u32));
                     let include = match replace.mode {
