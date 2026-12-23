@@ -581,9 +581,7 @@ pub fn command_palette_lines(state: &SpreadsheetState, locale: &str) -> Option<V
     match palette.view {
         sheetah_model::PaletteView::Commands => {
             if palette.entries.is_empty() {
-                lines.push(
-                    i18n::t(locale, i18n::keys::TUI_LABEL_NO_MATCHING_COMMANDS).to_string(),
-                );
+                lines.push(i18n::t(locale, i18n::keys::TUI_LABEL_NO_MATCHING_COMMANDS).to_string());
             } else {
                 lines.extend(palette.entries.iter().enumerate().map(|(index, entry)| {
                     let marker = if index == palette.selected { ">" } else { " " };
