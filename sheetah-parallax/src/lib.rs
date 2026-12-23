@@ -4411,49 +4411,47 @@ impl Demo {
     ) -> AnyElement {
         use sheetah_model::notes_command::NotesCommand;
         let colors = cx.theme().colors;
-        let mut section = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .mt_2()
-            .pt_2()
-            .border_t_1()
-            .border_color(colors.border);
+        let mut section = div().flex().flex_col();
+        let marker = if state.show_trash { "▾" } else { "▸" };
         section = section.child(
-            div().flex().items_center().gap_2().child(
-                Button::new("notes-trash-toggle")
-                    .size(ControlSize::Small)
-                    .child(if state.show_trash {
-                        "Hide trash"
-                    } else {
-                        "Trash"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let notes = this.workspace.notes().clone();
-                        let show = !this.workspace.notes().state().show_trash;
-                        this.run_on_worker(
-                            cx,
-                            async move {
-                                let _ = notes
-                                    .dispatch(if show {
-                                        NotesCommand::ShowTrash
-                                    } else {
-                                        NotesCommand::HideTrash
-                                    })
-                                    .await;
-                            },
-                            |_this, cx, _| cx.notify(),
-                        );
-                    })),
-            ),
+            div()
+                .id("notes-trash-dir")
+                .flex()
+                .items_center()
+                .gap_2()
+                .py_1()
+                .pl(px(4.))
+                .rounded_sm()
+                .cursor_pointer()
+                .child(div().text_sm().child(marker))
+                .child(div().flex_1().text_sm().child("Trash"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let notes = this.workspace.notes().clone();
+                    let show = !this.workspace.notes().state().show_trash;
+                    this.run_on_worker(
+                        cx,
+                        async move {
+                            let _ = notes
+                                .dispatch(if show {
+                                    NotesCommand::ShowTrash
+                                } else {
+                                    NotesCommand::HideTrash
+                                })
+                                .await;
+                        },
+                        |_this, cx, _| cx.notify(),
+                    );
+                })),
         );
         if state.show_trash {
             if state.trash.is_empty() {
                 section = section.child(
                     div()
+                        .pl(px(20.))
+                        .py_1()
                         .text_sm()
                         .text_color(colors.muted_foreground)
-                        .child("Trash is empty."),
+                        .child("(empty)"),
                 );
             } else {
                 for (ix, entry) in state.trash.iter().enumerate() {
@@ -4465,11 +4463,15 @@ impl Demo {
                         .unwrap_or_else(|| entry.trash_name.clone());
                     let mut row = div()
                         .id(ElementId::named_usize("trash-note", ix))
-                        .px_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
                         .py_1()
+                        .pl(px(20.))
                         .rounded_sm()
                         .cursor_pointer()
-                        .child(div().text_sm().child(label));
+                        .child(div().text_sm().child("·"))
+                        .child(div().flex_1().text_sm().child(label));
                     if selected {
                         row = row.bg(colors.muted);
                     }
@@ -4488,10 +4490,13 @@ impl Demo {
                 section = section.child(
                     div()
                         .flex()
-                        .gap_2()
+                        .gap_1()
+                        .pl(px(20.))
+                        .py_1()
                         .child(
                             Button::new("trash-restore")
                                 .size(ControlSize::Small)
+                                .variant(ButtonVariant::Ghost)
                                 .child("Restore")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let notes = this.workspace.notes().clone();
@@ -4513,7 +4518,8 @@ impl Demo {
                         .child(
                             Button::new("trash-purge")
                                 .size(ControlSize::Small)
-                                .child("Delete permanently")
+                                .variant(ButtonVariant::Ghost)
+                                .child("Delete")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.workspace.notes().set_trash_confirm(1);
                                     cx.notify();
@@ -4522,7 +4528,8 @@ impl Demo {
                         .child(
                             Button::new("trash-purge-all")
                                 .size(ControlSize::Small)
-                                .child("Empty trash")
+                                .variant(ButtonVariant::Ghost)
+                                .child("Empty")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.workspace.notes().set_trash_confirm(2);
                                     cx.notify();
@@ -4540,64 +4547,48 @@ impl Demo {
             let confirm = state.trash_confirm;
             section = section.child(
                 div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(parallax::gpui::hsla(0.0, 0.0, 0.0, 0.45))
+                    .mt_1()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(colors.accent)
+                    .bg(colors.surface)
+                    .child(div().text_sm().child(msg))
                     .child(
                         div()
-                            .id("trash-confirm-modal")
                             .flex()
-                            .flex_col()
-                            .gap_3()
-                            .p_4()
-                            .max_w(px(480.))
-                            .rounded_md()
-                            .border_1()
-                            .border_color(colors.accent)
-                            .bg(colors.surface)
-                            .child(div().text_lg().child("Confirm permanent delete"))
-                            .child(div().child(msg))
+                            .gap_2()
+                            .mt_2()
                             .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .justify_end()
-                                    .child(
-                                        Button::new("trash-cancel")
-                                            .size(ControlSize::Small)
-                                            .child("Cancel")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.workspace.notes().set_trash_confirm(0);
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("trash-confirm")
-                                            .size(ControlSize::Small)
-                                            .child("Delete permanently")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let notes = this.workspace.notes().clone();
-                                                this.workspace.notes().set_trash_confirm(0);
-                                                let cmd = if confirm == 1 {
-                                                    NotesCommand::PurgeSelectedTrash
-                                                } else {
-                                                    NotesCommand::PurgeAllTrash
-                                                };
-                                                this.run_on_worker(
-                                                    cx,
-                                                    async move {
-                                                        let _ = notes.dispatch(cmd).await;
-                                                        let _ = notes
-                                                            .dispatch(NotesCommand::ShowTrash)
-                                                            .await;
-                                                    },
-                                                    |_this, cx, _| cx.notify(),
-                                                );
-                                            })),
-                                    ),
+                                Button::new("trash-cancel")
+                                    .size(ControlSize::Small)
+                                    .child("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.workspace.notes().set_trash_confirm(0);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("trash-confirm")
+                                    .size(ControlSize::Small)
+                                    .child("Delete permanently")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let notes = this.workspace.notes().clone();
+                                        this.workspace.notes().set_trash_confirm(0);
+                                        let cmd = if confirm == 1 {
+                                            NotesCommand::PurgeSelectedTrash
+                                        } else {
+                                            NotesCommand::PurgeAllTrash
+                                        };
+                                        this.run_on_worker(
+                                            cx,
+                                            async move {
+                                                let _ = notes.dispatch(cmd).await;
+                                                let _ = notes.dispatch(NotesCommand::ShowTrash).await;
+                                            },
+                                            |_this, cx, _| cx.notify(),
+                                        );
+                                    })),
                             ),
                     ),
             );
