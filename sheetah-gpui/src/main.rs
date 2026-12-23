@@ -2889,7 +2889,10 @@ impl SheetahApp {
                     .items_center()
                     .child(button(
                         &theme,
-                        "Back to Settings",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_BACK_TO_SETTINGS,
+                        ),
                         cx.listener(|this, _, _, cx| {
                             this.open_settings(cx);
                         }),
@@ -3166,21 +3169,30 @@ impl SheetahApp {
                     .gap_2()
                     .child(button(
                         &theme,
-                        "Open panel…",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_OPEN_PANEL,
+                        ),
                         cx.listener(|this, _, _, cx| {
                             this.run_command(Command::OpenKeybindingsPanel, cx);
                         }),
                     ))
                     .child(button(
                         &theme,
-                        "Look up…",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_LOOK_UP,
+                        ),
                         cx.listener(|this, _, _, cx| {
                             this.run_command(Command::BeginMultiStep("keybindings.lookup"), cx);
                         }),
                     ))
                     .child(button(
                         &theme,
-                        "Set…",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_SET,
+                        ),
                         cx.listener(|this, _, _, cx| {
                             this.run_command(Command::BeginMultiStep("keybindings.set"), cx);
                         }),

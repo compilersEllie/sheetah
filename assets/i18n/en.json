@@ -179,5 +179,9 @@
   "ui.random_table": "Random table",
   "ui.query": "Query (text or /regex/)",
   "ui.replacement": "Replacement",
-  "ui.scope": "Scope:"
+  "ui.scope": "Scope:",
+  "ui.back_to_settings": "Back to Settings",
+  "ui.open_panel": "Open panel…",
+  "ui.look_up": "Look up…",
+  "ui.set": "Set…"
 }

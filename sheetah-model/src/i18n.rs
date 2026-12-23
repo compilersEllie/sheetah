@@ -212,6 +212,10 @@ pub mod keys {
     pub const UI_QUERY: &str = "ui.query";
     pub const UI_REPLACEMENT: &str = "ui.replacement";
     pub const UI_SCOPE: &str = "ui.scope";
+    pub const UI_BACK_TO_SETTINGS: &str = "ui.back_to_settings";
+    pub const UI_OPEN_PANEL: &str = "ui.open_panel";
+    pub const UI_LOOK_UP: &str = "ui.look_up";
+    pub const UI_SET: &str = "ui.set";
     pub const STATUS_READY: &str = "status.ready";
     pub const STATUS_SAVED: &str = "status.saved";
     pub const STATUS_NOTES_VAULT_UNCHANGED: &str = "status.notes_vault_unchanged";
@@ -330,6 +334,10 @@ pub mod keys {
         UI_QUERY,
         UI_REPLACEMENT,
         UI_SCOPE,
+        UI_BACK_TO_SETTINGS,
+        UI_OPEN_PANEL,
+        UI_LOOK_UP,
+        UI_SET,
         STATUS_READY,
         STATUS_SAVED,
         STATUS_NOTES_VAULT_UNCHANGED,
