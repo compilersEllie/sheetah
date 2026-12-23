@@ -85,6 +85,10 @@ pub enum NotesCommand {
     TogglePin,
     /// Open or create today's daily note using configured format/template.
     OpenDailyNote,
+    /// Accept the selected wikilink autocomplete suggestion.
+    AcceptWikilinkSuggestion,
+    /// Move wikilink autocomplete selection.
+    MoveWikilinkSuggestion(i32),
 }
 
 /// What a frontend should do after resolving a notes key.
@@ -174,38 +178,51 @@ pub fn notes_key_action(
                 None => NotesKeyAction::Ignore,
             },
         },
-        NotesInputMode::Editing => match key {
-            "enter" => NotesKeyAction::Command(NotesCommand::InsertText("\n".to_owned())),
-            "escape" => NotesKeyAction::Command(NotesCommand::CancelEdit),
-            "backspace" => NotesKeyAction::Command(NotesCommand::Backspace),
-            "delete" => NotesKeyAction::Command(NotesCommand::DeleteForward),
-            "up" => NotesKeyAction::Command(NotesCommand::MoveCursor {
-                movement: CursorMovement::Up,
-                extend: shift,
-            }),
-            "down" => NotesKeyAction::Command(NotesCommand::MoveCursor {
-                movement: CursorMovement::Down,
-                extend: shift,
-            }),
-            "left" => NotesKeyAction::Command(NotesCommand::MoveCursor {
-                movement: CursorMovement::Left,
-                extend: shift,
-            }),
-            "right" => NotesKeyAction::Command(NotesCommand::MoveCursor {
-                movement: CursorMovement::Right,
-                extend: shift,
-            }),
-            "home" => NotesKeyAction::Command(NotesCommand::MoveCursor {
-                movement: CursorMovement::LineStart,
-                extend: shift,
-            }),
-            "end" => NotesKeyAction::Command(NotesCommand::MoveCursor {
-                movement: CursorMovement::LineEnd,
-                extend: shift,
-            }),
-            "tab" => NotesKeyAction::Ignore,
-            _ => NotesKeyAction::Command(NotesCommand::InsertText(typed)),
-        },
+        NotesInputMode::Editing => {
+            let has_wikilink =
+                state.wikilink_query.is_some() && !state.wikilink_suggestions.is_empty();
+            match key {
+                "enter" => NotesKeyAction::Command(NotesCommand::InsertText("\n".to_owned())),
+                "escape" => NotesKeyAction::Command(NotesCommand::CancelEdit),
+                "backspace" => NotesKeyAction::Command(NotesCommand::Backspace),
+                "delete" => NotesKeyAction::Command(NotesCommand::DeleteForward),
+                "up" if has_wikilink && !shift => {
+                    NotesKeyAction::Command(NotesCommand::MoveWikilinkSuggestion(-1))
+                }
+                "down" if has_wikilink && !shift => {
+                    NotesKeyAction::Command(NotesCommand::MoveWikilinkSuggestion(1))
+                }
+                "up" => NotesKeyAction::Command(NotesCommand::MoveCursor {
+                    movement: CursorMovement::Up,
+                    extend: shift,
+                }),
+                "down" => NotesKeyAction::Command(NotesCommand::MoveCursor {
+                    movement: CursorMovement::Down,
+                    extend: shift,
+                }),
+                "left" => NotesKeyAction::Command(NotesCommand::MoveCursor {
+                    movement: CursorMovement::Left,
+                    extend: shift,
+                }),
+                "right" => NotesKeyAction::Command(NotesCommand::MoveCursor {
+                    movement: CursorMovement::Right,
+                    extend: shift,
+                }),
+                "home" => NotesKeyAction::Command(NotesCommand::MoveCursor {
+                    movement: CursorMovement::LineStart,
+                    extend: shift,
+                }),
+                "end" => NotesKeyAction::Command(NotesCommand::MoveCursor {
+                    movement: CursorMovement::LineEnd,
+                    extend: shift,
+                }),
+                "tab" if has_wikilink => {
+                    NotesKeyAction::Command(NotesCommand::AcceptWikilinkSuggestion)
+                }
+                "tab" => NotesKeyAction::Ignore,
+                _ => NotesKeyAction::Command(NotesCommand::InsertText(typed)),
+            }
+        }
         NotesInputMode::List => {
             if keys.notes.new_note.matches(key, false, shift, false) {
                 return NotesKeyAction::Command(NotesCommand::NewNote);

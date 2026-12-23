@@ -803,6 +803,26 @@ pub fn notes_status_line(state: &NotesState) -> String {
     if let Some(tag) = &state.tag_filter {
         line.push_str(&format!(" — #{tag}"));
     }
+    if let Some(query) = &state.wikilink_query {
+        let names: Vec<String> = state
+            .wikilink_suggestions
+            .iter()
+            .take(5)
+            .enumerate()
+            .map(|(i, n)| {
+                if i == state.wikilink_selected {
+                    format!("[{}]", n.title)
+                } else {
+                    n.title.clone()
+                }
+            })
+            .collect();
+        if names.is_empty() {
+            line.push_str(&format!(" — [[{}]] (no matches)", query));
+        } else {
+            line.push_str(&format!(" — [[{}]] {}", query, names.join(" ")));
+        }
+    }
     line
 }
 

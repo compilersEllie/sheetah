@@ -126,6 +126,87 @@ pub struct NotesState {
     pub pinned: BTreeSet<NoteUid>,
     /// Bookmarked uids explicitly unpinned on this device.
     pub unpinned_bookmarks: BTreeSet<NoteUid>,
+    /// Active wikilink query when cursor is inside `[[...]]`.
+    pub wikilink_query: Option<String>,
+    /// Suggested notes for the active wikilink query.
+    pub wikilink_suggestions: Vec<NoteSummary>,
+    /// Selected suggestion index.
+    pub wikilink_selected: usize,
+}
+
+fn fuzzy_match_score(query: &str, candidate: &str) -> Option<i64> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Some(0);
+    }
+    crate::note_search::fuzzy_score(q, candidate).map(i64::from)
+}
+
+fn refresh_wikilink_suggestions(state: &mut NotesState) {
+    if !state.editing {
+        state.wikilink_query = None;
+        state.wikilink_suggestions.clear();
+        state.wikilink_selected = 0;
+        return;
+    }
+    let Some(query) = wikilink_query_at_cursor(&state.draft, state.cursor) else {
+        state.wikilink_query = None;
+        state.wikilink_suggestions.clear();
+        state.wikilink_selected = 0;
+        return;
+    };
+    let q = query.trim().to_ascii_lowercase();
+    let mut scored: Vec<(i64, NoteSummary)> = Vec::new();
+    for note in &state.notes {
+        if state.selected.as_ref() == Some(&note.id) {
+            continue;
+        }
+        let mut best: Option<i64> = None;
+        for candidate in std::iter::once(note.title.as_str())
+            .chain(std::iter::once(note.id.as_str()))
+            .chain(note.aliases.iter().map(String::as_str))
+        {
+            if let Some(score) = fuzzy_match_score(&q, candidate) {
+                best = Some(best.map_or(score, |b| b.max(score)));
+            }
+        }
+        if let Some(score) = best {
+            scored.push((score, note.clone()));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+    scored.truncate(8);
+    if state
+        .wikilink_query
+        .as_ref()
+        .is_some_and(|old| old == &query)
+        && state.wikilink_suggestions.len() == scored.len()
+        && state
+            .wikilink_suggestions
+            .iter()
+            .zip(scored.iter())
+            .all(|(a, (_, b))| a.id == b.id)
+    {
+        state.wikilink_selected = state
+            .wikilink_selected
+            .min(state.wikilink_suggestions.len().saturating_sub(1));
+        return;
+    }
+    state.wikilink_query = Some(query);
+    state.wikilink_suggestions = scored.into_iter().map(|(_, n)| n).collect();
+    state.wikilink_selected = 0;
+}
+
+fn wikilink_query_at_cursor(draft: &str, cursor: Cursor) -> Option<String> {
+    let upto = &draft[..byte_offset(draft, char_offset(draft, cursor)).min(draft.len())];
+    let start = upto.rfind("[[")?;
+    let after = &upto[start + 2..];
+    if after.contains("]]") || after.contains('\n') || after.contains('\r') {
+        return None;
+    }
+    // Stop at alias separator; suggestions target the note name.
+    let query = after.split('|').next().unwrap_or(after);
+    Some(query.to_string())
 }
 
 impl NotesState {
@@ -1101,6 +1182,7 @@ impl<S: NoteStore> NotesSession<S> {
         if state.status.starts_with("error:") {
             state.status = crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_READY).to_owned();
         }
+        refresh_wikilink_suggestions(&mut state);
         self.clear_history();
     }
 
@@ -1112,6 +1194,7 @@ impl<S: NoteStore> NotesSession<S> {
         state.selection_anchor = None;
         state.editing = true;
         state.draft = text;
+        refresh_wikilink_suggestions(&mut state);
     }
 
     /// Insert text at the cursor, replacing any selection. The cursor lands after the insert, so
@@ -1130,6 +1213,7 @@ impl<S: NoteStore> NotesSession<S> {
         state.cursor = cursor_for_char_offset(&state.draft, range.start + inserted_chars);
         state.selection_anchor = None;
         push_undo(&self.undo_stack, &self.redo_stack, snapshot);
+        refresh_wikilink_suggestions(&mut state);
     }
 
     /// Delete the selection, or the character before the cursor when nothing is selected. At
@@ -1682,6 +1766,10 @@ impl<S: NoteStore> NotesSession<S> {
             NotesCommand::ToggleBookmark => self.toggle_bookmark(),
             NotesCommand::TogglePin => self.toggle_pin(),
             NotesCommand::OpenDailyNote => self.open_daily_note().await?,
+            NotesCommand::AcceptWikilinkSuggestion => self.accept_wikilink_suggestion(),
+            NotesCommand::MoveWikilinkSuggestion(direction) => {
+                self.move_wikilink_suggestion(direction)
+            }
             NotesCommand::BeginTagFilter => self.begin_tag_filter(),
             NotesCommand::SetTagFilterDraft(text) => self.set_tag_filter_draft(text),
             NotesCommand::PushTagFilterChar(ch) => self.push_tag_filter_char(ch),
@@ -1753,7 +1841,68 @@ impl<S: NoteStore> NotesSession<S> {
                 }
             }
         }
+        self.refresh_wikilink_suggestions_state();
         Ok(())
+    }
+
+    pub fn refresh_wikilink_suggestions_state(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        refresh_wikilink_suggestions(&mut state);
+    }
+
+    pub fn move_wikilink_suggestion(&self, direction: i32) {
+        let mut state = self.state.lock().expect("notes state lock");
+        let len = state.wikilink_suggestions.len();
+        if len == 0 {
+            state.wikilink_selected = 0;
+            return;
+        }
+        let current = state.wikilink_selected.min(len - 1) as i32;
+        let next = (current + direction).rem_euclid(len as i32) as usize;
+        state.wikilink_selected = next;
+    }
+
+    pub fn accept_wikilink_suggestion(&self) {
+        let mut state = self.state.lock().expect("notes state lock");
+        if !state.editing {
+            return;
+        }
+        let Some(_query) = state.wikilink_query.clone() else {
+            return;
+        };
+        let Some(selected) = state
+            .wikilink_suggestions
+            .get(state.wikilink_selected)
+            .cloned()
+        else {
+            return;
+        };
+        let cursor = state.cursor;
+        let upto_end =
+            byte_offset(&state.draft, char_offset(&state.draft, cursor)).min(state.draft.len());
+        let upto = &state.draft[..upto_end];
+        let Some(start_rel) = upto.rfind("[[") else {
+            return;
+        };
+        let after = &upto[start_rel + 2..];
+        let replace_start = start_rel + 2;
+        let replace_end = replace_start + after.len();
+        let needs_close = !state.draft[replace_end..].starts_with("]]");
+        let insert = if needs_close {
+            format!("{}]]", selected.title)
+        } else {
+            selected.title.clone()
+        };
+        let snapshot = EditorSnapshot::of(&state);
+        state
+            .draft
+            .replace_range(replace_start..replace_end, &insert);
+        let new_byte = replace_start + insert.len();
+        state.cursor =
+            cursor_for_char_offset(&state.draft, state.draft[..new_byte].chars().count());
+        state.selection_anchor = None;
+        push_undo(&self.undo_stack, &self.redo_stack, snapshot);
+        refresh_wikilink_suggestions(&mut state);
     }
 
     pub async fn commit_edit(&self) -> Result<()> {

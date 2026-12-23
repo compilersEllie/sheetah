@@ -2225,6 +2225,34 @@ async fn open_daily_note_creates_then_selects_existing() {
 }
 
 #[tokio::test]
+async fn wikilink_autocomplete_suggests_and_accepts() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    let session = NotesSession::opened(store).await.expect("session opens");
+    session
+        .create_note("Trip Plan", "---\ntitle: Trip Plan\n---\n\n")
+        .await
+        .unwrap();
+    session
+        .create_note("Other", "---\ntitle: Other\n---\n\n")
+        .await
+        .unwrap();
+    session.select_note_by_name("Other").await.unwrap();
+    session.start_edit();
+    session.set_draft("See [[Trip");
+    let state = session.state();
+    assert_eq!(state.wikilink_query.as_deref(), Some("Trip"));
+    assert!(
+        state
+            .wikilink_suggestions
+            .iter()
+            .any(|n| n.title == "Trip Plan")
+    );
+    session.accept_wikilink_suggestion();
+    let state = session.state();
+    assert!(state.draft.contains("[[Trip Plan]]"));
+}
+
+#[tokio::test]
 async fn open_daily_note_uses_template_path() {
     let dir = std::env::temp_dir().join(format!("sheetah-daily-{}", uuid_like()));
     std::fs::create_dir_all(&dir).expect("dir");
