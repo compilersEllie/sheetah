@@ -1,0 +1,6 @@
+00 key=Text("B") cmd=InsertText("B") outcome=Continue mode=CommandStep editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+01 key=Backspace cmd=Backspace outcome=Continue mode=CommandStep editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+02 key=Text("N") cmd=InsertText("N") outcome=Continue mode=CommandStep editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+03 key=Down cmd=MoveCommandStepSelection(1) outcome=Continue mode=CommandStep editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+04 key=Up cmd=MoveCommandStepSelection(-1) outcome=Continue mode=CommandStep editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+05 key=Enter cmd=Commit outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=4 cols=4 selected=(0, 0)

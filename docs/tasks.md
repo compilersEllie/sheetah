@@ -99,6 +99,8 @@ Detail: [`contract_plan.md`](contract_plan.md),
       chords, selection-jump/palette-run paths), add synthetic per-variant
       coverage for notes/app commands, and broaden Parallax non-grid ctrl/notes
       native-path trace coverage beyond the added ctrl/notes resolution tests.
+      Command-step mode key interactions are covered via synthesized
+      BeginMultiStep setup + shared key-script trace (TUI/GPUI/Parallax).
 - [x] Phase 4: golden output snapshots (TUI `TestBackend` goldens first,
       then CLI).
 - [ ] Parallax `Frontend`-trait migration for the remaining capability

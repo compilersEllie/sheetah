@@ -211,6 +211,33 @@ pub fn palette_run_script_expected_commands() -> Vec<Command> {
     ]
 }
 
+/// Command-step mode script (after BeginMultiStep is dispatched).
+pub fn command_step_script_keys() -> Vec<Key> {
+    vec![
+        Key::char('B'),
+        Key::Backspace,
+        Key::char('N'),
+        Key::Down,
+        Key::Up,
+        Key::Enter,
+    ]
+}
+
+pub fn command_step_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::InsertText("B".to_string()),
+        Command::Backspace,
+        Command::InsertText("N".to_string()),
+        Command::MoveCommandStepSelection(1),
+        Command::MoveCommandStepSelection(-1),
+        Command::Commit,
+    ]
+}
+
+pub fn command_step_setup_command() -> Command {
+    Command::BeginMultiStep("table.new-named")
+}
+
 /// All canonical spreadsheet key scripts that every key-driven shell adapter
 /// should consume. Each script starts from a fresh default workspace in grid mode.
 pub fn canonical_scripts() -> Vec<NamedKeyScript> {

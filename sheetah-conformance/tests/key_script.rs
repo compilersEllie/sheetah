@@ -417,6 +417,33 @@ async fn editing_keys_key_script_trace_matches_golden() {
 }
 
 #[tokio::test]
+async fn command_step_key_script_trace_matches_golden() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+    session
+        .dispatch(sheetah_conformance::key_script::command_step_setup_command())
+        .await
+        .expect("setup");
+    let trace = run_key_script(
+        &session,
+        &settings,
+        &sheetah_conformance::key_script::command_step_script_keys(),
+    )
+    .await;
+    let commands: Vec<Option<Command>> = trace.iter().map(|step| step.command.clone()).collect();
+    let expected: Vec<Option<Command>> =
+        sheetah_conformance::key_script::command_step_script_expected_commands()
+            .into_iter()
+            .map(Some)
+            .collect();
+    assert_eq!(commands, expected);
+    let actual = sheetah_conformance::key_script::format_trace(&trace);
+    assert_trace_golden("command_step_key_script_trace.txt", &actual);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn palette_run_key_script_trace_matches_golden() {
     let script = sheetah_conformance::key_script::canonical_scripts()
         .into_iter()
