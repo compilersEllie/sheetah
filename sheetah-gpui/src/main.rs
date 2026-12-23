@@ -6463,6 +6463,45 @@ mod tests {
     }
 
     #[test]
+    fn notes_ctrl_chords_key_script_trace_matches_shared_conformance() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let session = sheetah_model::frontend::memory_notes();
+            session.open().await.expect("open notes");
+            session
+                .dispatch(sheetah_model::notes_command::NotesCommand::CreateNote {
+                    name: "Alpha".to_owned(),
+                    source: "---\ntitle: Alpha\n---\n\nHello.\n".to_owned(),
+                })
+                .await
+                .expect("create note");
+            let keys = sheetah_model::frontend::Settings::default().keybindings;
+            let trace = sheetah_conformance::notes_key_script::run_translated_notes_key_script(
+                &session,
+                &keys,
+                &sheetah_conformance::notes_key_script::ctrl_chords_script_keys(),
+                |k| k.clone(),
+            )
+            .await;
+            let actions: Vec<_> = trace.iter().map(|step| step.action.clone()).collect();
+            assert_eq!(
+                actions,
+                sheetah_conformance::notes_key_script::ctrl_chords_script_expected_commands()
+            );
+            let actual = sheetah_conformance::notes_key_script::format_trace(&trace);
+            assert_eq!(
+                actual,
+                sheetah_conformance::notes_key_script::read_golden(
+                    "notes_ctrl_chords_key_script_trace.txt"
+                )
+            );
+        });
+    }
+
+    #[test]
     fn command_step_key_script_trace_matches_shared_conformance() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

@@ -76,6 +76,33 @@ fn assert_trace_golden(name: &str, actual: &str) {
 }
 
 #[tokio::test]
+async fn notes_ctrl_chords_script_trace_matches_golden() {
+    let session = sheetah_model::frontend::memory_notes();
+    session.open().await.expect("open notes");
+    session
+        .dispatch(NotesCommand::CreateNote {
+            name: "Alpha".to_owned(),
+            source: "---\ntitle: Alpha\n---\n\nHello.\n".to_owned(),
+        })
+        .await
+        .expect("create note");
+    let keys = Settings::default().keybindings;
+    let trace = run_notes_key_script(
+        &session,
+        &keys,
+        &sheetah_conformance::notes_key_script::ctrl_chords_script_keys(),
+    )
+    .await;
+    let actions: Vec<_> = trace.iter().map(|step| step.action.clone()).collect();
+    assert_eq!(
+        actions,
+        sheetah_conformance::notes_key_script::ctrl_chords_script_expected_commands()
+    );
+    let actual = sheetah_conformance::notes_key_script::format_trace(&trace);
+    assert_trace_golden("notes_ctrl_chords_key_script_trace.txt", &actual);
+}
+
+#[tokio::test]
 async fn notes_key_script_trace_matches_golden() {
     let session = sheetah_model::frontend::memory_notes();
     session.open().await.expect("open notes");

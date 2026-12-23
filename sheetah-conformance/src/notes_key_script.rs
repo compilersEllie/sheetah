@@ -62,6 +62,25 @@ pub fn list_edit_search_script_keys() -> Vec<NotesKey> {
     ]
 }
 
+/// Notes ctrl-chord script (keymappable modifier chords).
+pub fn ctrl_chords_script_keys() -> Vec<NotesKey> {
+    vec![
+        NotesKey::ctrl("p"),
+        NotesKey::named("escape"),
+        NotesKey::ctrl("f"),
+        NotesKey::named("escape"),
+    ]
+}
+
+pub fn ctrl_chords_script_expected_commands() -> Vec<NotesKeyAction> {
+    vec![
+        NotesKeyAction::Command(NotesCommand::BeginQuickSwitch),
+        NotesKeyAction::Command(NotesCommand::CancelSearch),
+        NotesKeyAction::Command(NotesCommand::BeginFullTextSearch),
+        NotesKeyAction::Command(NotesCommand::CancelSearch),
+    ]
+}
+
 /// Expected actions for [`list_edit_search_script_keys`].
 pub fn list_edit_search_script_expected_commands() -> Vec<NotesKeyAction> {
     vec![
