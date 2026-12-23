@@ -183,5 +183,8 @@
   "ui.back_to_settings": "Back to Settings",
   "ui.open_panel": "Open panel…",
   "ui.look_up": "Look up…",
-  "ui.set": "Set…"
+  "ui.set": "Set…",
+  "ui.create_workspace": "Create workspace",
+  "ui.switch_workspace": "Switch workspace",
+  "ui.add_backend": "Add backend"
 }

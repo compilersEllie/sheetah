@@ -216,6 +216,9 @@ pub mod keys {
     pub const UI_OPEN_PANEL: &str = "ui.open_panel";
     pub const UI_LOOK_UP: &str = "ui.look_up";
     pub const UI_SET: &str = "ui.set";
+    pub const UI_CREATE_WORKSPACE: &str = "ui.create_workspace";
+    pub const UI_SWITCH_WORKSPACE: &str = "ui.switch_workspace";
+    pub const UI_ADD_BACKEND: &str = "ui.add_backend";
     pub const STATUS_READY: &str = "status.ready";
     pub const STATUS_SAVED: &str = "status.saved";
     pub const STATUS_NOTES_VAULT_UNCHANGED: &str = "status.notes_vault_unchanged";
@@ -338,6 +341,9 @@ pub mod keys {
         UI_OPEN_PANEL,
         UI_LOOK_UP,
         UI_SET,
+        UI_CREATE_WORKSPACE,
+        UI_SWITCH_WORKSPACE,
+        UI_ADD_BACKEND,
         STATUS_READY,
         STATUS_SAVED,
         STATUS_NOTES_VAULT_UNCHANGED,

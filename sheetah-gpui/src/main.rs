@@ -1595,9 +1595,15 @@ impl SheetahApp {
         match (step.flow_id, step.answers.len()) {
             ("workspace.switch", 1) | ("workspace.create", 0) => {
                 let title = if step.flow_id == "workspace.create" {
-                    "Create workspace"
+                    sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_CREATE_WORKSPACE,
+                    )
                 } else {
-                    "Switch workspace"
+                    sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_SWITCH_WORKSPACE,
+                    )
                 };
                 cx.spawn(async move |this, cx| {
                     let picked = rfd::AsyncFileDialog::new()
@@ -1661,7 +1667,10 @@ impl SheetahApp {
                 let suggested = format!("{}.sqlite", step.answers[1]);
                 cx.spawn(async move |this, cx| {
                     let picked = rfd::AsyncFileDialog::new()
-                        .set_title("Add backend")
+                        .set_title(sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_ADD_BACKEND,
+                        ))
                         .set_directory(&directory)
                         .set_file_name(&suggested)
                         .save_file()
