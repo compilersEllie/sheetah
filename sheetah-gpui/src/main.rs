@@ -2026,7 +2026,11 @@ impl SheetahApp {
             AppView::Tables => spreadsheet_status_line(spreadsheet, self.dialog_notice.as_deref()),
             AppView::Notes => notes_status_line(notes),
             AppView::Settings => "Settings".to_string(),
-            AppView::Keybindings => "Keyboard shortcuts".to_string(),
+            AppView::Keybindings => sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_KEYBOARD_SHORTCUTS,
+            )
+            .to_string(),
         };
         let palette_open =
             spreadsheet.command_palette.is_some() || spreadsheet.command_step.is_some();
@@ -2159,7 +2163,10 @@ impl SheetahApp {
                     .child(ghost_icon_button(
                         &theme,
                         "random-file",
-                        "Random file",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_RANDOM_FILE,
+                        ),
                         Some(IconName::Dice),
                         cx.listener(|this: &mut Self, _, _, cx| {
                             this.run_command(
@@ -2174,7 +2181,13 @@ impl SheetahApp {
         {
             // Middle-elide long paths so both ends (volume and folder) stay visible.
             let shown = state.workspace_dir.as_ref().map_or_else(
-                || "No workspace".to_string(),
+                || {
+                    sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_NO_WORKSPACE,
+                    )
+                    .to_string()
+                },
                 |dir| {
                     let raw = dir.display().to_string();
                     let chars: Vec<char> = raw.chars().collect();
@@ -2266,7 +2279,11 @@ impl SheetahApp {
                 String::new()
             };
             if draft.is_empty() {
-                "Search tags…".to_string()
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_SEARCH_TAGS,
+                )
+                .to_string()
             } else {
                 draft
             }
@@ -2516,10 +2533,12 @@ impl SheetahApp {
                                     .on_click(cx.listener(Self::create_view))
                                     .child(icon(IconName::Plus, theme.muted_foreground, 12.0))
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child("New view"),
+                                        div().text_xs().text_color(theme.muted_foreground).child(
+                                            sheetah_model::frontend::i18n::t(
+                                                "en",
+                                                sheetah_model::frontend::i18n::keys::UI_NEW_VIEW,
+                                            ),
+                                        ),
                                     ),
                             ),
                     );
@@ -2542,8 +2561,12 @@ impl SheetahApp {
                 Some(item.into_any_element())
             }))
             .children(
-                (!state.tag_results.is_empty() || state.tag_filter.is_some())
-                    .then(|| div().text_sm().child("Tag results")),
+                (!state.tag_results.is_empty() || state.tag_filter.is_some()).then(|| {
+                    div().text_sm().child(sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_TAG_RESULTS,
+                    ))
+                }),
             );
         for table in &state.tag_results {
             let id = table.id;
@@ -2609,7 +2632,10 @@ impl SheetahApp {
         }
 
         if !notes.links.is_empty() {
-            drawer = drawer.child(div().text_sm().child("Links"));
+            drawer = drawer.child(div().text_sm().child(sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_LINKS,
+            )));
             for link in &notes.links {
                 let mut item = div()
                     .id(format!("note-link-{}", link.target))
@@ -2633,7 +2659,10 @@ impl SheetahApp {
             }
         }
         if !notes.backlinks.is_empty() {
-            drawer = drawer.child(div().text_sm().child("Backlinks"));
+            drawer = drawer.child(div().text_sm().child(sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_BACKLINKS,
+            )));
             for backlink in &notes.backlinks {
                 let id = backlink.id.clone();
                 drawer = drawer.child(
@@ -2675,7 +2704,10 @@ impl SheetahApp {
                         .cursor_pointer()
                         .on_click(cx.listener(Self::begin_import_csv))
                         .child(icon(IconName::Download, theme.foreground, 14.0))
-                        .child(div().text_sm().child("Import")),
+                        .child(div().text_sm().child(sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_IMPORT,
+                        ))),
                 )
                 .child(
                     div()
@@ -2693,7 +2725,10 @@ impl SheetahApp {
                         .cursor_pointer()
                         .on_click(cx.listener(Self::begin_export_csv))
                         .child(icon(IconName::Upload, theme.foreground, 14.0))
-                        .child(div().text_sm().child("Export")),
+                        .child(div().text_sm().child(sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_EXPORT,
+                        ))),
                 );
         }
         footer = footer.child(
@@ -2779,7 +2814,10 @@ impl SheetahApp {
                     .cursor_pointer()
                     .bg(theme.surface_hover)
                     .text_xs()
-                    .child("Reset")
+                    .child(sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_RESET,
+                    ))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.reset_keybinding(id, cx);
                     })),
@@ -2804,7 +2842,10 @@ impl SheetahApp {
         }
 
         let scope_label = match self.keybinding_scope {
-            sheetah_model::settings::SettingsScope::Global => "Global",
+            sheetah_model::settings::SettingsScope::Global => sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_GLOBAL,
+            ),
             sheetah_model::settings::SettingsScope::Workspace => sheetah_model::frontend::i18n::t(
                 "en",
                 sheetah_model::frontend::i18n::keys::UI_WORKSPACE,
@@ -2819,7 +2860,10 @@ impl SheetahApp {
             .flex_col()
             .gap_2()
             .p_4()
-            .child(div().text_xl().child("Keyboard shortcuts"))
+            .child(div().text_xl().child(sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_KEYBOARD_SHORTCUTS,
+            )))
             .child(
                 div()
                     .text_sm()
@@ -2847,14 +2891,20 @@ impl SheetahApp {
                     ))
                     .child(button(
                         &theme,
-                        "Undo",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_UNDO,
+                        ),
                         cx.listener(|this, _, _, cx| {
                             this.undo_global_keybinding(cx);
                         }),
                     ))
                     .child(button(
                         &theme,
-                        "Redo",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_REDO,
+                        ),
                         cx.listener(|this, _, _, cx| {
                             this.redo_global_keybinding(cx);
                         }),
@@ -3058,7 +3108,10 @@ impl SheetahApp {
                     ),
             )
             .child(div().text_xl().child("Settings"))
-            .child(div().text_sm().child("Appearance"))
+            .child(div().text_sm().child(sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_APPEARANCE,
+            )))
             .child(appearance_row)
             .child(
                 div()
@@ -3069,9 +3122,15 @@ impl SheetahApp {
                         theme.name
                     )),
             )
-            .child(div().text_sm().child("Theme"))
+            .child(div().text_sm().child(sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_THEME,
+            )))
             .child(theme_list)
-            .child(div().text_sm().child("File picker"))
+            .child(div().text_sm().child(sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_FILE_PICKER,
+            )))
             .child(picker_row)
             .child(
                 div()
@@ -3080,7 +3139,10 @@ impl SheetahApp {
                     .child("System uses the OS document picker; In-app keeps the typed prompt."),
             )
             .child(div().h(px(1.)).bg(theme.border))
-            .child(div().text_sm().child("Keybindings"))
+            .child(div().text_sm().child(sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_KEYBINDINGS,
+            )))
             .child(
                 div().text_sm().text_color(theme.muted_foreground).child(
                     "Look up or change hotkeys. Save to device (global) or workspace settings.",
@@ -3113,7 +3175,10 @@ impl SheetahApp {
                     ))
                     .child(button(
                         &theme,
-                        "Conflicts",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_CONFLICTS,
+                        ),
                         cx.listener(|this, _, _, cx| {
                             this.run_command(Command::ShowKeybindingConflicts, cx);
                         }),
@@ -3147,11 +3212,17 @@ impl SheetahApp {
                 list
             })
             .child(div().h(px(1.)).bg(theme.border))
-            .child(div().text_sm().child("Storage"))
+            .child(div().text_sm().child(sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_STORAGE,
+            )))
             .child(storage)
             .child(button(
                 &theme,
-                "Choose vault…",
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_CHOOSE_VAULT,
+                ),
                 cx.listener(Self::choose_vault),
             ))
     }
@@ -3200,7 +3271,10 @@ impl SheetahApp {
     fn choose_vault(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new()
-                .set_title("Choose notes vault")
+                .set_title(sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_CHOOSE_NOTES_VAULT,
+                ))
                 .pick_folder()
                 .await
                 .map(|file| file.path().to_path_buf());
@@ -3807,14 +3881,20 @@ impl SheetahApp {
                     .child(ghost_icon_button(
                         &theme,
                         "insert-row",
-                        "Insert row",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_INSERT_ROW,
+                        ),
                         Some(IconName::RowInsert),
                         cx.listener(|this: &mut Self, _, _, cx| this.insert_row_at(cx)),
                     ))
                     .child(ghost_icon_button(
                         &theme,
                         "insert-column",
-                        "Insert column",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_INSERT_COLUMN,
+                        ),
                         Some(IconName::ColumnInsert),
                         cx.listener(|this: &mut Self, _, _, cx| this.insert_column_at(cx)),
                     ))
@@ -3831,28 +3911,40 @@ impl SheetahApp {
                     .child(ghost_icon_button(
                         &theme,
                         "delete-row",
-                        "Delete row",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_DELETE_ROW,
+                        ),
                         Some(IconName::RowDelete),
                         cx.listener(|this: &mut Self, _, _, cx| this.delete_row(cx)),
                     ))
                     .child(ghost_icon_button(
                         &theme,
                         "delete-column",
-                        "Delete column",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_DELETE_COLUMN,
+                        ),
                         Some(IconName::ColumnDelete),
                         cx.listener(|this: &mut Self, _, _, cx| this.delete_selected_column(cx)),
                     ))
                     .child(ghost_icon_button(
                         &theme,
                         "move-column-left",
-                        "Move col",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_MOVE_COL,
+                        ),
                         Some(IconName::MoveColumnLeft),
                         cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(-1, cx)),
                     ))
                     .child(ghost_icon_button(
                         &theme,
                         "move-column-right",
-                        "Move col",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_MOVE_COL,
+                        ),
                         Some(IconName::MoveColumnRight),
                         cx.listener(|this: &mut Self, _, _, cx| this.move_column_by(1, cx)),
                     ))
@@ -3873,7 +3965,10 @@ impl SheetahApp {
                     .child(ghost_icon_button(
                         &theme,
                         "random-table",
-                        "Random table",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_RANDOM_TABLE,
+                        ),
                         Some(IconName::Dice),
                         cx.listener(|this: &mut Self, _, _, cx| {
                             this.run_command(
@@ -3919,7 +4014,10 @@ impl SheetahApp {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No matching commands")
+                    .child(sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_NO_MATCHING_COMMANDS,
+                    ))
                     .into_any_element(),
             );
         } else {
@@ -4031,7 +4129,10 @@ impl SheetahApp {
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("No matching choices")
+                        .child(sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_NO_MATCHING_CHOICES,
+                        ))
                         .into_any_element(),
                 );
             } else {
@@ -4258,10 +4359,21 @@ impl SheetahApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_sm().w(px(80.)).child("Find"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .w(px(80.))
+                            .child(sheetah_model::frontend::i18n::t(
+                                "en",
+                                sheetah_model::frontend::i18n::keys::UI_FIND,
+                            )),
+                    )
                     .child(field(
                         "replace-query",
-                        "Query (text or /regex/)",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_QUERY,
+                        ),
                         &replace.query,
                         query_focused,
                         ReplaceField::Query,
@@ -4276,7 +4388,10 @@ impl SheetahApp {
                     .child(div().text_sm().w(px(80.)).child("Replace"))
                     .child(field(
                         "replace-replacement",
-                        "Replacement",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_REPLACEMENT,
+                        ),
                         &replace.replacement,
                         repl_focused,
                         ReplaceField::Replacement,
@@ -4289,15 +4404,18 @@ impl SheetahApp {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("Scope:"),
-                    )
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_SCOPE,
+                        ),
+                    ))
                     .child(scope_button(
                         "replace-scope-next",
-                        "Next",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_NEXT,
+                        ),
                         ReplaceScope::Next,
                         replace.scope == ReplaceScope::Next,
                         cx,

@@ -174,6 +174,44 @@ pub mod keys {
     pub const UI_ROW: &str = "ui.row";
     pub const UI_ROWS: &str = "ui.rows";
     pub const UI_VALUE: &str = "ui.value";
+    pub const UI_IMPORT_CSV: &str = "ui.import_csv";
+    pub const UI_EXPORT_CSV: &str = "ui.export_csv";
+    pub const UI_IMPORT: &str = "ui.import";
+    pub const UI_EXPORT: &str = "ui.export";
+    pub const UI_LINKS: &str = "ui.links";
+    pub const UI_BACKLINKS: &str = "ui.backlinks";
+    pub const UI_UNDO: &str = "ui.undo";
+    pub const UI_REDO: &str = "ui.redo";
+    pub const UI_APPEARANCE: &str = "ui.appearance";
+    pub const UI_THEME: &str = "ui.theme";
+    pub const UI_FILE_PICKER: &str = "ui.file_picker";
+    pub const UI_KEYBINDINGS: &str = "ui.keybindings";
+    pub const UI_CONFLICTS: &str = "ui.conflicts";
+    pub const UI_STORAGE: &str = "ui.storage";
+    pub const UI_FIND: &str = "ui.find";
+    pub const UI_NEXT: &str = "ui.next";
+    pub const UI_REPLACE: &str = "ui.replace";
+    pub const UI_RESET: &str = "ui.reset";
+    pub const UI_GLOBAL: &str = "ui.global";
+    pub const UI_NEW_VIEW: &str = "ui.new_view";
+    pub const UI_NO_WORKSPACE: &str = "ui.no_workspace";
+    pub const UI_NO_MATCHING_COMMANDS: &str = "ui.no_matching_commands";
+    pub const UI_NO_MATCHING_CHOICES: &str = "ui.no_matching_choices";
+    pub const UI_KEYBOARD_SHORTCUTS: &str = "ui.keyboard_shortcuts";
+    pub const UI_RANDOM_FILE: &str = "ui.random_file";
+    pub const UI_TAG_RESULTS: &str = "ui.tag_results";
+    pub const UI_SEARCH_TAGS: &str = "ui.search_tags";
+    pub const UI_CHOOSE_VAULT: &str = "ui.choose_vault";
+    pub const UI_CHOOSE_NOTES_VAULT: &str = "ui.choose_notes_vault";
+    pub const UI_INSERT_ROW: &str = "ui.insert_row";
+    pub const UI_INSERT_COLUMN: &str = "ui.insert_column";
+    pub const UI_DELETE_ROW: &str = "ui.delete_row";
+    pub const UI_DELETE_COLUMN: &str = "ui.delete_column";
+    pub const UI_MOVE_COL: &str = "ui.move_col";
+    pub const UI_RANDOM_TABLE: &str = "ui.random_table";
+    pub const UI_QUERY: &str = "ui.query";
+    pub const UI_REPLACEMENT: &str = "ui.replacement";
+    pub const UI_SCOPE: &str = "ui.scope";
     pub const STATUS_READY: &str = "status.ready";
     pub const STATUS_SAVED: &str = "status.saved";
     pub const STATUS_NOTES_VAULT_UNCHANGED: &str = "status.notes_vault_unchanged";
@@ -254,6 +292,44 @@ pub mod keys {
         UI_ROW,
         UI_ROWS,
         UI_VALUE,
+        UI_IMPORT_CSV,
+        UI_EXPORT_CSV,
+        UI_IMPORT,
+        UI_EXPORT,
+        UI_LINKS,
+        UI_BACKLINKS,
+        UI_UNDO,
+        UI_REDO,
+        UI_APPEARANCE,
+        UI_THEME,
+        UI_FILE_PICKER,
+        UI_KEYBINDINGS,
+        UI_CONFLICTS,
+        UI_STORAGE,
+        UI_FIND,
+        UI_NEXT,
+        UI_REPLACE,
+        UI_RESET,
+        UI_GLOBAL,
+        UI_NEW_VIEW,
+        UI_NO_WORKSPACE,
+        UI_NO_MATCHING_COMMANDS,
+        UI_NO_MATCHING_CHOICES,
+        UI_KEYBOARD_SHORTCUTS,
+        UI_RANDOM_FILE,
+        UI_TAG_RESULTS,
+        UI_SEARCH_TAGS,
+        UI_CHOOSE_VAULT,
+        UI_CHOOSE_NOTES_VAULT,
+        UI_INSERT_ROW,
+        UI_INSERT_COLUMN,
+        UI_DELETE_ROW,
+        UI_DELETE_COLUMN,
+        UI_MOVE_COL,
+        UI_RANDOM_TABLE,
+        UI_QUERY,
+        UI_REPLACEMENT,
+        UI_SCOPE,
         STATUS_READY,
         STATUS_SAVED,
         STATUS_NOTES_VAULT_UNCHANGED,
