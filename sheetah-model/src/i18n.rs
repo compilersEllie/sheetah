@@ -249,6 +249,27 @@ pub mod keys {
     pub const UI_DELETE_PERMANENTLY: &str = "ui.delete_permanently";
     pub const UI_CONFIRM_PERMANENT_DELETE: &str = "ui.confirm_permanent_delete";
     pub const UI_PROPERTIES: &str = "ui.properties";
+    pub const UI_FILE: &str = "ui.file";
+    pub const UI_USE_THIS_FOLDER: &str = "ui.use_this_folder";
+    pub const UI_OPENING_WORKSPACE: &str = "ui.opening_workspace";
+    pub const UI_WORKSPACE_TREE: &str = "ui.workspace_tree";
+    pub const UI_MOVE: &str = "ui.move";
+    pub const UI_RENAME_TO: &str = "ui.rename_to";
+    pub const UI_NEW_FOLDER: &str = "ui.new_folder";
+    pub const UI_NEW_FOLDER_NAME: &str = "ui.new_folder_name";
+    pub const UI_TYPE_YOUR_ANSWER: &str = "ui.type_your_answer";
+    pub const UI_HIDE_TRASH: &str = "ui.hide_trash";
+    pub const UI_EMPTY_TRASH: &str = "ui.empty_trash";
+    pub const UI_TAP_TO_START_WRITING: &str = "ui.tap_to_start_writing";
+    pub const UI_NO_MATCHING_NOTES: &str = "ui.no_matching_notes";
+    pub const UI_SEARCH_NOTES: &str = "ui.search_notes";
+    pub const UI_FILTER_TABLES_BY_TAG: &str = "ui.filter_tables_by_tag";
+    pub const UI_APPLY: &str = "ui.apply";
+    pub const UI_CLEAR: &str = "ui.clear";
+    pub const UI_NO_TAG_FILTER: &str = "ui.no_tag_filter";
+    pub const UI_VAULT: &str = "ui.vault";
+    pub const UI_TABLE_TAGS: &str = "ui.table_tags";
+    pub const UI_FILTER_LABEL: &str = "ui.filter_label";
     pub const STATUS_READY: &str = "status.ready";
     pub const STATUS_SAVED: &str = "status.saved";
     pub const STATUS_NOTES_VAULT_UNCHANGED: &str = "status.notes_vault_unchanged";
@@ -404,6 +425,27 @@ pub mod keys {
         UI_DELETE_PERMANENTLY,
         UI_CONFIRM_PERMANENT_DELETE,
         UI_PROPERTIES,
+        UI_FILE,
+        UI_USE_THIS_FOLDER,
+        UI_OPENING_WORKSPACE,
+        UI_WORKSPACE_TREE,
+        UI_MOVE,
+        UI_RENAME_TO,
+        UI_NEW_FOLDER,
+        UI_NEW_FOLDER_NAME,
+        UI_TYPE_YOUR_ANSWER,
+        UI_HIDE_TRASH,
+        UI_EMPTY_TRASH,
+        UI_TAP_TO_START_WRITING,
+        UI_NO_MATCHING_NOTES,
+        UI_SEARCH_NOTES,
+        UI_FILTER_TABLES_BY_TAG,
+        UI_APPLY,
+        UI_CLEAR,
+        UI_NO_TAG_FILTER,
+        UI_VAULT,
+        UI_TABLE_TAGS,
+        UI_FILTER_LABEL,
         STATUS_READY,
         STATUS_SAVED,
         STATUS_NOTES_VAULT_UNCHANGED,

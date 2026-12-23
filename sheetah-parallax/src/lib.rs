@@ -2222,7 +2222,10 @@ impl Demo {
                     .bg(colors.primary)
                     .text_color(colors.primary_foreground)
                     .cursor_pointer()
-                    .child("Use this folder")
+                    .child(sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_USE_THIS_FOLDER,
+                    ))
                     .id("fs-browser-use")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -2841,12 +2844,12 @@ impl Demo {
             .bg(colors.background)
             .text_color(colors.foreground)
             .child(rising_bars(72.))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(colors.muted_foreground)
-                    .child("Opening workspace…"),
-            )
+            .child(div().text_sm().text_color(colors.muted_foreground).child(
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_OPENING_WORKSPACE,
+                ),
+            ))
     }
 
     /// Seed the text fields; needs a window, so it runs after the view exists.
@@ -3231,7 +3234,10 @@ impl Demo {
         use parallax::gpui::{InteractiveElement, IntoElement, ParentElement, Styled, div, px};
         let rows = self.tree_view.rows().to_vec();
         let mut out = div().flex().flex_col().gap_1();
-        out = out.child(div().text_xs().child("Workspace tree"));
+        out = out.child(div().text_xs().child(sheetah_model::frontend::i18n::t(
+            "en",
+            sheetah_model::frontend::i18n::keys::UI_WORKSPACE_TREE,
+        )));
         for (ix, row) in rows.iter().enumerate() {
             let Some(node) = self.workspace.tree().node(&row.id).cloned() else {
                 continue;
@@ -3815,12 +3821,20 @@ impl Demo {
             .map(|entry| path_label(&self.tree, entry).replace(" / ", "/"));
         let (prompt, options, answers) = match last_selected {
             Some(source) => (
-                "Move to which folder?".to_string(),
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_MOVE,
+                )
+                .to_string(),
                 self.folder_destination_options(),
                 vec![source],
             ),
             None => (
-                "Move which file or folder?".to_string(),
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_MOVE,
+                )
+                .to_string(),
                 self.folder_source_options(),
                 Vec::new(),
             ),
@@ -3864,7 +3878,11 @@ impl Demo {
                 sheetah_model::frontend::i18n::keys::UI_RENAME,
             )
             .to_string(),
-            prompt: "Rename to".to_string(),
+            prompt: sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_RENAME_TO,
+            )
+            .to_string(),
             options: Vec::new(),
             answers: vec![source],
             selected: 0,
@@ -3880,8 +3898,16 @@ impl Demo {
     fn open_create_folder_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_flow = Some(PaletteFlow {
             id: "folder-create".to_string(),
-            title: "New folder".to_string(),
-            prompt: "New folder name".to_string(),
+            title: sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_NEW_FOLDER,
+            )
+            .to_string(),
+            prompt: sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_NEW_FOLDER_NAME,
+            )
+            .to_string(),
             options: Vec::new(),
             answers: Vec::new(),
             selected: 0,
@@ -3961,7 +3987,11 @@ impl Demo {
                 let options = self.folder_destination_options();
                 if let Some(flow) = self.palette_flow.as_mut() {
                     flow.answers.push(chosen);
-                    flow.prompt = "Move to which folder?".to_string();
+                    flow.prompt = sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_MOVE,
+                    )
+                    .to_string();
                     flow.options = options;
                     flow.query = String::new();
                     flow.selected = 0;
@@ -4005,9 +4035,15 @@ impl Demo {
                 div()
                     .text_sm()
                     .child(if flow.options.is_empty() {
-                        "Type your answer"
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_TYPE_YOUR_ANSWER,
+                        )
                     } else {
-                        "No matching choices"
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_NO_MATCHING_CHOICES,
+                        )
                     })
                     .into_any_element(),
             );
@@ -4346,7 +4382,10 @@ impl Demo {
                 Button::new("notes-trash-toggle")
                     .size(ControlSize::Small)
                     .child(if state.show_trash {
-                        "Hide trash"
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_HIDE_TRASH,
+                        )
                     } else {
                         "Trash"
                     })
@@ -4371,12 +4410,12 @@ impl Demo {
         );
         if state.show_trash {
             if state.trash.is_empty() {
-                section = section.child(
-                    div()
-                        .text_sm()
-                        .text_color(colors.muted_foreground)
-                        .child("Trash is empty."),
-                );
+                section = section.child(div().text_sm().text_color(colors.muted_foreground).child(
+                    sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_TRASH_EMPTY,
+                    ),
+                ));
             } else {
                 for (ix, entry) in state.trash.iter().enumerate() {
                     let selected = ix == state.trash_selected;
@@ -4444,7 +4483,10 @@ impl Demo {
                         .child(
                             Button::new("trash-purge-all")
                                 .size(ControlSize::Small)
-                                .child("Empty trash")
+                                .child(sheetah_model::frontend::i18n::t(
+                                    "en",
+                                    sheetah_model::frontend::i18n::keys::UI_EMPTY_TRASH,
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.workspace.notes().set_trash_confirm(2);
                                     cx.notify();
@@ -4457,7 +4499,10 @@ impl Demo {
             let msg = if state.trash_confirm == 1 {
                 "Permanently delete the selected trashed note? This cannot be undone."
             } else {
-                "Permanently delete ALL trashed notes? This cannot be undone."
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_CONFIRM_PERMANENT_DELETE,
+                )
             };
             let confirm = state.trash_confirm;
             section = section.child(
@@ -4664,7 +4709,10 @@ impl Demo {
                 rows.push(
                     div()
                         .min_h(px(line_row_height("")))
-                        .child(div().text_sm().child("Tap to start writing."))
+                        .child(div().text_sm().child(sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_TAP_TO_START_WRITING,
+                        )))
                         .id(ElementId::named_usize("note-line", 0))
                         .on_click(
                             cx.listener(|this, _, window, cx| {
@@ -5096,7 +5144,10 @@ impl Demo {
                 rows.push(
                     div()
                         .text_sm()
-                        .child("No matching choices")
+                        .child(sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_NO_MATCHING_CHOICES,
+                        ))
                         .into_any_element(),
                 );
             }
@@ -5261,7 +5312,10 @@ impl Demo {
             rows.push(
                 div()
                     .text_sm()
-                    .child("No matching notes")
+                    .child(sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_NO_MATCHING_NOTES,
+                    ))
                     .into_any_element(),
             );
         }
@@ -5320,7 +5374,15 @@ impl Demo {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().text_sm().child("Search notes"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .child(sheetah_model::frontend::i18n::t(
+                                "en",
+                                sheetah_model::frontend::i18n::keys::UI_SEARCH_NOTES,
+                            )),
+                    )
                     .child(
                         Button::new("note-search-close")
                             .size(ControlSize::Small)
@@ -5359,7 +5421,15 @@ impl Demo {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().flex_1().text_sm().child("Filter tables by tag"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_sm()
+                                .child(sheetah_model::frontend::i18n::t(
+                                    "en",
+                                    sheetah_model::frontend::i18n::keys::UI_FILTER_TABLES_BY_TAG,
+                                )),
+                        )
                         .child(
                             Button::new("tag-filter-apply")
                                 .size(ControlSize::Small)
@@ -5435,7 +5505,10 @@ impl Demo {
             rows.push(
                 div()
                     .text_sm()
-                    .child("No matching commands")
+                    .child(sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_NO_MATCHING_COMMANDS,
+                    ))
                     .into_any_element(),
             );
         }
@@ -5766,7 +5839,13 @@ impl Demo {
         };
 
         let workspace_label = self.workspace.spreadsheet().workspace_dir().map_or_else(
-            || "No workspace".to_string(),
+            || {
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_NO_WORKSPACE,
+                )
+                .to_string()
+            },
             |dir| {
                 dir.file_name()
                     .and_then(|name| name.to_str())
@@ -5866,7 +5945,12 @@ impl Demo {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().flex_1().text_sm().child("Table tags"))
+                            .child(div().flex_1().text_sm().child(
+                                sheetah_model::frontend::i18n::t(
+                                    "en",
+                                    sheetah_model::frontend::i18n::keys::UI_TABLE_TAGS,
+                                ),
+                            ))
                             .child(
                                 Button::new("tag-filter-open")
                                     .size(ControlSize::Small)
@@ -5945,7 +6029,11 @@ impl Demo {
                         !tag_filter_editing && tag_filter_active.is_none(),
                         |block| {
                             let label = if tag_filter_draft.is_empty() {
-                                "No tag filter".to_string()
+                                sheetah_model::frontend::i18n::t(
+                                    "en",
+                                    sheetah_model::frontend::i18n::keys::UI_NO_TAG_FILTER,
+                                )
+                                .to_string()
                             } else {
                                 format!("Draft: {}", tag_filter_draft)
                             };
