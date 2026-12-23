@@ -226,6 +226,29 @@ pub mod keys {
     pub const UI_EXPORT_FAILED: &str = "ui.export_failed";
     pub const UI_BACKEND_ADDED: &str = "ui.backend_added";
     pub const UI_ADD_BACKEND_FAILED: &str = "ui.add_backend_failed";
+    pub const UI_MODE: &str = "ui.mode";
+    pub const UI_VALUES: &str = "ui.values";
+    pub const UI_FORMULAS: &str = "ui.formulas";
+    pub const UI_BOTH: &str = "ui.both";
+    pub const UI_FIND_NEXT: &str = "ui.find_next";
+    pub const UI_SKIP: &str = "ui.skip";
+    pub const UI_REPLACE_ALL: &str = "ui.replace_all";
+    pub const UI_RANDOM: &str = "ui.random";
+    pub const UI_BOOKMARK: &str = "ui.bookmark";
+    pub const UI_PIN: &str = "ui.pin";
+    pub const UI_TRASH: &str = "ui.trash";
+    pub const UI_RESTORE: &str = "ui.restore";
+    pub const UI_PURGE: &str = "ui.purge";
+    pub const UI_PURGE_ALL: &str = "ui.purge_all";
+    pub const UI_TRASH_EMPTY: &str = "ui.trash_empty";
+    pub const UI_TABLE_TRASH: &str = "ui.table_trash";
+    pub const UI_NO_TRASHED_TABLES: &str = "ui.no_trashed_tables";
+    pub const UI_RESTORE_TABLE: &str = "ui.restore_table";
+    pub const UI_PURGE_TABLE: &str = "ui.purge_table";
+    pub const UI_PURGE_ALL_TABLES: &str = "ui.purge_all_tables";
+    pub const UI_DELETE_PERMANENTLY: &str = "ui.delete_permanently";
+    pub const UI_CONFIRM_PERMANENT_DELETE: &str = "ui.confirm_permanent_delete";
+    pub const UI_PROPERTIES: &str = "ui.properties";
     pub const STATUS_READY: &str = "status.ready";
     pub const STATUS_SAVED: &str = "status.saved";
     pub const STATUS_NOTES_VAULT_UNCHANGED: &str = "status.notes_vault_unchanged";
@@ -358,6 +381,29 @@ pub mod keys {
         UI_EXPORT_FAILED,
         UI_BACKEND_ADDED,
         UI_ADD_BACKEND_FAILED,
+        UI_MODE,
+        UI_VALUES,
+        UI_FORMULAS,
+        UI_BOTH,
+        UI_FIND_NEXT,
+        UI_SKIP,
+        UI_REPLACE_ALL,
+        UI_RANDOM,
+        UI_BOOKMARK,
+        UI_PIN,
+        UI_TRASH,
+        UI_RESTORE,
+        UI_PURGE,
+        UI_PURGE_ALL,
+        UI_TRASH_EMPTY,
+        UI_TABLE_TRASH,
+        UI_NO_TRASHED_TABLES,
+        UI_RESTORE_TABLE,
+        UI_PURGE_TABLE,
+        UI_PURGE_ALL_TABLES,
+        UI_DELETE_PERMANENTLY,
+        UI_CONFIRM_PERMANENT_DELETE,
+        UI_PROPERTIES,
         STATUS_READY,
         STATUS_SAVED,
         STATUS_NOTES_VAULT_UNCHANGED,

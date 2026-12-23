@@ -4506,29 +4506,38 @@ impl SheetahApp {
                         replace.scope == ReplaceScope::Workspace,
                         cx,
                     ))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("Mode:"),
-                    )
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_MODE,
+                        ),
+                    ))
                     .child(mode_button(
                         "replace-mode-values",
-                        "Values",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_VALUES,
+                        ),
                         ReplaceMode::Values,
                         replace.mode == ReplaceMode::Values,
                         cx,
                     ))
                     .child(mode_button(
                         "replace-mode-formulas",
-                        "Formulas",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_FORMULAS,
+                        ),
                         ReplaceMode::Formulas,
                         replace.mode == ReplaceMode::Formulas,
                         cx,
                     ))
                     .child(mode_button(
                         "replace-mode-both",
-                        "Both",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_BOTH,
+                        ),
                         ReplaceMode::Both,
                         replace.mode == ReplaceMode::Both,
                         cx,
@@ -4544,7 +4553,10 @@ impl SheetahApp {
                     .child(ghost_button(
                         theme,
                         "replace-find-next",
-                        "Find next",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_FIND_NEXT,
+                        ),
                         cx.listener(|this: &mut Self, _, _, cx| {
                             this.run_command(Command::ReplaceFindNext, cx);
                         }),
@@ -4568,7 +4580,10 @@ impl SheetahApp {
                     .child(ghost_button(
                         theme,
                         "replace-all",
-                        "Replace all",
+                        sheetah_model::frontend::i18n::t(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::UI_REPLACE_ALL,
+                        ),
                         cx.listener(|this: &mut Self, _, _, cx| {
                             this.run_command(Command::ReplaceAll, cx);
                         }),
@@ -4668,7 +4683,10 @@ impl SheetahApp {
                                     ))
                                     .child(icon_button(
                                         &theme,
-                                        "Random",
+                                        sheetah_model::frontend::i18n::t(
+                                            "en",
+                                            sheetah_model::frontend::i18n::keys::UI_RANDOM,
+                                        ),
                                         Some(IconName::Dice),
                                         cx.listener(|this: &mut Self, _, _, cx| {
                                             this.open_random_note(cx)
@@ -4676,7 +4694,10 @@ impl SheetahApp {
                                     ))
                                     .child(icon_button(
                                         &theme,
-                                        "Bookmark",
+                                        sheetah_model::frontend::i18n::t(
+                                            "en",
+                                            sheetah_model::frontend::i18n::keys::UI_BOOKMARK,
+                                        ),
                                         Some(IconName::Bookmark),
                                         cx.listener(|this: &mut Self, _, _, cx| {
                                             this.toggle_bookmark(cx);
@@ -4684,7 +4705,10 @@ impl SheetahApp {
                                     ))
                                     .child(icon_button(
                                         &theme,
-                                        "Pin",
+                                        sheetah_model::frontend::i18n::t(
+                                            "en",
+                                            sheetah_model::frontend::i18n::keys::UI_PIN,
+                                        ),
                                         Some(IconName::Pin),
                                         cx.listener(|this: &mut Self, _, _, cx| {
                                             this.toggle_pin(cx);
@@ -4692,7 +4716,10 @@ impl SheetahApp {
                                     ))
                                     .child(icon_button(
                                         &theme,
-                                        "Trash",
+                                        sheetah_model::frontend::i18n::t(
+                                            "en",
+                                            sheetah_model::frontend::i18n::keys::UI_TRASH,
+                                        ),
                                         Some(IconName::Trash),
                                         cx.listener(|this: &mut Self, _, _, cx| {
                                             this.show_notes_trash(cx)
@@ -5602,7 +5629,10 @@ impl SheetahApp {
             div()
                 .flex()
                 .gap_2()
-                .child(div().child("Trash"))
+                .child(div().child(sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_TRASH,
+                )))
                 .child(icon_button(
                     theme,
                     sheetah_model::frontend::i18n::t(
@@ -5614,25 +5644,37 @@ impl SheetahApp {
                 ))
                 .child(icon_button(
                     theme,
-                    "Restore",
+                    sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_RESTORE,
+                    ),
                     None,
                     cx.listener(|this: &mut Self, _, _, cx| this.restore_selected_trash(cx)),
                 ))
                 .child(icon_button(
                     theme,
-                    "Purge",
+                    sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_PURGE,
+                    ),
                     None,
                     cx.listener(|this: &mut Self, _, _, cx| this.purge_selected_trash(cx)),
                 ))
                 .child(icon_button(
                     theme,
-                    "Purge all",
+                    sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_PURGE_ALL,
+                    ),
                     None,
                     cx.listener(|this: &mut Self, _, _, cx| this.purge_all_trash(cx)),
                 )),
         );
         if state.trash.is_empty() {
-            col = col.child(div().child("Trash is empty."));
+            col = col.child(div().child(sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_TRASH_EMPTY,
+            )));
         } else {
             for (i, entry) in state.trash.iter().enumerate() {
                 let name = entry.note_name.clone().unwrap_or_else(|| "?".to_owned());
@@ -5664,9 +5706,15 @@ impl SheetahApp {
                 col = col.child(row);
             }
             // Table trash section
-            col = col.child(div().mt_2().child("Table trash"));
+            col = col.child(div().mt_2().child(sheetah_model::frontend::i18n::t(
+                "en",
+                sheetah_model::frontend::i18n::keys::UI_TABLE_TRASH,
+            )));
             if self.table_trash.is_empty() {
-                col = col.child(div().child("No trashed tables."));
+                col = col.child(div().child(sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_NO_TRASHED_TABLES,
+                )));
             } else {
                 for (i, entry) in self.table_trash.iter().enumerate() {
                     let selected = i == self.table_trash_selected;
@@ -5699,7 +5747,10 @@ impl SheetahApp {
                         .gap_2()
                         .child(icon_button(
                             theme,
-                            "Restore table",
+                            sheetah_model::frontend::i18n::t(
+                                "en",
+                                sheetah_model::frontend::i18n::keys::UI_RESTORE_TABLE,
+                            ),
                             None,
                             cx.listener(|this: &mut Self, _, _, cx| {
                                 this.restore_selected_table_trash(cx)
@@ -5707,7 +5758,10 @@ impl SheetahApp {
                         ))
                         .child(icon_button(
                             theme,
-                            "Purge table",
+                            sheetah_model::frontend::i18n::t(
+                                "en",
+                                sheetah_model::frontend::i18n::keys::UI_PURGE_TABLE,
+                            ),
                             None,
                             cx.listener(|this: &mut Self, _, _, cx| {
                                 this.purge_selected_table_trash(cx)
@@ -5715,7 +5769,10 @@ impl SheetahApp {
                         ))
                         .child(icon_button(
                             theme,
-                            "Purge all tables",
+                            sheetah_model::frontend::i18n::t(
+                                "en",
+                                sheetah_model::frontend::i18n::keys::UI_PURGE_ALL_TABLES,
+                            ),
                             None,
                             cx.listener(|this: &mut Self, _, _, cx| this.purge_all_table_trash(cx)),
                         )),
@@ -5758,7 +5815,10 @@ impl SheetahApp {
                     .border_color(theme.accent)
                     .bg(theme.surface)
                     .occlude()
-                    .child(div().text_lg().child("Confirm permanent delete"))
+                    .child(div().text_lg().child(sheetah_model::frontend::i18n::t(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::UI_CONFIRM_PERMANENT_DELETE,
+                    )))
                     .child(div().child(msg))
                     .child(
                         div()
@@ -5775,7 +5835,10 @@ impl SheetahApp {
                             ))
                             .child(icon_button(
                                 theme,
-                                "Delete permanently",
+                                sheetah_model::frontend::i18n::t(
+                                    "en",
+                                    sheetah_model::frontend::i18n::keys::UI_DELETE_PERMANENTLY,
+                                ),
                                 None,
                                 cx.listener(|this: &mut Self, _, _, cx| {
                                     this.confirm_trash_purge(cx)
@@ -5804,12 +5867,12 @@ impl SheetahApp {
             .border_1()
             .border_color(theme.border)
             .bg(theme.editor_background)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("PROPERTIES"),
-            );
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                sheetah_model::frontend::i18n::t(
+                    "en",
+                    sheetah_model::frontend::i18n::keys::UI_PROPERTIES,
+                ),
+            ));
         for key in FrontmatterKey::ALL {
             let saved = key.display_value(&state.frontmatter);
             let editing = state.property_edit.as_ref().filter(|edit| edit.key == key);
