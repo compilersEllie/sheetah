@@ -1,0 +1,6 @@
+00 key=Text("w") cmd=BeginExportCsv outcome=Continue mode=PathPrompt editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+01 key=Text("a") cmd=InsertText("a") outcome=Continue mode=PathPrompt editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+02 key=Text("b") cmd=InsertText("b") outcome=Continue mode=PathPrompt editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+03 key=Backspace cmd=Backspace outcome=Continue mode=PathPrompt editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+04 key=Delete cmd=DeleteForward outcome=Continue mode=PathPrompt editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+05 key=Escape cmd=Cancel outcome=Continue mode=Grid editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)

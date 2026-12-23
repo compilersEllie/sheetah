@@ -1575,6 +1575,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn command_step_cancel_key_script_trace_matches_shared_conformance()
+    -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let settings = Settings::default();
+        session
+            .dispatch(sheetah_conformance::key_script::command_step_cancel_setup_command())
+            .await?;
+        let trace = sheetah_conformance::key_script::run_translated_key_script(
+            &session,
+            &settings,
+            &sheetah_conformance::key_script::command_step_cancel_script_keys(),
+            |expected_key| {
+                let native = native_key_for_script(expected_key);
+                let t = translate_key(native).expect("script key translates");
+                assert_eq!(&t, expected_key);
+                t
+            },
+        )
+        .await;
+        let commands: Vec<Option<_>> = trace.iter().map(|s| s.command.clone()).collect();
+        let expected: Vec<Option<_>> =
+            sheetah_conformance::key_script::command_step_cancel_script_expected_commands()
+                .into_iter()
+                .map(Some)
+                .collect();
+        assert_eq!(commands, expected);
+        assert_eq!(
+            sheetah_conformance::key_script::format_trace(&trace),
+            sheetah_conformance::key_script::read_golden(
+                "command_step_cancel_key_script_trace.txt"
+            )
+        );
+        Ok(())
+    }
+    #[tokio::test]
     async fn command_step_key_script_trace_matches_shared_conformance() -> Result<(), Box<dyn Error>>
     {
         let (session, _db) = opened_session().await?;

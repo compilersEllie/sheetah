@@ -178,6 +178,29 @@ pub fn editing_keys_script_expected_commands() -> Vec<Command> {
     ]
 }
 
+/// Prompt edit+cancel script (covers text/delete/backspace in path prompt mode).
+pub fn prompt_edit_cancel_script_keys() -> Vec<Key> {
+    vec![
+        Key::char('w'),
+        Key::char('a'),
+        Key::char('b'),
+        Key::Backspace,
+        Key::Delete,
+        Key::Escape,
+    ]
+}
+
+pub fn prompt_edit_cancel_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::BeginExportCsv,
+        Command::InsertText("a".to_string()),
+        Command::InsertText("b".to_string()),
+        Command::Backspace,
+        Command::DeleteForward,
+        Command::Cancel,
+    ]
+}
+
 /// Deterministic palette run: filter to a unique entry, then Enter to run it.
 pub fn palette_run_script_keys() -> Vec<Key> {
     vec![
@@ -235,6 +258,16 @@ pub fn command_step_script_expected_commands() -> Vec<Command> {
 }
 
 pub fn command_step_setup_command() -> Command {
+    Command::BeginMultiStep("table.new-named")
+}
+
+pub fn command_step_cancel_script_keys() -> Vec<Key> {
+    vec![Key::char('x'), Key::Escape]
+}
+pub fn command_step_cancel_script_expected_commands() -> Vec<Command> {
+    vec![Command::InsertText("x".to_string()), Command::Cancel]
+}
+pub fn command_step_cancel_setup_command() -> Command {
     Command::BeginMultiStep("table.new-named")
 }
 
@@ -311,6 +344,11 @@ pub fn canonical_scripts() -> Vec<NamedKeyScript> {
             name: "palette_run",
             keys: palette_run_script_keys(),
             expected_commands: palette_run_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "prompt_edit_cancel",
+            keys: prompt_edit_cancel_script_keys(),
+            expected_commands: prompt_edit_cancel_script_expected_commands(),
         },
     ]
 }

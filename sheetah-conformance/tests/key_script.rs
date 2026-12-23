@@ -281,7 +281,8 @@ async fn canonical_scripts_match_expected_commands_and_have_names() {
             "column_editor",
             "tag_filter",
             "editing_keys",
-            "palette_run"
+            "palette_run",
+            "prompt_edit_cancel"
         ]
     );
     for script in &scripts {
@@ -413,6 +414,42 @@ async fn editing_keys_key_script_trace_matches_golden() {
         .into_iter()
         .find(|s| s.name == "editing_keys")
         .expect("editing_keys script");
+    assert_script_trace_golden(&script).await;
+}
+
+#[tokio::test]
+async fn command_step_cancel_key_script_trace_matches_golden() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+    session
+        .dispatch(sheetah_conformance::key_script::command_step_cancel_setup_command())
+        .await
+        .expect("setup");
+    let trace = run_key_script(
+        &session,
+        &settings,
+        &sheetah_conformance::key_script::command_step_cancel_script_keys(),
+    )
+    .await;
+    let commands: Vec<Option<Command>> = trace.iter().map(|step| step.command.clone()).collect();
+    let expected: Vec<Option<Command>> =
+        sheetah_conformance::key_script::command_step_cancel_script_expected_commands()
+            .into_iter()
+            .map(Some)
+            .collect();
+    assert_eq!(commands, expected);
+    let actual = sheetah_conformance::key_script::format_trace(&trace);
+    assert_trace_golden("command_step_cancel_key_script_trace.txt", &actual);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn prompt_edit_cancel_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "prompt_edit_cancel")
+        .expect("prompt_edit_cancel script");
     assert_script_trace_golden(&script).await;
 }
 

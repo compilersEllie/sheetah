@@ -8911,6 +8911,63 @@ mod tests {
     }
 
     #[test]
+    fn command_step_cancel_key_script_trace_matches_shared_conformance() {
+        let dir = std::env::temp_dir().join(format!(
+            "sheetah-parallax-stepc-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let session = pollster::block_on(sheetah_model::frontend::local_workspace_at(&dir))
+            .expect("open workspace");
+        let settings = sheetah_model::frontend::Settings::default();
+        pollster::block_on(
+            session.dispatch(sheetah_conformance::key_script::command_step_cancel_setup_command()),
+        )
+        .expect("setup");
+        let trace = pollster::block_on(sheetah_conformance::key_script::run_translated_key_script(
+            &session,
+            &settings,
+            &sheetah_conformance::key_script::command_step_cancel_script_keys(),
+            |expected| {
+                let (key, key_char): (&str, Option<&str>) = match expected {
+                    sheetah_model::frontend::Key::Text(text) if text == " " => ("space", Some(" ")),
+                    sheetah_model::frontend::Key::Text(text) => (text.as_str(), None),
+                    sheetah_model::frontend::Key::Enter => ("enter", None),
+                    sheetah_model::frontend::Key::Escape => ("escape", None),
+                    sheetah_model::frontend::Key::Backspace => ("backspace", None),
+                    sheetah_model::frontend::Key::Delete => ("delete", None),
+                    sheetah_model::frontend::Key::Up => ("up", None),
+                    sheetah_model::frontend::Key::Down => ("down", None),
+                    sheetah_model::frontend::Key::Left => ("left", None),
+                    sheetah_model::frontend::Key::Right => ("right", None),
+                    sheetah_model::frontend::Key::Home => ("home", None),
+                    sheetah_model::frontend::Key::End => ("end", None),
+                    sheetah_model::frontend::Key::Tab => ("tab", None),
+                };
+                super::translate_grid_key(key, key_char).expect("script key translates")
+            },
+        ));
+        let commands: Vec<Option<_>> = trace.iter().map(|s| s.command.clone()).collect();
+        let expected: Vec<Option<_>> =
+            sheetah_conformance::key_script::command_step_cancel_script_expected_commands()
+                .into_iter()
+                .map(Some)
+                .collect();
+        assert_eq!(commands, expected);
+        assert_eq!(
+            sheetah_conformance::key_script::format_trace(&trace),
+            sheetah_conformance::key_script::read_golden(
+                "command_step_cancel_key_script_trace.txt"
+            )
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
     fn command_step_key_script_trace_matches_shared_conformance() {
         let dir = std::env::temp_dir().join(format!(
             "sheetah-parallax-step-{}-{}",

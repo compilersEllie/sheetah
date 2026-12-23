@@ -1,0 +1,2 @@
+00 key=Text("x") cmd=InsertText("x") outcome=Continue mode=CommandStep editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+01 key=Escape cmd=Cancel outcome=Continue mode=Grid editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)

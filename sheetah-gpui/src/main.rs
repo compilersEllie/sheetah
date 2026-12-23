@@ -6502,6 +6502,72 @@ mod tests {
     }
 
     #[test]
+    fn command_step_cancel_key_script_trace_matches_shared_conformance() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let dir = std::env::temp_dir().join(format!(
+                "sheetah-gpui-stepc-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let session = sheetah_model::frontend::local_workspace_at(&dir)
+                .await
+                .expect("open workspace");
+            let settings = sheetah_model::frontend::Settings::default();
+            session
+                .dispatch(sheetah_conformance::key_script::command_step_cancel_setup_command())
+                .await
+                .expect("setup");
+            let trace = sheetah_conformance::key_script::run_translated_key_script(
+                &session,
+                &settings,
+                &sheetah_conformance::key_script::command_step_cancel_script_keys(),
+                |expected| {
+                    let (key, key_char): (&str, Option<&str>) = match expected {
+                        Key::Text(text) if text == ":" => (":", Some(":")),
+                        Key::Text(text) if text == " " => ("space", Some(" ")),
+                        Key::Text(text) => (text.as_str(), None),
+                        Key::Enter => ("enter", None),
+                        Key::Escape => ("escape", None),
+                        Key::Backspace => ("backspace", None),
+                        Key::Delete => ("delete", None),
+                        Key::Up => ("up", None),
+                        Key::Down => ("down", None),
+                        Key::Left => ("left", None),
+                        Key::Right => ("right", None),
+                        Key::Home => ("home", None),
+                        Key::End => ("end", None),
+                        Key::Tab => ("tab", None),
+                    };
+                    translate_key(false, key, key_char).expect("script key translates")
+                },
+            )
+            .await;
+            let commands: Vec<Option<_>> = trace.iter().map(|s| s.command.clone()).collect();
+            let expected: Vec<Option<_>> =
+                sheetah_conformance::key_script::command_step_cancel_script_expected_commands()
+                    .into_iter()
+                    .map(Some)
+                    .collect();
+            assert_eq!(commands, expected);
+            assert_eq!(
+                sheetah_conformance::key_script::format_trace(&trace),
+                sheetah_conformance::key_script::read_golden(
+                    "command_step_cancel_key_script_trace.txt"
+                )
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+    #[test]
     fn command_step_key_script_trace_matches_shared_conformance() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
