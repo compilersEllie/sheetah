@@ -9,19 +9,25 @@ use sheetah_model::frontend::{SafDoc, SafOps};
 pub struct AndroidSafBridge;
 
 unsafe extern "system" {
-    fn JNI_GetCreatedJavaVMs(
-        vmBuf: *mut *mut parallax::android::jni::sys::JavaVM,
-        bufLen: parallax::android::jni::sys::jsize,
-        nVMs: *mut parallax::android::jni::sys::jsize,
-    ) -> parallax::android::jni::sys::jint;
+    fn dlsym(handle: *mut std::ffi::c_void, symbol: *const std::ffi::c_char) -> *mut std::ffi::c_void;
 }
 
 fn with_env<T>(
     f: impl for<'local> FnOnce(&mut JNIEnv<'local>, &JObject<'local>) -> Result<T, String>,
 ) -> Result<T, String> {
+    type GetCreated = unsafe extern "system" fn(
+        *mut *mut parallax::android::jni::sys::JavaVM,
+        parallax::android::jni::sys::jsize,
+        *mut parallax::android::jni::sys::jsize,
+    ) -> parallax::android::jni::sys::jint;
+    let sym = unsafe { dlsym(std::ptr::null_mut(), c"JNI_GetCreatedJavaVMs".as_ptr()) };
+    if sym.is_null() {
+        return Err("JNI_GetCreatedJavaVMs not found".to_string());
+    }
+    let get_created: GetCreated = unsafe { std::mem::transmute(sym) };
     let mut vm_buf = [std::ptr::null_mut()];
     let mut count = 0;
-    let status = unsafe { JNI_GetCreatedJavaVMs(vm_buf.as_mut_ptr(), 1, &mut count) };
+    let status = unsafe { get_created(vm_buf.as_mut_ptr(), 1, &mut count) };
     if status != 0 || count == 0 {
         return Err("no JavaVM available".to_string());
     }
