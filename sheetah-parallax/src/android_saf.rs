@@ -8,16 +8,39 @@ use sheetah_model::frontend::{SafDoc, SafOps};
 #[derive(Debug)]
 pub struct AndroidSafBridge;
 
+unsafe extern "system" {
+    fn JNI_GetCreatedJavaVMs(
+        vmBuf: *mut *mut parallax::android::jni::sys::JavaVM,
+        bufLen: parallax::android::jni::sys::jsize,
+        nVMs: *mut parallax::android::jni::sys::jsize,
+    ) -> parallax::android::jni::sys::jint;
+}
+
 fn with_env<T>(
     f: impl for<'local> FnOnce(&mut JNIEnv<'local>, &JObject<'local>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let ctx = ndk_context::android_context();
-    let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
+    let mut vm_buf = [std::ptr::null_mut()];
+    let mut count = 0;
+    let status = unsafe { JNI_GetCreatedJavaVMs(vm_buf.as_mut_ptr(), 1, &mut count) };
+    if status != 0 || count == 0 {
+        return Err("no JavaVM available".to_string());
+    }
+    let vm = unsafe { JavaVM::from_raw(vm_buf[0]) }.map_err(|e| e.to_string())?;
     let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
-    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
-    let res = f(&mut env, &activity);
-    // don't detach permanently; attach_current_thread is fine to call repeatedly.
-    res
+    let activity_thread = env
+        .find_class("android/app/ActivityThread")
+        .map_err(|e| e.to_string())?;
+    let app = env
+        .call_static_method(
+            activity_thread,
+            "currentApplication",
+            "()Landroid/app/Application;",
+            &[],
+        )
+        .map_err(|e| e.to_string())?
+        .l()
+        .map_err(|e| e.to_string())?;
+    f(&mut env, &app)
 }
 
 fn jstring<'local>(env: &mut JNIEnv<'local>, s: &str) -> Result<JString<'local>, String> {
