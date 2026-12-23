@@ -33,10 +33,40 @@ impl TableName {
     }
 }
 
+mod u128_as_string {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(value: &u128, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<u128, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            S(String),
+            U(u64),
+            I(i64),
+        }
+        match Repr::deserialize(deserializer)? {
+            Repr::S(s) => s.parse::<u128>().map_err(serde::de::Error::custom),
+            Repr::U(n) => Ok(n as u128),
+            Repr::I(n) => u128::try_from(n).map_err(serde::de::Error::custom),
+        }
+    }
+}
+
 #[derive(
     Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub struct TableId {
+    #[serde(with = "u128_as_string")]
     id: u128,
 }
 

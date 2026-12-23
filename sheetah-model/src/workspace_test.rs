@@ -250,6 +250,9 @@ async fn workspace_backend_kinds() -> Result<()> {
     if cfg!(feature = "backend-memory") {
         expected.push("In Memory (volatile)".to_string());
     }
+    if cfg!(feature = "backend-postgres") {
+        expected.push("Postgres (remote, spike)".to_string());
+    }
     if cfg!(feature = "backend-sqlite") {
         expected.push("SQLite".to_string());
     }
@@ -1077,71 +1080,23 @@ async fn remote_mount_pull_from_replication_sync_remote() -> Result<()> {
 async fn open_config_mounts_real_postgres_and_roundtrips_via_cache() -> Result<()> {
     use crate::backend::{Backend, BackendOptions};
     use crate::backends::postgres::PostgresBackend;
+    use crate::backends::postgres::test_support::TestPg;
     use crate::editor::{Index, Pos};
     use crate::settings::{
-        BackendConfig, CacheConfig, CacheMode, ConflictPolicy, RemoteConnectionConfig, SyncMode,
-        SyncPolicy, WorkspaceConfig,
+        BackendConfig, CacheConfig, CacheMode, ConflictPolicy, SyncMode, SyncPolicy,
+        WorkspaceConfig,
     };
     use crate::shape::FieldInfo;
     use crate::sync::ReplicationSync;
     use crate::table::{Table, TableName};
     use crate::value::{Value, Values2D};
-    use pg_embed::pg_enums::PgAuthMethod;
-    use pg_embed::pg_fetch::{PG_V17, PgFetchSettings};
-    use pg_embed::postgres::{PgEmbed, PgSettings};
-    use std::time::Duration;
 
-    let td = std::env::temp_dir().join(format!("sheetah-ws-realpg-{}", std::process::id()));
+    let pg = TestPg::start("ws").await.expect("start embedded postgres");
+    let td = std::env::temp_dir().join(format!("sheetah-ws-realpg-cache-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&td);
     std::fs::create_dir_all(&td).unwrap();
-
-    let port = 15433u16;
-    let password = "pw";
-    let pg_settings = PgSettings {
-        database_dir: td.join("pg"),
-        port,
-        user: "postgres".to_string(),
-        password: password.to_string(),
-        auth_method: PgAuthMethod::Plain,
-        persistent: false,
-        timeout: Some(Duration::from_secs(30)),
-        migration_dir: None,
-    };
-    let fetch_settings = PgFetchSettings {
-        version: PG_V17,
-        ..Default::default()
-    };
-    let mut pg = PgEmbed::new(pg_settings, fetch_settings)
-        .await
-        .expect("pg new");
-    pg.setup().await.expect("pg setup");
-    pg.start_db().await.expect("pg start");
-    let admin_url = format!("postgres://postgres:{password}@127.0.0.1:{port}/postgres");
-    let admin = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&admin_url)
-        .await
-        .expect("connect admin db");
-    sqlx::query("CREATE DATABASE sheetah_test")
-        .execute(&admin)
-        .await
-        .expect("create db");
-    drop(admin);
-
-    unsafe {
-        std::env::set_var("SHEETAH_TEST_PG_PASSWORD_WS", password);
-    }
-
     let cache_path = td.join("team-cache.sqlite");
-    let connection = RemoteConnectionConfig {
-        host: "127.0.0.1".to_string(),
-        port,
-        database: "sheetah_test".to_string(),
-        user: "postgres".to_string(),
-        password_env: Some("SHEETAH_TEST_PG_PASSWORD_WS".to_string()),
-        ssl_mode: None,
-        params: std::collections::BTreeMap::new(),
-    };
+    let connection = pg.options.connection.clone().expect("connection");
     let config = WorkspaceConfig {
         settings: Default::default(),
         backends: vec![BackendConfig {
@@ -1224,11 +1179,8 @@ async fn open_config_mounts_real_postgres_and_roundtrips_via_cache() -> Result<(
             .any(|t| t.table.display_name() == "PulledFromPg")
     );
 
-    unsafe {
-        std::env::remove_var("SHEETAH_TEST_PG_PASSWORD_WS");
-    }
     let _ = std::fs::remove_file(&cache_path);
     let _ = std::fs::remove_dir_all(&td);
-    let _ = pg.stop_db().await;
+    pg.stop().await;
     Ok(())
 }
