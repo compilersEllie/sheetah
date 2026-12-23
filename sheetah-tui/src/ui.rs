@@ -91,6 +91,7 @@ pub fn draw(
     draw_column_editor(frame, state, body[1], palette, locale);
     draw_command_palette(frame, state, body[1], palette, locale);
     draw_command_step(frame, state, body[1], palette, locale);
+    draw_replace(frame, state, body[1], palette, locale);
 
     frame.render_widget(
         Paragraph::new(help_line_localized(locale))
@@ -612,6 +613,28 @@ fn draw_command_palette(
 
 /// Lines for the multi-step command popup: the flow title is the block title,
 /// then the prompt, the typed draft (or the filtered choices), and the keys.
+pub fn replace_lines(state: &SpreadsheetState, _locale: &str) -> Option<Vec<String>> {
+    let replace = state.replace.as_ref()?;
+    let scope = match replace.scope {
+        sheetah_model::frontend::ReplaceScope::Next => "Next",
+        sheetah_model::frontend::ReplaceScope::View => "View",
+        sheetah_model::frontend::ReplaceScope::Table => "Table",
+        sheetah_model::frontend::ReplaceScope::Workspace => "Workspace",
+    };
+    let mode = match replace.mode {
+        sheetah_model::frontend::ReplaceMode::Values => "Values",
+        sheetah_model::frontend::ReplaceMode::Formulas => "Formulas",
+        sheetah_model::frontend::ReplaceMode::Both => "Both",
+    };
+    Some(vec![
+        format!("Find: {}", replace.query),
+        format!("Replace: {}", replace.replacement),
+        format!("Scope: {scope}  Mode: {mode}  Matches: {}", replace.match_count),
+        "Tab field · Enter find next · Ctrl+r replace · Ctrl+a all · Ctrl+s scope · Ctrl+m mode · Esc close".to_string(),
+        replace.status.clone(),
+    ])
+}
+
 pub fn command_step_lines(state: &SpreadsheetState, locale: &str) -> Option<Vec<String>> {
     let step = state.command_step.as_ref()?;
     let mut lines = vec![
@@ -674,6 +697,37 @@ fn theme_step_lines(state: &SpreadsheetState, locale: &str) -> Vec<Line<'static>
         "Type to answer/filter  ↑↓ choose  Enter next  Esc cancel".to_string(),
     ));
     lines
+}
+
+fn draw_replace(
+    frame: &mut Frame,
+    state: &SpreadsheetState,
+    area: Rect,
+    palette: Palette,
+    locale: &str,
+) {
+    let Some(lines) = replace_lines(state, locale) else {
+        return;
+    };
+    let width = (area.width.saturating_sub(4)).clamp(30, 80);
+    let height = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
+    let popup = Rect {
+        x: area.x + 2,
+        y: area.y + 1,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines.join("\n"))
+            .block(Block::bordered().title("Find and replace"))
+            .style(
+                Style::default()
+                    .fg(palette.foreground)
+                    .bg(palette.background),
+            ),
+        popup,
+    );
 }
 
 fn draw_command_step(
