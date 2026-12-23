@@ -267,7 +267,18 @@ async fn canonical_scripts_match_expected_commands_and_have_names() {
     let names: Vec<&str> = scripts.iter().map(|s| s.name).collect();
     assert_eq!(
         names,
-        vec!["grid", "cell_edit", "rename_table", "filter", "sort"]
+        vec![
+            "grid",
+            "cell_edit",
+            "rename_table",
+            "filter",
+            "sort",
+            "structural_edit",
+            "navigation",
+            "delete_table",
+            "prompt_cancel",
+            "palette_navigation"
+        ]
     );
     for script in &scripts {
         assert_eq!(
@@ -327,4 +338,69 @@ async fn sort_key_script_trace_matches_golden() {
         .find(|s| s.name == "sort")
         .expect("sort script");
     assert_script_trace_golden(&script).await;
+}
+
+#[tokio::test]
+async fn structural_edit_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "structural_edit")
+        .expect("structural_edit script");
+    assert_script_trace_golden(&script).await;
+}
+
+#[tokio::test]
+async fn navigation_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "navigation")
+        .expect("navigation script");
+    assert_script_trace_golden(&script).await;
+}
+
+#[tokio::test]
+async fn delete_table_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "delete_table")
+        .expect("delete_table script");
+    assert_script_trace_golden(&script).await;
+}
+
+#[tokio::test]
+async fn prompt_cancel_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "prompt_cancel")
+        .expect("prompt_cancel script");
+    assert_script_trace_golden(&script).await;
+}
+
+#[tokio::test]
+async fn palette_navigation_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "palette_navigation")
+        .expect("palette_navigation script");
+    assert_script_trace_golden(&script).await;
+}
+
+#[tokio::test]
+async fn undo_redo_key_script_trace_matches_golden() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = Settings::default();
+    let steps = sheetah_conformance::key_script::undo_redo_script_steps();
+    let trace =
+        sheetah_conformance::key_script::run_modifier_key_script(&session, &settings, &steps).await;
+    let commands: Vec<Option<Command>> = trace.iter().map(|step| step.command.clone()).collect();
+    let expected: Vec<Option<Command>> =
+        sheetah_conformance::key_script::undo_redo_script_expected_commands()
+            .into_iter()
+            .map(Some)
+            .collect();
+    assert_eq!(commands, expected);
+    let actual = sheetah_conformance::key_script::format_trace(&trace);
+    assert_trace_golden("undo_redo_key_script_trace.txt", &actual);
+    let _ = std::fs::remove_dir_all(dir);
 }

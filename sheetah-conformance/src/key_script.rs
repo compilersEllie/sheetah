@@ -18,6 +18,97 @@ pub struct NamedKeyScript {
     pub expected_commands: Vec<Command>,
 }
 
+/// Canonical structural-edit script: insert/delete row/column on a fresh table.
+pub fn structural_edit_script_keys() -> Vec<Key> {
+    vec![
+        Key::char('n'),
+        Key::char('A'),
+        Key::char('C'),
+        Key::char('x'),
+        Key::char('X'),
+    ]
+}
+
+/// Expected commands for [`structural_edit_script_keys`].
+pub fn structural_edit_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::CreateTable,
+        Command::InsertRowAt,
+        Command::InsertColumnAt,
+        Command::DeleteRow,
+        Command::DeleteColumn,
+    ]
+}
+
+/// Canonical navigation/command script covering extra keymappable grid actions.
+pub fn navigation_script_keys() -> Vec<Key> {
+    vec![
+        Key::char('n'), // create table
+        Key::char(']'), // next table
+        Key::char('['), // prev table
+        Key::char('v'), // next view
+        Key::char('>'), // move column right
+        Key::char('<'), // move column left
+        Key::char('q'), // quit
+    ]
+}
+
+pub fn navigation_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::CreateTable,
+        Command::SelectAdjacentTable(1),
+        Command::SelectAdjacentTable(-1),
+        Command::SelectAdjacentView(1),
+        Command::MoveColumn(1),
+        Command::MoveColumn(-1),
+        Command::Quit,
+    ]
+}
+
+/// Canonical delete-table script (keymappable grid command).
+pub fn delete_table_script_keys() -> Vec<Key> {
+    vec![Key::char('n'), Key::char('d')]
+}
+
+pub fn delete_table_script_expected_commands() -> Vec<Command> {
+    vec![Command::CreateTable, Command::DeleteTable]
+}
+
+/// Canonical prompt-flow script: open export/import prompts then cancel (keymappable).
+pub fn prompt_cancel_script_keys() -> Vec<Key> {
+    vec![Key::char('w'), Key::Escape, Key::char('i'), Key::Escape]
+}
+
+pub fn prompt_cancel_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::BeginExportCsv,
+        Command::Cancel,
+        Command::BeginImportCsv,
+        Command::Cancel,
+    ]
+}
+
+/// Canonical command-palette script: open, filter, move, cancel.
+pub fn palette_navigation_script_keys() -> Vec<Key> {
+    vec![
+        Key::char(':'),
+        Key::char('s'),
+        Key::Down,
+        Key::Up,
+        Key::Escape,
+    ]
+}
+
+pub fn palette_navigation_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::BeginCommandPalette,
+        Command::InsertText("s".to_string()),
+        Command::MovePaletteSelection(1),
+        Command::MovePaletteSelection(-1),
+        Command::Cancel,
+    ]
+}
+
 /// All canonical spreadsheet key scripts that every key-driven shell adapter
 /// should consume. Each script starts from a fresh default workspace in grid mode.
 pub fn canonical_scripts() -> Vec<NamedKeyScript> {
@@ -46,6 +137,31 @@ pub fn canonical_scripts() -> Vec<NamedKeyScript> {
             name: "sort",
             keys: sort_script_keys(),
             expected_commands: sort_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "structural_edit",
+            keys: structural_edit_script_keys(),
+            expected_commands: structural_edit_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "navigation",
+            keys: navigation_script_keys(),
+            expected_commands: navigation_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "delete_table",
+            keys: delete_table_script_keys(),
+            expected_commands: delete_table_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "prompt_cancel",
+            keys: prompt_cancel_script_keys(),
+            expected_commands: prompt_cancel_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "palette_navigation",
+            keys: palette_navigation_script_keys(),
+            expected_commands: palette_navigation_script_expected_commands(),
         },
     ]
 }
@@ -224,10 +340,45 @@ pub async fn run_key_script_with_modifiers(
     keys: &[Key],
     modifiers: KeyModifiers,
 ) -> Vec<KeyStepTrace> {
+    run_translated_key_script_with_modifiers(session, settings, keys, modifiers, |key| key.clone())
+        .await
+}
+
+/// Like [`run_key_script`] but each canonical key is first passed through
+/// `translate`, allowing a frontend adapter to prove its native-key translation
+/// produces the same trace as the shared model.
+pub async fn run_translated_key_script(
+    session: &SpreadsheetSession,
+    settings: &Settings,
+    keys: &[Key],
+    translate: impl FnMut(&Key) -> Key,
+) -> Vec<KeyStepTrace> {
+    run_translated_key_script_with_modifiers(
+        session,
+        settings,
+        keys,
+        KeyModifiers::default(),
+        translate,
+    )
+    .await
+}
+
+/// Like [`run_translated_key_script`] with explicit modifiers for every key.
+pub async fn run_translated_key_script_with_modifiers(
+    session: &SpreadsheetSession,
+    settings: &Settings,
+    keys: &[Key],
+    modifiers: KeyModifiers,
+    mut translate: impl FnMut(&Key) -> Key,
+) -> Vec<KeyStepTrace> {
     let mut trace = Vec::new();
     for key in keys {
-        let command =
-            session.with_state(|state| settings.keybindings.command_for(state, key, modifiers));
+        let translated = translate(key);
+        let command = session.with_state(|state| {
+            settings
+                .keybindings
+                .command_for(state, &translated, modifiers)
+        });
         let outcome = match &command {
             Some(command) => Some(
                 session
@@ -238,7 +389,114 @@ pub async fn run_key_script_with_modifiers(
             None => None,
         };
         trace.push(KeyStepTrace {
-            key: key.clone(),
+            key: translated,
+            command,
+            outcome,
+            state: session.state(),
+        });
+    }
+    trace
+}
+
+/// Read a conformance golden trace from this crate's `tests/golden` directory.
+pub fn read_golden(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("golden")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|err| {
+        panic!(
+            "missing golden {} ({err}); run with SHEETAH_UPDATE_GOLDENS=1 to create it",
+            path.display()
+        )
+    })
+}
+
+/// A key step with explicit modifiers (for chord scripts like undo/redo).
+#[derive(Clone, Debug)]
+pub struct ModifierKeyStep {
+    pub key: Key,
+    pub modifiers: KeyModifiers,
+}
+
+/// Canonical modifier script: setup (new table, add row) then undo, redo.
+pub fn undo_redo_script_steps() -> Vec<ModifierKeyStep> {
+    let none = KeyModifiers::default();
+    let ctrl = KeyModifiers {
+        ctrl: true,
+        shift: false,
+        alt: false,
+    };
+    let ctrl_shift = KeyModifiers {
+        ctrl: true,
+        shift: true,
+        alt: false,
+    };
+    vec![
+        ModifierKeyStep {
+            key: Key::char('n'),
+            modifiers: none,
+        },
+        ModifierKeyStep {
+            key: Key::char('a'),
+            modifiers: none,
+        },
+        ModifierKeyStep {
+            key: Key::char('z'),
+            modifiers: ctrl,
+        },
+        ModifierKeyStep {
+            key: Key::char('z'),
+            modifiers: ctrl_shift,
+        },
+    ]
+}
+
+/// Expected commands for [`undo_redo_script_steps`].
+pub fn undo_redo_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::CreateTable,
+        Command::AddRow,
+        Command::Undo,
+        Command::Redo,
+    ]
+}
+
+/// Run modifier-aware script steps through the shared resolver/dispatch.
+pub async fn run_modifier_key_script(
+    session: &SpreadsheetSession,
+    settings: &Settings,
+    steps: &[ModifierKeyStep],
+) -> Vec<KeyStepTrace> {
+    run_translated_modifier_key_script(session, settings, steps, |key| key.clone()).await
+}
+
+/// Like [`run_modifier_key_script`] but with native-key translation.
+pub async fn run_translated_modifier_key_script(
+    session: &SpreadsheetSession,
+    settings: &Settings,
+    steps: &[ModifierKeyStep],
+    mut translate: impl FnMut(&Key) -> Key,
+) -> Vec<KeyStepTrace> {
+    let mut trace = Vec::new();
+    for step in steps {
+        let translated = translate(&step.key);
+        let command = session.with_state(|state| {
+            settings
+                .keybindings
+                .command_for(state, &translated, step.modifiers)
+        });
+        let outcome = match &command {
+            Some(command) => Some(
+                session
+                    .dispatch(command.clone())
+                    .await
+                    .expect("key script dispatch should not fail"),
+            ),
+            None => None,
+        };
+        trace.push(KeyStepTrace {
+            key: translated,
             command,
             outcome,
             state: session.state(),

@@ -69,6 +69,7 @@ jobs:
       run: |
         if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
           echo "code=true" >> "$GITHUB_OUTPUT"
+          echo "db=true" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         if [ "${{ github.event_name }}" = "merge_group" ]; then
@@ -86,6 +87,7 @@ jobs:
         if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
           # A new branch or an unknown parent: run everything.
           echo "code=true" >> "$GITHUB_OUTPUT"
+          echo "db=true" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         changed=$(git diff --name-only "$base" "$head")
@@ -96,6 +98,14 @@ jobs:
         else
           echo "code=false" >> "$GITHUB_OUTPUT"
           echo "Only docs/screenshots changed; nothing to build."
+        fi
+        # DB-related changes get the real Postgres (pg-embed) test run. This is
+        # intentionally narrow so unrelated PRs are not delayed by Postgres setup.
+        if echo "$changed" | grep -qE '(^|/)(Cargo\.lock|Cargo\.toml)$|sheetah-model/src/backends/postgres\.rs|sheetah-model/src/sync\.rs|sheetah-model/src/cached_remote\.rs|sheetah-model/src/backend\.rs|sheetah-model/src/settings\.rs|sheetah-model/src/workspace\.rs|backend-postgres|pg-embed|\.github/workflows/rust\.yml'; then
+          echo "db=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "db=false" >> "$GITHUB_OUTPUT"
+          echo "No DB-related changes; skipping real-Postgres tests."
         fi
 
     # Cheap checks first: a bad push fails in seconds, before the ~2 minute
@@ -184,3 +194,9 @@ jobs:
         cargo test -p sheetah-model --no-default-features --features backend-sqlite --locked
         cargo check -p sheetah-model --no-default-features --features backend-csv --locked
         cargo test -p sheetah-parallax --no-default-features --features backend-memory --locked
+
+    # Real Postgres backend tests (pg-embed temporary server). Gated to
+    # DB-related changes so unrelated PRs are not delayed by Postgres setup.
+    - name: Run postgres backend tests (DB-related only)
+      if: steps.changes.outputs.code == 'true' && steps.changes.outputs.db == 'true'
+      run: cargo test -p sheetah-model --lib --locked --features backend-postgres

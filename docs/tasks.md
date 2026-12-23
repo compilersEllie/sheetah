@@ -76,15 +76,29 @@ Detail: [`contract_plan.md`](contract_plan.md),
 [`frontend_backend_traits.md`](frontend_backend_traits.md).
 
 - [~] Phase 3: shared key-script conformance (same `Key` scripts drive
-      GPUI/TUI/CLI; Parallax adapter when wired). Model-level canonical
-      key-script runner + fixture landed in `sheetah-conformance`; TUI drives
-      the same script via native key translation + `handle_key`, GPUI asserts
-      native translation for the same script. A stable text command-trace
-      fixture format + goldens exist in `sheetah-conformance` for the canonical
-      grid/cell-edit/rename/filter/sort scripts, and TUI consumes the shared
-      canonical scripts by asserting command sequences and matching the shared
-      trace goldens through its native-key adapter. CLI/Parallax adapters remain
-      open (CLI has no interactive key loop; Parallax not wired to shared keymap).
+      GPUI/TUI/Parallax; CLI is not a key-script goal). Model-level canonical
+      key-script runner + fixture landed in `sheetah-conformance` (including a
+      shared translated-script runner used by native adapters); TUI, GPUI and
+      Parallax each consume the shared canonical spreadsheet scripts through
+      native key translation + shared keybinding resolve/dispatch and assert
+      command sequences plus shared command-trace goldens (`sheetah-conformance`
+      golden traces for grid/cell-edit/rename/filter/sort/structural_edit/
+      navigation/delete_table/prompt_cancel/palette_navigation and modifier
+      undo/redo). Notes key-script golden is also consumed by TUI/GPUI/Parallax
+      adapter tests via the shared notes runner. A synthetic model-level
+      command-coverage test dispatches every spreadsheet `Command` variant
+      (`sheetah-conformance/tests/command_coverage.rs`); synthesized command-
+      sequence goldens also cover replace and multi-step flows
+      (`sheetah-conformance/tests/command_sequence.rs`); synthetic dispatch
+      coverage also exercises all `NotesCommand` variants and `AppCommand`/
+      settings-command construction (`notes_command_coverage.rs`,
+      `app_command_coverage.rs`). Parallax has a `translate_grid_key` adapter
+      used by grid key handling.
+      Remaining: expand canonical key scripts/goldens to cover remaining
+      keymappable non-UI-control actions (more prompt modes, broader modifier
+      chords, selection-jump/palette-run paths), add synthetic per-variant
+      coverage for notes/app commands, and broaden Parallax non-grid ctrl/notes
+      native-path trace coverage beyond the added ctrl/notes resolution tests.
 - [x] Phase 4: golden output snapshots (TUI `TestBackend` goldens first,
       then CLI).
 - [ ] Parallax `Frontend`-trait migration for the remaining capability
