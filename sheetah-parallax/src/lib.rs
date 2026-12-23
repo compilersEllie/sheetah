@@ -1903,15 +1903,45 @@ impl Demo {
     }
 
     fn choose_notes_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Use the in-app folder browser command flow (native in-app UI, no paste).
-        // SAF tree-picker auto-capture requires runtime support; avoid launching it
-        // directly here to prevent crashes on runtimes without the hook.
+        #[cfg(target_os = "android")]
+        {
+            let _ = crate::android_saf::take_picked_tree_uri();
+            match crate::android_saf::launch_open_document_tree(window) {
+                Ok(()) => {
+                    self.poll_picked_tree_uri(cx);
+                    return;
+                }
+                Err(error) => {
+                    log::warn!("native tree picker unavailable: {error}");
+                }
+            }
+        }
         let _ = window;
         self.dispatch_command(
             Command::BeginMultiStep("notes.choose_vault"),
             cx,
             |_, cx| cx.notify(),
         );
+    }
+
+    /// Poll for a tree URI delivered by the Android runtime document-tree picker.
+    #[cfg(target_os = "android")]
+    fn poll_picked_tree_uri(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            for _ in 0..240 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
+                let uri = crate::android_saf::take_picked_tree_uri();
+                if let Some(uri) = uri {
+                    let _ = this.update(cx, |this, cx| {
+                        this.apply_notes_vault_choice(uri, cx);
+                    });
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Dispatch one command on the worker, then apply `on_done` on its
@@ -5907,18 +5937,11 @@ impl Demo {
                             })),
                     )
                     .child(
-                        Button::new("workspace-create")
+                        Button::new("choose-notes-vault")
                             .size(ControlSize::Small)
                             .child("New")
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.dispatch_command(
-                                    Command::BeginMultiStep("workspace.create"),
-                                    cx,
-                                    |this, cx| {
-                                        this.show_menu = false;
-                                        cx.notify();
-                                    },
-                                );
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_notes_vault(window, cx);
                             })),
                     ),
             )
