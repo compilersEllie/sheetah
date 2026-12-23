@@ -1844,10 +1844,8 @@ impl Demo {
             return;
         }
         #[cfg(target_os = "android")]
-        if vault.starts_with("content://") {
-            // Best-effort: launch picker (user can select) and take persistable permission for pasted URI.
-            let _ = crate::android_saf::take_persistable_tree_permission(&vault);
-        }
+        // Persistable permission is taken by the Parallax runtime when the
+        // system picker returns (and by the in-app flow where applicable).
         #[cfg(feature = "backend-sqlite")]
         if let Some(dir) = self.workspace.spreadsheet().workspace_dir() {
             persist_notes_vault_path(&dir, &vault);

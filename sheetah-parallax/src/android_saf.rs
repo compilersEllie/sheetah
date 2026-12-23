@@ -297,27 +297,8 @@ pub fn take_picked_tree_uri() -> Option<String> {
     parallax_android::take_picked_tree_uri()
 }
 
-pub fn take_persistable_tree_permission(tree_uri: &str) -> Result<(), String> {
-    with_env(|env, activity| {
-        let resolver = resolver(env, activity)?;
-        let uri_s = jstring(env, tree_uri)?;
-        let uri = env
-            .call_static_method(
-                "android/net/Uri",
-                "parse",
-                "(Ljava/lang/String;)Landroid/net/Uri;",
-                &[JValue::Object(&uri_s)],
-            )
-            .map_err(|e| e.to_string())?
-            .l()
-            .map_err(|e| e.to_string())?;
-        let flags = 3i32;
-        let _ = env.call_method(
-            &resolver,
-            "takePersistableUriPermission",
-            "(Landroid/net/Uri;I)V",
-            &[JValue::Object(&uri), JValue::Int(flags)],
-        );
-        Ok(())
-    })
+pub fn take_persistable_tree_permission(_tree_uri: &str) -> Result<(), String> {
+    // Persistable permission is taken by the Parallax runtime file picker.
+    // Avoid ndk_context here: it is not initialized in this runtime.
+    Ok(())
 }
