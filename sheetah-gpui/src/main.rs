@@ -4721,6 +4721,52 @@ impl SheetahApp {
                 lines.push(self.live_line_click(pretty, draft_line, cx));
             }
         }
+        if let Some(query) = &state.wikilink_query {
+            lines.push(
+                div()
+                    .mt_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("Wikilink: [[{}]] (Tab accept, ↑↓ select)", query))
+                    .into_any_element(),
+            );
+            for (ix, suggestion) in state.wikilink_suggestions.iter().enumerate() {
+                let selected = ix == state.wikilink_selected;
+                let title = suggestion.title.clone();
+                let name = suggestion.id.as_str().to_owned();
+                lines.push(
+                    div()
+                        .id(format!("wikilink-suggestion-{ix}-{name}"))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(if selected {
+                            theme.accent
+                        } else {
+                            theme.surface
+                        })
+                        .text_color(if selected {
+                            theme.accent_foreground
+                        } else {
+                            theme.foreground
+                        })
+                        .child(title)
+                        .into_any_element(),
+                );
+            }
+            if state.wikilink_suggestions.is_empty() {
+                lines.push(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("No matching notes")
+                        .into_any_element(),
+                );
+            }
+        }
         // The document scrolls inside its own region: tall notes (and embeds) can
         // never overflow onto the properties card or the action bar below.
         div()
