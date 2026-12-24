@@ -337,6 +337,12 @@ pub mod keys {
     pub const KEY_CLI_USING_DEFAULT_SETTINGS: &str = "cli.using_default_settings";
     pub const KEY_CLI_UNKNOWN_COMMAND: &str = "cli.unknown_command";
     pub const KEY_CLI_MISSING_COMMAND: &str = "cli.missing_command";
+    pub const KEY_ERROR_GENERIC: &str = "error.generic";
+    pub const KEY_ERROR_INVALID_REGEX: &str = "error.invalid_regex";
+    pub const KEY_ERROR_UNKNOWN_KEYBINDING: &str = "error.unknown_keybinding";
+    pub const KEY_ERROR_UNKNOWN_THEME: &str = "error.unknown_theme";
+    pub const KEY_ERROR_CSV_NO_RECORDS: &str = "error.csv_no_records";
+    pub const KEY_ERROR_CSV_OPERATION: &str = "error.csv_operation";
 
     /// Keys that must exist in the default English catalog.
     pub const ALL: &[&str] = &[
@@ -560,5 +566,11 @@ pub mod keys {
         KEY_CLI_USING_DEFAULT_SETTINGS,
         KEY_CLI_UNKNOWN_COMMAND,
         KEY_CLI_MISSING_COMMAND,
+        KEY_ERROR_GENERIC,
+        KEY_ERROR_INVALID_REGEX,
+        KEY_ERROR_UNKNOWN_KEYBINDING,
+        KEY_ERROR_UNKNOWN_THEME,
+        KEY_ERROR_CSV_NO_RECORDS,
+        KEY_ERROR_CSV_OPERATION,
     ];
 }

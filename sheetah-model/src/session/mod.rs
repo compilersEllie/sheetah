@@ -21,6 +21,7 @@ use crate::formula::{
     CIRCULAR_REFERENCE, CellRef, CellValue, Formula, FormulaCell, dependency_order, error_marker,
     evaluate, number_text, parse_formula, stored_cell_value,
 };
+use crate::i18n;
 use crate::schema::{
     ColumnKind, ColumnSchema, NumberKind, SchemaSource, infer_column, is_blank, parse_for,
     parse_value,
@@ -2185,7 +2186,11 @@ impl SpreadsheetSession {
                     state.status = if invalid_count == 0 {
                         "saved".to_string()
                     } else {
-                        format!("saved; {invalid_count} invalid cell(s) to convert")
+                        i18n::tf(
+                            "en",
+                            "status.saved_invalid_cells",
+                            &[("count", &invalid_count.to_string())],
+                        )
                     };
                 })
             }
@@ -2910,7 +2915,11 @@ impl SpreadsheetSession {
                 state.status = if invalid_count == 0 {
                     "saved".to_string()
                 } else {
-                    format!("saved; {invalid_count} invalid cell(s) to convert")
+                    i18n::tf(
+                        "en",
+                        "status.saved_invalid_cells",
+                        &[("count", &invalid_count.to_string())],
+                    )
                 };
             }),
             Err(error) => self.apply_error(Guard::Data, expected, error),
@@ -3119,7 +3128,11 @@ impl SpreadsheetSession {
                 .map_err(|error| csv_io_error("read", &path, error))?;
             let records = crate::csv::parse(&text)?;
             if records.is_empty() {
-                return Err(csv_error(format!("no records in {}", path.display())));
+                return Err(csv_error(i18n::tf(
+                    "en",
+                    "error.csv_no_records",
+                    &[("path", &path.display().to_string())],
+                )));
             }
             let rows = records.len() as u32;
             let columns = records[0].len() as u32;
@@ -3411,7 +3424,11 @@ impl SpreadsheetSession {
                         .map(|e| e.chord.to_string());
                     state.status = match chord {
                         Some(chord) => format!("{scope}.{action} = {chord}"),
-                        None => format!("error: unknown keybinding {scope}.{action}"),
+                        None => i18n::tf(
+                            "en",
+                            "error.unknown_keybinding",
+                            &[("scope", scope), ("action", action)],
+                        ),
                     };
                 } else {
                     let scope = answers.get(1).map(String::as_str).unwrap_or("");
@@ -3420,12 +3437,27 @@ impl SpreadsheetSession {
                         Ok(chord) => {
                             let actions = settings.keybindings.actions_for_chord(scope, &chord);
                             state.status = if actions.is_empty() {
-                                format!("{scope} {chord}: (unbound)")
+                                i18n::tf(
+                                    "en",
+                                    "status.keybinding_unbound",
+                                    &[("scope", scope), ("chord", &chord.to_string())],
+                                )
                             } else {
-                                format!("{scope} {chord} -> {}", actions.join(", "))
+                                i18n::tf(
+                                    "en",
+                                    "status.keybinding_mapped",
+                                    &[
+                                        ("scope", scope),
+                                        ("chord", &chord.to_string()),
+                                        ("actions", &actions.join(", ")),
+                                    ],
+                                )
                             };
                         }
-                        Err(err) => state.status = format!("error: {err}"),
+                        Err(err) => {
+                            state.status =
+                                i18n::tf("en", "error.generic", &[("error", &err.to_string())])
+                        }
                     }
                 }
                 Ok(())
@@ -3439,7 +3471,7 @@ impl SpreadsheetSession {
                     Ok(chord) => chord,
                     Err(err) => {
                         self.state.lock().expect("session state lock").status =
-                            format!("error: {err}");
+                            i18n::tf("en", "error.generic", &[("error", &err.to_string())]);
                         return Ok(());
                     }
                 };
@@ -3448,14 +3480,21 @@ impl SpreadsheetSession {
                     .keybindings
                     .set_binding(&scope, &action, chord.clone())
                 {
-                    self.state.lock().expect("session state lock").status = format!("error: {err}");
+                    self.state.lock().expect("session state lock").status =
+                        i18n::tf("en", "error.generic", &[("error", &err.to_string())]);
                     return Ok(());
                 }
                 let conflicts = settings.keybindings.conflicts();
                 let conflict_note = conflicts
                     .iter()
                     .find(|c| c.scope == scope && c.chord == chord.to_string())
-                    .map(|c| format!(" (conflicts: {})", c.actions.join(", ")))
+                    .map(|c| {
+                        i18n::tf(
+                            "en",
+                            "status.keybinding_conflicts",
+                            &[("actions", &c.actions.join(", "))],
+                        )
+                    })
                     .unwrap_or_default();
                 let workspace_dir = self
                     .state
@@ -3481,10 +3520,18 @@ impl SpreadsheetSession {
                 };
                 let mut state = self.state.lock().expect("session state lock");
                 state.status = match save_result {
-                    Ok(()) => {
-                        format!("keybinding {scope}.{action} = {chord} ({target}){conflict_note}")
-                    }
-                    Err(err) => format!("error: {err}"),
+                    Ok(()) => i18n::tf(
+                        "en",
+                        "status.keybinding_set_with_target",
+                        &[
+                            ("scope", &scope),
+                            ("action", &action),
+                            ("chord", &chord.to_string()),
+                            ("target", &target),
+                            ("conflict_note", &conflict_note),
+                        ],
+                    ),
+                    Err(err) => i18n::tf("en", "error.generic", &[("error", &err.to_string())]),
                 };
                 Ok(())
             }
@@ -3496,12 +3543,12 @@ impl SpreadsheetSession {
                     Some(theme) => {
                         let mut state = self.state.lock().expect("session state lock");
                         state.theme_request = Some(answers[0].clone());
-                        state.status = format!("theme: {}", theme.name);
+                        state.status = i18n::tf("en", "status.theme", &[("name", &theme.name)]);
                         Ok(())
                     }
                     None => {
                         self.state.lock().expect("session state lock").status =
-                            format!("error: unknown theme '{}'", answers[0]);
+                            i18n::tf("en", "error.unknown_theme", &[("name", &answers[0])]);
                         Ok(())
                     }
                 }
@@ -3640,7 +3687,11 @@ impl SpreadsheetSession {
         }
         state.cell_search_hits = hits.clone();
         if let Some(error) = &error {
-            state.status = format!("error: invalid regex: {error}");
+            state.status = i18n::tf(
+                "en",
+                "error.invalid_regex",
+                &[("error", &error.to_string())],
+            );
             return hits;
         }
         if hits.is_empty() {
@@ -3648,7 +3699,11 @@ impl SpreadsheetSession {
                 crate::i18n::t("en", crate::i18n::keys::STATUS_SEARCH_NO_MATCHES).to_string();
             return hits;
         }
-        state.status = format!("search: {} match(es)", hits.len());
+        state.status = i18n::tf(
+            "en",
+            "status.search_matches",
+            &[("count", &hits.len().to_string())],
+        );
         for hit in &hits {
             if let Some(display_row) = state.row_order.iter().position(|row| *row == hit.row) {
                 state.selected = Pos {
@@ -3694,7 +3749,11 @@ impl SpreadsheetSession {
             .unwrap_or(0);
         if let Some(r) = state.replace.as_mut() {
             r.match_count = count;
-            r.status = format!("replace: {count} match(es)");
+            r.status = i18n::tf(
+                "en",
+                "status.replace_matches",
+                &[("count", &count.to_string())],
+            );
         }
     }
 
@@ -3717,7 +3776,11 @@ impl SpreadsheetSession {
             .unwrap_or(0);
         if let Some(r) = state.replace.as_mut() {
             r.match_count = count;
-            r.status = format!("replace: {count} match(es)");
+            r.status = i18n::tf(
+                "en",
+                "status.replace_matches",
+                &[("count", &count.to_string())],
+            );
         }
     }
 
@@ -3734,7 +3797,11 @@ impl SpreadsheetSession {
             .unwrap_or(0);
         if let Some(r) = state.replace.as_mut() {
             r.match_count = count;
-            r.status = format!("replace: {count} match(es)");
+            r.status = i18n::tf(
+                "en",
+                "status.replace_matches",
+                &[("count", &count.to_string())],
+            );
         }
     }
 
@@ -3989,7 +4056,13 @@ impl SpreadsheetSession {
                             candidates.push((column as u32, row as u32, new_text, n));
                         }
                         Ok(_) => {}
-                        Err(e) => return Ok(format!("error: invalid regex: {e}")),
+                        Err(e) => {
+                            return Ok(i18n::tf(
+                                "en",
+                                "error.invalid_regex",
+                                &[("error", &e.to_string())],
+                            ));
+                        }
                     }
                 }
             }
@@ -4154,7 +4227,13 @@ impl SpreadsheetSession {
                             out.push((column as u32, row as u32, is_formula, new_text, n))
                         }
                         Ok(_) => {}
-                        Err(e) => return Ok(format!("error: invalid regex: {e}")),
+                        Err(e) => {
+                            return Ok(i18n::tf(
+                                "en",
+                                "error.invalid_regex",
+                                &[("error", &e.to_string())],
+                            ));
+                        }
                     }
                 }
             }
@@ -5108,7 +5187,7 @@ impl SpreadsheetSession {
                         .iter()
                         .map(|c| format!("{}:{} -> {}", c.scope, c.chord, c.actions.join(",")))
                         .collect();
-                    format!("conflicts: {}", parts.join("; "))
+                    i18n::tf("en", "status.conflicts", &[("parts", &parts.join("; "))])
                 };
             }
             Command::OpenKeybindingsPanel => {
@@ -6234,7 +6313,7 @@ pub fn error_status(error: &SheetahError) -> String {
         SheetahError::InvalidColumnName(_) => {
             "error: column name cannot be empty or contain control characters".to_string()
         }
-        _ => format!("error: {error}"),
+        _ => i18n::tf("en", "error.generic", &[("error", &error.to_string())]),
     }
 }
 
@@ -6328,7 +6407,15 @@ fn imported_table_name(path: &Path, tables: &[TableSummary]) -> Result<String> {
 
 /// CSV file failures carry the path so the status line points at the file the user named.
 fn csv_io_error(operation: &str, path: &Path, error: std::io::Error) -> SheetahError {
-    csv_error(format!("cannot {operation} {}: {error}", path.display()))
+    csv_error(i18n::tf(
+        "en",
+        "error.csv_operation",
+        &[
+            ("operation", operation),
+            ("path", &path.display().to_string()),
+            ("error", &error.to_string()),
+        ],
+    ))
 }
 
 /// Parse every record's fields into typed values: infer each column's kind from the values parsed

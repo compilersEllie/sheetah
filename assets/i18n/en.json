@@ -284,5 +284,22 @@
   "cli.backend_remove_needs_confirmation": "refusing to remove backend '{name}' without confirmation; pass --yes",
   "cli.backend_removed": "removed backend '{name}'",
   "cli.default_backend": "1 (default)",
-  "cli.active_marker": " (active)"
+  "cli.active_marker": " (active)",
+  "status.saved_invalid_cells": "saved; {count} invalid cell(s) to convert",
+  "status.search_matches": "search: {count} match(es)",
+  "status.replace_matches": "replace: {count} match(es)",
+  "status.theme": "theme: {name}",
+  "status.conflicts": "conflicts: {parts}",
+  "status.keybinding_unbound": "{scope} {chord}: (unbound)",
+  "status.keybinding_mapped": "{scope} {chord} -> {actions}",
+  "status.keybinding_conflicts": " (conflicts: {actions})",
+  "status.keybinding_set_with_target": "keybinding {scope}.{action} = {chord} ({target}){conflict_note}",
+  "error.generic": "error: {error}",
+  "error.invalid_regex": "error: invalid regex: {error}",
+  "error.unknown_keybinding": "error: unknown keybinding {scope}.{action}",
+  "error.unknown_theme": "error: unknown theme '{name}'",
+  "error.csv_no_records": "no records in {path}",
+  "error.csv_operation": "cannot {operation} {path}: {error}",
+  "flow.notes.choose_vault.title": "Choose notes vault",
+  "flow.notes.choose_vault.prompt": "Vault path or content:// URI"
 }
