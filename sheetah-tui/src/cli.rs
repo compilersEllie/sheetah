@@ -6,6 +6,7 @@
 
 #[cfg(test)]
 use sheetah_model::frontend::TableId;
+use sheetah_model::frontend::i18n;
 use sheetah_model::frontend::{
     self, Command, LinkKind, Settings, WORKSPACE_CONFIG_FILE, Workspace, WorkspaceConfig, csv,
     palette_entries,
@@ -167,7 +168,9 @@ impl CompletionShell {
 pub fn format_commands(state: &SpreadsheetState) -> String {
     let mut out = String::new();
     for entry in palette_entries(state) {
-        out.push_str(&format!("{:<20} {}\n", entry.id, entry.label));
+        let key = format!("cmd.{}.label", entry.id);
+        let label = i18n::t("en", &key);
+        out.push_str(&format!("{:<20} {}\n", entry.id, label));
     }
     out
 }
@@ -183,7 +186,7 @@ pub fn format_tables(tables: &[TableSummary]) -> String {
 
 pub fn parse(args: &[String]) -> Result<CliCommand, String> {
     let Some((command, rest)) = args.split_first() else {
-        return Err("missing command".to_string());
+        return Err(i18n::t("en", i18n::keys::KEY_CLI_MISSING_COMMAND).to_string());
     };
     match command.as_str() {
         "help" | "--help" | "-h" => Ok(CliCommand::Help),
@@ -195,25 +198,25 @@ pub fn parse(args: &[String]) -> Result<CliCommand, String> {
             [table] => Ok(CliCommand::Show {
                 table: Some(table.clone()),
             }),
-            _ => Err("show takes at most one table name".to_string()),
+            _ => Err(i18n::t("en", i18n::keys::KEY_CLI_SHOW_TAKES_AT_MOST_ONE_TABLE).to_string()),
         },
         "new" => no_args(rest, CliCommand::New),
         "delete" => match rest {
             [table] => Ok(CliCommand::Delete {
                 table: table.clone(),
             }),
-            _ => Err("delete takes exactly one table name".to_string()),
+            _ => Err(i18n::t("en", i18n::keys::KEY_CLI_DELETE_TAKES_EXACTLY_ONE_TABLE).to_string()),
         },
         "import" => match rest {
             [csv] => Ok(CliCommand::Import { csv: csv.clone() }),
-            _ => Err("import takes exactly one CSV path".to_string()),
+            _ => Err(i18n::t("en", i18n::keys::KEY_CLI_IMPORT_TAKES_EXACTLY_ONE_CSV).to_string()),
         },
         "export" => match rest {
             [table, csv] => Ok(CliCommand::Export {
                 table: table.clone(),
                 csv: csv.clone(),
             }),
-            _ => Err("export takes a table name and a CSV path".to_string()),
+            _ => Err(i18n::t("en", i18n::keys::KEY_CLI_EXPORT_TAKES_TABLE_AND_CSV).to_string()),
         },
         "undo" => no_args(rest, CliCommand::Undo),
         "redo" => no_args(rest, CliCommand::Redo),
@@ -224,11 +227,19 @@ pub fn parse(args: &[String]) -> Result<CliCommand, String> {
             [shell] => CompletionShell::parse(shell)
                 .map(|shell| CliCommand::Completions { shell })
                 .ok_or_else(|| {
-                    format!("unknown shell '{shell}'; expected bash, zsh, fish, or powershell")
+                    i18n::tf(
+                        "en",
+                        i18n::keys::KEY_CLI_COMPLETIONS_UNKNOWN_SHELL,
+                        &[("shell", shell)],
+                    )
                 }),
-            _ => Err("completions takes exactly one shell".to_string()),
+            _ => Err(i18n::t("en", i18n::keys::KEY_CLI_COMPLETIONS_TAKES_ONE_SHELL).to_string()),
         },
-        other => Err(format!("unknown command '{other}'")),
+        other => Err(i18n::tf(
+            "en",
+            i18n::keys::KEY_CLI_UNKNOWN_COMMAND,
+            &[("name", other)],
+        )),
     }
 }
 
@@ -237,18 +248,28 @@ fn parse_tables(rest: &[String]) -> Result<CliCommand, String> {
     match rest.as_slice() {
         [] => Ok(CliCommand::Tables),
         ["trash"] | ["trash", "list"] => Ok(CliCommand::TablesTrash),
-        ["trash", ..] => Err("tables trash takes no arguments".to_string()),
+        ["trash", ..] => {
+            Err(i18n::t("en", i18n::keys::KEY_CLI_TABLES_TRASH_TAKES_NO_ARGS).to_string())
+        }
         ["restore", entry] => Ok(CliCommand::TablesTrashRestore {
             entry: entry.to_string(),
         }),
-        ["restore", ..] => Err("tables restore takes exactly one trash entry name".to_string()),
+        ["restore", ..] => {
+            Err(i18n::t("en", i18n::keys::KEY_CLI_TABLES_RESTORE_TAKES_ONE_ENTRY).to_string())
+        }
         ["purge"] => Ok(CliCommand::TablesTrashPurge { entry: None }),
         ["purge", entry] => Ok(CliCommand::TablesTrashPurge {
             entry: Some(entry.to_string()),
         }),
-        ["purge", ..] => Err("tables purge takes at most one trash entry name".to_string()),
-        [other, ..] => Err(format!(
-            "unknown tables subcommand '{other}'; expected list, trash, restore, or purge"
+        ["purge", ..] => Err(i18n::t(
+            "en",
+            i18n::keys::KEY_CLI_TABLES_PURGE_TAKES_AT_MOST_ONE_ENTRY,
+        )
+        .to_string()),
+        [other, ..] => Err(i18n::tf(
+            "en",
+            i18n::keys::KEY_CLI_UNKNOWN_TABLES_SUBCOMMAND,
+            &[("other", other)],
         )),
     }
 }
@@ -260,36 +281,52 @@ fn parse_notes(rest: &[String]) -> Result<CliCommand, String> {
         ["show", name] => Ok(CliCommand::NotesShow {
             name: name.to_string(),
         }),
-        ["show", ..] => Err("notes show takes exactly one note name".to_string()),
+        ["show", ..] => {
+            Err(i18n::t("en", i18n::keys::KEY_CLI_NOTES_SHOW_TAKES_ONE_NAME).to_string())
+        }
         ["links", name] => Ok(CliCommand::NotesLinks {
             name: name.to_string(),
         }),
-        ["links", ..] => Err("notes links takes exactly one note name".to_string()),
+        ["links", ..] => {
+            Err(i18n::t("en", i18n::keys::KEY_CLI_NOTES_LINKS_TAKES_ONE_NAME).to_string())
+        }
         ["backlinks", name] => Ok(CliCommand::NotesBacklinks {
             name: name.to_string(),
         }),
-        ["backlinks", ..] => Err("notes backlinks takes exactly one note name".to_string()),
+        ["backlinks", ..] => {
+            Err(i18n::t("en", i18n::keys::KEY_CLI_NOTES_BACKLINKS_TAKES_ONE_NAME).to_string())
+        }
         ["search", ..] => {
             let query = rest[1..].join(" ");
             if query.trim().is_empty() {
-                Err("notes search takes a query".to_string())
+                Err(i18n::t("en", i18n::keys::KEY_CLI_NOTES_SEARCH_TAKES_QUERY).to_string())
             } else {
                 Ok(CliCommand::NotesSearch { query })
             }
         }
         ["trash"] | ["trash", "list"] => Ok(CliCommand::NotesTrash),
-        ["trash", ..] => Err("notes trash takes no arguments".to_string()),
+        ["trash", ..] => {
+            Err(i18n::t("en", i18n::keys::KEY_CLI_NOTES_TRASH_TAKES_NO_ARGS).to_string())
+        }
         ["restore", entry] => Ok(CliCommand::NotesTrashRestore {
             entry: entry.to_string(),
         }),
-        ["restore", ..] => Err("notes restore takes exactly one trash entry name".to_string()),
+        ["restore", ..] => {
+            Err(i18n::t("en", i18n::keys::KEY_CLI_NOTES_RESTORE_TAKES_ONE_ENTRY).to_string())
+        }
         ["purge"] => Ok(CliCommand::NotesTrashPurge { entry: None }),
         ["purge", entry] => Ok(CliCommand::NotesTrashPurge {
             entry: Some(entry.to_string()),
         }),
-        ["purge", ..] => Err("notes purge takes at most one trash entry name".to_string()),
-        [other, ..] => Err(format!(
-            "unknown notes subcommand '{other}'; expected list, show, search, links, backlinks, trash, restore, or purge"
+        ["purge", ..] => Err(i18n::t(
+            "en",
+            i18n::keys::KEY_CLI_NOTES_PURGE_TAKES_AT_MOST_ONE_ENTRY,
+        )
+        .to_string()),
+        [other, ..] => Err(i18n::tf(
+            "en",
+            i18n::keys::KEY_CLI_UNKNOWN_NOTES_SUBCOMMAND,
+            &[("other", other)],
         )),
     }
 }
@@ -301,13 +338,19 @@ fn parse_workspace(rest: &[String]) -> Result<CliCommand, String> {
         ["create", dir] => Ok(CliCommand::WorkspaceCreate {
             dir: dir.to_string(),
         }),
-        ["create", ..] => Err("workspace create takes exactly one directory".to_string()),
+        ["create", ..] => {
+            Err(i18n::t("en", i18n::keys::KEY_CLI_WORKSPACE_CREATE_TAKES_ONE_DIR).to_string())
+        }
         ["switch", dir] => Ok(CliCommand::WorkspaceSwitch {
             dir: dir.to_string(),
         }),
-        ["switch", ..] => Err("workspace switch takes exactly one directory".to_string()),
-        [other, ..] => Err(format!(
-            "unknown workspace subcommand '{other}'; expected show, create, or switch"
+        ["switch", ..] => {
+            Err(i18n::t("en", i18n::keys::KEY_CLI_WORKSPACE_SWITCH_TAKES_ONE_DIR).to_string())
+        }
+        [other, ..] => Err(i18n::tf(
+            "en",
+            i18n::keys::KEY_CLI_UNKNOWN_WORKSPACE_SUBCOMMAND,
+            &[("other", other)],
         )),
     }
 }
@@ -326,7 +369,7 @@ fn parse_backends(rest: &[String]) -> Result<CliCommand, String> {
             name: name.to_string(),
             path: Some(path.to_string()),
         }),
-        ["add", ..] => Err("backends add takes a kind, a name, and an optional path".to_string()),
+        ["add", ..] => Err(i18n::t("en", i18n::keys::KEY_CLI_BACKENDS_ADD_ARGS).to_string()),
         ["remove", name, flags @ ..] => {
             let mut destroy = false;
             let mut yes = false;
@@ -334,7 +377,13 @@ fn parse_backends(rest: &[String]) -> Result<CliCommand, String> {
                 match *flag {
                     "--destroy" => destroy = true,
                     "--yes" | "-y" => yes = true,
-                    other => return Err(format!("unknown backends remove flag '{other}'")),
+                    other => {
+                        return Err(i18n::tf(
+                            "en",
+                            i18n::keys::KEY_CLI_UNKNOWN_BACKENDS_REMOVE_FLAG,
+                            &[("other", other)],
+                        ));
+                    }
                 }
             }
             Ok(CliCommand::BackendsRemove {
@@ -343,9 +392,13 @@ fn parse_backends(rest: &[String]) -> Result<CliCommand, String> {
                 yes,
             })
         }
-        ["remove"] => Err("backends remove takes exactly one backend name".to_string()),
-        [other, ..] => Err(format!(
-            "unknown backends subcommand '{other}'; expected add or remove"
+        ["remove"] => {
+            Err(i18n::t("en", i18n::keys::KEY_CLI_BACKENDS_REMOVE_TAKES_ONE_NAME).to_string())
+        }
+        [other, ..] => Err(i18n::tf(
+            "en",
+            i18n::keys::KEY_CLI_UNKNOWN_BACKENDS_SUBCOMMAND,
+            &[("other", other)],
         )),
     }
 }
@@ -354,7 +407,7 @@ fn no_args(rest: &[String], command: CliCommand) -> Result<CliCommand, String> {
     if rest.is_empty() {
         Ok(command)
     } else {
-        Err("unexpected arguments".to_string())
+        Err(i18n::t("en", i18n::keys::KEY_CLI_UNEXPECTED_ARGUMENTS).to_string())
     }
 }
 
@@ -433,14 +486,28 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
         return run_notes_in(command, workspace).await;
     }
     let mut settings = Settings::load().unwrap_or_else(|error| {
-        eprintln!("sheetah: {error}; using default settings");
+        log::warn!(
+            "{}",
+            i18n::tf(
+                "en",
+                i18n::keys::KEY_CLI_USING_DEFAULT_SETTINGS,
+                &[("error", &error.to_string())]
+            )
+        );
         Settings::default()
     });
     let chosen = workspace.or_else(|| settings.chosen_workspace());
     if let Some(dir) = &chosen
         && let Err(error) = settings.overlay_workspace_config(dir)
     {
-        eprintln!("sheetah: {error}; ignoring workspace settings overlay");
+        log::warn!(
+            "{}",
+            i18n::tf(
+                "en",
+                i18n::keys::KEY_CLI_IGNORING_WORKSPACE_OVERLAY,
+                &[("error", &error.to_string())]
+            )
+        );
     }
     let session = match chosen {
         Some(dir) => {
@@ -473,19 +540,19 @@ pub async fn run_in(command: CliCommand, workspace: Option<PathBuf>) -> Result<(
         }
         CliCommand::Keybindings => {
             let settings = sheetah_model::frontend::Settings::load().unwrap_or_default();
-            println!("Grid keybindings:");
+            println!("{}", i18n::t("en", i18n::keys::KEY_CLI_GRID_KEYBINDINGS));
             for (action, chord, _) in settings.keybindings.grid.entries() {
                 println!("  {:<24} {}", action, chord);
             }
-            println!("Notes keybindings:");
+            println!("{}", i18n::t("en", i18n::keys::KEY_CLI_NOTES_KEYBINDINGS));
             for (action, chord) in settings.keybindings.notes.entries() {
                 println!("  {:<24} {}", action, chord);
             }
             let conflicts = settings.keybindings.conflicts();
             if conflicts.is_empty() {
-                println!("Conflicts: none");
+                println!("{}", i18n::t("en", i18n::keys::KEY_CLI_CONFLICTS_NONE));
             } else {
-                println!("Conflicts:");
+                println!("{}", i18n::t("en", i18n::keys::KEY_CLI_CONFLICTS));
                 for conflict in conflicts {
                     println!(
                         "  {}: {} -> {}",
@@ -564,14 +631,28 @@ async fn run_notes_in(
     workspace: Option<PathBuf>,
 ) -> Result<(), Box<dyn Error>> {
     let mut settings = Settings::load().unwrap_or_else(|error| {
-        eprintln!("sheetah: {error}; using default settings");
+        log::warn!(
+            "{}",
+            i18n::tf(
+                "en",
+                i18n::keys::KEY_CLI_USING_DEFAULT_SETTINGS,
+                &[("error", &error.to_string())]
+            )
+        );
         Settings::default()
     });
     let chosen = workspace.or_else(|| settings.chosen_workspace());
     if let Some(dir) = &chosen
         && let Err(error) = settings.overlay_workspace_config(dir)
     {
-        eprintln!("sheetah: {error}; ignoring workspace settings overlay");
+        log::warn!(
+            "{}",
+            i18n::tf(
+                "en",
+                i18n::keys::KEY_CLI_IGNORING_WORKSPACE_OVERLAY,
+                &[("error", &error.to_string())]
+            )
+        );
     }
     if let Some(dir) = &chosen {
         let _ = Settings::record_workspace_in_global(dir);
@@ -693,7 +774,10 @@ async fn run_workspace_in(
             println!("config\t{}", active.join(WORKSPACE_CONFIG_FILE).display());
             let config = WorkspaceConfig::load_or_default(&active.join(WORKSPACE_CONFIG_FILE))?;
             if config.backends.is_empty() {
-                println!("backends\t1 (default)");
+                println!(
+                    "backends\t{}",
+                    i18n::t("en", i18n::keys::KEY_CLI_DEFAULT_BACKEND)
+                );
             } else {
                 for backend in &config.backends {
                     println!(
@@ -709,7 +793,11 @@ async fn run_workspace_in(
                 .map(|s| s.recent_workspaces)
                 .unwrap_or_default();
             for dir in recents {
-                let marker = if dir == active { " (active)" } else { "" };
+                let marker = if dir == active {
+                    i18n::t("en", i18n::keys::KEY_CLI_ACTIVE_MARKER)
+                } else {
+                    ""
+                };
                 println!("recent\t{}{marker}", dir.display());
             }
         }
@@ -764,7 +852,12 @@ async fn run_backends_in(
             for backend in workspace.backend_configs() {
                 let count = workspace.table_count(&backend.name).await?;
                 println!(
-                    "{}\t{}\t{}\t{count} table(s)",
+                    "{}\t{}\t{}\t{}",
+                    i18n::tf(
+                        "en",
+                        i18n::keys::KEY_CLI_BACKENDS_TABLE_COUNT,
+                        &[("count", &count.to_string())]
+                    ),
                     backend.name,
                     backend.kind,
                     backend.relative_path.display()
@@ -779,11 +872,21 @@ async fn run_backends_in(
             workspace.add_backend(kind, name, path).await?;
             persist_backend_configs(&mut config, &workspace, &dir);
             config.write_to(&config_path)?;
-            println!("added backend '{name}'");
+            println!(
+                "{}",
+                i18n::tf("en", i18n::keys::KEY_CLI_BACKEND_ADDED, &[("name", name)])
+            );
         }
         CliCommand::BackendsRemove { name, destroy, yes } => {
             if !yes {
-                println!("refusing to remove backend '{name}' without confirmation; pass --yes");
+                println!(
+                    "{}",
+                    i18n::tf(
+                        "en",
+                        i18n::keys::KEY_CLI_BACKEND_REMOVE_NEEDS_CONFIRMATION,
+                        &[("name", name)]
+                    )
+                );
                 return Ok(());
             }
             if workspace.backend_configs().len() <= 1 {
@@ -796,7 +899,10 @@ async fn run_backends_in(
             workspace.remove_backend(name.clone(), *destroy).await?;
             persist_backend_configs(&mut config, &workspace, &dir);
             config.write_to(&config_path)?;
-            println!("removed backend '{name}'");
+            println!(
+                "{}",
+                i18n::tf("en", i18n::keys::KEY_CLI_BACKEND_REMOVED, &[("name", name)])
+            );
         }
         _ => unreachable!("run_backends only handles backend commands"),
     }

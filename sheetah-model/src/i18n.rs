@@ -287,6 +287,56 @@ pub mod keys {
     pub const ERROR_TAG_REQUIRED: &str = "error.tag_required";
     pub const ERROR_FILE_PATH_REQUIRED: &str = "error.file_path_required";
     pub const ERROR_CANNOT_DELETE_LAST_VIEW: &str = "error.cannot_delete_last_view";
+    pub const KEY_CLI_UNEXPECTED_ARGUMENTS: &str = "cli.unexpected_arguments";
+    pub const KEY_CLI_SHOW_TAKES_AT_MOST_ONE_TABLE: &str = "cli.show_takes_at_most_one_table";
+    pub const KEY_CLI_DELETE_TAKES_EXACTLY_ONE_TABLE: &str = "cli.delete_takes_exactly_one_table";
+    pub const KEY_CLI_IMPORT_TAKES_EXACTLY_ONE_CSV: &str = "cli.import_takes_exactly_one_csv";
+    pub const KEY_CLI_EXPORT_TAKES_TABLE_AND_CSV: &str = "cli.export_takes_table_and_csv";
+    pub const KEY_CLI_COMPLETIONS_UNKNOWN_SHELL: &str = "cli.completions_unknown_shell";
+    pub const KEY_CLI_COMPLETIONS_TAKES_ONE_SHELL: &str = "cli.completions_takes_one_shell";
+    pub const KEY_CLI_TABLES_TRASH_TAKES_NO_ARGS: &str = "cli.tables_trash_takes_no_args";
+    pub const KEY_CLI_TABLES_RESTORE_TAKES_ONE_ENTRY: &str = "cli.tables_restore_takes_one_entry";
+    pub const KEY_CLI_TABLES_PURGE_TAKES_AT_MOST_ONE_ENTRY: &str =
+        "cli.tables_purge_takes_at_most_one_entry";
+    pub const KEY_CLI_UNKNOWN_TABLES_SUBCOMMAND: &str = "cli.unknown_tables_subcommand";
+    pub const KEY_CLI_NOTES_SHOW_TAKES_ONE_NAME: &str = "cli.notes_show_takes_one_name";
+    pub const KEY_CLI_NOTES_LINKS_TAKES_ONE_NAME: &str = "cli.notes_links_takes_one_name";
+    pub const KEY_CLI_NOTES_BACKLINKS_TAKES_ONE_NAME: &str = "cli.notes_backlinks_takes_one_name";
+    pub const KEY_CLI_NOTES_SEARCH_TAKES_QUERY: &str = "cli.notes_search_takes_query";
+    pub const KEY_CLI_NOTES_TRASH_TAKES_NO_ARGS: &str = "cli.notes_trash_takes_no_args";
+    pub const KEY_CLI_NOTES_RESTORE_TAKES_ONE_ENTRY: &str = "cli.notes_restore_takes_one_entry";
+    pub const KEY_CLI_NOTES_PURGE_TAKES_AT_MOST_ONE_ENTRY: &str =
+        "cli.notes_purge_takes_at_most_one_entry";
+    pub const KEY_CLI_UNKNOWN_NOTES_SUBCOMMAND: &str = "cli.unknown_notes_subcommand";
+    pub const KEY_CLI_WORKSPACE_CREATE_TAKES_ONE_DIR: &str = "cli.workspace_create_takes_one_dir";
+    pub const KEY_CLI_WORKSPACE_SWITCH_TAKES_ONE_DIR: &str = "cli.workspace_switch_takes_one_dir";
+    pub const KEY_CLI_UNKNOWN_WORKSPACE_SUBCOMMAND: &str = "cli.unknown_workspace_subcommand";
+    pub const KEY_CLI_BACKENDS_ADD_ARGS: &str = "cli.backends_add_args";
+    pub const KEY_CLI_UNKNOWN_BACKENDS_REMOVE_FLAG: &str = "cli.unknown_backends_remove_flag";
+    pub const KEY_CLI_BACKENDS_REMOVE_TAKES_ONE_NAME: &str = "cli.backends_remove_takes_one_name";
+    pub const KEY_CLI_UNKNOWN_BACKENDS_SUBCOMMAND: &str = "cli.unknown_backends_subcommand";
+    pub const KEY_CLI_IGNORING_WORKSPACE_OVERLAY: &str = "cli.ignoring_workspace_overlay";
+    pub const KEY_CLI_WORKSPACE_ATTACH_FAILED: &str = "cli.workspace_attach_failed";
+    pub const KEY_CLI_WORKSPACE_TREE_LOAD_FAILED: &str = "cli.workspace_tree_load_failed";
+    pub const KEY_CLI_WORKSPACE_TREE_RESYNC_FAILED: &str = "cli.workspace_tree_resync_failed";
+    pub const KEY_CLI_VAULT_WATCHER_UNAVAILABLE: &str = "cli.vault_watcher_unavailable";
+    pub const KEY_CLI_CANNOT_WATCH_VAULT: &str = "cli.cannot_watch_vault";
+    pub const KEY_CLI_VAULT_WATCH_ERROR: &str = "cli.vault_watch_error";
+    pub const KEY_CLI_NOTES_REFRESH_FAILED: &str = "cli.notes_refresh_failed";
+    pub const KEY_CLI_GRID_KEYBINDINGS: &str = "cli.grid_keybindings";
+    pub const KEY_CLI_NOTES_KEYBINDINGS: &str = "cli.notes_keybindings";
+    pub const KEY_CLI_CONFLICTS_NONE: &str = "cli.conflicts_none";
+    pub const KEY_CLI_CONFLICTS: &str = "cli.conflicts";
+    pub const KEY_CLI_BACKENDS_TABLE_COUNT: &str = "cli.backends_table_count";
+    pub const KEY_CLI_BACKEND_ADDED: &str = "cli.backend_added";
+    pub const KEY_CLI_BACKEND_REMOVE_NEEDS_CONFIRMATION: &str =
+        "cli.backend_remove_needs_confirmation";
+    pub const KEY_CLI_BACKEND_REMOVED: &str = "cli.backend_removed";
+    pub const KEY_CLI_DEFAULT_BACKEND: &str = "cli.default_backend";
+    pub const KEY_CLI_ACTIVE_MARKER: &str = "cli.active_marker";
+    pub const KEY_CLI_USING_DEFAULT_SETTINGS: &str = "cli.using_default_settings";
+    pub const KEY_CLI_UNKNOWN_COMMAND: &str = "cli.unknown_command";
+    pub const KEY_CLI_MISSING_COMMAND: &str = "cli.missing_command";
 
     /// Keys that must exist in the default English catalog.
     pub const ALL: &[&str] = &[
@@ -463,5 +513,52 @@ pub mod keys {
         ERROR_TAG_REQUIRED,
         ERROR_FILE_PATH_REQUIRED,
         ERROR_CANNOT_DELETE_LAST_VIEW,
+        KEY_CLI_UNEXPECTED_ARGUMENTS,
+        KEY_CLI_SHOW_TAKES_AT_MOST_ONE_TABLE,
+        KEY_CLI_DELETE_TAKES_EXACTLY_ONE_TABLE,
+        KEY_CLI_IMPORT_TAKES_EXACTLY_ONE_CSV,
+        KEY_CLI_EXPORT_TAKES_TABLE_AND_CSV,
+        KEY_CLI_COMPLETIONS_UNKNOWN_SHELL,
+        KEY_CLI_COMPLETIONS_TAKES_ONE_SHELL,
+        KEY_CLI_TABLES_TRASH_TAKES_NO_ARGS,
+        KEY_CLI_TABLES_RESTORE_TAKES_ONE_ENTRY,
+        KEY_CLI_TABLES_PURGE_TAKES_AT_MOST_ONE_ENTRY,
+        KEY_CLI_UNKNOWN_TABLES_SUBCOMMAND,
+        KEY_CLI_NOTES_SHOW_TAKES_ONE_NAME,
+        KEY_CLI_NOTES_LINKS_TAKES_ONE_NAME,
+        KEY_CLI_NOTES_BACKLINKS_TAKES_ONE_NAME,
+        KEY_CLI_NOTES_SEARCH_TAKES_QUERY,
+        KEY_CLI_NOTES_TRASH_TAKES_NO_ARGS,
+        KEY_CLI_NOTES_RESTORE_TAKES_ONE_ENTRY,
+        KEY_CLI_NOTES_PURGE_TAKES_AT_MOST_ONE_ENTRY,
+        KEY_CLI_UNKNOWN_NOTES_SUBCOMMAND,
+        KEY_CLI_WORKSPACE_CREATE_TAKES_ONE_DIR,
+        KEY_CLI_WORKSPACE_SWITCH_TAKES_ONE_DIR,
+        KEY_CLI_UNKNOWN_WORKSPACE_SUBCOMMAND,
+        KEY_CLI_BACKENDS_ADD_ARGS,
+        KEY_CLI_UNKNOWN_BACKENDS_REMOVE_FLAG,
+        KEY_CLI_BACKENDS_REMOVE_TAKES_ONE_NAME,
+        KEY_CLI_UNKNOWN_BACKENDS_SUBCOMMAND,
+        KEY_CLI_IGNORING_WORKSPACE_OVERLAY,
+        KEY_CLI_WORKSPACE_ATTACH_FAILED,
+        KEY_CLI_WORKSPACE_TREE_LOAD_FAILED,
+        KEY_CLI_WORKSPACE_TREE_RESYNC_FAILED,
+        KEY_CLI_VAULT_WATCHER_UNAVAILABLE,
+        KEY_CLI_CANNOT_WATCH_VAULT,
+        KEY_CLI_VAULT_WATCH_ERROR,
+        KEY_CLI_NOTES_REFRESH_FAILED,
+        KEY_CLI_GRID_KEYBINDINGS,
+        KEY_CLI_NOTES_KEYBINDINGS,
+        KEY_CLI_CONFLICTS_NONE,
+        KEY_CLI_CONFLICTS,
+        KEY_CLI_BACKENDS_TABLE_COUNT,
+        KEY_CLI_BACKEND_ADDED,
+        KEY_CLI_BACKEND_REMOVE_NEEDS_CONFIRMATION,
+        KEY_CLI_BACKEND_REMOVED,
+        KEY_CLI_DEFAULT_BACKEND,
+        KEY_CLI_ACTIVE_MARKER,
+        KEY_CLI_USING_DEFAULT_SETTINGS,
+        KEY_CLI_UNKNOWN_COMMAND,
+        KEY_CLI_MISSING_COMMAND,
     ];
 }

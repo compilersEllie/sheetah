@@ -7177,6 +7177,8 @@ name = "sheetah-tui"
 version = "0.1.1-pre-alpha"
 dependencies = [
  "crossterm",
+ "env_logger",
+ "log",
  "notify",
  "ratatui",
  "sheetah-conformance",

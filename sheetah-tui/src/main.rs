@@ -99,6 +99,7 @@ enum WatchCommand {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Global flags may lead in any order before the subcommand.
     let mut workspace = None;
@@ -137,7 +138,14 @@ async fn run_tui(
     vault: Option<std::path::PathBuf>,
 ) -> Result<(), Box<dyn Error>> {
     let mut settings = Settings::load().unwrap_or_else(|error| {
-        eprintln!("sheetah: {error}; using default settings");
+        log::warn!(
+            "{}",
+            sheetah_model::frontend::i18n::tf(
+                "en",
+                sheetah_model::frontend::i18n::keys::KEY_CLI_USING_DEFAULT_SETTINGS,
+                &[("error", &error.to_string())]
+            )
+        );
         Settings::default()
     });
     if let Some(dir) = workspace {
@@ -145,7 +153,14 @@ async fn run_tui(
     }
     let workspace_dir = settings.workspace_dir();
     if let Err(error) = settings.overlay_workspace_config(&workspace_dir) {
-        eprintln!("sheetah: {error}; ignoring workspace settings overlay");
+        log::warn!(
+            "{}",
+            sheetah_model::frontend::i18n::tf(
+                "en",
+                sheetah_model::frontend::i18n::keys::KEY_CLI_IGNORING_WORKSPACE_OVERLAY,
+                &[("error", &error.to_string())]
+            )
+        );
     }
     // A --vault flag wins over both settings layers for this run.
     if let Some(vault) = vault {
@@ -173,7 +188,14 @@ async fn run_tui(
         sheetah_model::frontend::attach_local_workspace(&spreadsheet, &workspace_dir, first_backend)
             .await
     {
-        eprintln!("sheetah: workspace attach failed: {error}; using the local backend only");
+        log::warn!(
+            "{}",
+            sheetah_model::frontend::i18n::tf(
+                "en",
+                sheetah_model::frontend::i18n::keys::KEY_CLI_WORKSPACE_ATTACH_FAILED,
+                &[("error", &error.to_string())]
+            )
+        );
     }
     let _ = Settings::record_workspace_in_global(&workspace_dir);
     spreadsheet.open().await?;
@@ -192,7 +214,14 @@ async fn run_tui(
     let backend = workspace.spreadsheet().backend_handle().await;
     workspace = workspace.with_persistence(backend);
     if let Err(error) = workspace.open_tree().await {
-        eprintln!("sheetah: workspace tree load failed: {error}");
+        log::warn!(
+            "{}",
+            sheetah_model::frontend::i18n::tf(
+                "en",
+                sheetah_model::frontend::i18n::keys::KEY_CLI_WORKSPACE_TREE_LOAD_FAILED,
+                &[("error", &error.to_string())]
+            )
+        );
     }
     workspace.sync_tables("local", &workspace.spreadsheet().state().tables)?;
     let mut tree_view = TreeView::new(workspace.tree());
@@ -269,7 +298,14 @@ fn spawn_vault_watcher(
         ) {
             Ok(watcher) => watcher,
             Err(error) => {
-                eprintln!("sheetah: vault watcher unavailable: {error}");
+                log::warn!(
+                    "{}",
+                    sheetah_model::frontend::i18n::tf(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::KEY_CLI_VAULT_WATCHER_UNAVAILABLE,
+                        &[("error", &error.to_string())]
+                    )
+                );
                 return;
             }
         };
@@ -282,7 +318,17 @@ fn spawn_vault_watcher(
             match watcher.watch(path, notify::RecursiveMode::Recursive) {
                 Ok(()) => current = Some(path.to_path_buf()),
                 Err(error) => {
-                    eprintln!("sheetah: cannot watch vault {}: {error}", path.display())
+                    log::warn!(
+                        "{}",
+                        sheetah_model::frontend::i18n::tf(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::KEY_CLI_CANNOT_WATCH_VAULT,
+                            &[
+                                ("path", &path.display().to_string()),
+                                ("error", &error.to_string())
+                            ]
+                        )
+                    );
                 }
             }
         };
@@ -311,7 +357,14 @@ fn spawn_vault_watcher(
                         break;
                     }
                 }
-                Ok(Err(error)) => eprintln!("sheetah: vault watch error: {error}"),
+                Ok(Err(error)) => log::warn!(
+                    "{}",
+                    sheetah_model::frontend::i18n::tf(
+                        "en",
+                        sheetah_model::frontend::i18n::keys::KEY_CLI_VAULT_WATCH_ERROR,
+                        &[("error", &error.to_string())]
+                    )
+                ),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -408,7 +461,14 @@ async fn run_loop(
             AppEvent::Term(_) => {}
             AppEvent::VaultChanged => {
                 if let Err(error) = app.workspace.notes().refresh().await {
-                    eprintln!("sheetah: notes refresh failed: {error}");
+                    log::warn!(
+                        "{}",
+                        sheetah_model::frontend::i18n::tf(
+                            "en",
+                            sheetah_model::frontend::i18n::keys::KEY_CLI_NOTES_REFRESH_FAILED,
+                            &[("error", &error.to_string())]
+                        )
+                    );
                 }
             }
         }
@@ -642,11 +702,25 @@ async fn sync_workspace_notes(app: &mut App) {
     let backend_handle = app.workspace.spreadsheet().backend_handle().await;
     app.workspace.set_persistence(backend_handle);
     if let Err(error) = app.workspace.open_tree().await {
-        eprintln!("sheetah: workspace tree load failed: {error}");
+        log::warn!(
+            "{}",
+            sheetah_model::frontend::i18n::tf(
+                "en",
+                sheetah_model::frontend::i18n::keys::KEY_CLI_WORKSPACE_TREE_LOAD_FAILED,
+                &[("error", &error.to_string())]
+            )
+        );
     }
     let backend = selected_backend.unwrap_or_else(|| "local".to_string());
     if let Err(error) = app.workspace.sync_tables(&backend, &tables) {
-        eprintln!("sheetah: workspace tree resync failed: {error}");
+        log::warn!(
+            "{}",
+            sheetah_model::frontend::i18n::tf(
+                "en",
+                sheetah_model::frontend::i18n::keys::KEY_CLI_WORKSPACE_TREE_RESYNC_FAILED,
+                &[("error", &error.to_string())]
+            )
+        );
     }
     app.tree_view = TreeView::new(app.workspace.tree());
     if let Some(id) = table_id {

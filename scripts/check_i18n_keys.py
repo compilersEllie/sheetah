@@ -36,7 +36,7 @@ def main() -> int:
         # resolve const names to string values
         resolved = []
         for name in all_keys:
-            m = re.search(rf'pub const {re.escape(name)}: &str = "([^"]+)";', rs)
+            m = re.search(rf'pub const {re.escape(name)}: &str\s*=\s*"([^"]+)";', rs)
             if not m:
                 errors.append(f'ALL references unknown const {name}')
             else:
