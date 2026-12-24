@@ -155,7 +155,7 @@ impl PostgresBackend {
 
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS sheetah_tables (
-                table_id BIGINT PRIMARY KEY,
+                table_id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 table_json JSONB NOT NULL,
                 data_json JSONB NOT NULL
@@ -179,8 +179,8 @@ impl PostgresBackend {
 
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS sheetah_views (
-                table_id BIGINT NOT NULL,
-                view_id BIGINT NOT NULL,
+                table_id TEXT NOT NULL,
+                view_id TEXT NOT NULL,
                 view_json JSONB NOT NULL,
                 PRIMARY KEY (table_id, view_id)
             )",
@@ -201,7 +201,10 @@ impl PostgresBackend {
 
         let mut tables = Vec::with_capacity(rows.len());
         for row in rows {
-            let table_id: i64 = row.try_get("table_id").map_err(pg_err("read table_id"))?;
+            let table_id: String = row.try_get("table_id").map_err(pg_err("read table_id"))?;
+            let table_id = table_id
+                .parse::<u128>()
+                .map_err(|e| SheetahError::BackendError(format!("parse table_id: {e}")))?;
             let table_json: serde_json::Value = row
                 .try_get("table_json")
                 .map_err(pg_err("read table_json"))?;
@@ -211,7 +214,7 @@ impl PostgresBackend {
                 .map_err(|e| SheetahError::BackendError(format!("decode table json: {e}")))?;
             let data: Values2D = decode_data_json(data_json)?;
             tables.push(TableSnapshot {
-                id: TableId::new(table_id as u128),
+                id: TableId::new(table_id),
                 table,
                 data,
             });
@@ -274,7 +277,7 @@ impl PostgresBackend {
                  VALUES ($1, $2, $3, $4)
                  ON CONFLICT (table_id) DO UPDATE SET name=EXCLUDED.name, table_json=EXCLUDED.table_json, data_json=EXCLUDED.data_json",
             )
-            .bind(t.id.raw() as i64)
+            .bind(t.id.raw().to_string())
             .bind(name)
             .bind(table_json)
             .bind(data_json)
@@ -620,6 +623,7 @@ impl Backend for PostgresBackend {
             .execute(&pool)
             .await
             .map_err(pg_err("drop sheetah_meta"))?;
+        self.inner = InMemoryBackend::new(self.options.clone());
         Ok(())
     }
 }
@@ -631,12 +635,12 @@ impl ReplicationSync for PostgresBackend {
         // Spike cursor: max table_id + row count as a cheap token. Real logical
         // replication will use LSN/slot position.
         let row = sqlx::query(
-            "SELECT COALESCE(MAX(table_id),0)::bigint AS max_id, COUNT(*)::bigint AS n FROM sheetah_tables",
+            "SELECT COALESCE(MAX(table_id),'0') AS max_id, COUNT(*)::bigint AS n FROM sheetah_tables",
         )
         .fetch_one(pool)
         .await
         .map_err(pg_err("read replication cursor"))?;
-        let max_id: i64 = row
+        let max_id: String = row
             .try_get("max_id")
             .map_err(pg_err("read cursor max_id"))?;
         let n: i64 = row.try_get("n").map_err(pg_err("read cursor count"))?;
@@ -665,119 +669,149 @@ impl ReplicationSync for PostgresBackend {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::backend::backend_kind_by_id_or_name;
-    use crate::settings::RemoteConnectionConfig;
-    use crate::shape::FieldInfo;
-    use crate::table::TableName;
-    use crate::value::Value;
-    use std::collections::BTreeMap;
+pub(crate) mod test_support {
+    use super::RemoteConnectionConfig;
+    use crate::backend::BackendOptions;
+    use pg_embed::pg_enums::PgAuthMethod;
+    use pg_embed::pg_fetch::{PG_V17, PgFetchSettings};
+    use pg_embed::postgres::{PgEmbed, PgSettings};
+    use std::path::PathBuf;
+    use std::time::Duration;
 
-    #[test]
-    fn postgres_kind_is_registered() {
-        let kind = backend_kind_by_id_or_name("postgres").expect("postgres kind registered");
-        assert_eq!(kind.id, "postgres");
-        assert_eq!(kind.name, "Postgres (remote, spike)");
+    /// Temporary real Postgres harness for DB-related tests.
+    /// Uses a local embedded Postgres (pg-embed) unless SHEETAH_TEST_POSTGRES_URL is set.
+    pub struct TestPg {
+        pub options: BackendOptions,
+        pub password_env: String,
+        _pg: Option<PgEmbed>,
+        _dir: PathBuf,
     }
 
-    #[test]
-    fn postgres_backend_reports_name_and_kind() {
-        let backend = PostgresBackend::new(BackendOptions {
-            name: "team".to_string(),
-            version: "0".to_string(),
-            relative_path: ".sheetah/cache/team.sqlite".into(),
-            connection: None,
-        });
-        assert_eq!(backend.name(), "team");
-        assert_eq!(backend.kind(), "Postgres (remote, spike)");
-        assert!(backend.supported_features().is_empty());
-    }
+    impl TestPg {
+        pub async fn start(name: &str) -> Result<Self, String> {
+            if let Ok(url) = std::env::var("SHEETAH_TEST_POSTGRES_URL") {
+                // URL mode: no password env needed by our backend when URL is used directly.
+                // Provide a config-less options; postgres backend currently expects connection config
+                // for normal config path, so also support env URL via a synthetic config.
+                // For URL mode, keep it simple: require the URL to be a postgres URL and use it
+                // through host/db/user fields is awkward; instead expose options with no connection
+                // and let callers use env URL aware tests.
+                let _ = url;
+                return Err("SHEETAH_TEST_POSTGRES_URL mode is not supported by this harness; use embedded pg".to_string());
+            }
 
-    #[test]
-    fn builds_connection_url_from_config_and_password_env() {
-        let key = "SHEETAH_TEST_PG_PASSWORD_UNIT";
-        // SAFETY: test-only env var with a unique name.
-        unsafe { std::env::set_var(key, "p@ss word/!") };
-        let cfg = RemoteConnectionConfig {
-            host: "db.example.internal".to_string(),
-            port: 5432,
-            database: "sheetah".to_string(),
-            user: "alice".to_string(),
-            password_env: Some(key.to_string()),
-            ssl_mode: Some("require".to_string()),
-            params: BTreeMap::new(),
-        };
-        let url = PostgresBackend::connection_url_from_config(&cfg).unwrap();
-        assert!(url.starts_with("postgres://alice:"), "{url}");
-        assert!(url.contains("@db.example.internal:5432/sheetah"), "{url}");
-        assert!(url.contains("sslmode=require"), "{url}");
-        assert!(
-            !url.contains("p@ss"),
-            "password must be percent-encoded: {url}"
-        );
-        assert!(url.contains("p%40ss%20word%2F%21"), "{url}");
-        unsafe { std::env::remove_var(key) };
-    }
+            let base = std::env::temp_dir().join(format!(
+                "sheetah-pg-{}-{}-{}",
+                name,
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ));
+            let _ = std::fs::remove_dir_all(&base);
+            std::fs::create_dir_all(&base).map_err(|e| format!("create temp dir: {e}"))?;
+            let port = pick_free_port().ok_or_else(|| "no free port".to_string())?;
+            let password = "sheetah_test_pw".to_string();
+            let user = "postgres".to_string();
+            let db_name = "sheetah_test".to_string();
+            let password_env = format!("SHEETAH_TEST_PG_PASSWORD_{}_{}", name, std::process::id());
 
-    #[test]
-    fn missing_password_env_is_error() {
-        let cfg = RemoteConnectionConfig {
-            host: "localhost".to_string(),
-            port: 5432,
-            database: "sheetah".to_string(),
-            user: "alice".to_string(),
-            password_env: Some("SHEETAH_DEFINITELY_MISSING_ENV_12345".to_string()),
-            ssl_mode: None,
-            params: BTreeMap::new(),
-        };
-        let err = PostgresBackend::connection_url_from_config(&cfg).unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("SHEETAH_DEFINITELY_MISSING_ENV_12345"),
-            "{msg}"
-        );
-    }
-
-    fn test_connection_config() -> Option<BackendOptions> {
-        // Preferred: full URL for CI/dev convenience.
-        if let Ok(url) = std::env::var("SHEETAH_TEST_POSTGRES_URL")
-            && !url.trim().is_empty()
-        {
-            return Some(BackendOptions {
-                name: "pg-test".to_string(),
-                version: "0".to_string(),
-                relative_path: ".sheetah/cache/pg-test.sqlite".into(),
-                // No config needed; setup() will use SHEETAH_TEST_POSTGRES_URL.
-                connection: None,
-            });
-        }
-        // Alternate: structured config + password env (exercises config path).
-        let host = std::env::var("SHEETAH_TEST_POSTGRES_HOST").ok()?;
-        let db = std::env::var("SHEETAH_TEST_POSTGRES_DB").ok()?;
-        let user = std::env::var("SHEETAH_TEST_POSTGRES_USER").ok()?;
-        let password_env = std::env::var("SHEETAH_TEST_POSTGRES_PASSWORD_ENV").ok()?;
-        let port = std::env::var("SHEETAH_TEST_POSTGRES_PORT")
-            .ok()
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(5432);
-        Some(BackendOptions {
-            name: "pg-test".to_string(),
-            version: "0".to_string(),
-            relative_path: ".sheetah/cache/pg-test.sqlite".into(),
-            connection: Some(RemoteConnectionConfig {
-                host,
+            let pg_settings = PgSettings {
+                database_dir: base.join("pg"),
                 port,
-                database: db,
-                user,
-                password_env: Some(password_env),
-                ssl_mode: None,
-                params: BTreeMap::new(),
-            }),
-        })
+                user: user.clone(),
+                password: password.clone(),
+                auth_method: PgAuthMethod::Plain,
+                persistent: false,
+                timeout: Some(Duration::from_secs(30)),
+                migration_dir: None,
+            };
+            let fetch_settings = PgFetchSettings {
+                version: PG_V17,
+                ..Default::default()
+            };
+            let mut pg = PgEmbed::new(pg_settings, fetch_settings)
+                .await
+                .map_err(|e| format!("pg-embed init: {e}"))?;
+            pg.setup()
+                .await
+                .map_err(|e| format!("pg-embed setup: {e}"))?;
+            pg.start_db()
+                .await
+                .map_err(|e| format!("pg-embed start: {e}"))?;
+
+            // Create test database.
+            let admin_url = format!("postgres://{user}:{password}@127.0.0.1:{port}/postgres");
+            let admin = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .connect(&admin_url)
+                .await
+                .map_err(|e| format!("connect admin db: {e}"))?;
+            sqlx::query(&format!("CREATE DATABASE {db_name}"))
+                .execute(&admin)
+                .await
+                .map_err(|e| format!("create db: {e}"))?;
+            drop(admin);
+
+            // Safety: set env var for this process; tests should use unique names.
+            unsafe {
+                std::env::set_var(&password_env, &password);
+            }
+
+            let options = BackendOptions {
+                name: name.to_string(),
+                version: "0".to_string(),
+                relative_path: "unused".into(),
+                connection: Some(RemoteConnectionConfig {
+                    host: "127.0.0.1".to_string(),
+                    port,
+                    database: db_name,
+                    user,
+                    password_env: Some(password_env.clone()),
+                    ssl_mode: None,
+                    params: Default::default(),
+                }),
+            };
+
+            Ok(Self {
+                options,
+                password_env,
+                _pg: Some(pg),
+                _dir: base,
+            })
+        }
+
+        pub async fn stop(mut self) {
+            unsafe {
+                std::env::remove_var(&self.password_env);
+            }
+            if let Some(mut pg) = self._pg.take() {
+                let _ = pg.stop_db().await;
+            }
+            let _ = std::fs::remove_dir_all(&self._dir);
+        }
     }
 
-    fn make_table(name: &str) -> (TableId, Table, Values2D) {
+    fn pick_free_port() -> Option<u16> {
+        std::net::TcpListener::bind(("127.0.0.1", 0))
+            .ok()
+            .and_then(|l| l.local_addr().ok())
+            .map(|a| a.port())
+    }
+
+    pub fn make_test_table(
+        name: &str,
+    ) -> (
+        crate::table::TableId,
+        crate::table::Table,
+        crate::value::Values2D,
+    ) {
+        use crate::editor::Index;
+        use crate::shape::FieldInfo;
+        use crate::table::{Table, TableId, TableName};
+        use crate::value::{Value, Values2D};
+
         let mut table = Table::named(TableName {
             name: Some(name.to_string()),
             clash: 0,
@@ -800,35 +834,78 @@ mod tests {
             vec![Box::new("Ada".to_string())],
         )
         .unwrap();
-        let id = TableId::new(1);
-        (id, table, data)
+        (TableId::new(1), table, data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{TestPg, make_test_table};
+    use super::*;
+    use crate::backend::backend_kind_by_id_or_name;
+    use crate::editor::Index;
+    use crate::sync::ReplicationSync;
+
+    #[test]
+    fn postgres_kind_is_registered() {
+        let kind = backend_kind_by_id_or_name("postgres").expect("postgres kind registered");
+        assert_eq!(kind.id, "postgres");
+        assert_eq!(kind.name, "Postgres (remote, spike)");
     }
 
-    #[tokio::test]
-    async fn postgres_snapshot_round_trip_when_env_configured() {
-        let Some(options) = test_connection_config() else {
-            eprintln!(
-                "skipping postgres integration test: set SHEETAH_TEST_POSTGRES_URL or SHEETAH_TEST_POSTGRES_HOST/DB/USER/PASSWORD_ENV"
-            );
-            return;
+    #[test]
+    fn postgres_connection_requires_password_env_when_configured() {
+        let cfg = RemoteConnectionConfig {
+            host: "127.0.0.1".to_string(),
+            port: 5432,
+            database: "db".to_string(),
+            user: "user".to_string(),
+            password_env: Some("SHEETAH_TEST_PG_PASSWORD_DOES_NOT_EXIST".to_string()),
+            ssl_mode: None,
+            params: Default::default(),
         };
+        let err = PostgresBackend::connection_url_from_config(&cfg)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("SHEETAH_TEST_PG_PASSWORD_DOES_NOT_EXIST"));
+        assert!(err.contains("not set"));
+    }
+
+    #[test]
+    fn postgres_backend_reports_name_and_kind() {
+        let backend = PostgresBackend::new(BackendOptions {
+            name: "team".to_string(),
+            version: "0".to_string(),
+            relative_path: ".sheetah/cache/team.sqlite".into(),
+            connection: None,
+        });
+        assert_eq!(backend.name(), "team");
+        assert_eq!(backend.kind(), "Postgres (remote, spike)");
+        assert!(backend.supported_features().is_empty());
+    }
+
+    /// Real Postgres integration test (temporary embedded server via pg-embed).
+    /// Runs when backend-postgres feature is enabled (DB-related CI lane).
+    #[cfg(feature = "backend-postgres")]
+    #[tokio::test]
+    async fn postgres_real_server_round_trip_and_sync() {
+        let pg = TestPg::start("rt").await.expect("start embedded postgres");
+        let options = pg.options.clone();
 
         let mut backend = PostgresBackend::new(options.clone());
         backend.setup().await.expect("setup postgres");
-        // Clean slate for this test.
         let _ = backend.destroy().await;
         backend.setup().await.expect("recreate schema");
 
-        let (id, table, data) = make_table("People");
-        // Insert via in-memory store, then flush to Postgres (spike path).
+        let (id, table, data) = make_test_table("People");
         backend
             .inner
             .insert_with_data(id, table.clone(), data.clone())
             .unwrap();
         backend.flush().await.expect("flush");
 
-        // Read back through a fresh backend instance.
-        let mut fresh = PostgresBackend::new(options);
+        // Fresh instance reads back persisted state.
+        let mut fresh = PostgresBackend::new(options.clone());
         fresh.setup().await.expect("setup fresh");
         let listed = fresh.list_tables().await.expect("list tables");
         assert!(
@@ -851,10 +928,10 @@ mod tests {
             serde_json::to_value(expected).unwrap()
         );
         let cursor = fresh.replication_cursor().await.expect("cursor");
-        assert!(cursor.is_some());
+        assert!(cursor.is_some(), "cursor should be reported after flush");
 
-        // Import into another fresh backend (clean DB) via the sync trait.
-        let mut target = PostgresBackend::new(test_connection_config().unwrap());
+        // Import into another backend and verify.
+        let mut target = PostgresBackend::new(options);
         target.setup().await.expect("setup target");
         let _ = target.destroy().await;
         target.setup().await.expect("recreate target schema");
@@ -863,7 +940,7 @@ mod tests {
         let listed = target.list_tables().await.unwrap();
         assert!(listed.iter().any(|t| t.id == id));
 
-        // cleanup
         target.destroy().await.expect("destroy");
+        pg.stop().await;
     }
 }

@@ -263,6 +263,20 @@ scripts/capture-screenshot.sh gpui-command-palette.png --state command-palette
 scripts/capture-tui-screenshot.sh tui-command-palette.png --state commands
 ```
 
+## Keyboard shortcuts
+
+![GPUI keyboard shortcuts reference in the command palette](screenshots/gpui-keyboard-shortcuts.png)
+
+`?` in the grid (or the **Keyboard shortcuts** command palette entry) opens the same command
+palette in a shortcuts view: keybindings generated from the active keymap (grid/notes/fixed keys,
+so it reflects rebinds and vim mode) followed by command-registry actions that have no direct
+binding (shown as `(palette)`). Typing filters by action, scope, or chord; Up/Down scrolls;
+Esc closes.
+
+```bash
+scripts/capture-screenshot.sh gpui-keyboard-shortcuts.png --state keyboard-shortcuts
+```
+
 ## Terminal UI
 
 ![Sheetah TUI with the workspace tree and edited cells](screenshots/tui.png)

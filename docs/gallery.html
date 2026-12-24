@@ -38,11 +38,11 @@ footer{color:var(--muted);text-align:center;padding:2rem 1rem;border-top:1px sol
 <header><img src="../packaging/icons/sheetah.svg" alt="Sheetah app icon: five rising bars">
 <h1>Sheetah gallery</h1>
 <p>Everything Sheetah can do, in one scroll — the desktop app first,
-then the same core in the terminal and on Android. 40 views
-from 41 committed PNGs; the desktop ones are re-rendered
+then the same core in the terminal and on Android. 41 views
+from 42 committed PNGs; the desktop ones are re-rendered
 automatically on every change, so they never drift from what ships.
 Click any image to view it full-size.</p></header>
-<nav class="controls" aria-label="Filter gallery"><button data-filter="all" aria-pressed="true">All (40)</button><button data-filter="desktop" aria-pressed="false">Desktop (verified) (20)</button><button data-filter="terminal" aria-pressed="false">Terminal (8)</button><button data-filter="android" aria-pressed="false">Android (11)</button><button data-filter="legacy" aria-pressed="false">Legacy (1)</button>
+<nav class="controls" aria-label="Filter gallery"><button data-filter="all" aria-pressed="true">All (41)</button><button data-filter="desktop" aria-pressed="false">Desktop (verified) (21)</button><button data-filter="terminal" aria-pressed="false">Terminal (8)</button><button data-filter="android" aria-pressed="false">Android (11)</button><button data-filter="legacy" aria-pressed="false">Legacy (1)</button>
 <input id="q" type="search" placeholder="Search captions, keys, features…" aria-label="Search gallery"></nav>
 <main><section data-section="desktop"><h2>Desktop app, screen by screen</h2><p>The desktop app in the order a new user meets it. Every image here is re-rendered straight from the app on every change, and the build fails if one of these screens stops matching, so what you see is what ships.</p><div class="grid"><article class="card" data-surface="desktop" id="multi-table">
 <figure><img loading="lazy" src="screenshots/multi-table.png" alt="Spreadsheet workspace — The desktop app at rest: Files drawer with the local database, Sheet1 and its default view (with new-view/rename/delete), table-tag and note-tag searches, and t"></figure>
@@ -94,6 +94,11 @@ Click any image to view it full-size.</p></header>
 <div class="body"><div class="badges"><span class="badge">Desktop (verified)</span><span class="badge golden">auto-verified</span><span class="badge">Command palette</span><span class="badge">Command palette</span></div>
 <h3>Command palette</h3><p>Pressing : in the grid (or the Rising Bars button, from any tab) opens the shared command palette as a bottom sheet: fuzzy-filtered ranked rows (csv leaves Import CSV and Export CSV) above the query field. Up/Down chooses, Enter runs, Esc closes; the star toggles a pin, and pinned then recently-run commands lead when the query is empty. It is the same command list behind the terminal app, the CLI, and the Android app.</p>
 <p class="trigger">Get there: Press : in the grid, or click the Rising Bars commands button. <a href="screenshots.md#command-palette">Full caption and regeneration</a></p>
+</div></article><article class="card" data-surface="desktop" id="gpui-keyboard-shortcuts">
+<figure><img loading="lazy" src="screenshots/gpui-keyboard-shortcuts.png" alt="Keyboard shortcuts — The command palette can show a keyboard-shortcut reference generated from the active keymap: remappable grid/notes bindings, fixed navigation/editing keys, and "></figure>
+<div class="body"><div class="badges"><span class="badge">Desktop (verified)</span><span class="badge golden">auto-verified</span><span class="badge">Keyboard shortcuts</span><span class="badge">Command palette</span></div>
+<h3>Keyboard shortcuts</h3><p>The command palette can show a keyboard-shortcut reference generated from the active keymap: remappable grid/notes bindings, fixed navigation/editing keys, and unbound command-registry actions (listed under mapped ones). Typing filters by action, scope, or chord; Up/Down scrolls; Esc closes.</p>
+<p class="trigger">Get there: Press ? in the grid, or run Keyboard shortcuts from the command palette. <a href="screenshots.md#keyboard-shortcuts">Full caption and regeneration</a></p>
 </div></article><article class="card" data-surface="desktop" id="notes-view">
 <figure><img loading="lazy" src="screenshots/notes-view.png" alt="Notes: rendered Markdown and PKM links — Selecting a note renders frontmatter as editable property rows (Title, Tags, Aliases) above live-preview Markdown: scaled headings, a styled wiki link, striketh"></figure>
 <div class="body"><div class="badges"><span class="badge">Desktop (verified)</span><span class="badge golden">auto-verified</span><span class="badge">Notes</span><span class="badge">Notes &amp; PKM</span></div>

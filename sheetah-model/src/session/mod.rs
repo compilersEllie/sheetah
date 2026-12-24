@@ -3259,7 +3259,7 @@ impl SpreadsheetSession {
     pub fn select_palette_entry(&self, index: usize) {
         let mut state = self.state.lock().expect("session state lock");
         if let Some(palette) = state.command_palette.as_mut()
-            && index < palette.entries.len()
+            && index < palette.visible_len()
         {
             palette.selected = index;
         }
@@ -3270,6 +3270,19 @@ impl SpreadsheetSession {
             .lock()
             .expect("session state lock")
             .command_palette = None;
+    }
+
+    /// Open the keyboard-shortcut reference inside the command palette.
+    pub fn show_shortcut_reference(&self) {
+        let settings = crate::settings::Settings::load().unwrap_or_default();
+        let mut state = self.state.lock().expect("session state lock");
+        if state.input_mode() != InputMode::Grid {
+            return;
+        }
+        state.command_palette = Some(crate::command::CommandPalette::open_shortcuts(
+            &settings.keybindings,
+        ));
+        state.status = "Keyboard shortcuts".to_string();
     }
 
     /// Start the multi-step flow registered under `id` in Grid mode (the mode
@@ -4892,7 +4905,20 @@ impl SpreadsheetSession {
     fn take_palette_command(&self) -> Option<Command> {
         let mut state = self.state.lock().expect("session state lock");
         let palette = state.command_palette.take()?;
-        palette.selected_entry().map(|entry| entry.command.clone())
+        let entry = palette.selected_entry()?;
+        let id = entry.id.to_string();
+        let workspace = state.workspace_dir.clone();
+        drop(state);
+        Self::record_palette_recent(id, workspace);
+        Some(entry.command.clone())
+    }
+
+    fn record_palette_recent(id: String, workspace: Option<std::path::PathBuf>) {
+        if let Some(dir) = workspace {
+            let _ = crate::settings::WorkspaceConfig::update_at(&dir, |settings| {
+                settings.command_palette.record_recent(&id);
+            });
+        }
     }
 
     /// Run one platform-neutral command against this session. Frontends map native input to
@@ -5104,9 +5130,7 @@ impl SpreadsheetSession {
                     format!("conflicts: {}", parts.join("; "))
                 };
             }
-            Command::OpenKeybindingsPanel => {
-                // Frontend-owned panel; no session state change.
-            }
+            Command::OpenKeybindingsPanel => self.show_shortcut_reference(),
             Command::CreateTable => self.create_table().await?,
             Command::BeginRename => self.begin_rename(),
             Command::BeginImportCsv => self.begin_import_csv(),
@@ -5119,13 +5143,14 @@ impl SpreadsheetSession {
             Command::Save => self.save().await?,
             Command::BeginCommandPalette => self.begin_command_palette(),
             Command::MovePaletteSelection(delta) => self.move_palette_selection(delta),
+            Command::ShowShortcutReference => self.show_shortcut_reference(),
             Command::RunPaletteEntryAt(index) => {
                 let valid = {
                     let state = self.state.lock().expect("session state lock");
-                    state
-                        .command_palette
-                        .as_ref()
-                        .is_some_and(|palette| index < palette.entries.len())
+                    state.command_palette.as_ref().is_some_and(|palette| {
+                        palette.view == crate::command::PaletteView::Commands
+                            && index < palette.entries.len()
+                    })
                 };
                 if valid {
                     self.select_palette_entry(index);
@@ -5179,10 +5204,40 @@ fn refresh_command_palette(state: &mut SpreadsheetState) {
         return;
     };
     let query = palette.query.clone();
-    let entries = crate::command::matching_palette_entries(&query, state);
-    if let Some(palette) = state.command_palette.as_mut() {
-        palette.entries = entries;
-        palette.selected = 0;
+    let view = palette.view;
+    match view {
+        crate::command::PaletteView::Commands => {
+            let entries = crate::command::matching_palette_entries(&query, state);
+            if let Some(palette) = state.command_palette.as_mut() {
+                palette.entries = entries;
+                palette.selected = 0;
+            }
+        }
+        crate::command::PaletteView::Shortcuts => {
+            let keybindings = crate::settings::Settings::load()
+                .unwrap_or_default()
+                .keybindings;
+            let all = crate::command::shortcut_reference(&keybindings);
+            let q = query.trim();
+            let shortcuts = if q.is_empty() {
+                all
+            } else {
+                all.into_iter()
+                    .filter(|row| {
+                        crate::note_search::fuzzy_score(q, &row.action).is_some()
+                            || crate::note_search::fuzzy_score(q, row.scope).is_some()
+                            || crate::note_search::fuzzy_score(q, &row.chord).is_some()
+                            || row
+                                .command_id
+                                .is_some_and(|id| crate::note_search::fuzzy_score(q, id).is_some())
+                    })
+                    .collect()
+            };
+            if let Some(palette) = state.command_palette.as_mut() {
+                palette.shortcuts = shortcuts;
+                palette.selected = 0;
+            }
+        }
     }
 }
 

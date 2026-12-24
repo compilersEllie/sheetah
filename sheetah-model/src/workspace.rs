@@ -13,6 +13,40 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+/// A mounted remote backend: local cache is the working backend, remote config
+/// is preserved for sync. (Backend can't be wrapped by delegation because it
+/// returns borrowed references from `get/get_mut`.)
+#[derive(Clone)]
+pub struct RemoteMount {
+    pub config: BackendConfig,
+    pub cache: Arc<RwLock<dyn Backend>>,
+}
+
+impl RemoteMount {
+    /// Pull a whole-backend snapshot from `remote` into the local cache.
+    /// v0 policy: keep both on row-level conflicts.
+    pub async fn pull_from<R: crate::sync::ReplicationSync>(
+        &self,
+        remote: &R,
+    ) -> Result<crate::sync::SyncReport> {
+        let snapshot = remote.export_snapshot().await?;
+        let mut cache = self.cache.write().await;
+        crate::cached_remote::apply_snapshot_keep_both(&mut *cache, snapshot).await
+    }
+
+    /// Push the local cache snapshot to `remote`.
+    pub async fn push_to<R: crate::sync::ReplicationSync>(
+        &self,
+        remote: &mut R,
+    ) -> Result<crate::sync::SyncReport> {
+        let snapshot = {
+            let cache = self.cache.read().await;
+            crate::sync::export_backend_snapshot(&*cache).await?
+        };
+        remote.import_snapshot(snapshot).await
+    }
+}
+
 #[derive(Default)]
 pub struct Workspace {
     /// A set of initialised backends that hold tables.
@@ -27,6 +61,8 @@ pub struct Workspace {
     /// serializable form of `backends`/`backend_kinds` a workspace file
     /// persists (see `WorkspaceConfig`).
     configs: Vec<BackendConfig>,
+    /// Remote mounts (0..N) backed by a local cache backend.
+    remote_mounts: HashMap<String, RemoteMount>,
     /// The next available field ID to be used.
     next_field_id: FieldId,
 }
@@ -100,41 +136,84 @@ impl Workspace {
         backend_kind_name: String,
         options: BackendOptions,
     ) -> Result<()> {
-        let backend_name = options.name.to_owned();
+        self.create_backend_from_config(BackendConfig {
+            name: options.name,
+            kind: backend_kind_name,
+            version: options.version,
+            relative_path: options.relative_path,
+            connection: None,
+            sync: None,
+            cache: None,
+        })
+        .await
+    }
+
+    /// Mount a backend described by a workspace config entry.
+    ///
+    /// Local backends are created directly. Remote backends (0..N) are
+    /// validated and mounted through their local SQLite cache when configured;
+    /// the original remote config is preserved for sync metadata.
+    pub async fn create_backend_from_config(&mut self, config: BackendConfig) -> Result<()> {
+        let backend_name = config.name.to_owned();
         if self.backends.contains_key(&backend_name) {
             return Err(SheetahError::InternalError(format!(
                 "Backend named '{}' already exists",
                 backend_name
             )));
         }
-        // Kinds resolve by stable id or legacy display name; configs always
-        // store the canonical id.
-        let Some(backend_kind) = self
+        config.validate()?;
+
+        let known_kind = self
             .backend_kinds
             .values()
-            .find(|kind| kind.id == backend_kind_name || kind.name == backend_kind_name)
-        else {
-            return Err(SheetahError::NoBackendKindError(backend_kind_name));
-        };
-        let backend_kind = backend_kind.clone();
+            .find(|kind| kind.id == config.kind || kind.name == config.kind);
+        let canonical_kind = known_kind
+            .map(|kind| kind.id.to_string())
+            .unwrap_or_else(|| config.kind.clone());
 
-        // Create the backend data.
-        let config = BackendConfig {
-            name: options.name.clone(),
-            kind: backend_kind.id.to_string(),
-            version: options.version.clone(),
-            relative_path: options.relative_path.clone(),
-            connection: options.connection.clone(),
-            sync: None,
-            cache: None,
+        let (mount_kind, mount_options, stored_config) =
+            if let Some(cache_config) = config.mounted_cache_backend_config()? {
+                // Remote backends mount through their local cache. The remote kind
+                // may be a spike/not registered in this build; the cache mount kind
+                // must be available.
+                let mount_kind = cache_config.kind.clone();
+                let mount_options = cache_config.options();
+                let mut stored = config.clone();
+                stored.kind = canonical_kind;
+                (mount_kind, mount_options, stored)
+            } else {
+                if known_kind.is_none() {
+                    return Err(SheetahError::NoBackendKindError(config.kind.clone()));
+                }
+                let mount_options = config.options();
+                let mut stored = config.clone();
+                stored.kind = canonical_kind;
+                (config.kind.clone(), mount_options, stored)
+            };
+
+        let Some(mount_kind_info) = self
+            .backend_kinds
+            .values()
+            .find(|kind| kind.id == mount_kind || kind.name == mount_kind)
+        else {
+            return Err(SheetahError::NoBackendKindError(mount_kind));
         };
-        let backend = (backend_kind.create)(options);
+        let backend = (mount_kind_info.create)(mount_options);
 
         // Setup the backend on disk/remote before registering it, so a failed
         // setup does not leave an unusable backend in the workspace.
         backend.write().await.setup().await?;
+        if stored_config.is_remote() {
+            self.remote_mounts.insert(
+                backend_name.clone(),
+                RemoteMount {
+                    config: stored_config.clone(),
+                    cache: backend.clone(),
+                },
+            );
+        }
         self.backends.insert(backend_name, backend);
-        self.configs.push(config);
+        self.configs.push(stored_config);
         Ok(())
     }
 
@@ -157,20 +236,15 @@ impl Workspace {
     /// each created through the registered backend kinds and set up before the
     /// workspace is returned. An unknown kind or duplicate name is an error.
     ///
-    /// Remote backend configs are validated (no secrets, cache path/mode
-    /// required) but cannot be mounted without a remote driver in this build.
+    /// Remote backends (0..N) are validated and mounted via their local SQLite
+    /// cache when configured (offline-first mount); the remote config is kept
+    /// for sync.
     pub async fn open_config(config: &WorkspaceConfig) -> Result<Self> {
+        config.validate()?;
         let mut workspace = Self::new();
         for backend in &config.backends {
-            let backend = backend.clone().normalized()?;
-            if backend.is_remote() {
-                return Err(SheetahError::SettingsError(format!(
-                    "backend '{}': remote backend kind '{}' is configured but cannot be mounted in this build (remote driver unavailable)",
-                    backend.name, backend.kind
-                )));
-            }
             workspace
-                .create_backend(backend.kind.clone(), backend.options())
+                .create_backend_from_config(backend.clone())
                 .await?;
         }
         Ok(workspace)
@@ -185,8 +259,15 @@ impl Workspace {
         }
         if was_present {
             self.configs.retain(|config| config.name != backend_name);
+            self.remote_mounts.remove(&backend_name);
         }
         Ok(())
+    }
+
+    /// Remote mounts (0..N) configured for this workspace. Each mount's local
+    /// cache is also registered as a normal backend.
+    pub fn remote_mounts(&self) -> &HashMap<String, RemoteMount> {
+        &self.remote_mounts
     }
 
     pub fn get_backend(&self, backend_name: &str) -> Result<Arc<RwLock<dyn Backend>>> {
