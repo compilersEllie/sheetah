@@ -23,6 +23,8 @@ pub struct SafDoc {
     pub uri: String,
     /// Display name (e.g. `inbox.md`).
     pub name: String,
+    /// Vault-relative path (e.g. `kb/topic/note.md`), when known.
+    pub path: String,
 }
 
 #[async_trait]
@@ -53,6 +55,7 @@ impl SafOps for MemorySaf {
             .map(|(uri, (name, _))| SafDoc {
                 uri: uri.clone(),
                 name: name.clone(),
+                path: name.clone(),
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -92,6 +95,7 @@ impl SafOps for MemorySaf {
         Ok(SafDoc {
             uri,
             name: display_name.to_string(),
+            path: display_name.to_string(),
         })
     }
     async fn remove_doc(&self, doc_uri: &str) -> Result<()> {
@@ -107,6 +111,7 @@ impl SafOps for MemorySaf {
         Ok(SafDoc {
             uri: doc_uri.to_string(),
             name: new_display_name.to_string(),
+            path: new_display_name.to_string(),
         })
     }
 }

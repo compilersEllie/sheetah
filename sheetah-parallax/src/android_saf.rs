@@ -136,8 +136,8 @@ impl SafOps for AndroidSafBridge {
                 .map_err(|e| e.to_string())?;
 
             let mut out = Vec::new();
-            let mut pending = vec![root_doc_id];
-            while let Some(doc_id) = pending.pop() {
+            let mut pending: Vec<(String, String)> = vec![(root_doc_id, String::new())];
+            while let Some((doc_id, prefix)) = pending.pop() {
                 let doc_id_j = jstring(env, &doc_id)?;
                 let children_uri = env
                     .call_static_method(
@@ -196,9 +196,10 @@ impl SafOps for AndroidSafBridge {
                     let child_id = get_string(env, child_id)?;
                     let name = get_string(env, name)?;
                     let mime = get_string(env, mime)?;
+                    let rel_path = format!("{prefix}{name}");
                     if mime == "vnd.android.document/directory" {
-                        if out.len() < 5 { log::info!("sheetah: SAF dir sample name={} id={}", name, child_id); }
-                        pending.push(child_id);
+                        if out.len() < 5 { log::info!("sheetah: SAF dir sample name={} id={}", rel_path, child_id); }
+                        pending.push((child_id, format!("{rel_path}/")));
                         continue;
                     }
                     if !is_markdown(&name) {
@@ -222,9 +223,9 @@ impl SafOps for AndroidSafBridge {
                         .map_err(|e| e.to_string())?;
                     let uri = get_string(env, uri)?;
                     if out.len() < 5 {
-                        log::info!("sheetah: SAF doc sample name={} uri={}", name, uri);
+                        log::info!("sheetah: SAF doc sample name={} uri={}", rel_path, uri);
                     }
-                    out.push(SafDoc { uri, name });
+                    out.push(SafDoc { uri, name, path: rel_path });
                 }
                 let _ = env.call_method(&cursor, "close", "()V", &[]);
             }
