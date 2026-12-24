@@ -39,6 +39,7 @@
   "cmd.column.filter.label": "Filter column",
   "cmd.cell.edit.label": "Edit cell",
   "cmd.cell.search.label": "Search cells…",
+  "cmd.cell.replace.label": "Find and replace…",
   "cmd.table.next.label": "Next table",
   "cmd.table.previous.label": "Previous table",
   "cmd.table.random.label": "Random table",
