@@ -1,0 +1,3 @@
+00 key=Text("y") cmd=CreateTable outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=4 cols=4 selected=(0, 0)
+01 key=Text("m") cmd=AddRow outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=5 cols=4 selected=(0, 0)
+02 key=Text("k") cmd=AddColumn outcome=Continue mode=Grid editing=false renaming=false palette=false tables=2 rows=5 cols=5 selected=(0, 0)

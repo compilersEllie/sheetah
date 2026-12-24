@@ -1,4 +1,4 @@
-00 key=p ctrl=true shift=false char=None action=Command(BeginQuickSwitch) mode=Search editing=false notes=1 selected=true search=true query=""
+00 key=p ctrl=true shift=false char=Some("p") action=Command(BeginQuickSwitch) mode=Search editing=false notes=1 selected=true search=true query=""
 01 key=escape ctrl=false shift=false char=None action=Command(CancelSearch) mode=List editing=false notes=1 selected=true search=false query=""
-02 key=f ctrl=true shift=false char=None action=Command(BeginFullTextSearch) mode=Search editing=false notes=1 selected=true search=true query=""
+02 key=f ctrl=true shift=false char=Some("f") action=Command(BeginFullTextSearch) mode=Search editing=false notes=1 selected=true search=true query=""
 03 key=escape ctrl=false shift=false char=None action=Command(CancelSearch) mode=List editing=false notes=1 selected=true search=false query=""

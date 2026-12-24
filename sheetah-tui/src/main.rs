@@ -1412,6 +1412,88 @@ mod tests {
         }
     }
 
+    fn native_notes_key(
+        key: &sheetah_conformance::notes_key_script::NotesKey,
+    ) -> sheetah_conformance::notes_key_script::NotesKey {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers as CrosstermModifiers};
+        use sheetah_conformance::notes_key_script::NotesKey;
+        let code = match key.key.as_str() {
+            "enter" => KeyCode::Enter,
+            "escape" => KeyCode::Esc,
+            "up" => KeyCode::Up,
+            "down" => KeyCode::Down,
+            "left" => KeyCode::Left,
+            "right" => KeyCode::Right,
+            "backspace" => KeyCode::Backspace,
+            "delete" => KeyCode::Delete,
+            "home" => KeyCode::Home,
+            "end" => KeyCode::End,
+            "tab" => KeyCode::Tab,
+            _ => KeyCode::Char(key.key.chars().next().expect("notes script key")),
+        };
+        let mut modifiers = CrosstermModifiers::empty();
+        if key.ctrl {
+            modifiers |= CrosstermModifiers::CONTROL;
+        }
+        if key.shift {
+            modifiers |= CrosstermModifiers::SHIFT;
+        }
+        let native = KeyEvent::new(code, modifiers);
+        // Mirror the native key name / key_char / modifier mapping in the TUI notes handler.
+        let key_name = match native.code {
+            KeyCode::Enter => "enter",
+            KeyCode::Esc => "escape",
+            KeyCode::Up => "up",
+            KeyCode::Down => "down",
+            KeyCode::Left => "left",
+            KeyCode::Right => "right",
+            KeyCode::Backspace => "backspace",
+            KeyCode::Delete => "delete",
+            KeyCode::Home => "home",
+            KeyCode::End => "end",
+            KeyCode::Tab => "tab",
+            KeyCode::Char(c) => {
+                return NotesKey {
+                    key: c.to_string(),
+                    key_char: Some(c.to_string()),
+                    ctrl: native.modifiers.contains(CrosstermModifiers::CONTROL)
+                        && !native.modifiers.intersects(
+                            CrosstermModifiers::ALT
+                                | CrosstermModifiers::SUPER
+                                | CrosstermModifiers::HYPER
+                                | CrosstermModifiers::META,
+                        ),
+                    shift: native.modifiers.contains(CrosstermModifiers::SHIFT),
+                };
+            }
+            _ => panic!("unsupported notes script key"),
+        }
+        .to_string();
+        let key_char = match native.code {
+            KeyCode::Char(c) => Some(c.to_string()),
+            _ => None,
+        };
+        let control = native.modifiers.contains(CrosstermModifiers::CONTROL);
+        let plain_control = control
+            && !native.modifiers.intersects(
+                CrosstermModifiers::ALT
+                    | CrosstermModifiers::SUPER
+                    | CrosstermModifiers::HYPER
+                    | CrosstermModifiers::META,
+            );
+        let translated = NotesKey {
+            key: key_name,
+            key_char,
+            ctrl: control && plain_control,
+            shift: native.modifiers.contains(CrosstermModifiers::SHIFT),
+        };
+        assert_eq!(
+            &translated, key,
+            "TUI native notes key translation mismatch"
+        );
+        translated
+    }
+
     #[tokio::test]
     async fn key_script_matches_shared_model_trace() -> Result<(), Box<dyn Error>> {
         let (session, _db) = opened_session().await?;
@@ -1524,7 +1606,7 @@ mod tests {
             &session,
             &keys,
             &sheetah_conformance::notes_key_script::list_edit_search_script_keys(),
-            |k| k.clone(),
+            native_notes_key,
         )
         .await;
         let actions: Vec<_> = trace.iter().map(|step| step.action.clone()).collect();
@@ -1556,7 +1638,7 @@ mod tests {
             &session,
             &keys,
             &sheetah_conformance::notes_key_script::ctrl_chords_script_keys(),
-            |k| k.clone(),
+            native_notes_key,
         )
         .await;
         let actions: Vec<_> = trace.iter().map(|step| step.action.clone()).collect();
@@ -1569,6 +1651,39 @@ mod tests {
             actual,
             sheetah_conformance::notes_key_script::read_golden(
                 "notes_ctrl_chords_key_script_trace.txt"
+            )
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notes_rebound_ctrl_chords_key_script_trace_matches_shared_conformance()
+    -> Result<(), Box<dyn Error>> {
+        let session = sheetah_model::frontend::memory_notes();
+        session.open().await?;
+        session
+            .dispatch(sheetah_model::notes_command::NotesCommand::CreateNote {
+                name: "Alpha".to_owned(),
+                source: "---\ntitle: Alpha\n---\n\nHello.\n".to_owned(),
+            })
+            .await?;
+        let keys = sheetah_conformance::notes_key_script::rebound_notes_keybindings();
+        let trace = sheetah_conformance::notes_key_script::run_translated_notes_key_script(
+            &session,
+            &keys,
+            &sheetah_conformance::notes_key_script::rebound_ctrl_chords_script_keys(),
+            native_notes_key,
+        )
+        .await;
+        let actions: Vec<_> = trace.iter().map(|step| step.action.clone()).collect();
+        assert_eq!(
+            actions,
+            sheetah_conformance::notes_key_script::rebound_ctrl_chords_script_expected_commands()
+        );
+        assert_eq!(
+            sheetah_conformance::notes_key_script::format_trace(&trace),
+            sheetah_conformance::notes_key_script::read_golden(
+                "notes_rebound_ctrl_chords_key_script_trace.txt"
             )
         );
         Ok(())
@@ -1748,11 +1863,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rebound_key_script_trace_matches_shared_conformance() -> Result<(), Box<dyn Error>> {
+        let script = sheetah_conformance::key_script::canonical_scripts()
+            .into_iter()
+            .find(|s| s.name == "rebound_grid")
+            .expect("rebound_grid script");
+        let (session, _db) = opened_session().await?;
+        let trace = sheetah_conformance::key_script::run_translated_key_script(
+            &session,
+            &script.settings,
+            &script.keys,
+            |expected_key| {
+                let native = native_key_for_script(expected_key);
+                let translated = translate_key(native).expect("script key translates");
+                assert_eq!(&translated, expected_key);
+                translated
+            },
+        )
+        .await;
+        let commands: Vec<Option<_>> = trace.iter().map(|step| step.command.clone()).collect();
+        let expected: Vec<Option<_>> = script.expected_commands.iter().cloned().map(Some).collect();
+        assert_eq!(commands, expected);
+        assert_eq!(
+            sheetah_conformance::key_script::format_trace(&trace),
+            sheetah_conformance::key_script::read_golden("rebound_grid_key_script_trace.txt")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rebound_modifier_key_script_trace_matches_shared_conformance()
+    -> Result<(), Box<dyn Error>> {
+        let (session, _db) = opened_session().await?;
+        let settings = sheetah_conformance::key_script::rebound_keybindings_settings();
+        let steps = sheetah_conformance::key_script::rebound_modifier_script_steps();
+        let trace = sheetah_conformance::key_script::run_translated_modifier_key_script(
+            &session,
+            &settings,
+            &steps,
+            |expected_key| {
+                let native = native_key_for_script(expected_key);
+                let translated = translate_key(native).expect("script key translates");
+                assert_eq!(&translated, expected_key);
+                translated
+            },
+        )
+        .await;
+        let commands: Vec<Option<_>> = trace.iter().map(|step| step.command.clone()).collect();
+        let expected: Vec<Option<_>> =
+            sheetah_conformance::key_script::rebound_modifier_script_expected_commands()
+                .into_iter()
+                .map(Some)
+                .collect();
+        assert_eq!(commands, expected);
+        assert_eq!(
+            sheetah_conformance::key_script::format_trace(&trace),
+            sheetah_conformance::key_script::read_golden("rebound_modifier_key_script_trace.txt")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn canonical_key_scripts_match_shared_commands_and_trace_goldens()
     -> Result<(), Box<dyn Error>> {
         for script in sheetah_conformance::key_script::canonical_scripts() {
             let (session, _db) = opened_session().await?;
-            let settings = Settings::default();
+            let settings = script.settings.clone();
             let trace = sheetah_conformance::key_script::run_translated_key_script(
                 &session,
                 &settings,

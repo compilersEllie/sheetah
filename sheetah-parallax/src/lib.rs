@@ -7257,7 +7257,12 @@ impl Demo {
             && let Some(mapped) = translate_grid_key(key, key_char)
         {
             let state = self.workspace.spreadsheet().state();
-            if let Some(cmd) = sheetah_model::frontend::command_for_key(&state, &mapped) {
+            let settings = sheetah_model::frontend::Settings::load().unwrap_or_default();
+            if let Some(cmd) = settings.keybindings.command_for(
+                &state,
+                &mapped,
+                sheetah_model::frontend::KeyModifiers::default(),
+            ) {
                 self.run_command(cmd, cx);
             }
         }
@@ -8770,6 +8775,118 @@ mod tests {
     }
 
     #[test]
+    fn rebound_key_script_trace_matches_shared_conformance() {
+        let script = sheetah_conformance::key_script::canonical_scripts()
+            .into_iter()
+            .find(|s| s.name == "rebound_grid")
+            .expect("rebound_grid script");
+        let dir = std::env::temp_dir().join(format!(
+            "sheetah-parallax-rebound-{}-{}",
+            std::process::id(),
+            script.name
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let session = pollster::block_on(sheetah_model::frontend::local_workspace_at(&dir))
+            .expect("open workspace");
+        let trace = pollster::block_on(sheetah_conformance::key_script::run_translated_key_script(
+            &session,
+            &script.settings,
+            &script.keys,
+            translate_script_key,
+        ));
+        let commands: Vec<Option<_>> = trace.iter().map(|step| step.command.clone()).collect();
+        let expected: Vec<Option<_>> = script.expected_commands.iter().cloned().map(Some).collect();
+        assert_eq!(commands, expected);
+        assert_eq!(
+            sheetah_conformance::key_script::format_trace(&trace),
+            sheetah_conformance::key_script::read_golden("rebound_grid_key_script_trace.txt")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rebound_modifier_key_script_trace_matches_shared_conformance() {
+        let dir = std::env::temp_dir().join(format!(
+            "sheetah-parallax-rebound-mod-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let session = pollster::block_on(sheetah_model::frontend::local_workspace_at(&dir))
+            .expect("open workspace");
+        let settings = sheetah_conformance::key_script::rebound_keybindings_settings();
+        let steps = sheetah_conformance::key_script::rebound_modifier_script_steps();
+        let trace = pollster::block_on(
+            sheetah_conformance::key_script::run_translated_modifier_key_script(
+                &session,
+                &settings,
+                &steps,
+                translate_script_key,
+            ),
+        );
+        let commands: Vec<Option<_>> = trace.iter().map(|step| step.command.clone()).collect();
+        let expected: Vec<Option<_>> =
+            sheetah_conformance::key_script::rebound_modifier_script_expected_commands()
+                .into_iter()
+                .map(Some)
+                .collect();
+        assert_eq!(commands, expected);
+        assert_eq!(
+            sheetah_conformance::key_script::format_trace(&trace),
+            sheetah_conformance::key_script::read_golden("rebound_modifier_key_script_trace.txt")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn native_notes_key(
+        key: &sheetah_conformance::notes_key_script::NotesKey,
+    ) -> sheetah_conformance::notes_key_script::NotesKey {
+        use sheetah_conformance::notes_key_script::NotesKey;
+        use sheetah_model::frontend::Key;
+        // Parallax lowercases native key names on the ctrl/notes shortcut path.
+        let native_key = if key.ctrl {
+            key.key.to_ascii_lowercase()
+        } else {
+            key.key.clone()
+        };
+        let native_char = key.key_char.clone();
+        let translated = if key.ctrl {
+            super::translate_ctrl_key(&native_key, native_char.as_deref())
+        } else {
+            super::translate_grid_key(&native_key, native_char.as_deref())
+        }
+        .expect("Parallax native notes key translates");
+        let expected = match key.key_char.as_deref() {
+            Some(ch) => Key::text(ch),
+            None => match native_key.as_str() {
+                "enter" => Key::Enter,
+                "escape" => Key::Escape,
+                "backspace" => Key::Backspace,
+                "delete" => Key::Delete,
+                "up" => Key::Up,
+                "down" => Key::Down,
+                "left" => Key::Left,
+                "right" => Key::Right,
+                "home" => Key::Home,
+                "end" => Key::End,
+                "tab" => Key::Tab,
+                _ => panic!("unsupported notes script key {native_key:?}"),
+            },
+        };
+        assert_eq!(
+            translated, expected,
+            "Parallax native notes key translation mismatch"
+        );
+        NotesKey {
+            key: native_key,
+            key_char: native_char,
+            ctrl: key.ctrl,
+            shift: key.shift,
+        }
+    }
+
+    #[test]
     fn notes_key_script_trace_matches_shared_conformance() {
         let session = sheetah_model::frontend::memory_notes();
         pollster::block_on(async {
@@ -8786,7 +8903,7 @@ mod tests {
                 &session,
                 &keys,
                 &sheetah_conformance::notes_key_script::list_edit_search_script_keys(),
-                |k| k.clone(),
+                native_notes_key,
             )
             .await;
             let actions: Vec<_> = trace.iter().map(|step| step.action.clone()).collect();
@@ -8892,7 +9009,7 @@ mod tests {
                 &session,
                 &keys,
                 &sheetah_conformance::notes_key_script::ctrl_chords_script_keys(),
-                |k| k.clone(),
+                native_notes_key,
             )
             .await;
             let actions: Vec<_> = trace.iter().map(|step| step.action.clone()).collect();
@@ -8905,6 +9022,41 @@ mod tests {
                 actual,
                 sheetah_conformance::notes_key_script::read_golden(
                     "notes_ctrl_chords_key_script_trace.txt"
+                )
+            );
+        });
+    }
+
+    #[test]
+    fn notes_rebound_ctrl_chords_key_script_trace_matches_shared_conformance() {
+        let session = sheetah_model::frontend::memory_notes();
+        pollster::block_on(async {
+            session.open().await.expect("open notes");
+            session
+                .dispatch(sheetah_model::notes_command::NotesCommand::CreateNote {
+                    name: "Alpha".to_owned(),
+                    source: "---\ntitle: Alpha\n---\n\nHello.\n".to_owned(),
+                })
+                .await
+                .expect("create note");
+            let keys = sheetah_conformance::notes_key_script::rebound_notes_keybindings();
+            let trace = sheetah_conformance::notes_key_script::run_translated_notes_key_script(
+                &session,
+                &keys,
+                &sheetah_conformance::notes_key_script::rebound_ctrl_chords_script_keys(),
+                native_notes_key,
+            )
+            .await;
+            let actions: Vec<_> = trace.iter().map(|step| step.action.clone()).collect();
+            assert_eq!(
+                actions,
+                sheetah_conformance::notes_key_script::rebound_ctrl_chords_script_expected_commands(
+                )
+            );
+            assert_eq!(
+                sheetah_conformance::notes_key_script::format_trace(&trace),
+                sheetah_conformance::notes_key_script::read_golden(
+                    "notes_rebound_ctrl_chords_key_script_trace.txt"
                 )
             );
         });
@@ -8934,21 +9086,7 @@ mod tests {
             &settings,
             &sheetah_conformance::key_script::command_step_cancel_script_keys(),
             |expected| {
-                let (key, key_char): (&str, Option<&str>) = match expected {
-                    sheetah_model::frontend::Key::Text(text) if text == " " => ("space", Some(" ")),
-                    sheetah_model::frontend::Key::Text(text) => (text.as_str(), None),
-                    sheetah_model::frontend::Key::Enter => ("enter", None),
-                    sheetah_model::frontend::Key::Escape => ("escape", None),
-                    sheetah_model::frontend::Key::Backspace => ("backspace", None),
-                    sheetah_model::frontend::Key::Delete => ("delete", None),
-                    sheetah_model::frontend::Key::Up => ("up", None),
-                    sheetah_model::frontend::Key::Down => ("down", None),
-                    sheetah_model::frontend::Key::Left => ("left", None),
-                    sheetah_model::frontend::Key::Right => ("right", None),
-                    sheetah_model::frontend::Key::Home => ("home", None),
-                    sheetah_model::frontend::Key::End => ("end", None),
-                    sheetah_model::frontend::Key::Tab => ("tab", None),
-                };
+                let (key, key_char) = native_script_key(expected);
                 super::translate_grid_key(key, key_char).expect("script key translates")
             },
         ));
@@ -9041,10 +9179,18 @@ mod tests {
                 &steps,
                 |expected| {
                     let (key, key_char): (&str, Option<&str>) = match expected {
-                        sheetah_model::frontend::Key::Text(text) => (text.as_str(), None),
+                        sheetah_model::frontend::Key::Text(text) => {
+                            (text.as_str(), Some(text.as_str()))
+                        }
                         _ => panic!("unexpected key in undo/redo script"),
                     };
-                    super::translate_grid_key(key, key_char).expect("script key translates")
+                    // Native Parallax ctrl path uses translate_ctrl_key; plain keys use grid.
+                    if steps.iter().any(|s| s.key == *expected && s.modifiers.ctrl) {
+                        super::translate_ctrl_key(key, key_char)
+                    } else {
+                        super::translate_grid_key(key, key_char)
+                    }
+                    .expect("script key translates")
                 },
             ),
         );
@@ -9059,6 +9205,48 @@ mod tests {
         assert_eq!(
             actual,
             sheetah_conformance::key_script::read_golden("undo_redo_key_script_trace.txt")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rebound_ctrl_key_script_trace_matches_shared_conformance() {
+        let dir = std::env::temp_dir().join(format!(
+            "sheetah-parallax-rebound-ctrl-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let session = pollster::block_on(sheetah_model::frontend::local_workspace_at(&dir))
+            .expect("open workspace");
+        let settings = sheetah_conformance::key_script::rebound_keybindings_settings();
+        let steps = sheetah_conformance::key_script::rebound_modifier_script_steps();
+        let trace = pollster::block_on(
+            sheetah_conformance::key_script::run_translated_modifier_key_script(
+                &session,
+                &settings,
+                &steps,
+                |expected| {
+                    let (key, key_char): (&str, Option<&str>) = match expected {
+                        sheetah_model::frontend::Key::Text(text) => {
+                            (text.as_str(), Some(text.as_str()))
+                        }
+                        _ => panic!("unexpected key in rebound modifier script"),
+                    };
+                    super::translate_ctrl_key(key, key_char).expect("script key translates")
+                },
+            ),
+        );
+        let commands: Vec<Option<_>> = trace.iter().map(|s| s.command.clone()).collect();
+        let expected_cmds: Vec<Option<_>> =
+            sheetah_conformance::key_script::rebound_modifier_script_expected_commands()
+                .into_iter()
+                .map(Some)
+                .collect();
+        assert_eq!(commands, expected_cmds);
+        assert_eq!(
+            sheetah_conformance::key_script::format_trace(&trace),
+            sheetah_conformance::key_script::read_golden("rebound_modifier_key_script_trace.txt")
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -9099,6 +9287,33 @@ mod tests {
             Pane::File(vec![0, 1]),
         ];
         assert_eq!(open_note_names(&panes), vec!["inbox", "guide"]);
+    }
+
+    fn native_script_key(expected: &sheetah_model::frontend::Key) -> (&str, Option<&str>) {
+        match expected {
+            sheetah_model::frontend::Key::Text(text) if text == " " => ("space", Some(" ")),
+            sheetah_model::frontend::Key::Text(text) => (text.as_str(), None),
+            sheetah_model::frontend::Key::Enter => ("enter", None),
+            sheetah_model::frontend::Key::Escape => ("escape", None),
+            sheetah_model::frontend::Key::Backspace => ("backspace", None),
+            sheetah_model::frontend::Key::Delete => ("delete", None),
+            sheetah_model::frontend::Key::Up => ("up", None),
+            sheetah_model::frontend::Key::Down => ("down", None),
+            sheetah_model::frontend::Key::Left => ("left", None),
+            sheetah_model::frontend::Key::Right => ("right", None),
+            sheetah_model::frontend::Key::Home => ("home", None),
+            sheetah_model::frontend::Key::End => ("end", None),
+            sheetah_model::frontend::Key::Tab => ("tab", None),
+        }
+    }
+
+    fn translate_script_key(
+        expected: &sheetah_model::frontend::Key,
+    ) -> sheetah_model::frontend::Key {
+        let (key, key_char) = native_script_key(expected);
+        let translated = super::translate_grid_key(key, key_char).expect("script key translates");
+        assert_eq!(&translated, expected);
+        translated
     }
 
     #[test]
@@ -9144,27 +9359,10 @@ mod tests {
             std::fs::create_dir_all(&dir).expect("create temp dir");
             let session = pollster::block_on(sheetah_model::frontend::local_workspace_at(&dir))
                 .expect("open workspace");
-            let settings = sheetah_model::frontend::Settings::default();
+            let settings = script.settings.clone();
             let mut trace = Vec::new();
             for expected in &script.keys {
-                let (key, key_char): (&str, Option<&str>) = match expected {
-                    sheetah_model::frontend::Key::Text(text) if text == " " => ("space", Some(" ")),
-                    sheetah_model::frontend::Key::Text(text) => (text.as_str(), None),
-                    sheetah_model::frontend::Key::Enter => ("enter", None),
-                    sheetah_model::frontend::Key::Escape => ("escape", None),
-                    sheetah_model::frontend::Key::Backspace => ("backspace", None),
-                    sheetah_model::frontend::Key::Delete => ("delete", None),
-                    sheetah_model::frontend::Key::Up => ("up", None),
-                    sheetah_model::frontend::Key::Down => ("down", None),
-                    sheetah_model::frontend::Key::Left => ("left", None),
-                    sheetah_model::frontend::Key::Right => ("right", None),
-                    sheetah_model::frontend::Key::Home => ("home", None),
-                    sheetah_model::frontend::Key::End => ("end", None),
-                    sheetah_model::frontend::Key::Tab => ("tab", None),
-                };
-                let translated =
-                    super::translate_grid_key(key, key_char).expect("script key translates");
-                assert_eq!(&translated, expected);
+                let translated = translate_script_key(expected);
                 let command = session.with_state(|state| {
                     settings.keybindings.command_for(
                         state,
@@ -9172,12 +9370,9 @@ mod tests {
                         sheetah_model::frontend::KeyModifiers::default(),
                     )
                 });
-                let outcome = match &command {
-                    Some(command) => Some(
-                        pollster::block_on(session.dispatch(command.clone())).expect("dispatch"),
-                    ),
-                    None => None,
-                };
+                let outcome = command.as_ref().map(|command| {
+                    pollster::block_on(session.dispatch(command.clone())).expect("dispatch")
+                });
                 trace.push(sheetah_conformance::key_script::KeyStepTrace {
                     key: translated,
                     command,

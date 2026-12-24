@@ -75,32 +75,32 @@ Checkbox legend: `[ ]` todo · `[~]` in flight / partial · `[x]` done recently
 Detail: [`contract_plan.md`](contract_plan.md),
 [`frontend_backend_traits.md`](frontend_backend_traits.md).
 
-- [~] Phase 3: shared key-script conformance (same `Key` scripts drive
+- [x] Phase 3: shared key-script conformance (same `Key` scripts drive
       GPUI/TUI/Parallax; CLI is not a key-script goal). Model-level canonical
-      key-script runner + fixture landed in `sheetah-conformance` (including a
-      shared translated-script runner used by native adapters); TUI, GPUI and
-      Parallax each consume the shared canonical spreadsheet scripts through
-      native key translation + shared keybinding resolve/dispatch and assert
-      command sequences plus shared command-trace goldens (`sheetah-conformance`
-      golden traces for grid/cell-edit/rename/filter/sort/structural_edit/
-      navigation/delete_table/prompt_cancel/palette_navigation/column_editor/
-      tag_filter/editing_keys and modifier undo/redo). Notes key-script golden is also consumed by TUI/GPUI/Parallax
-      adapter tests via the shared notes runner. A synthetic model-level
-      command-coverage test dispatches every spreadsheet `Command` variant
-      (`sheetah-conformance/tests/command_coverage.rs`); synthesized command-
-      sequence goldens also cover replace and multi-step flows
-      (`sheetah-conformance/tests/command_sequence.rs`); synthetic dispatch
-      coverage also exercises all `NotesCommand` variants and `AppCommand`/
-      settings-command construction (`notes_command_coverage.rs`,
-      `app_command_coverage.rs`). Parallax has a `translate_grid_key` adapter
-      used by grid key handling.
-      Remaining: expand canonical key scripts/goldens to cover remaining
-      keymappable non-UI-control actions (more prompt modes, broader modifier
-      chords, selection-jump/palette-run paths), add synthetic per-variant
-      coverage for notes/app commands, and broaden Parallax non-grid ctrl/notes
-      native-path trace coverage beyond the added ctrl/notes resolution tests.
+      key-script runners and fixtures live in `sheetah-conformance`
+      (`src/key_script.rs`, `src/notes_key_script.rs`), including translated
+      runners that let each native adapter prove its translation resolves to
+      the same command/action trace. TUI, GPUI and Parallax consume every
+      canonical spreadsheet script through native key translation +
+      `Settings::keybindings.command_for` dispatch and assert shared
+      command-trace goldens: grid, cell_edit, rename_table, filter, sort,
+      structural_edit, navigation, delete_table, prompt_cancel,
+      palette_navigation, column_editor, tag_filter, editing_keys,
+      palette_run, prompt_edit_cancel, rename_cancel, filter_cancel,
+      tag_filter_cancel, and rebound_grid; plus modifier undo/redo and rebound
+      modifier-chord traces. Notes scripts (list/edit/search, ctrl chords, and
+      rebound ctrl chords) are consumed by all three shells through each
+      shell's native notes-key translation path, and Parallax's native ctrl
+      path is covered by the undo/redo and rebound ctrl golden traces.
       Command-step mode key interactions are covered via synthesized
-      BeginMultiStep setup + shared key-script trace (TUI/GPUI/Parallax).
+      `BeginMultiStep` setup + shared key-script traces (TUI/GPUI/Parallax).
+      Synthesized model-level dispatch coverage exercises every spreadsheet
+      `Command`, every `NotesCommand`, and `AppCommand`/settings-command
+      construction, with command-sequence goldens for replace and multi-step
+      flows (`command_coverage.rs`, `command_sequence.rs`,
+      `notes_command_coverage.rs`, `app_command_coverage.rs`). Parallax uses
+      `translate_grid_key` / `translate_ctrl_key` adapters and resolves
+      settings keybindings on both grid and ctrl paths.
 - [x] Phase 4: golden output snapshots (TUI `TestBackend` goldens first,
       then CLI).
 - [ ] Parallax `Frontend`-trait migration for the remaining capability

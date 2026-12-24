@@ -6299,28 +6299,39 @@ mod tests {
         }
     }
 
+    fn native_script_key(expected: &Key) -> (&str, Option<&str>) {
+        match expected {
+            Key::Text(text) if text == ":" => (":", Some(":")),
+            Key::Text(text) if text == " " => ("space", Some(" ")),
+            Key::Text(text) => (text.as_str(), None),
+            Key::Enter => ("enter", None),
+            Key::Escape => ("escape", None),
+            Key::Backspace => ("backspace", None),
+            Key::Delete => ("delete", None),
+            Key::Up => ("up", None),
+            Key::Down => ("down", None),
+            Key::Left => ("left", None),
+            Key::Right => ("right", None),
+            Key::Home => ("home", None),
+            Key::End => ("end", None),
+            Key::Tab => ("tab", None),
+        }
+    }
+
+    fn translate_script_key(expected: &Key) -> Key {
+        let (key, key_char) = native_script_key(expected);
+        let translated = translate_key(false, key, key_char).expect("script key translates");
+        assert_eq!(&translated, expected);
+        translated
+    }
+
     #[test]
     fn key_script_translation_matches_shared_script_keys() {
         // Same canonical key scripts as sheetah-conformance: GPUI native key names/chars must
         // translate to the same platform-neutral Keys.
         for script in sheetah_conformance::key_script::canonical_scripts() {
             for expected in &script.keys {
-                let (key, key_char): (&str, Option<&str>) = match expected {
-                    Key::Text(text) if text == ":" => (":", Some(":")),
-                    Key::Text(text) if text == " " => ("space", Some(" ")),
-                    Key::Text(text) => (text.as_str(), None),
-                    Key::Enter => ("enter", None),
-                    Key::Escape => ("escape", None),
-                    Key::Backspace => ("backspace", None),
-                    Key::Delete => ("delete", None),
-                    Key::Up => ("up", None),
-                    Key::Down => ("down", None),
-                    Key::Left => ("left", None),
-                    Key::Right => ("right", None),
-                    Key::Home => ("home", None),
-                    Key::End => ("end", None),
-                    Key::Tab => ("tab", None),
-                };
+                let (key, key_char) = native_script_key(expected);
                 assert_eq!(
                     translate_key(false, key, key_char),
                     Some(expected.clone()),
@@ -6353,28 +6364,10 @@ mod tests {
                 let session = sheetah_model::frontend::local_workspace_at(&dir)
                     .await
                     .expect("open workspace");
-                let settings = sheetah_model::frontend::Settings::default();
+                let settings = script.settings.clone();
                 let mut trace = Vec::new();
                 for expected in &script.keys {
-                    let (key, key_char): (&str, Option<&str>) = match expected {
-                        Key::Text(text) if text == ":" => (":", Some(":")),
-                        Key::Text(text) if text == " " => ("space", Some(" ")),
-                        Key::Text(text) => (text.as_str(), None),
-                        Key::Enter => ("enter", None),
-                        Key::Escape => ("escape", None),
-                        Key::Backspace => ("backspace", None),
-                        Key::Delete => ("delete", None),
-                        Key::Up => ("up", None),
-                        Key::Down => ("down", None),
-                        Key::Left => ("left", None),
-                        Key::Right => ("right", None),
-                        Key::Home => ("home", None),
-                        Key::End => ("end", None),
-                        Key::Tab => ("tab", None),
-                    };
-                    let translated =
-                        translate_key(false, key, key_char).expect("script key translates");
-                    assert_eq!(&translated, expected);
+                    let translated = translate_script_key(expected);
                     let command = session.with_state(|state| {
                         settings.keybindings.command_for(
                             state,
@@ -6426,6 +6419,123 @@ mod tests {
     }
 
     #[test]
+    fn rebound_key_script_trace_matches_shared_conformance() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let script = sheetah_conformance::key_script::canonical_scripts()
+                .into_iter()
+                .find(|s| s.name == "rebound_grid")
+                .expect("rebound_grid script");
+            let dir = std::env::temp_dir().join(format!(
+                "sheetah-gpui-rebound-{}-{}",
+                std::process::id(),
+                script.name
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let session = sheetah_model::frontend::local_workspace_at(&dir)
+                .await
+                .expect("open workspace");
+            let trace = sheetah_conformance::key_script::run_translated_key_script(
+                &session,
+                &script.settings,
+                &script.keys,
+                translate_script_key,
+            )
+            .await;
+            let commands: Vec<Option<_>> = trace.iter().map(|step| step.command.clone()).collect();
+            let expected: Vec<Option<_>> =
+                script.expected_commands.iter().cloned().map(Some).collect();
+            assert_eq!(commands, expected);
+            assert_eq!(
+                sheetah_conformance::key_script::format_trace(&trace),
+                sheetah_conformance::key_script::read_golden("rebound_grid_key_script_trace.txt")
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+
+    #[test]
+    fn rebound_modifier_key_script_trace_matches_shared_conformance() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let dir = std::env::temp_dir()
+                .join(format!("sheetah-gpui-rebound-mod-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let session = sheetah_model::frontend::local_workspace_at(&dir)
+                .await
+                .expect("open workspace");
+            let settings = sheetah_conformance::key_script::rebound_keybindings_settings();
+            let steps = sheetah_conformance::key_script::rebound_modifier_script_steps();
+            let trace = sheetah_conformance::key_script::run_translated_modifier_key_script(
+                &session,
+                &settings,
+                &steps,
+                translate_script_key,
+            )
+            .await;
+            let commands: Vec<Option<_>> = trace.iter().map(|step| step.command.clone()).collect();
+            let expected: Vec<Option<_>> =
+                sheetah_conformance::key_script::rebound_modifier_script_expected_commands()
+                    .into_iter()
+                    .map(Some)
+                    .collect();
+            assert_eq!(commands, expected);
+            assert_eq!(
+                sheetah_conformance::key_script::format_trace(&trace),
+                sheetah_conformance::key_script::read_golden(
+                    "rebound_modifier_key_script_trace.txt"
+                )
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+
+    fn native_notes_key(
+        key: &sheetah_conformance::notes_key_script::NotesKey,
+    ) -> sheetah_conformance::notes_key_script::NotesKey {
+        use sheetah_conformance::notes_key_script::NotesKey;
+        let native_key = key.key.clone();
+        let native_char = key.key_char.clone();
+        let translated = translate_key(false, &native_key, native_char.as_deref())
+            .expect("GPUI native notes key translates");
+        let expected = match key.key_char.as_deref() {
+            Some(ch) => Key::text(ch),
+            None => match native_key.as_str() {
+                "enter" => Key::Enter,
+                "escape" => Key::Escape,
+                "backspace" => Key::Backspace,
+                "delete" => Key::Delete,
+                "up" => Key::Up,
+                "down" => Key::Down,
+                "left" => Key::Left,
+                "right" => Key::Right,
+                "home" => Key::Home,
+                "end" => Key::End,
+                "tab" => Key::Tab,
+                _ => panic!("unsupported notes script key {native_key:?}"),
+            },
+        };
+        assert_eq!(
+            translated, expected,
+            "GPUI native notes key translation mismatch"
+        );
+        NotesKey {
+            key: native_key,
+            key_char: native_char,
+            ctrl: key.ctrl,
+            shift: key.shift,
+        }
+    }
+
+    #[test]
     fn notes_key_script_trace_matches_shared_conformance() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -6446,7 +6556,7 @@ mod tests {
                 &session,
                 &keys,
                 &sheetah_conformance::notes_key_script::list_edit_search_script_keys(),
-                |k| k.clone(),
+                native_notes_key,
             )
             .await;
             let actions: Vec<_> = trace.iter().map(|step| step.action.clone()).collect();
@@ -6483,7 +6593,7 @@ mod tests {
                 &session,
                 &keys,
                 &sheetah_conformance::notes_key_script::ctrl_chords_script_keys(),
-                |k| k.clone(),
+                native_notes_key,
             )
             .await;
             let actions: Vec<_> = trace.iter().map(|step| step.action.clone()).collect();
@@ -6496,6 +6606,45 @@ mod tests {
                 actual,
                 sheetah_conformance::notes_key_script::read_golden(
                     "notes_ctrl_chords_key_script_trace.txt"
+                )
+            );
+        });
+    }
+
+    #[test]
+    fn notes_rebound_ctrl_chords_key_script_trace_matches_shared_conformance() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let session = sheetah_model::frontend::memory_notes();
+            session.open().await.expect("open notes");
+            session
+                .dispatch(sheetah_model::notes_command::NotesCommand::CreateNote {
+                    name: "Alpha".to_owned(),
+                    source: "---\ntitle: Alpha\n---\n\nHello.\n".to_owned(),
+                })
+                .await
+                .expect("create note");
+            let keys = sheetah_conformance::notes_key_script::rebound_notes_keybindings();
+            let trace = sheetah_conformance::notes_key_script::run_translated_notes_key_script(
+                &session,
+                &keys,
+                &sheetah_conformance::notes_key_script::rebound_ctrl_chords_script_keys(),
+                native_notes_key,
+            )
+            .await;
+            let actions: Vec<_> = trace.iter().map(|step| step.action.clone()).collect();
+            assert_eq!(
+                actions,
+                sheetah_conformance::notes_key_script::rebound_ctrl_chords_script_expected_commands(
+                )
+            );
+            assert_eq!(
+                sheetah_conformance::notes_key_script::format_trace(&trace),
+                sheetah_conformance::notes_key_script::read_golden(
+                    "notes_rebound_ctrl_chords_key_script_trace.txt"
                 )
             );
         });

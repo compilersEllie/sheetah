@@ -76,6 +76,52 @@ fn assert_trace_golden(name: &str, actual: &str) {
 }
 
 #[tokio::test]
+async fn notes_rebound_ctrl_chords_script_trace_matches_golden() {
+    let session = sheetah_model::frontend::memory_notes();
+    session.open().await.expect("open notes");
+    session
+        .dispatch(NotesCommand::CreateNote {
+            name: "Alpha".to_owned(),
+            source: "---\ntitle: Alpha\n---\n\nHello.\n".to_owned(),
+        })
+        .await
+        .expect("create note");
+    let keys = sheetah_conformance::notes_key_script::rebound_notes_keybindings();
+    let trace = run_notes_key_script(
+        &session,
+        &keys,
+        &sheetah_conformance::notes_key_script::rebound_ctrl_chords_script_keys(),
+    )
+    .await;
+    let actions: Vec<_> = trace.iter().map(|step| step.action.clone()).collect();
+    assert_eq!(
+        actions,
+        sheetah_conformance::notes_key_script::rebound_ctrl_chords_script_expected_commands()
+    );
+    // Original chords no longer resolve under the rebound notes settings.
+    for old_key in ["p", "f"] {
+        let action = sheetah_model::notes_command::notes_key_action(
+            &session.state(),
+            true,
+            false,
+            false,
+            old_key,
+            None,
+            &keys,
+        );
+        assert_eq!(
+            action,
+            sheetah_model::notes_command::NotesKeyAction::Ignore,
+            "original notes chord Ctrl+{old_key} still resolves"
+        );
+    }
+    assert_trace_golden(
+        "notes_rebound_ctrl_chords_key_script_trace.txt",
+        &sheetah_conformance::notes_key_script::format_trace(&trace),
+    );
+}
+
+#[tokio::test]
 async fn notes_ctrl_chords_script_trace_matches_golden() {
     let session = sheetah_model::frontend::memory_notes();
     session.open().await.expect("open notes");

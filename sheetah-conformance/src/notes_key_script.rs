@@ -38,9 +38,12 @@ impl NotesKey {
     }
 
     pub fn ctrl(key: impl Into<String>) -> Self {
+        let key = key.into();
+        // Native ctrl-letter events carry the typed character alongside the name.
+        let key_char = (key.chars().count() == 1).then(|| key.clone());
         Self {
-            key: key.into(),
-            key_char: None,
+            key,
+            key_char,
             ctrl: true,
             shift: false,
         }
@@ -58,7 +61,7 @@ pub fn list_edit_search_script_keys() -> Vec<NotesKey> {
         NotesKey::ctrl("p"),
         NotesKey::ch("A"),
         NotesKey::named("escape"),
-        NotesKey::named("n"),
+        NotesKey::ch("n"),
     ]
 }
 
@@ -73,6 +76,32 @@ pub fn ctrl_chords_script_keys() -> Vec<NotesKey> {
 }
 
 pub fn ctrl_chords_script_expected_commands() -> Vec<NotesKeyAction> {
+    vec![
+        NotesKeyAction::Command(NotesCommand::BeginQuickSwitch),
+        NotesKeyAction::Command(NotesCommand::CancelSearch),
+        NotesKeyAction::Command(NotesCommand::BeginFullTextSearch),
+        NotesKeyAction::Command(NotesCommand::CancelSearch),
+    ]
+}
+
+/// Rebound notes chords: quick switch -> `Ctrl+K`, full-text search -> `Ctrl+J`.
+pub fn rebound_notes_keybindings() -> Keybindings {
+    let mut keys = Keybindings::default();
+    keys.notes.quick_switch = sheetah_model::frontend::KeyChord::ctrl("k");
+    keys.notes.full_text_search = sheetah_model::frontend::KeyChord::ctrl("j");
+    keys
+}
+
+pub fn rebound_ctrl_chords_script_keys() -> Vec<NotesKey> {
+    vec![
+        NotesKey::ctrl("k"),
+        NotesKey::named("escape"),
+        NotesKey::ctrl("j"),
+        NotesKey::named("escape"),
+    ]
+}
+
+pub fn rebound_ctrl_chords_script_expected_commands() -> Vec<NotesKeyAction> {
     vec![
         NotesKeyAction::Command(NotesCommand::BeginQuickSwitch),
         NotesKeyAction::Command(NotesCommand::CancelSearch),

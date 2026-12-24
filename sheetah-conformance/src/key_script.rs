@@ -16,6 +16,74 @@ pub struct NamedKeyScript {
     pub name: &'static str,
     pub keys: Vec<Key>,
     pub expected_commands: Vec<Command>,
+    /// User keybinding overrides under which this script must resolve.
+    pub settings: Settings,
+}
+
+/// Rebound chord fixture: user overrides replace default plain/ctrl chords.
+///
+/// A rebound chord must produce the same command on every shell that reads
+/// [`Settings::keybindings`].
+pub fn rebound_keybindings_settings() -> Settings {
+    let mut settings = Settings::default();
+    settings.keybindings.grid.new_table = sheetah_model::frontend::KeyChord::plain("y");
+    settings.keybindings.grid.add_row = sheetah_model::frontend::KeyChord::plain("m");
+    settings.keybindings.grid.add_column = sheetah_model::frontend::KeyChord::plain("k");
+    settings.keybindings.grid.undo = sheetah_model::frontend::KeyChord::ctrl("u");
+    settings
+}
+
+/// Canonical rebound-chord script: use each overridden chord in grid mode.
+pub fn rebound_grid_script_keys() -> Vec<Key> {
+    vec![Key::char('y'), Key::char('m'), Key::char('k')]
+}
+
+/// Expected commands for [`rebound_grid_script_keys`].
+pub fn rebound_grid_script_expected_commands() -> Vec<Command> {
+    vec![Command::CreateTable, Command::AddRow, Command::AddColumn]
+}
+
+/// Canonical rebound modifier script: override undo to `Ctrl+U`, then redo as usual.
+pub fn rebound_modifier_script_steps() -> Vec<ModifierKeyStep> {
+    let none = KeyModifiers::default();
+    let ctrl = KeyModifiers {
+        ctrl: true,
+        shift: false,
+        alt: false,
+    };
+    let ctrl_shift = KeyModifiers {
+        ctrl: true,
+        shift: true,
+        alt: false,
+    };
+    vec![
+        ModifierKeyStep {
+            key: Key::char('y'),
+            modifiers: none,
+        },
+        ModifierKeyStep {
+            key: Key::char('m'),
+            modifiers: none,
+        },
+        ModifierKeyStep {
+            key: Key::char('u'),
+            modifiers: ctrl,
+        },
+        ModifierKeyStep {
+            key: Key::char('z'),
+            modifiers: ctrl_shift,
+        },
+    ]
+}
+
+/// Expected commands for [`rebound_modifier_script_steps`].
+pub fn rebound_modifier_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::CreateTable,
+        Command::AddRow,
+        Command::Undo,
+        Command::Redo,
+    ]
 }
 
 /// Canonical structural-edit script: insert/delete row/column on a fresh table.
@@ -289,92 +357,116 @@ pub fn canonical_scripts() -> Vec<NamedKeyScript> {
         NamedKeyScript {
             name: "grid",
             keys: grid_script_keys(),
+            settings: Settings::default(),
             expected_commands: grid_script_expected_commands(),
         },
         NamedKeyScript {
             name: "cell_edit",
             keys: cell_edit_script_keys(),
+            settings: Settings::default(),
             expected_commands: cell_edit_script_expected_commands(),
         },
         NamedKeyScript {
             name: "rename_table",
             keys: rename_table_script_keys(),
+            settings: Settings::default(),
             expected_commands: rename_table_script_expected_commands(),
         },
         NamedKeyScript {
             name: "filter",
             keys: filter_script_keys(),
+            settings: Settings::default(),
             expected_commands: filter_script_expected_commands(),
         },
         NamedKeyScript {
             name: "sort",
             keys: sort_script_keys(),
+            settings: Settings::default(),
             expected_commands: sort_script_expected_commands(),
         },
         NamedKeyScript {
             name: "structural_edit",
             keys: structural_edit_script_keys(),
+            settings: Settings::default(),
             expected_commands: structural_edit_script_expected_commands(),
         },
         NamedKeyScript {
             name: "navigation",
             keys: navigation_script_keys(),
+            settings: Settings::default(),
             expected_commands: navigation_script_expected_commands(),
         },
         NamedKeyScript {
             name: "delete_table",
             keys: delete_table_script_keys(),
+            settings: Settings::default(),
             expected_commands: delete_table_script_expected_commands(),
         },
         NamedKeyScript {
             name: "prompt_cancel",
             keys: prompt_cancel_script_keys(),
+            settings: Settings::default(),
             expected_commands: prompt_cancel_script_expected_commands(),
         },
         NamedKeyScript {
             name: "palette_navigation",
             keys: palette_navigation_script_keys(),
+            settings: Settings::default(),
             expected_commands: palette_navigation_script_expected_commands(),
         },
         NamedKeyScript {
             name: "column_editor",
             keys: column_editor_script_keys(),
+            settings: Settings::default(),
             expected_commands: column_editor_script_expected_commands(),
         },
         NamedKeyScript {
             name: "tag_filter",
             keys: tag_filter_script_keys(),
+            settings: Settings::default(),
             expected_commands: tag_filter_script_expected_commands(),
         },
         NamedKeyScript {
             name: "editing_keys",
             keys: editing_keys_script_keys(),
+            settings: Settings::default(),
             expected_commands: editing_keys_script_expected_commands(),
         },
         NamedKeyScript {
             name: "palette_run",
             keys: palette_run_script_keys(),
+            settings: Settings::default(),
             expected_commands: palette_run_script_expected_commands(),
         },
         NamedKeyScript {
             name: "prompt_edit_cancel",
             keys: prompt_edit_cancel_script_keys(),
+            settings: Settings::default(),
             expected_commands: prompt_edit_cancel_script_expected_commands(),
         },
         NamedKeyScript {
             name: "rename_cancel",
             keys: rename_cancel_script_keys(),
+            settings: Settings::default(),
             expected_commands: rename_cancel_script_expected_commands(),
         },
         NamedKeyScript {
             name: "filter_cancel",
             keys: filter_cancel_script_keys(),
+            settings: Settings::default(),
             expected_commands: filter_cancel_script_expected_commands(),
         },
         NamedKeyScript {
             name: "tag_filter_cancel",
             keys: tag_filter_cancel_script_keys(),
+            settings: Settings::default(),
             expected_commands: tag_filter_cancel_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "rebound_grid",
+            keys: rebound_grid_script_keys(),
+            expected_commands: rebound_grid_script_expected_commands(),
+            settings: rebound_keybindings_settings(),
         },
     ]
 }

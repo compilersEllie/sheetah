@@ -48,6 +48,70 @@ async fn grid_key_script_drives_shared_session() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+fn assert_golden(name: &str, actual: &str) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(name);
+    if std::env::var_os("SHEETAH_UPDATE_GOLDENS").is_some() {
+        std::fs::write(&path, actual).expect("write golden");
+        return;
+    }
+    let expected = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("missing golden {} ({e})", path.display()));
+    assert_eq!(actual, expected, "golden mismatch: {}", path.display());
+}
+
+#[tokio::test]
+async fn rebound_grid_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "rebound_grid")
+        .expect("rebound_grid script");
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let trace = run_key_script(&session, &script.settings, &script.keys).await;
+    let commands: Vec<Option<_>> = trace.iter().map(|step| step.command.clone()).collect();
+    let expected: Vec<Option<_>> = script.expected_commands.iter().cloned().map(Some).collect();
+    assert_eq!(commands, expected);
+    // The original default chords must no longer resolve under the override.
+    for old_key in [Key::char('n'), Key::char('a'), Key::char('c')] {
+        let trace =
+            run_key_script(&session, &script.settings, std::slice::from_ref(&old_key)).await;
+        assert_eq!(
+            trace[0].command, None,
+            "old chord {:?} still resolves",
+            old_key
+        );
+    }
+    assert_golden(
+        "rebound_grid_key_script_trace.txt",
+        &sheetah_conformance::key_script::format_trace(&trace),
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn rebound_modifier_key_script_trace_matches_golden() {
+    let dir = temp_dir();
+    let session = local_workspace_at(&dir).await.expect("open workspace");
+    let settings = sheetah_conformance::key_script::rebound_keybindings_settings();
+    let steps = sheetah_conformance::key_script::rebound_modifier_script_steps();
+    let trace =
+        sheetah_conformance::key_script::run_modifier_key_script(&session, &settings, &steps).await;
+    let commands: Vec<Option<_>> = trace.iter().map(|step| step.command.clone()).collect();
+    let expected: Vec<Option<_>> =
+        sheetah_conformance::key_script::rebound_modifier_script_expected_commands()
+            .into_iter()
+            .map(Some)
+            .collect();
+    assert_eq!(commands, expected);
+    assert_golden(
+        "rebound_modifier_key_script_trace.txt",
+        &sheetah_conformance::key_script::format_trace(&trace),
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn rebound_modifier_chord_resolves_to_same_command() {
     let dir = temp_dir();
@@ -285,7 +349,8 @@ async fn canonical_scripts_match_expected_commands_and_have_names() {
             "prompt_edit_cancel",
             "rename_cancel",
             "filter_cancel",
-            "tag_filter_cancel"
+            "tag_filter_cancel",
+            "rebound_grid"
         ]
     );
     for script in &scripts {

@@ -1,0 +1,4 @@
+00 key=k ctrl=true shift=false char=Some("k") action=Command(BeginQuickSwitch) mode=Search editing=false notes=1 selected=true search=true query=""
+01 key=escape ctrl=false shift=false char=None action=Command(CancelSearch) mode=List editing=false notes=1 selected=true search=false query=""
+02 key=j ctrl=true shift=false char=Some("j") action=Command(BeginFullTextSearch) mode=Search editing=false notes=1 selected=true search=true query=""
+03 key=escape ctrl=false shift=false char=None action=Command(CancelSearch) mode=List editing=false notes=1 selected=true search=false query=""

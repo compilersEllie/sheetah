@@ -1,7 +1,6 @@
 use sheetah_conformance::key_script::{KeyStepTrace, format_trace};
 use sheetah_model::frontend::{
-    Command, CommandOutcome, ReplaceMode, ReplaceScope, Settings, SpreadsheetSession,
-    local_workspace_at,
+    Command, ReplaceMode, ReplaceScope, Settings, SpreadsheetSession, local_workspace_at,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
