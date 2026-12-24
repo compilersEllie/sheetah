@@ -9,9 +9,12 @@ use sheetah_model::frontend::{SafDoc, SafOps};
 #[derive(Debug)]
 pub struct AndroidSafBridge;
 
-unsafe extern "system" {
+unsafe extern "C" {
+    fn dlopen(filename: *const std::ffi::c_char, flags: i32) -> *mut std::ffi::c_void;
     fn dlsym(handle: *mut std::ffi::c_void, symbol: *const std::ffi::c_char) -> *mut std::ffi::c_void;
 }
+
+const RTLD_NOW: i32 = 2;
 
 fn with_env<T>(
     f: impl for<'local> FnOnce(&mut JNIEnv<'local>, &JObject<'local>) -> Result<T, String>,
@@ -21,7 +24,18 @@ fn with_env<T>(
         parallax::android::jni::sys::jsize,
         *mut parallax::android::jni::sys::jsize,
     ) -> parallax::android::jni::sys::jint;
-    let sym = unsafe { dlsym(std::ptr::null_mut(), c"JNI_GetCreatedJavaVMs".as_ptr()) };
+    let mut sym = unsafe { dlsym(std::ptr::null_mut(), c"JNI_GetCreatedJavaVMs".as_ptr()) };
+    if sym.is_null() {
+        for lib in [c"libnativehelper.so".as_ptr(), c"libart.so".as_ptr()] {
+            let handle = unsafe { dlopen(lib, RTLD_NOW) };
+            if !handle.is_null() {
+                sym = unsafe { dlsym(handle, c"JNI_GetCreatedJavaVMs".as_ptr()) };
+                if !sym.is_null() {
+                    break;
+                }
+            }
+        }
+    }
     if sym.is_null() {
         return Err("JNI_GetCreatedJavaVMs not found".to_string());
     }
