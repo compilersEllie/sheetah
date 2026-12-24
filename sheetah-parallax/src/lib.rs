@@ -979,13 +979,15 @@ async fn load_tree_files<S: sheetah_model::frontend::NoteStore>(
 ) -> Vec<TreeFile> {
     let mut files = Vec::new();
     for summary in notes.note_summaries().iter() {
-        match notes.note_source(&summary.id).await {
-            Ok(source) => files.push(TreeFile {
-                path: std::path::PathBuf::from("notes").join(format!("{}.md", summary.id.as_str())),
-                content: Some(source),
-            }),
-            Err(error) => log::error!("loading {} for the file tree failed: {error}", summary.id),
-        }
+        let rel = if summary.title.contains('/') {
+            summary.title.trim_end_matches(".md").to_string()
+        } else {
+            format!("{}.md", summary.id.as_str())
+        };
+        files.push(TreeFile {
+            path: std::path::PathBuf::from("notes").join(rel),
+            content: None,
+        });
     }
     // Every table as a CSV file under sheets/, named by table, read with
     // `snapshot_table` so loading never switches the active table. The
@@ -1742,6 +1744,8 @@ async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
         log::error!("restore the last-opened note failed: {error}");
     }
     let files = load_tree_files(&notes, &session).await;
+    let note_count = notes.with_state(|s| s.notes.len());
+    log::info!("sheetah: startup loaded {note_count} notes");
     let first_note = notes
         .with_state(|state| {
             state
@@ -3086,6 +3090,39 @@ impl Demo {
     }
 
     /// Open a Backlinks-row tap on the session worker (see `open_note_by_id`).
+    /// Select a note by its tree label (name or relative path), then open it.
+    fn select_and_open_note(&mut self, name: String, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        let want = name.trim_end_matches(".md").to_string();
+        self.run_on_worker(
+            cx,
+            async move {
+                let id = notes.with_state(|s| {
+                    s.notes
+                        .iter()
+                        .find(|n| {
+                            n.id.as_str() == want
+                                || n.title.trim_end_matches(".md") == want
+                                || n.title.replace('/', " ").trim_end_matches(".md") == want
+                        })
+                        .map(|n| n.id.clone())
+                });
+                if let Some(id) = id {
+                    open_note_by_id(&notes, &id).await;
+                    Some(id.as_str().to_string())
+                } else {
+                    None
+                }
+            },
+            |this, cx, selected| {
+                if let Some(name) = selected {
+                    this.editing_line = None;
+                    this.open_tab(Pane::Note(name), cx);
+                }
+            },
+        );
+    }
+
     fn open_note(&mut self, id: NoteId, cx: &mut Context<Self>) {
         let notes = self.workspace.notes().clone();
         self.run_on_worker(
@@ -5838,7 +5875,7 @@ impl Demo {
                                 content,
                             });
                             match activation_for_label(&label) {
-                                TreeActivation::Note(name) => this.open_tab(Pane::Note(name), cx),
+                                TreeActivation::Note(name) => this.select_and_open_note(name, cx),
                                 TreeActivation::Sheet(name) => {
                                     let id = this
                                         .workspace
