@@ -1893,9 +1893,11 @@ impl Demo {
                 let _ = this.workspace.sync_tables(&backend_name, &st.tables);
                 this.tree_view = TreeView::new(this.workspace.tree());
                 this.refresh_tree(cx);
+                let note_count = this.workspace.notes().with_state(|s| s.notes.len());
+                log::info!("sheetah: notes vault opened, {note_count} notes loaded");
                 this.workspace
                     .spreadsheet()
-                    .set_status("notes vault updated".to_string());
+                    .set_status(format!("notes vault updated ({note_count} notes)"));
                 cx.notify();
             },
         );

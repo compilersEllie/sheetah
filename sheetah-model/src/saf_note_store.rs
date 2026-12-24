@@ -258,13 +258,14 @@ impl NoteStore for SafNoteStore {
                     }
                 }
                 UidStatus::Missing => {
+                    // Avoid rewriting the whole vault on first open; keep uid in-memory.
                     let uid = NoteUid::new();
-                    (uid, ensure_note_uid(&source, &uid), true)
+                    (uid, ensure_note_uid(&source, &uid), false)
                 }
                 UidStatus::Invalid(raw) => {
                     let uid = NoteUid::new();
                     report.push(format!("{}: invalid uid '{raw}', reassigned", doc.name));
-                    (uid, ensure_note_uid(&source, &uid), true)
+                    (uid, ensure_note_uid(&source, &uid), false)
                 }
             };
             if changed && let Err(e) = self.store.write_doc(&doc.uri, &final_source).await {
