@@ -50,6 +50,8 @@ pub struct Settings {
     pub active_workspace: Option<PathBuf>,
     /// Most-recently opened workspace directories, newest first.
     pub recent_workspaces: Vec<PathBuf>,
+    /// Command palette history/favorites.
+    pub command_palette: CommandPaletteSettings,
 }
 
 impl Settings {
@@ -629,6 +631,32 @@ impl BackendConfig {
             }
         }
         Ok(self)
+    }
+}
+
+/// Per-workspace command palette history and favorites.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CommandPaletteSettings {
+    /// Pinned command ids, in pin order.
+    pub pinned: Vec<String>,
+    /// Recently run command ids, most recent first.
+    pub recent: Vec<String>,
+}
+
+impl CommandPaletteSettings {
+    pub fn record_recent(&mut self, id: &str) {
+        self.recent.retain(|existing| existing != id);
+        self.recent.insert(0, id.to_string());
+        self.recent.truncate(20);
+    }
+
+    pub fn toggle_pin(&mut self, id: &str) {
+        if let Some(pos) = self.pinned.iter().position(|existing| existing == id) {
+            self.pinned.remove(pos);
+        } else {
+            self.pinned.push(id.to_string());
+        }
     }
 }
 
