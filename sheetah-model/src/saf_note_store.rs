@@ -167,6 +167,7 @@ pub struct SafNoteStore {
     store: Arc<dyn SafOps>,
     report: Arc<Mutex<Vec<String>>>,
     cache: Mutex<Option<Vec<CachedNote>>>,
+    docs_cache: Mutex<Option<Vec<SafDoc>>>,
 }
 
 impl SafNoteStore {
@@ -176,6 +177,7 @@ impl SafNoteStore {
             store,
             report: Arc::default(),
             cache: Mutex::new(None),
+            docs_cache: Mutex::new(None),
         }
     }
 
@@ -185,6 +187,7 @@ impl SafNoteStore {
             store: Arc::new(MemorySaf::default()),
             report: Arc::default(),
             cache: Mutex::new(None),
+            docs_cache: Mutex::new(None),
         }
     }
 
@@ -195,6 +198,7 @@ impl SafNoteStore {
             store: Arc::new(AndroidSaf),
             report: Arc::default(),
             cache: Mutex::new(None),
+            docs_cache: Mutex::new(None),
         }
     }
 
@@ -205,6 +209,7 @@ impl SafNoteStore {
             store: mem,
             report: Arc::default(),
             cache: Mutex::new(None),
+            docs_cache: Mutex::new(None),
         }
     }
 
@@ -245,8 +250,14 @@ impl NoteStore for SafNoteStore {
             return Ok(cached.into_iter().map(|n| n.summary).collect());
         }
         let previous = self.cache.lock().expect("saf notes cache lock").clone().unwrap_or_default();
-        let mut docs = self.store.list_markdown_docs(&self.tree_uri).await?;
-        docs.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.uri.cmp(&b.uri)));
+        let mut docs = if let Some(docs) = self.docs_cache.lock().expect("saf docs cache lock").clone() {
+            docs
+        } else {
+            let mut docs = self.store.list_markdown_docs(&self.tree_uri).await?;
+            docs.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.uri.cmp(&b.uri)));
+            *self.docs_cache.lock().expect("saf docs cache lock") = Some(docs.clone());
+            docs
+        };
         let mut out = Vec::new();
         for doc in &docs {
             let name = Self::note_name_from_doc(&doc.name);
