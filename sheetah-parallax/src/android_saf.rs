@@ -360,7 +360,7 @@ impl SafOps for AndroidSafBridge {
             let bytes = env.byte_array_from_slice(content.as_bytes()).map_err(|e| e.to_string())?;
             env.call_method(&stream, "write", "([B)V", &[JValue::Object(&bytes)]).map_err(|e| e.to_string())?;
             let _ = env.call_method(&stream, "close", "()V", &[]);
-            Ok(SafDoc { uri, name: display_name.to_string() })
+            Ok(SafDoc { uri, name: display_name.to_string(), path: display_name.to_string() })
         }).map_err(SheetahError::NoteStoreError)
     }
 
@@ -407,7 +407,7 @@ impl SafOps for AndroidSafBridge {
                 let uri = env.call_method(&new_uri, "toString", "()Ljava/lang/String;", &[]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
                 (get_string(env, uri)?, new_display_name.to_string())
             };
-            Ok(SafDoc { uri, name: final_name })
+            Ok(SafDoc { uri, name: final_name.clone(), path: final_name })
         }).map_err(SheetahError::NoteStoreError)
     }
 }
