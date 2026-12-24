@@ -89,6 +89,8 @@ pub enum NotesCommand {
     AcceptWikilinkSuggestion,
     /// Move wikilink autocomplete selection.
     MoveWikilinkSuggestion(i32),
+    /// Select a wikilink autocomplete suggestion by index.
+    SelectWikilinkSuggestion(usize),
 }
 
 /// What a frontend should do after resolving a notes key.

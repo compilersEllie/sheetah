@@ -4765,6 +4765,51 @@ impl Demo {
                 );
             }
         }
+        if let Some(query) = &state.wikilink_query {
+            rows.push(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .child(format!("Wikilink: [[{}]]", query))
+                    .into_any_element(),
+            );
+            for (ix, suggestion) in state.wikilink_suggestions.iter().enumerate() {
+                let selected = ix == state.wikilink_selected;
+                let title = suggestion.title.clone();
+                rows.push(
+                    div()
+                        .id(ElementId::named_usize("wikilink-suggestion", ix))
+                        .px_2()
+                        .py_1()
+                        .bg(if selected {
+                            colors.accent
+                        } else {
+                            colors.surface
+                        })
+                        .text_color(if selected {
+                            colors.accent_foreground
+                        } else {
+                            colors.foreground
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.workspace.notes().select_wikilink_suggestion(ix);
+                            this.workspace.notes().accept_wikilink_suggestion();
+                            cx.notify();
+                        }))
+                        .child(title)
+                        .into_any_element(),
+                );
+            }
+            if state.wikilink_suggestions.is_empty() {
+                rows.push(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .child("No matching notes")
+                        .into_any_element(),
+                );
+            }
+        }
         rows.push(self.notes_trash_section(&state, cx));
         if source.is_empty() {
             if cursor_line == Some(0) {

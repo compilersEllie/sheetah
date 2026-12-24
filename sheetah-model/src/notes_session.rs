@@ -1770,6 +1770,7 @@ impl<S: NoteStore> NotesSession<S> {
             NotesCommand::MoveWikilinkSuggestion(direction) => {
                 self.move_wikilink_suggestion(direction)
             }
+            NotesCommand::SelectWikilinkSuggestion(index) => self.select_wikilink_suggestion(index),
             NotesCommand::BeginTagFilter => self.begin_tag_filter(),
             NotesCommand::SetTagFilterDraft(text) => self.set_tag_filter_draft(text),
             NotesCommand::PushTagFilterChar(ch) => self.push_tag_filter_char(ch),
@@ -1860,6 +1861,12 @@ impl<S: NoteStore> NotesSession<S> {
         let current = state.wikilink_selected.min(len - 1) as i32;
         let next = (current + direction).rem_euclid(len as i32) as usize;
         state.wikilink_selected = next;
+    }
+
+    pub fn select_wikilink_suggestion(&self, index: usize) {
+        let mut state = self.state.lock().expect("notes state lock");
+        let len = state.wikilink_suggestions.len();
+        state.wikilink_selected = if len == 0 { 0 } else { index.min(len - 1) };
     }
 
     pub fn accept_wikilink_suggestion(&self) {

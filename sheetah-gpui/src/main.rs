@@ -4753,6 +4753,13 @@ impl SheetahApp {
                         } else {
                             theme.foreground
                         })
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_hover))
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            this.workspace.notes().select_wikilink_suggestion(ix);
+                            this.workspace.notes().accept_wikilink_suggestion();
+                            cx.notify();
+                        }))
                         .child(title)
                         .into_any_element(),
                 );
