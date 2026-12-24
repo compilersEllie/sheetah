@@ -155,6 +155,17 @@ pub fn tag_filter_script_expected_commands() -> Vec<Command> {
     ]
 }
 
+pub fn tag_filter_cancel_script_keys() -> Vec<Key> {
+    vec![Key::char('t'), Key::char('x'), Key::Escape]
+}
+pub fn tag_filter_cancel_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::BeginTagFilter,
+        Command::InsertText("x".to_string()),
+        Command::Cancel,
+    ]
+}
+
 /// Editing mode key interactions (backspace/deleteforward/commit).
 pub fn editing_keys_script_keys() -> Vec<Key> {
     vec![
@@ -359,6 +370,11 @@ pub fn canonical_scripts() -> Vec<NamedKeyScript> {
             name: "filter_cancel",
             keys: filter_cancel_script_keys(),
             expected_commands: filter_cancel_script_expected_commands(),
+        },
+        NamedKeyScript {
+            name: "tag_filter_cancel",
+            keys: tag_filter_cancel_script_keys(),
+            expected_commands: tag_filter_cancel_script_expected_commands(),
         },
     ]
 }
