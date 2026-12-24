@@ -155,11 +155,18 @@ impl SafOps for AndroidSaf {
     }
 }
 
+#[derive(Clone, Debug)]
+struct CachedNote {
+    uri: String,
+    summary: NoteSummary,
+}
+
 #[derive(Debug)]
 pub struct SafNoteStore {
     tree_uri: String,
     store: Arc<dyn SafOps>,
     report: Arc<Mutex<Vec<String>>>,
+    cache: Mutex<Option<Vec<CachedNote>>>,
 }
 
 impl SafNoteStore {
@@ -168,6 +175,7 @@ impl SafNoteStore {
             tree_uri: tree_uri.into(),
             store,
             report: Arc::default(),
+            cache: Mutex::new(None),
         }
     }
 
@@ -176,6 +184,7 @@ impl SafNoteStore {
             tree_uri: tree_uri.into(),
             store: Arc::new(MemorySaf::default()),
             report: Arc::default(),
+            cache: Mutex::new(None),
         }
     }
 
@@ -185,6 +194,7 @@ impl SafNoteStore {
             tree_uri: tree_uri.into(),
             store: Arc::new(AndroidSaf),
             report: Arc::default(),
+            cache: Mutex::new(None),
         }
     }
 
@@ -194,6 +204,7 @@ impl SafNoteStore {
             tree_uri: tree_uri.into(),
             store: mem,
             report: Arc::default(),
+            cache: Mutex::new(None),
         }
     }
 
@@ -230,12 +241,12 @@ impl SafNoteStore {
 #[async_trait]
 impl NoteStore for SafNoteStore {
     async fn list_notes(&self) -> Result<Vec<NoteSummary>> {
-        // A fresh view of the tree (external edits / other apps).
-        // Clone self state via a read-only scan through a temporary? We need &self.
-        // For &self we can't mutate cache; do a one-shot listing.
+        if let Some(cached) = self.cache.lock().expect("saf notes cache lock").clone() {
+            return Ok(cached.into_iter().map(|n| n.summary).collect());
+        }
         let mut docs = self.store.list_markdown_docs(&self.tree_uri).await?;
         docs.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.uri.cmp(&b.uri)));
-        let mut by_uid: BTreeMap<NoteUid, NoteSummary> = BTreeMap::new();
+        let mut by_uid: BTreeMap<NoteUid, CachedNote> = BTreeMap::new();
         let mut report = Vec::new();
         for doc in &docs {
             let source = match self.store.read_doc(&doc.uri).await {
@@ -258,14 +269,13 @@ impl NoteStore for SafNoteStore {
                     }
                 }
                 UidStatus::Missing => {
-                    // Avoid rewriting the whole vault on first open; keep uid in-memory.
                     let uid = NoteUid::new();
-                    (uid, ensure_note_uid(&source, &uid), false)
+                    (uid, ensure_note_uid(&source, &uid), true)
                 }
                 UidStatus::Invalid(raw) => {
                     let uid = NoteUid::new();
                     report.push(format!("{}: invalid uid '{raw}', reassigned", doc.name));
-                    (uid, ensure_note_uid(&source, &uid), false)
+                    (uid, ensure_note_uid(&source, &uid), true)
                 }
             };
             if changed && let Err(e) = self.store.write_doc(&doc.uri, &final_source).await {
@@ -279,39 +289,36 @@ impl NoteStore for SafNoteStore {
                 }
             };
             parsed.bind_uid(uid);
-            by_uid.insert(uid, parsed.summary());
+            by_uid.insert(uid, CachedNote { uri: doc.uri.clone(), summary: parsed.summary() });
         }
         *self.report.lock().expect("saf notes report lock") = report;
         let mut out: Vec<_> = by_uid.into_values().collect();
         out.sort_by(|l, r| {
-            l.id.name
-                .cmp(&r.id.name)
-                .then_with(|| l.id.uid.cmp(&r.id.uid))
+            l.summary.id.name
+                .cmp(&r.summary.id.name)
+                .then_with(|| l.summary.id.uid.cmp(&r.summary.id.uid))
         });
-        Ok(out)
+        *self.cache.lock().expect("saf notes cache lock") = Some(out.clone());
+        Ok(out.into_iter().map(|n| n.summary).collect())
     }
 
     async fn get_note(&self, uid: &NoteUid) -> Result<ParsedNote> {
-        // Read from tree by scanning (stateless-safe).
-        let docs = self.store.list_markdown_docs(&self.tree_uri).await?;
-        for doc in docs {
-            let source = self.store.read_doc(&doc.uri).await?;
-            let name = Self::note_name_from_doc(&doc.name);
-            let status = frontmatter_uid_status(&source);
-            let found_uid = match status {
-                UidStatus::Present(u) => u,
-                UidStatus::Missing | UidStatus::Invalid(_) => continue,
-            };
-            if &found_uid == uid {
-                let mut parsed = parse_note(&name, &source)?;
-                parsed.bind_uid(*uid);
-                return Ok(parsed);
-            }
+        if self.cache.lock().expect("saf notes cache lock").is_none() {
+            let _ = self.list_notes().await?;
         }
-        Err(SheetahError::NoteNotFound(*uid))
+        let cached = self.cache.lock().expect("saf notes cache lock").clone().unwrap_or_default();
+        let entry = cached
+            .iter()
+            .find(|n| &n.summary.id.uid == uid)
+            .ok_or(SheetahError::NoteNotFound(*uid))?;
+        let source = self.store.read_doc(&entry.uri).await?;
+        let mut parsed = parse_note(entry.summary.id.as_str(), &source)?;
+        parsed.bind_uid(*uid);
+        Ok(parsed)
     }
 
     async fn put_note(&mut self, id: &NoteId, source: String) -> Result<ParsedNote> {
+        *self.cache.lock().expect("saf notes cache lock") = None;
         let ensured = ensure_note_uid(&source, &id.uid);
         let mut parsed = parse_note(id.as_str(), &ensured)?;
         parsed.bind_uid(id.uid);
@@ -369,6 +376,7 @@ impl NoteStore for SafNoteStore {
         &mut self,
         uid: &NoteUid,
     ) -> Result<Option<crate::note_store::TrashedNote>> {
+        *self.cache.lock().expect("saf notes cache lock") = None;
         let docs = self.store.list_markdown_docs(&self.tree_uri).await?;
         for doc in docs {
             let src = match self.store.read_doc(&doc.uri).await {
