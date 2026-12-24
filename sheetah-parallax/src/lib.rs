@@ -1357,9 +1357,9 @@ struct Demo {
     /// thread/runtime in submission order; `cx.spawn` only awaits results.
     worker: SessionWorker,
     /// Palette LRU: recently run entry ids, most-recent first (capped).
-    recent_commands: Vec<&'static str>,
+    recent_commands: Vec<String>,
     /// Palette pins, in pin order; always listed before recent entries.
-    pinned_commands: Vec<&'static str>,
+    pinned_commands: Vec<String>,
     /// The vault tree loaded from the sessions, and the file opened from it.
     tree: Vec<FileNode>,
     selected: Option<SelectedFile>,
@@ -3266,6 +3266,25 @@ impl Demo {
     }
 
     /// Run palette entry `ix`, remembering it in the recent-commands LRU.
+    fn persist_palette_history(&self) {
+        let pinned = self.pinned_commands.clone();
+        let recent = self.recent_commands.clone();
+        let workspace = self.persistent_dir.clone();
+        std::thread::spawn(move || {
+            if let Some(dir) = workspace {
+                let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |s| {
+                    s.command_palette.pinned = pinned.clone();
+                    s.command_palette.recent = recent.clone();
+                });
+            } else {
+                sheetah_model::Settings::update_global(|s| {
+                    s.command_palette.pinned = pinned;
+                    s.command_palette.recent = recent;
+                });
+            }
+        });
+    }
+
     fn run_palette_ix(&mut self, ix: usize, cx: &mut Context<Self>) {
         let id = self.workspace.spreadsheet().with_state(|state| {
             state
@@ -5562,7 +5581,7 @@ impl Demo {
                     let entry = &palette.entries[ix];
                     let label = entry.label;
                     let id = entry.id;
-                    let is_pinned = self.pinned_commands.contains(&id);
+                    let is_pinned = self.pinned_commands.iter().any(|p| p == id);
                     rows.push(
                         div()
                             .flex()
@@ -5591,6 +5610,7 @@ impl Demo {
                                     .id(ElementId::named_usize("palette-pin", ix))
                                     .on_click(cx.listener(move |this, _, _window, cx| {
                                         toggle_pin(&mut this.pinned_commands, id);
+                                        this.persist_palette_history();
                                         cx.notify();
                                     })),
                             )
@@ -9066,12 +9086,9 @@ mod tests {
                         sheetah_model::frontend::KeyModifiers::default(),
                     )
                 });
-                let outcome = match &command {
-                    Some(command) => Some(
-                        pollster::block_on(session.dispatch(command.clone())).expect("dispatch"),
-                    ),
-                    None => None,
-                };
+                let outcome = command.as_ref().map(|command| {
+                    pollster::block_on(session.dispatch(command.clone())).expect("dispatch")
+                });
                 trace.push(sheetah_conformance::key_script::KeyStepTrace {
                     key: translated,
                     command,

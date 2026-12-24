@@ -73,8 +73,8 @@ struct SheetahApp {
     replace_focus: ReplaceField,
     /// Palette pin/recent ordering state, shared semantics with Parallax via the
     /// model presentation helpers (pinned first, then MRU, for an empty query).
-    pinned_commands: Vec<&'static str>,
-    recent_commands: Vec<&'static str>,
+    pinned_commands: Vec<String>,
+    recent_commands: Vec<String>,
     table_trash: Vec<sheetah_model::frontend::TrashedTable>,
     table_trash_selected: usize,
     /// Uid of the selected note as last recorded in the global settings
@@ -170,6 +170,8 @@ impl SheetahApp {
         let vault_root = notes_root.clone();
         let last_recorded_note = settings.notes.last_opened.clone();
         let note_store_kind = settings.notes.store;
+        let pinned_commands = settings.command_palette.pinned.clone();
+        let recent_commands = settings.command_palette.recent.clone();
         let spreadsheet = sheetah_model::frontend::local_at(database_path.clone());
         let notes = sheetah_model::frontend::notes_for(
             note_store_kind,
@@ -193,8 +195,8 @@ impl SheetahApp {
             column_dropdown_open: false,
             dialog_notice: None,
             replace_focus: ReplaceField::Query,
-            pinned_commands: Vec::new(),
-            recent_commands: Vec::new(),
+            pinned_commands,
+            recent_commands,
             table_trash: Vec::new(),
             table_trash_selected: 0,
             last_recorded_note,
@@ -305,6 +307,29 @@ impl SheetahApp {
     }
 
     /// Open the Settings page as a tab.
+    fn persist_palette_history(&self) {
+        let pinned = self.pinned_commands.clone();
+        let recent = self.recent_commands.clone();
+        let workspace = self
+            .settings
+            .active_workspace
+            .clone()
+            .or_else(|| Some(self.settings.workspace_dir()));
+        std::thread::spawn(move || {
+            if let Some(dir) = workspace {
+                let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |s| {
+                    s.command_palette.pinned = pinned.clone();
+                    s.command_palette.recent = recent.clone();
+                });
+            } else {
+                sheetah_model::Settings::update_global(|s| {
+                    s.command_palette.pinned = pinned;
+                    s.command_palette.recent = recent;
+                });
+            }
+        });
+    }
+
     fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.view = AppView::Settings;
         open_or_activate_tab(&mut self.tabs, &mut self.active_tab, OpenTab::Settings);
@@ -3981,7 +4006,7 @@ impl SheetahApp {
                     for index in ordered {
                         let entry = &palette.entries[index];
                         let entry_id = entry.id;
-                        let is_pinned = self.pinned_commands.contains(&entry_id);
+                        let is_pinned = self.pinned_commands.iter().any(|id| id == entry_id);
                         let mut row = div()
                             .id(format!("command-{}", entry.id))
                             .flex()
@@ -4007,6 +4032,7 @@ impl SheetahApp {
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                                         toggle_pin(&mut this.pinned_commands, entry_id);
+                                        this.persist_palette_history();
                                         cx.notify();
                                     }))
                                     .child(if is_pinned { "★" } else { "☆" }),
