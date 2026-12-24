@@ -169,6 +169,25 @@ impl TextSearchIndex {
         Ok(hits)
     }
 
+    /// Documents containing `needle`, verified only within `candidates`
+    /// (a subset of indexed ids). Candidates still pass verification, so
+    /// this narrows a previous result set cheaply.
+    pub fn find_literal_within(&self, needle: &str, candidates: &[u64]) -> Vec<u64> {
+        let needle_chars = lowered_chars(needle);
+        let mut hits: Vec<u64> = candidates
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.lowered
+                    .get(id)
+                    .is_some_and(|chars| contains_chars(chars, &needle_chars))
+            })
+            .collect();
+        hits.sort_unstable();
+        hits.dedup();
+        hits
+    }
+
     /// Run a parsed [`SearchQuery`]: ids of matching documents, sorted.
     pub fn find(&self, query: &SearchQuery) -> Result<Vec<u64>, String> {
         match query {

@@ -235,7 +235,6 @@ impl SafNoteStore {
     fn display_name_for(id: &NoteId) -> String {
         format!("{}.md", id.as_str())
     }
-
 }
 
 #[async_trait]
@@ -244,8 +243,14 @@ impl NoteStore for SafNoteStore {
         if let Some(cached) = self.cache.lock().expect("saf notes cache lock").clone() {
             return Ok(cached.into_iter().map(|n| n.summary).collect());
         }
-        let previous = self.cache.lock().expect("saf notes cache lock").clone().unwrap_or_default();
-        let mut docs = if let Some(docs) = self.docs_cache.lock().expect("saf docs cache lock").clone() {
+        let previous = self
+            .cache
+            .lock()
+            .expect("saf notes cache lock")
+            .clone()
+            .unwrap_or_default();
+        let docs = if let Some(docs) = self.docs_cache.lock().expect("saf docs cache lock").clone()
+        {
             docs
         } else {
             let mut docs = self.store.list_markdown_docs(&self.tree_uri).await?;
@@ -256,7 +261,11 @@ impl NoteStore for SafNoteStore {
         let mut out = Vec::new();
         for doc in &docs {
             let name = Self::note_name_from_doc(&doc.name);
-            let rel = doc.path.strip_suffix(".md").or_else(|| doc.path.strip_suffix(".MD")).unwrap_or(&doc.path);
+            let rel = doc
+                .path
+                .strip_suffix(".md")
+                .or_else(|| doc.path.strip_suffix(".MD"))
+                .unwrap_or(&doc.path);
             let uid = previous
                 .iter()
                 .find(|n| n.uri == doc.uri)
@@ -265,7 +274,16 @@ impl NoteStore for SafNoteStore {
             let id = match NoteId::new(uid, &name) {
                 Ok(id) => id,
                 Err(_) => {
-                    let safe = name.chars().map(|c| if c.is_alphanumeric() || c=='-' || c=='_' || c==' ' { c } else { '-' }).collect::<String>();
+                    let safe = name
+                        .chars()
+                        .map(|c| {
+                            if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
+                                c
+                            } else {
+                                '-'
+                            }
+                        })
+                        .collect::<String>();
                     match NoteId::new(uid, &safe) {
                         Ok(id) => id,
                         Err(_) => continue,
@@ -290,7 +308,12 @@ impl NoteStore for SafNoteStore {
         if self.cache.lock().expect("saf notes cache lock").is_none() {
             let _ = self.list_notes().await?;
         }
-        let cached = self.cache.lock().expect("saf notes cache lock").clone().unwrap_or_default();
+        let cached = self
+            .cache
+            .lock()
+            .expect("saf notes cache lock")
+            .clone()
+            .unwrap_or_default();
         let entry = cached
             .iter()
             .find(|n| &n.summary.id.uid == uid)
@@ -362,7 +385,10 @@ impl NoteStore for SafNoteStore {
             let entry = CachedNote {
                 uri: created.uri.clone(),
                 summary: NoteSummary {
-                    id: NoteId { uid, name: name.clone().into() },
+                    id: NoteId {
+                        uid,
+                        name: name.clone().into(),
+                    },
                     title: name,
                     tags: Vec::new(),
                     aliases: Vec::new(),
@@ -398,11 +424,9 @@ impl NoteStore for SafNoteStore {
         self.store.remove_doc(&uri).await?;
         // Drop the entry from the in-memory index; the background index
         // pass rebuilds on next refresh.
-        self.cache
-            .lock()
-            .expect("saf notes cache lock")
-            .as_mut()
-            .map(|c| c.retain(|n| n.summary.id.uid != *uid));
+        if let Some(c) = self.cache.lock().expect("saf notes cache lock").as_mut() {
+            c.retain(|n| n.summary.id.uid != *uid);
+        }
         Ok(None)
     }
 
@@ -553,7 +577,6 @@ mod tests {
         store.remove_note(&a.id.uid).await.unwrap();
         assert!(store.get_note(&a.id.uid).await.is_err());
     }
-
 
     #[tokio::test]
     async fn missing_uid_is_adopted() {

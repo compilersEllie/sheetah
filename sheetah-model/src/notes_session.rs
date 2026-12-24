@@ -13,7 +13,9 @@ use crate::note::{
     normalize_note_id, resolve_media_path, retitle_source, rewrite_note_links,
     set_frontmatter_property,
 };
-use crate::note_search::{SearchHit, body_hits_from_index, unified_search_hits};
+use crate::note_search::{
+    SearchHit, body_hits_for_doc_ids, body_hits_from_index, unified_search_hits,
+};
 use crate::note_store::NoteStore;
 use crate::search_index::{SearchQuery, TextSearchIndex, parse_search_query};
 use crate::session::error_status;
@@ -411,6 +413,10 @@ pub struct NotesSession<S: NoteStore> {
 struct SearchCache {
     index: crate::search_index::TextSearchIndex,
     summaries: Vec<NoteSummary>,
+    /// The last literal query and its matching doc positions, so a query
+    /// that extends it (typing more characters) narrows within the previous
+    /// hits instead of re-verifying the whole corpus.
+    last_literal: Option<(String, Vec<u64>)>,
 }
 
 /// A deleted note kept for undo/redo: its identity and full source at deletion.
@@ -821,6 +827,7 @@ impl<S: NoteStore> NotesSession<S> {
                         *search_cache.lock().expect("search cache lock") = Some(SearchCache {
                             index,
                             summaries: notes.clone(),
+                            last_literal: None,
                         });
                         hits
                     };
@@ -1522,11 +1529,53 @@ impl<S: NoteStore> NotesSession<S> {
             *cache = Some(SearchCache {
                 index,
                 summaries: summaries.to_vec(),
+                last_literal: None,
             });
         }
-        let cache = self.search_cache.lock().expect("search cache lock");
-        let cache = cache.as_ref().expect("cache just built or verified");
-        Ok(body_hits_from_index(query, &cache.summaries, &cache.index))
+        // Incremental narrowing: a literal query that extends the previous
+        // literal query only matches a subset of the previous hits, so
+        // verify within them instead of re-scanning the whole corpus.
+        if let SearchQuery::Literal(needle) = query {
+            let narrowed: Option<Vec<u64>> = {
+                let cache = self.search_cache.lock().expect("search cache lock");
+                cache.as_ref().and_then(|cache| {
+                    cache.last_literal.as_ref().and_then(|(prev, prev_ids)| {
+                        (needle.len() > prev.len() && needle.starts_with(prev.as_str()))
+                            .then(|| cache.index.find_literal_within(needle, prev_ids))
+                    })
+                })
+            };
+            if let Some(ids) = narrowed {
+                let summaries;
+                {
+                    let mut cache = self.search_cache.lock().expect("search cache lock");
+                    let Some(cache) = cache.as_mut() else {
+                        return Ok(Vec::new());
+                    };
+                    cache.last_literal = Some((needle.to_string(), ids.clone()));
+                    summaries = cache.summaries.clone();
+                }
+                let cache = self.search_cache.lock().expect("search cache lock");
+                let cache = cache.as_ref().expect("cache just built or verified");
+                return Ok(body_hits_for_doc_ids(query, &summaries, &cache.index, &ids));
+            }
+        }
+        let mut cache = self.search_cache.lock().expect("search cache lock");
+        let Some(cache) = cache.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let ids = match query {
+            SearchQuery::Literal(needle) => cache.index.find_literal(needle),
+            SearchQuery::Regex(pattern) => cache
+                .index
+                .find_regex(pattern)
+                .map_err(SheetahError::NoteStoreError)?,
+        };
+        if let SearchQuery::Literal(needle) = query {
+            cache.last_literal = Some((needle.to_string(), ids.clone()));
+        }
+        let summaries = cache.summaries.clone();
+        Ok(body_hits_for_doc_ids(query, &summaries, &cache.index, &ids))
     }
 
     /// Build the body-search index eagerly (background indexing), reporting
@@ -1557,6 +1606,7 @@ impl<S: NoteStore> NotesSession<S> {
         *cache = Some(SearchCache {
             index,
             summaries: notes,
+            last_literal: None,
         });
         Ok(())
     }
@@ -1618,12 +1668,28 @@ impl<S: NoteStore> NotesSession<S> {
             }
             (state.search_query.clone(), state.notes.clone())
         };
+        // Coalesce keystrokes: the worker runs queued searches in order, so
+        // by the time this job runs the query may already have moved on.
+        // Dropping superseded jobs keeps typing on a large vault cheap.
+        {
+            let state = self.state.lock().expect("notes state lock");
+            if state.search_mode.is_none() || state.search_query != query {
+                return Ok(());
+            }
+        }
         let parsed_query = parse_search_query(&query);
         let body_hits = if query.trim().is_empty() {
             Vec::new()
         } else {
             self.search_body_hits(&parsed_query, &notes).await?
         };
+        // Superseded while computing: drop instead of applying stale hits.
+        {
+            let state = self.state.lock().expect("notes state lock");
+            if state.search_query != query {
+                return Ok(());
+            }
+        }
         let results = match &parsed_query {
             SearchQuery::Regex(_) => body_hits,
             SearchQuery::Literal(_) => unified_search_hits(&query, &notes, &body_hits),

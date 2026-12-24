@@ -740,7 +740,7 @@ impl FileNoteStore {
         }
         // Metadata stats are independent; issue them concurrently instead
         // of one round-trip per file on this per-call hot path.
-        let metadatas = futures::future::join_all(md_paths.iter().map(|path| tokio::fs::metadata(path))).await;
+        let metadatas = futures::future::join_all(md_paths.iter().map(tokio::fs::metadata)).await;
         let mut files = BTreeMap::new();
         for (path, metadata) in md_paths.into_iter().zip(metadatas) {
             let metadata = metadata.map_err(store_error)?;
