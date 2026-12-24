@@ -986,7 +986,7 @@ async fn load_tree_files<S: sheetah_model::frontend::NoteStore>(
         };
         files.push(TreeFile {
             path: std::path::PathBuf::from("notes").join(rel),
-            content: None,
+            content: Some(String::new()),
         });
     }
     // Every table as a CSV file under sheets/, named by table, read with
@@ -3101,9 +3101,10 @@ impl Demo {
                     s.notes
                         .iter()
                         .find(|n| {
+                            let title = n.title.trim_end_matches(".md");
                             n.id.as_str() == want
-                                || n.title.trim_end_matches(".md") == want
-                                || n.title.replace('/', " ").trim_end_matches(".md") == want
+                                || title == want
+                                || title.rsplit('/').next() == Some(want.as_str())
                         })
                         .map(|n| n.id.clone())
                 });
