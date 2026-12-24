@@ -5956,14 +5956,6 @@ impl Demo {
                             })),
                     ),
             )
-            .child({
-                let status = self.workspace.spreadsheet().state().status.clone();
-                if status.contains("Indexing") {
-                    div().text_xs().text_color(cx.theme().colors.muted_foreground).child(status).into_any_element()
-                } else {
-                    div().into_any_element()
-                }
-            })
             .when(matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))), |panel| {
                 let (bookmarked, pinned) = self.workspace.notes().with_state(|state| {
                     state
@@ -7552,19 +7544,31 @@ impl Render for Demo {
                                         cx.notify();
                                     })),
                             )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(colors.muted_foreground)
-                                    .overflow_hidden()
-                                    .child(if note_active {
+                            .child({
+                                let status = self.workspace.spreadsheet().state().status.clone();
+                                let label = if status.is_empty() {
+                                    if note_active {
                                         let source = self.workspace.notes().state().displayed_source().to_string();
                                         let (chars, line_count) = note_counts(&source);
                                         format!("{chars} chars · {line_count} lines")
                                     } else {
                                         String::new()
-                                    }),
-                            ),
+                                    }
+                                } else {
+                                    status
+                                };
+                                div()
+                                    .id("status-line")
+                                    .text_sm()
+                                    .text_color(colors.muted_foreground)
+                                    .overflow_hidden()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.workspace.spreadsheet().set_status(String::new());
+                                        cx.notify();
+                                    }))
+                                    .child(label)
+                            }),
                     )
                     // Right: new + commands.
                     .child(
