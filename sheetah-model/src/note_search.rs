@@ -19,6 +19,60 @@ pub struct SearchHit {
     pub line: usize,
 }
 
+/// Where a global search hit came from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GlobalHitSource {
+    Note,
+    Table,
+}
+
+/// One row in the unified global search surface.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GlobalSearchHit {
+    pub source: GlobalHitSource,
+    pub title: String,
+    pub detail: String,
+    pub note_id: Option<NoteId>,
+    pub table_id: Option<crate::table::TableId>,
+    pub row: Option<u32>,
+    pub column: Option<u32>,
+    pub line: usize,
+}
+
+impl GlobalSearchHit {
+    pub fn from_note(hit: SearchHit) -> Self {
+        Self {
+            source: GlobalHitSource::Note,
+            title: hit.title,
+            detail: hit.detail,
+            note_id: Some(hit.id),
+            table_id: None,
+            row: None,
+            column: None,
+            line: hit.line,
+        }
+    }
+
+    pub fn from_cell(
+        table_id: crate::table::TableId,
+        table_name: &str,
+        column: u32,
+        row: u32,
+        value: &str,
+    ) -> Self {
+        Self {
+            source: GlobalHitSource::Table,
+            title: table_name.to_string(),
+            detail: format!("R{}C{}: {}", row + 1, column + 1, value),
+            note_id: None,
+            table_id: Some(table_id),
+            row: Some(row),
+            column: Some(column),
+            line: 0,
+        }
+    }
+}
+
 /// Characters of context kept on each side of a full-text match.
 const SNIPPET_CONTEXT: usize = 32;
 

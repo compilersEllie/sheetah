@@ -120,6 +120,52 @@ impl<N: NoteStore> WorkspaceSession<N> {
         }
     }
 
+    /// Unified global search across notes and the active table's visible cells.
+    pub async fn global_search(
+        &self,
+        query: &str,
+    ) -> Result<Vec<crate::note_search::GlobalSearchHit>> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut hits: Vec<crate::note_search::GlobalSearchHit> = self
+            .notes
+            .global_search_hits(query)
+            .await?
+            .into_iter()
+            .map(crate::note_search::GlobalSearchHit::from_note)
+            .collect();
+
+        let state = self.spreadsheet.state();
+        let table_name = state
+            .table_id
+            .and_then(|id| state.tables.iter().find(|t| t.id == id))
+            .map(|t| t.name.clone())
+            .unwrap_or_else(|| "Table".to_string());
+        let table_id = state.table_id;
+        if let Some(table_id) = table_id {
+            let needle = query.to_lowercase();
+            for (row, row_cells) in state.cells.iter().enumerate() {
+                for (column, value) in row_cells.iter().enumerate() {
+                    if value.to_lowercase().contains(&needle) {
+                        hits.push(crate::note_search::GlobalSearchHit::from_cell(
+                            table_id,
+                            &table_name,
+                            column as u32,
+                            row as u32,
+                            value,
+                        ));
+                        if hits.len() >= 200 {
+                            return Ok(hits);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(hits)
+    }
+
     /// Reconcile the local backend's tables into the tree and queue the delta for the UI.
     pub fn sync_tables(&mut self, backend: &str, tables: &[TableSummary]) -> Result<()> {
         let delta = self.tree.sync_tables(backend, tables)?;

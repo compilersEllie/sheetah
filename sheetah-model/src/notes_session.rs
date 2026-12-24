@@ -1492,6 +1492,22 @@ impl<S: NoteStore> NotesSession<S> {
     /// Body hits for `query` from the cached index, building it from the
     /// store on first use (or when the loaded summaries have changed).
     /// Keystrokes after the build touch no store IO and no re-indexing.
+    /// Search note titles/aliases/tags and bodies for a global search surface.
+    pub async fn global_search_hits(&self, query: &str) -> Result<Vec<SearchHit>> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let notes = self.note_summaries();
+        let parsed_query = parse_search_query(query);
+        let body_hits = self.search_body_hits(&parsed_query, &notes).await?;
+        let results = match &parsed_query {
+            SearchQuery::Regex(_) => body_hits,
+            SearchQuery::Literal(_) => unified_search_hits(query, &notes, &body_hits),
+        };
+        Ok(results)
+    }
+
     async fn search_body_hits(
         &self,
         query: &SearchQuery,

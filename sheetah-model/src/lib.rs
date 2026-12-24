@@ -15,6 +15,7 @@ mod command_context_test;
 mod command_test;
 
 pub use command::{AppCommand, PaletteView, ShortcutRef, shortcut_reference};
+pub use note_search::{GlobalHitSource, GlobalSearchHit, SearchHit};
 pub use settings::{
     BindingId, BindingRow, GridBindingId, Keybindings, NotesBindingId, Settings, SettingsAction,
     SettingsCommand, SettingsScope, SettingsUndoHistory,
