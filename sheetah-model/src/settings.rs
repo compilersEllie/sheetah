@@ -285,31 +285,7 @@ pub struct BackendConfig {
     pub cache: Option<CacheConfig>,
 }
 
-/// Non-secret connection details for a remote backend. Credentials are external
-/// to the workspace config: the config names where to read them, it does not
-/// contain them.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RemoteConnectionConfig {
-    pub host: String,
-    #[serde(default = "default_postgres_port")]
-    pub port: u16,
-    pub database: String,
-    pub user: String,
-    /// Name of the environment variable holding the password/secret.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub password_env: Option<String>,
-    /// TLS/SSL mode name (backend-specific; e.g. Postgres `prefer`/`require`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ssl_mode: Option<String>,
-    /// Free-form backend-specific parameters (no secrets).
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub params: std::collections::BTreeMap<String, String>,
-}
-
-fn default_postgres_port() -> u16 {
-    5432
-}
+pub use crate::backend::RemoteConnectionConfig;
 
 impl RemoteConnectionConfig {
     /// Validate that the connection config contains no inline secrets.
@@ -632,6 +608,28 @@ impl BackendConfig {
         }
         Ok(self)
     }
+
+    /// For a remote+cached backend, return the local SQLite cache backend config
+    /// that should be mounted as the workspace's working backend. The original
+    /// remote config remains the source of truth for sync metadata.
+    pub fn mounted_cache_backend_config(&self) -> Result<Option<Self>> {
+        if !self.is_remote() {
+            return Ok(None);
+        }
+        self.validate()?;
+        let path = self
+            .resolved_cache_path()
+            .unwrap_or_else(|| self.default_cache_path());
+        Ok(Some(Self {
+            name: self.name.clone(),
+            kind: "sqlite".to_string(),
+            version: self.version.clone(),
+            relative_path: path,
+            connection: None,
+            sync: None,
+            cache: None,
+        }))
+    }
 }
 
 /// Per-workspace command palette history and favorites.
@@ -682,6 +680,22 @@ impl Default for WorkspaceConfig {
 }
 
 impl WorkspaceConfig {
+    /// Validate workspace config invariants (backend names unique, remote
+    /// backends have required cache/connection config, 0..N backends allowed).
+    pub fn validate(&self) -> Result<()> {
+        let mut names = std::collections::BTreeSet::new();
+        for backend in &self.backends {
+            if !names.insert(backend.name.clone()) {
+                return Err(settings_error(format!(
+                    "duplicate backend name '{}'",
+                    backend.name
+                )));
+            }
+            backend.validate()?;
+        }
+        Ok(())
+    }
+
     /// Path of the workspace config (relative to the working directory).
     pub fn path() -> PathBuf {
         PathBuf::from(WORKSPACE_CONFIG_FILE)
@@ -696,8 +710,10 @@ impl WorkspaceConfig {
                 path.display()
             ))
         })?;
-        serde_json::from_str(&source)
-            .map_err(|error| settings_error(format!("{}: {error}", path.display())))
+        let config: Self = serde_json::from_str(&source)
+            .map_err(|error| settings_error(format!("{}: {error}", path.display())))?;
+        config.validate()?;
+        Ok(config)
     }
 
     /// Load the workspace config at `path`, or the local default when the file

@@ -3,7 +3,6 @@ use crate::editor::{Index, Pos, View};
 use crate::error::{Result, SheetahError};
 use crate::schema::{ColumnKind, ColumnSchema, SchemaSource, infer_column, is_blank, is_formula};
 use crate::shape::{FieldId, FieldInfo};
-use crate::sync::{BackendSnapshot, ReplicationSync, SyncReport};
 use crate::table::{Table, TableId, TableName};
 use crate::tags::{TagSummary, TaggedItem, normalize_tag};
 use crate::value::ValueInfo;
@@ -821,17 +820,20 @@ impl Backend for InMemoryBackend {
     }
 }
 
-#[cfg(test)]
-#[path = "in_memory_test.rs"]
-mod tests;
-
 #[async_trait]
-impl ReplicationSync for InMemoryBackend {
-    async fn export_snapshot(&self) -> Result<BackendSnapshot> {
+impl crate::sync::ReplicationSync for InMemoryBackend {
+    async fn export_snapshot(&self) -> Result<crate::sync::BackendSnapshot> {
         crate::sync::export_backend_snapshot(self).await
     }
 
-    async fn import_snapshot(&mut self, snapshot: BackendSnapshot) -> Result<SyncReport> {
+    async fn import_snapshot(
+        &mut self,
+        snapshot: crate::sync::BackendSnapshot,
+    ) -> Result<crate::sync::SyncReport> {
         crate::cached_remote::apply_snapshot_keep_both(self, snapshot).await
     }
 }
+
+#[cfg(test)]
+#[path = "in_memory_test.rs"]
+mod tests;

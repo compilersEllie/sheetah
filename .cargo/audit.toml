@@ -9,4 +9,17 @@ ignore = [
     "RUSTSEC-2026-0371", # zbus_names: via atspi -> gpui-fast-linux
     "RUSTSEC-2026-0370", # zvariant: via zbus -> atspi -> gpui-fast-linux
     "RUSTSEC-2026-0372", # zvariant_derive: via zvariant
+    # zip 8.6.0: via pg-embed (dev-dependency, feature-gated real-Postgres
+    # integration test only; never shipped, not even compiled in CI).
+    # pg-embed 1.0.0 pins zip ^8 with no fixed release; these advisories are
+    # all extract()-family issues pg-embed does not reach (it only reads
+    # entry bytes from the zonky Maven JAR). Remove when pg-embed updates.
+    "RUSTSEC-2026-0367", # zip: SUID/SGID bits preserved during extraction
+    "RUSTSEC-2026-0368", # zip: extract() symlinks outside destination
+    "RUSTSEC-2026-0369", # zip: extract() applies Unix permissions via symlinks
+    "RUSTSEC-2026-0429", # zip: extract() aborts on large symlink entry
+    "RUSTSEC-2026-0545", # zip: AES entries returned without auth check
+    "RUSTSEC-2026-0546", # zip: extract() writes outside via absolute symlinks
+    "RUSTSEC-2026-0547", # zip: legacy decoders preallocate declared size
+    "RUSTSEC-2026-0548", # zip: local-header names can differ from central dir
 ]
