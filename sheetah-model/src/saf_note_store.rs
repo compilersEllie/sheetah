@@ -255,10 +255,20 @@ impl NoteStore for SafNoteStore {
                 .find(|n| n.uri == doc.uri)
                 .map(|n| n.summary.id.uid)
                 .unwrap_or_else(NoteUid::new);
+            let id = match NoteId::new(uid, &name) {
+                Ok(id) => id,
+                Err(_) => {
+                    let safe = name.chars().map(|c| if c.is_alphanumeric() || c=='-' || c=='_' || c==' ' { c } else { '-' }).collect::<String>();
+                    match NoteId::new(uid, &safe) {
+                        Ok(id) => id,
+                        Err(_) => continue,
+                    }
+                }
+            };
             out.push(CachedNote {
                 uri: doc.uri.clone(),
                 summary: NoteSummary {
-                    id: NoteId { uid, name: name.clone().into() },
+                    id,
                     title: name,
                     tags: Vec::new(),
                     aliases: Vec::new(),
@@ -544,6 +554,7 @@ mod tests {
         store.remove_note(&a.id.uid).await.unwrap();
         assert!(store.get_note(&a.id.uid).await.is_err());
     }
+
 
     #[tokio::test]
     async fn missing_uid_is_adopted() {
