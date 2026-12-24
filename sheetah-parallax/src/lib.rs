@@ -1909,9 +1909,25 @@ impl Demo {
                 this.sync_note_tab_to_selection(cx);
                 let note_count = this.workspace.notes().with_state(|s| s.notes.len());
                 log::info!("sheetah: notes vault opened, {note_count} notes loaded");
-                this.workspace
-                    .spreadsheet()
-                    .set_status(format!("notes vault updated ({note_count} notes)"));
+                // Background index pass: read bodies once so search and link
+                // opens are index-only afterwards. Progress reports to the
+                // status line while it runs.
+                let notes = this.workspace.notes().clone();
+                let session = this.workspace.spreadsheet().clone();
+                let session_done = this.workspace.spreadsheet().clone();
+                this.run_on_worker(
+                    cx,
+                    async move {
+                        let progress = move |done: usize, total: usize| {
+                            session.set_status(format!(
+                                "Indexing notes… {done}/{total}"
+                            ));
+                        };
+                        let _ = notes.warm_search_index(&progress).await;
+                        session_done.set_status(format!("notes vault updated ({note_count} notes)"));
+                    },
+                    |_this, _cx, ()| {},
+                );
                 cx.notify();
             },
         );

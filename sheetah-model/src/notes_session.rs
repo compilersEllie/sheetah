@@ -1529,6 +1529,38 @@ impl<S: NoteStore> NotesSession<S> {
         Ok(body_hits_from_index(query, &cache.summaries, &cache.index))
     }
 
+    /// Build the body-search index eagerly (background indexing), reporting
+    /// progress as `(done, total)` so frontends can show a progress bar.
+    /// Reading every body once here makes later searches index-only.
+    pub async fn warm_search_index(
+        &self,
+        progress: &(dyn Fn(usize, usize) + Send + Sync),
+    ) -> Result<()> {
+        let notes = {
+            let state = self.state.lock().expect("notes state lock");
+            state.notes.clone()
+        };
+        let store = Arc::clone(&self.store);
+        let store = store.read().await;
+        let total = notes.len();
+        let mut index = TextSearchIndex::new();
+        for (position, summary) in notes.iter().enumerate() {
+            if let Ok(note) = store.get_note(&summary.id.uid).await {
+                index.add(position as u64, note.body);
+            }
+            if position % 25 == 0 || position + 1 == total {
+                progress(position + 1, total);
+            }
+        }
+        drop(store);
+        let mut cache = self.search_cache.lock().expect("search cache lock");
+        *cache = Some(SearchCache {
+            index,
+            summaries: notes,
+        });
+        Ok(())
+    }
+
     pub fn push_search_char(&self, character: char) {
         let mut state = self.state.lock().expect("notes state lock");
         if state.search_mode.is_none() {
