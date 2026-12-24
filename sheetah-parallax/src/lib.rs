@@ -1879,6 +1879,11 @@ impl Demo {
                     let _ = settings.overlay_workspace_config(&dir);
                     notes_for_open.load_preferences_from_settings(&settings.notes);
                 }
+                if notes_for_open.with_state(|s| s.selected.is_none() && !s.notes.is_empty()) {
+                    let _ = notes_for_open
+                        .select_note_by_name(&notes_for_open.with_state(|s| s.notes[0].id.as_str().to_string()))
+                        .await;
+                }
                 let mut loaded = WorkspaceTree::new();
                 let _ = store.load(&mut loaded).await;
                 loaded
