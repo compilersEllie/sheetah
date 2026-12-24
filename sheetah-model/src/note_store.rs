@@ -697,41 +697,55 @@ impl FileNoteStore {
     }
 
     async fn scan_note_files(&self) -> Result<BTreeMap<PathBuf, FileStamp>> {
-        let mut entries = match tokio::fs::read_dir(&self.root).await {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(BTreeMap::new());
-            }
-            Err(error) => return Err(store_error(error)),
-        };
-
-        let mut dir_entries = Vec::new();
-        while let Some(entry) = entries.next_entry().await.map_err(store_error)? {
-            let path = entry.path();
-            let is_markdown = path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"));
-            if !is_markdown {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
+        let mut dirs = vec![self.root.clone()];
+        let mut md_paths: Vec<PathBuf> = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            let mut entries = match tokio::fs::read_dir(&dir).await {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    continue;
+                }
+                Err(error) => return Err(store_error(error)),
             };
-            if normalize_note_id(stem).is_none() {
-                continue;
+            while let Some(entry) = entries.next_entry().await.map_err(store_error)? {
+                let path = entry.path();
+                let file_type = entry.file_type().await.map_err(store_error)?;
+                if file_type.is_dir() {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if name == ".trash" || name == ".git" || name == ".sheetah-trash" {
+                        continue;
+                    }
+                    dirs.push(path);
+                    continue;
+                }
+                if !file_type.is_file() {
+                    continue;
+                }
+                let is_markdown = path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("md"));
+                if !is_markdown {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                    continue;
+                };
+                if normalize_note_id(stem).is_none() {
+                    continue;
+                }
+                md_paths.push(path);
             }
-            dir_entries.push(entry);
         }
         // Metadata stats are independent; issue them concurrently instead
         // of one round-trip per file on this per-call hot path.
-        let metadatas =
-            futures::future::join_all(dir_entries.iter().map(|entry| entry.metadata())).await;
+        let metadatas = futures::future::join_all(md_paths.iter().map(|path| tokio::fs::metadata(path))).await;
         let mut files = BTreeMap::new();
-        for (entry, metadata) in dir_entries.into_iter().zip(metadatas) {
+        for (path, metadata) in md_paths.into_iter().zip(metadatas) {
             let metadata = metadata.map_err(store_error)?;
             files.insert(
-                entry.path(),
+                path,
                 FileStamp {
                     len: metadata.len(),
                     modified: metadata.modified().ok(),
