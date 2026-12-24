@@ -350,6 +350,11 @@ pub fn canonical_scripts() -> Vec<NamedKeyScript> {
             keys: prompt_edit_cancel_script_keys(),
             expected_commands: prompt_edit_cancel_script_expected_commands(),
         },
+        NamedKeyScript {
+            name: "rename_cancel",
+            keys: rename_cancel_script_keys(),
+            expected_commands: rename_cancel_script_expected_commands(),
+        },
     ]
 }
 
@@ -433,6 +438,18 @@ pub fn rename_table_script_expected_commands() -> Vec<Command> {
         Command::InsertText("B".to_string()),
         Command::InsertText("2".to_string()),
         Command::Commit,
+    ]
+}
+
+/// Rename cancel script.
+pub fn rename_cancel_script_keys() -> Vec<Key> {
+    vec![Key::char('r'), Key::char('X'), Key::Escape]
+}
+pub fn rename_cancel_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::BeginRename,
+        Command::InsertText("X".to_string()),
+        Command::Cancel,
     ]
 }
 

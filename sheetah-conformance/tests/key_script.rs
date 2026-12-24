@@ -282,7 +282,8 @@ async fn canonical_scripts_match_expected_commands_and_have_names() {
             "tag_filter",
             "editing_keys",
             "palette_run",
-            "prompt_edit_cancel"
+            "prompt_edit_cancel",
+            "rename_cancel"
         ]
     );
     for script in &scripts {
@@ -442,6 +443,15 @@ async fn command_step_cancel_key_script_trace_matches_golden() {
     let actual = sheetah_conformance::key_script::format_trace(&trace);
     assert_trace_golden("command_step_cancel_key_script_trace.txt", &actual);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn rename_cancel_key_script_trace_matches_golden() {
+    let script = sheetah_conformance::key_script::canonical_scripts()
+        .into_iter()
+        .find(|s| s.name == "rename_cancel")
+        .expect("rename_cancel script");
+    assert_script_trace_golden(&script).await;
 }
 
 #[tokio::test]

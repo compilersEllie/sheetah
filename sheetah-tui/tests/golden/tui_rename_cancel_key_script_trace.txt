@@ -1,0 +1,3 @@
+00 key=Text("r") cmd=BeginRename outcome=Continue mode=Renaming editing=false renaming=true palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+01 key=Text("X") cmd=InsertText("X") outcome=Continue mode=Renaming editing=false renaming=true palette=false tables=1 rows=4 cols=4 selected=(0, 0)
+02 key=Escape cmd=Cancel outcome=Continue mode=Grid editing=false renaming=false palette=false tables=1 rows=4 cols=4 selected=(0, 0)
