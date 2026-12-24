@@ -1,9 +1,9 @@
 #![cfg(target_os = "android")]
 
+use log;
 use parallax::android::jni::objects::{JObject, JString, JValue};
 use parallax::android::jni::{JNIEnv, JavaVM};
 use sheetah_model::error::SheetahError;
-use log;
 use sheetah_model::frontend::{SafDoc, SafOps};
 
 #[derive(Debug)]
@@ -11,7 +11,10 @@ pub struct AndroidSafBridge;
 
 unsafe extern "C" {
     fn dlopen(filename: *const std::ffi::c_char, flags: i32) -> *mut std::ffi::c_void;
-    fn dlsym(handle: *mut std::ffi::c_void, symbol: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    fn dlsym(
+        handle: *mut std::ffi::c_void,
+        symbol: *const std::ffi::c_char,
+    ) -> *mut std::ffi::c_void;
 }
 
 const RTLD_NOW: i32 = 2;

@@ -1601,10 +1601,22 @@ fn persistent_handles(
         }
     };
     let session = frontend::local_at(resolve(&settings.database.path));
-    let notes = match settings.notes.store {
-        frontend::NoteStoreKind::Backend => frontend::backend_notes(session.active_backend_sync()),
-        frontend::NoteStoreKind::File => {
-            frontend::shared_local_notes(resolve(&settings.notes.vault_path))
+    let vault_text = settings.notes.vault_path.to_string_lossy().into_owned();
+    let notes = if vault_text.starts_with("content://") {
+        // A persisted SAF tree binding: rebuild the SAF-backed store.
+        build_notes_handle(
+            frontend::NoteStoreKind::File,
+            &session,
+            std::path::PathBuf::from(&vault_text),
+        )
+    } else {
+        match settings.notes.store {
+            frontend::NoteStoreKind::Backend => {
+                frontend::backend_notes(session.active_backend_sync())
+            }
+            frontend::NoteStoreKind::File => {
+                frontend::shared_local_notes(resolve(&settings.notes.vault_path))
+            }
         }
     };
     (notes, session)
@@ -1888,7 +1900,9 @@ impl Demo {
                 }
                 if notes_for_open.with_state(|s| s.selected.is_none() && !s.notes.is_empty()) {
                     let _ = notes_for_open
-                        .select_note_by_name(&notes_for_open.with_state(|s| s.notes[0].id.as_str().to_string()))
+                        .select_note_by_name(
+                            &notes_for_open.with_state(|s| s.notes[0].id.as_str().to_string()),
+                        )
                         .await;
                 }
                 let mut loaded = WorkspaceTree::new();
@@ -1919,12 +1933,11 @@ impl Demo {
                     cx,
                     async move {
                         let progress = move |done: usize, total: usize| {
-                            session.set_status(format!(
-                                "Indexing notes… {done}/{total}"
-                            ));
+                            session.set_status(format!("Indexing notes… {done}/{total}"));
                         };
                         let _ = notes.warm_search_index(&progress).await;
-                        session_done.set_status(format!("notes vault updated ({note_count} notes)"));
+                        session_done
+                            .set_status(format!("notes vault updated ({note_count} notes)"));
                     },
                     |_this, _cx, ()| {},
                 );
@@ -4638,7 +4651,8 @@ impl Demo {
                                             cx,
                                             async move {
                                                 let _ = notes.dispatch(cmd).await;
-                                                let _ = notes.dispatch(NotesCommand::ShowTrash).await;
+                                                let _ =
+                                                    notes.dispatch(NotesCommand::ShowTrash).await;
                                             },
                                             |_this, cx, _| cx.notify(),
                                         );
@@ -5839,12 +5853,7 @@ impl Demo {
                         line.bg(primary).text_color(primary_foreground)
                     })
                     .child(div().text_sm().child(marker))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .child(row.name.clone()),
-                    )
+                    .child(div().flex_1().text_sm().child(row.name.clone()))
                     // Rename + delete only on the last-tapped (focused) entry.
                     .when(is_entry_selected, |line| {
                         line.child(
@@ -5986,7 +5995,12 @@ impl Demo {
                             .flex()
                             .flex_col()
                             .child(div().text_sm().child(workspace_label))
-                            .child(div().text_xs().text_color(cx.theme().colors.muted_foreground).child("Workspace")),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().colors.muted_foreground)
+                                    .child("Workspace"),
+                            ),
                     )
                     .child(
                         Button::new("workspace-switch")
@@ -6012,42 +6026,61 @@ impl Demo {
                             })),
                     ),
             )
-            .when(matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))), |panel| {
-                let (bookmarked, pinned) = self.workspace.notes().with_state(|state| {
-                    state
-                        .selected
-                        .as_ref()
-                        .map(|id| (state.is_bookmarked(&id.uid), state.is_pinned(&id.uid)))
-                        .unwrap_or((false, false))
-                });
-                panel.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            Button::new("random-note")
-                                .size(ControlSize::Small)
-                                .variant(ButtonVariant::Ghost)
-                                .child(icon("dice", cx))
-                                .on_click(cx.listener(|this, _, _window, cx| this.random_note(cx))),
-                        )
-                        .child(
-                            Button::new("toggle-bookmark")
-                                .size(ControlSize::Small)
-                                .variant(if bookmarked { ButtonVariant::Primary } else { ButtonVariant::Ghost })
-                                .child(icon("bookmark", cx))
-                                .on_click(cx.listener(|this, _, _window, cx| this.toggle_bookmark(cx))),
-                        )
-                        .child(
-                            Button::new("toggle-pin")
-                                .size(ControlSize::Small)
-                                .variant(if pinned { ButtonVariant::Primary } else { ButtonVariant::Ghost })
-                                .child(icon("pin", cx))
-                                .on_click(cx.listener(|this, _, _window, cx| this.toggle_pin(cx))),
-                        ),
-                )
-            })
+            .when(
+                matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))),
+                |panel| {
+                    let (bookmarked, pinned) = self.workspace.notes().with_state(|state| {
+                        state
+                            .selected
+                            .as_ref()
+                            .map(|id| (state.is_bookmarked(&id.uid), state.is_pinned(&id.uid)))
+                            .unwrap_or((false, false))
+                    });
+                    panel.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("random-note")
+                                    .size(ControlSize::Small)
+                                    .variant(ButtonVariant::Ghost)
+                                    .child(icon("dice", cx))
+                                    .on_click(
+                                        cx.listener(|this, _, _window, cx| this.random_note(cx)),
+                                    ),
+                            )
+                            .child(
+                                Button::new("toggle-bookmark")
+                                    .size(ControlSize::Small)
+                                    .variant(if bookmarked {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Ghost
+                                    })
+                                    .child(icon("bookmark", cx))
+                                    .on_click(
+                                        cx.listener(|this, _, _window, cx| {
+                                            this.toggle_bookmark(cx)
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                Button::new("toggle-pin")
+                                    .size(ControlSize::Small)
+                                    .variant(if pinned {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Ghost
+                                    })
+                                    .child(icon("pin", cx))
+                                    .on_click(
+                                        cx.listener(|this, _, _window, cx| this.toggle_pin(cx)),
+                                    ),
+                            ),
+                    )
+                },
+            )
             .child(
                 div()
                     .flex()
@@ -6183,20 +6216,20 @@ impl Demo {
                     ),
             )
             .child(
-                ScrollView::new("sidebar-tree")
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(self.render_workspace_tree(cx))
-                            .children(tree)
-                            .when(matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))), |panel| {
+                ScrollView::new("sidebar-tree").flex_1().min_h_0().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(self.render_workspace_tree(cx))
+                        .children(tree)
+                        .when(
+                            matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))),
+                            |panel| {
                                 let state = self.workspace.notes().state();
                                 panel.child(self.notes_trash_section(&state, cx))
-                            }),
-                    ),
+                            },
+                        ),
+                ),
             )
             .child(div().h(px(1.)).bg(cx.theme().colors.border))
             .when(!conversion_errors.is_empty(), |menu| {
@@ -7605,7 +7638,12 @@ impl Render for Demo {
                                 let indexing = status.starts_with("Indexing");
                                 let label = if status.is_empty() {
                                     if note_active {
-                                        let source = self.workspace.notes().state().displayed_source().to_string();
+                                        let source = self
+                                            .workspace
+                                            .notes()
+                                            .state()
+                                            .displayed_source()
+                                            .to_string();
                                         let (chars, line_count) = note_counts(&source);
                                         format!("{chars} chars · {line_count} lines")
                                     } else {
@@ -7626,24 +7664,20 @@ impl Render for Demo {
                                     }))
                                     .when(indexing, |row| {
                                         row.child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .w(px(80.))
-                                                        .h(px(4.))
-                                                        .rounded_full()
-                                                        .bg(colors.muted)
-                                                        .child(
-                                                            div()
-                                                                .w(px(32.))
-                                                                .h(px(4.))
-                                                                .rounded_full()
-                                                                .bg(colors.primary),
-                                                        ),
-                                                ),
+                                            div().flex().items_center().gap_1().child(
+                                                div()
+                                                    .w(px(80.))
+                                                    .h(px(4.))
+                                                    .rounded_full()
+                                                    .bg(colors.muted)
+                                                    .child(
+                                                        div()
+                                                            .w(px(32.))
+                                                            .h(px(4.))
+                                                            .rounded_full()
+                                                            .bg(colors.primary),
+                                                    ),
+                                            ),
                                         )
                                     })
                                     .child(label)
@@ -7673,8 +7707,6 @@ impl Render for Demo {
                                         this.create_table_now(cx)
                                     })),
                             )
-
-
                             .child(
                                 Button::new("palette")
                                     .size(ControlSize::Small)

@@ -1584,24 +1584,49 @@ impl<S: NoteStore> NotesSession<S> {
     pub async fn warm_search_index(
         &self,
         progress: &(dyn Fn(usize, usize) + Send + Sync),
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        S: Send + Sync + 'static,
+    {
         let notes = {
             let state = self.state.lock().expect("notes state lock");
             state.notes.clone()
         };
-        let store = Arc::clone(&self.store);
-        let store = store.read().await;
         let total = notes.len();
         let mut index = TextSearchIndex::new();
-        for (position, summary) in notes.iter().enumerate() {
-            if let Ok(note) = store.get_note(&summary.id.uid).await {
-                index.add(position as u64, note.body);
+        // Multithreaded warm pass: read bodies on the blocking pool in
+        // batches so store IO overlaps instead of serializing, then add
+        // each batch to the index in order (positions stay stable).
+        const BATCH: usize = 50;
+        let mut done = 0usize;
+        for chunk in notes.chunks(BATCH) {
+            let store = Arc::clone(&self.store);
+            let batch = chunk.to_vec();
+            let batch_len = batch.len();
+            let bodies = tokio::task::spawn_blocking(move || {
+                let mut out = Vec::new();
+                for summary in &batch {
+                    let store = store.blocking_read();
+                    use futures::future::FutureExt;
+                    let body = store
+                        .get_note(&summary.id.uid)
+                        .now_or_never()
+                        .and_then(|result| result.ok())
+                        .map(|note| note.body);
+                    out.push(body);
+                }
+                out
+            })
+            .await
+            .unwrap_or_else(|_| Vec::new());
+            for (offset, body) in bodies.into_iter().enumerate() {
+                if let Some(body) = body {
+                    index.add((done + offset) as u64, body);
+                }
             }
-            if position % 25 == 0 || position + 1 == total {
-                progress(position + 1, total);
-            }
+            done += batch_len;
+            progress(done.min(total), total);
         }
-        drop(store);
         let mut cache = self.search_cache.lock().expect("search cache lock");
         *cache = Some(SearchCache {
             index,
