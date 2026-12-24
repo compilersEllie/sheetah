@@ -355,6 +355,11 @@ pub fn canonical_scripts() -> Vec<NamedKeyScript> {
             keys: rename_cancel_script_keys(),
             expected_commands: rename_cancel_script_expected_commands(),
         },
+        NamedKeyScript {
+            name: "filter_cancel",
+            keys: filter_cancel_script_keys(),
+            expected_commands: filter_cancel_script_expected_commands(),
+        },
     ]
 }
 
@@ -464,6 +469,17 @@ pub fn filter_script_expected_commands() -> Vec<Command> {
         Command::BeginFilter,
         Command::InsertText("1".to_string()),
         Command::Commit,
+    ]
+}
+
+pub fn filter_cancel_script_keys() -> Vec<Key> {
+    vec![Key::char('/'), Key::char('1'), Key::Escape]
+}
+pub fn filter_cancel_script_expected_commands() -> Vec<Command> {
+    vec![
+        Command::BeginFilter,
+        Command::InsertText("1".to_string()),
+        Command::Cancel,
     ]
 }
 
