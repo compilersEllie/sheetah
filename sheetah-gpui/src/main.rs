@@ -643,6 +643,17 @@ impl SheetahApp {
         .detach();
     }
 
+    fn open_daily_note(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::OpenDailyNote)
+                .await;
+        });
+        self.view = AppView::Notes;
+        cx.notify();
+    }
+
     fn open_random_note(&mut self, cx: &mut Context<Self>) {
         let notes = self.workspace.notes().clone();
         let exclude: Vec<sheetah_model::frontend::NoteUid> = self
@@ -2117,6 +2128,18 @@ impl SheetahApp {
                     )
                     .child(
                         div()
+                            .id("bottom-daily-note")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(theme.surface)
+                            .hover(|style| style.bg(theme.surface_hover))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.open_daily_note(cx)))
+                            .child(div().text_sm().child("Today")),
+                    )
+                    .child(
+                        div()
                             .id("bottom-new-table")
                             .px_2()
                             .py_1()
@@ -3278,6 +3301,12 @@ impl SheetahApp {
         );
         let notes_handle = notes.clone();
         self.workspace.replace_notes(notes);
+        let ws_root = self.workspace.spreadsheet().workspace_dir();
+        self.workspace.notes().set_daily_note_config(
+            self.settings.notes.daily_note_format.clone(),
+            self.settings.notes.daily_note_template_path.clone(),
+            ws_root,
+        );
         let last_opened = self.settings.notes.last_opened.clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes_handle.open().await;

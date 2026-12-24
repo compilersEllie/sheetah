@@ -11,4 +11,4 @@ Notes — Trip — ready
 └──────────────────────────┘
 ┌ Backlinks / Mentions ────┐
 └──────────────────────────┘
-↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  b bookmark  p pin  r random
+↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  D daily  b bookmark  p pin

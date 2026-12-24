@@ -83,6 +83,8 @@ pub enum NotesCommand {
     ToggleBookmark,
     /// Toggle pin for the selected note on this device.
     TogglePin,
+    /// Open or create today's daily note using configured format/template.
+    OpenDailyNote,
 }
 
 /// What a frontend should do after resolving a notes key.
