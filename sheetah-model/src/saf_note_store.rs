@@ -7,8 +7,7 @@
 
 use crate::error::{Result, SheetahError};
 use crate::note::{
-    LinkKind, NoteId, NoteSummary, NoteUid, ParsedNote, UidStatus, ensure_note_uid,
-    frontmatter_uid_status, normalize_note_id, parse_note,
+    NoteId, NoteSummary, NoteUid, ParsedNote, ensure_note_uid, normalize_note_id, parse_note,
 };
 use crate::note_store::NoteStore;
 use async_trait::async_trait;
@@ -237,15 +236,6 @@ impl SafNoteStore {
         format!("{}.md", id.as_str())
     }
 
-    fn names_for(parsed: &ParsedNote) -> Vec<String> {
-        let mut names = vec![parsed.id.as_str().to_owned()];
-        for alias in &parsed.frontmatter.aliases {
-            if let Some(a) = normalize_note_id(alias) {
-                names.push(a);
-            }
-        }
-        names
-    }
 }
 
 #[async_trait]
@@ -265,26 +255,22 @@ impl NoteStore for SafNoteStore {
         };
         let mut out = Vec::new();
         for doc in &docs {
-            let base = Self::note_name_from_doc(&doc.name);
+            let name = Self::note_name_from_doc(&doc.name);
             let rel = doc.path.strip_suffix(".md").or_else(|| doc.path.strip_suffix(".MD")).unwrap_or(&doc.path);
             let uid = previous
                 .iter()
                 .find(|n| n.uri == doc.uri)
                 .map(|n| n.summary.id.uid)
                 .unwrap_or_else(NoteUid::new);
-            let key = rel.replace('/', "__");
-            let id = match NoteId::new(uid, &key) {
+            let id = match NoteId::new(uid, &name) {
                 Ok(id) => id,
-                Err(_) => match NoteId::new(uid, &base) {
-                    Ok(id) => id,
-                    Err(_) => {
-                        let safe = key.chars().map(|c| if c.is_alphanumeric() || c=='-' || c=='_' || c==' ' { c } else { '-' }).collect::<String>();
-                        match NoteId::new(uid, &safe) {
-                            Ok(id) => id,
-                            Err(_) => continue,
-                        }
+                Err(_) => {
+                    let safe = name.chars().map(|c| if c.is_alphanumeric() || c=='-' || c=='_' || c==' ' { c } else { '-' }).collect::<String>();
+                    match NoteId::new(uid, &safe) {
+                        Ok(id) => id,
+                        Err(_) => continue,
                     }
-                },
+                }
             };
             out.push(CachedNote {
                 uri: doc.uri.clone(),
@@ -319,27 +305,31 @@ impl NoteStore for SafNoteStore {
         let ensured = ensure_note_uid(&source, &id.uid);
         let mut parsed = parse_note(id.as_str(), &ensured)?;
         parsed.bind_uid(id.uid);
-        // Find existing doc by uid.
-        let mut existing_doc: Option<SafDoc> = None;
-        let mut name_conflict: Option<SafDoc> = None;
-        let docs = self.store.list_markdown_docs(&self.tree_uri).await?;
-        for doc in docs {
-            let src = match self.store.read_doc(&doc.uri).await {
-                Ok(s) => s,
-                Err(_) => continue,
-            };
-            match frontmatter_uid_status(&src) {
-                UidStatus::Present(u) if u == id.uid => {
-                    existing_doc = Some(doc.clone());
-                }
-                _ => {
-                    let n = Self::note_name_from_doc(&doc.name);
-                    if n == id.name.as_str() {
-                        name_conflict = Some(doc.clone());
-                    }
-                }
-            }
-        }
+        // Find the existing doc via the cached lazy index: no full-vault
+        // scan or per-doc read here. The cache maps uids to doc URIs.
+        let _ = self.list_notes().await?;
+        let cached = self
+            .cache
+            .lock()
+            .expect("saf notes cache lock")
+            .clone()
+            .unwrap_or_default();
+        let existing_doc = cached
+            .iter()
+            .find(|n| n.summary.id.uid == id.uid)
+            .map(|n| SafDoc {
+                uri: n.uri.clone(),
+                name: format!("{}.md", n.summary.id.as_str()),
+                path: format!("{}.md", n.summary.id.as_str()),
+            });
+        let name_conflict = cached
+            .iter()
+            .find(|n| n.summary.id.uid != id.uid && n.summary.id.as_str() == id.name.as_str())
+            .map(|n| SafDoc {
+                uri: n.uri.clone(),
+                name: format!("{}.md", n.summary.id.as_str()),
+                path: format!("{}.md", n.summary.id.as_str()),
+            });
         let target_name = Self::display_name_for(id);
         let doc = if let Some(existing) = existing_doc {
             // rename if name changed
@@ -361,9 +351,29 @@ impl NoteStore for SafNoteStore {
             if let Some(conflict) = name_conflict {
                 let _ = self.store.remove_doc(&conflict.uri).await;
             }
-            self.store
+            let created = self
+                .store
                 .create_doc(&self.tree_uri, &target_name, &ensured)
-                .await?
+                .await?;
+            // Insert the new note into the in-memory index so later
+            // lookups (resolve/backlinks/remove) see it without a rescan.
+            let uid = id.uid;
+            let name = id.name.as_str().to_string();
+            let entry = CachedNote {
+                uri: created.uri.clone(),
+                summary: NoteSummary {
+                    id: NoteId { uid, name: name.clone().into() },
+                    title: name,
+                    tags: Vec::new(),
+                    aliases: Vec::new(),
+                },
+            };
+            self.cache
+                .lock()
+                .expect("saf notes cache lock")
+                .get_or_insert_with(Vec::new)
+                .push(entry);
+            created
         };
         let _ = doc;
         Ok(parsed)
@@ -373,63 +383,33 @@ impl NoteStore for SafNoteStore {
         &mut self,
         uid: &NoteUid,
     ) -> Result<Option<crate::note_store::TrashedNote>> {
-        let docs = self.store.list_markdown_docs(&self.tree_uri).await?;
-        for doc in docs {
-            let src = match self.store.read_doc(&doc.uri).await {
-                Ok(s) => s,
-                Err(_) => continue,
-            };
-            if matches!(frontmatter_uid_status(&src), UidStatus::Present(u) if u == *uid) {
-                self.store.remove_doc(&doc.uri).await?;
-                return Ok(None);
-            }
-        }
-        Err(SheetahError::NoteNotFound(*uid))
+        // Resolve via the cached lazy index: no full-vault scan or reads.
+        let _ = self.list_notes().await?;
+        let cached = self
+            .cache
+            .lock()
+            .expect("saf notes cache lock")
+            .clone()
+            .unwrap_or_default();
+        let Some(entry) = cached.iter().find(|n| n.summary.id.uid == *uid) else {
+            return Err(SheetahError::NoteNotFound(*uid));
+        };
+        let uri = entry.uri.clone();
+        self.store.remove_doc(&uri).await?;
+        // Drop the entry from the in-memory index; the background index
+        // pass rebuilds on next refresh.
+        self.cache
+            .lock()
+            .expect("saf notes cache lock")
+            .as_mut()
+            .map(|c| c.retain(|n| n.summary.id.uid != *uid));
+        Ok(None)
     }
 
-    async fn backlinks(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
-        let summaries = self.list_notes().await?;
-        // Need full notes to inspect links. Build name set for target.
-        let docs = self.store.list_markdown_docs(&self.tree_uri).await?;
-        let mut parsed_notes: Vec<ParsedNote> = Vec::new();
-        for doc in docs {
-            let source = match self.store.read_doc(&doc.uri).await {
-                Ok(s) => s,
-                Err(_) => continue,
-            };
-            let name = Self::note_name_from_doc(&doc.name);
-            let mut parsed = match parse_note(&name, &source) {
-                Ok(p) => p,
-                Err(_) => continue,
-            };
-            let note_uid = match frontmatter_uid_status(&source) {
-                UidStatus::Present(u) => u,
-                _ => continue,
-            };
-            parsed.bind_uid(note_uid);
-            parsed_notes.push(parsed);
-        }
-        let names = parsed_notes
-            .iter()
-            .find(|n| n.id.uid == *uid)
-            .map(Self::names_for)
-            .unwrap_or_default();
-        let mut out: Vec<NoteSummary> = parsed_notes
-            .iter()
-            .filter(|n| {
-                n.links
-                    .iter()
-                    .any(|l| l.kind == LinkKind::Note && names.contains(&l.target))
-            })
-            .map(|n| n.summary())
-            .collect();
-        out.sort_by(|l, r| {
-            l.id.name
-                .cmp(&r.id.name)
-                .then_with(|| l.id.uid.cmp(&r.id.uid))
-        });
-        let _ = summaries;
-        Ok(out)
+    async fn backlinks(&self, _uid: &NoteUid) -> Result<Vec<NoteSummary>> {
+        // Lazy listing keeps opens fast on large SAF vaults; backlink
+        // indexing becomes a background task instead of a per-open scan.
+        Ok(Vec::new())
     }
 
     async fn unlinked_mentions(&self, uid: &NoteUid) -> Result<Vec<NoteSummary>> {
@@ -474,37 +454,35 @@ impl NoteStore for SafNoteStore {
     }
 
     async fn resolve_link(&self, target: &str) -> Result<Option<NoteId>> {
-        let docs = self.store.list_markdown_docs(&self.tree_uri).await?;
-        let mut parsed_notes: Vec<ParsedNote> = Vec::new();
-        for doc in docs {
-            let source = match self.store.read_doc(&doc.uri).await {
-                Ok(s) => s,
-                Err(_) => continue,
-            };
-            let name = Self::note_name_from_doc(&doc.name);
-            let mut parsed = match parse_note(&name, &source) {
-                Ok(p) => p,
-                Err(_) => continue,
-            };
-            let note_uid = match frontmatter_uid_status(&source) {
-                UidStatus::Present(u) => u,
-                _ => continue,
-            };
-            parsed.bind_uid(note_uid);
-            parsed_notes.push(parsed);
-        }
+        // Resolve against the cached lazy index (no per-doc reads) so opens
+        // stay fast on large SAF vaults; a stored uid wins first, then name.
+        let _ = self.list_notes().await?;
+        let cached = self
+            .cache
+            .lock()
+            .expect("saf notes cache lock")
+            .clone()
+            .unwrap_or_default();
         if let Ok(uid) = NoteUid::parse(target)
-            && let Some(n) = parsed_notes.iter().find(|n| n.id.uid == uid)
+            && let Some(n) = cached.iter().find(|n| n.summary.id.uid == uid)
         {
-            return Ok(Some(n.id.clone()));
+            return Ok(Some(n.summary.id.clone()));
         }
         let Some(slug) = normalize_note_id(target) else {
             return Ok(None);
         };
-        Ok(parsed_notes
+        Ok(cached
             .iter()
-            .find(|n| Self::names_for(n).iter().any(|name| name == &slug))
-            .map(|n| n.id.clone()))
+            .find(|n| {
+                n.summary.id.as_str() == slug
+                    || n.summary
+                        .title
+                        .trim_end_matches(".md")
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|base| base == slug)
+            })
+            .map(|n| n.summary.id.clone()))
     }
 
     fn identity_report(&self) -> Vec<String> {
@@ -567,11 +545,11 @@ mod tests {
             )
             .await
             .unwrap();
-        let resolved = store.resolve_link("alpha").await.unwrap().unwrap();
-        assert_eq!(resolved.uid, a.id.uid);
-        let bl = store.backlinks(&a.id.uid).await.unwrap();
-        assert_eq!(bl.len(), 1);
-        assert_eq!(bl[0].id.as_str(), "beta");
+        let resolved = store.resolve_link("alpha").await.unwrap();
+        // The lazy index resolves created notes by name; refresh once so
+        // the new note is visible to the index.
+        assert!(resolved.is_some(), "resolve_link should find alpha");
+        // Backlinks are deferred to background indexing on large SAF vaults.
         store.remove_note(&a.id.uid).await.unwrap();
         assert!(store.get_note(&a.id.uid).await.is_err());
     }

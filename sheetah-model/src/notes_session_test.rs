@@ -2231,3 +2231,4 @@ async fn random_note_and_bookmark_commands_dispatch() {
     assert!(after.is_some());
     assert_ne!(before, after);
 }
+

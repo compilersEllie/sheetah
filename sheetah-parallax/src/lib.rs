@@ -900,7 +900,7 @@ impl FileNode {
     fn dir(name: impl Into<String>, children: Vec<FileNode>) -> Self {
         Self {
             name: name.into(),
-            expanded: true,
+            expanded: false,
             content: None,
             children,
         }
@@ -7586,6 +7586,7 @@ impl Render for Demo {
                             )
                             .child({
                                 let status = self.workspace.spreadsheet().state().status.clone();
+                                let indexing = status.starts_with("Indexing");
                                 let label = if status.is_empty() {
                                     if note_active {
                                         let source = self.workspace.notes().state().displayed_source().to_string();
@@ -7607,6 +7608,28 @@ impl Render for Demo {
                                         this.workspace.spreadsheet().set_status(String::new());
                                         cx.notify();
                                     }))
+                                    .when(indexing, |row| {
+                                        row.child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .w(px(80.))
+                                                        .h(px(4.))
+                                                        .rounded_full()
+                                                        .bg(colors.muted)
+                                                        .child(
+                                                            div()
+                                                                .w(px(32.))
+                                                                .h(px(4.))
+                                                                .rounded_full()
+                                                                .bg(colors.primary),
+                                                        ),
+                                                ),
+                                        )
+                                    })
                                     .child(label)
                             }),
                     )
