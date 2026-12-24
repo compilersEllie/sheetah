@@ -265,7 +265,7 @@ fn palette_entries_follow_the_active_table() {
             "keybindings.lookup",
             "keybindings.set",
             "keybindings.conflicts",
-            "keybindings.panel",
+            "app.shortcuts",
             "notes.migrate",
             "notes.choose_vault",
             "file.random",
