@@ -579,16 +579,34 @@ fn draw_column_editor(
 pub fn command_palette_lines(state: &SpreadsheetState, locale: &str) -> Option<Vec<String>> {
     let palette = state.command_palette.as_ref()?;
     let mut lines = vec![format!("> {}", palette.query), String::new()];
-    if palette.entries.is_empty() {
-        lines.push(i18n::t(locale, i18n::keys::TUI_LABEL_NO_MATCHING_COMMANDS).to_string());
-    } else {
-        lines.extend(palette.entries.iter().enumerate().map(|(index, entry)| {
-            let marker = if index == palette.selected { ">" } else { " " };
-            let key = format!("cmd.{}.label", entry.id);
-            format!("{marker} {}", i18n::t(locale, &key))
-        }));
+    match palette.view {
+        sheetah_model::PaletteView::Commands => {
+            if palette.entries.is_empty() {
+                lines.push(i18n::t(locale, i18n::keys::TUI_LABEL_NO_MATCHING_COMMANDS).to_string());
+            } else {
+                lines.extend(palette.entries.iter().enumerate().map(|(index, entry)| {
+                    let marker = if index == palette.selected { ">" } else { " " };
+                    let key = format!("cmd.{}.label", entry.id);
+                    format!("{marker} {}", i18n::t(locale, &key))
+                }));
+            }
+            lines.push(i18n::t(locale, i18n::keys::TUI_LABEL_TYPE_TO_FILTER).to_string());
+        }
+        sheetah_model::PaletteView::Shortcuts => {
+            if palette.shortcuts.is_empty() {
+                lines.push("No matching shortcuts".to_string());
+            } else {
+                lines.extend(palette.shortcuts.iter().enumerate().map(|(index, row)| {
+                    let marker = if index == palette.selected { ">" } else { " " };
+                    format!(
+                        "{marker} [{:<5}] {:<24} {}",
+                        row.scope, row.action, row.chord
+                    )
+                }));
+            }
+            lines.push("Type to filter  ↑↓ scroll  Esc close".to_string());
+        }
     }
-    lines.push(i18n::t(locale, i18n::keys::TUI_LABEL_TYPE_TO_FILTER).to_string());
     Some(lines)
 }
 
@@ -602,13 +620,11 @@ fn draw_command_palette(
     let Some(lines) = command_palette_lines(state, locale) else {
         return;
     };
-    draw_popup(
-        frame,
-        &lines,
-        i18n::t(locale, i18n::keys::TUI_LABEL_COMMANDS),
-        area,
-        palette,
-    );
+    let title = match state.command_palette.as_ref().map(|p| p.view) {
+        Some(sheetah_model::PaletteView::Shortcuts) => " Keyboard shortcuts ".to_string(),
+        _ => i18n::t(locale, i18n::keys::TUI_LABEL_COMMANDS).to_string(),
+    };
+    draw_popup(frame, &lines, &title, area, palette);
 }
 
 /// Lines for the multi-step command popup: the flow title is the block title,

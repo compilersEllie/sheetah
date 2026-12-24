@@ -50,6 +50,8 @@ pub struct Settings {
     pub active_workspace: Option<PathBuf>,
     /// Most-recently opened workspace directories, newest first.
     pub recent_workspaces: Vec<PathBuf>,
+    /// Command palette history/favorites.
+    pub command_palette: CommandPaletteSettings,
 }
 
 impl Settings {
@@ -283,31 +285,7 @@ pub struct BackendConfig {
     pub cache: Option<CacheConfig>,
 }
 
-/// Non-secret connection details for a remote backend. Credentials are external
-/// to the workspace config: the config names where to read them, it does not
-/// contain them.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RemoteConnectionConfig {
-    pub host: String,
-    #[serde(default = "default_postgres_port")]
-    pub port: u16,
-    pub database: String,
-    pub user: String,
-    /// Name of the environment variable holding the password/secret.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub password_env: Option<String>,
-    /// TLS/SSL mode name (backend-specific; e.g. Postgres `prefer`/`require`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ssl_mode: Option<String>,
-    /// Free-form backend-specific parameters (no secrets).
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub params: std::collections::BTreeMap<String, String>,
-}
-
-fn default_postgres_port() -> u16 {
-    5432
-}
+pub use crate::backend::RemoteConnectionConfig;
 
 impl RemoteConnectionConfig {
     /// Validate that the connection config contains no inline secrets.
@@ -630,6 +608,54 @@ impl BackendConfig {
         }
         Ok(self)
     }
+
+    /// For a remote+cached backend, return the local SQLite cache backend config
+    /// that should be mounted as the workspace's working backend. The original
+    /// remote config remains the source of truth for sync metadata.
+    pub fn mounted_cache_backend_config(&self) -> Result<Option<Self>> {
+        if !self.is_remote() {
+            return Ok(None);
+        }
+        self.validate()?;
+        let path = self
+            .resolved_cache_path()
+            .unwrap_or_else(|| self.default_cache_path());
+        Ok(Some(Self {
+            name: self.name.clone(),
+            kind: "sqlite".to_string(),
+            version: self.version.clone(),
+            relative_path: path,
+            connection: None,
+            sync: None,
+            cache: None,
+        }))
+    }
+}
+
+/// Per-workspace command palette history and favorites.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CommandPaletteSettings {
+    /// Pinned command ids, in pin order.
+    pub pinned: Vec<String>,
+    /// Recently run command ids, most recent first.
+    pub recent: Vec<String>,
+}
+
+impl CommandPaletteSettings {
+    pub fn record_recent(&mut self, id: &str) {
+        self.recent.retain(|existing| existing != id);
+        self.recent.insert(0, id.to_string());
+        self.recent.truncate(20);
+    }
+
+    pub fn toggle_pin(&mut self, id: &str) {
+        if let Some(pos) = self.pinned.iter().position(|existing| existing == id) {
+            self.pinned.remove(pos);
+        } else {
+            self.pinned.push(id.to_string());
+        }
+    }
 }
 
 /// The single-file configuration of one workspace: the resolved settings plus
@@ -654,6 +680,22 @@ impl Default for WorkspaceConfig {
 }
 
 impl WorkspaceConfig {
+    /// Validate workspace config invariants (backend names unique, remote
+    /// backends have required cache/connection config, 0..N backends allowed).
+    pub fn validate(&self) -> Result<()> {
+        let mut names = std::collections::BTreeSet::new();
+        for backend in &self.backends {
+            if !names.insert(backend.name.clone()) {
+                return Err(settings_error(format!(
+                    "duplicate backend name '{}'",
+                    backend.name
+                )));
+            }
+            backend.validate()?;
+        }
+        Ok(())
+    }
+
     /// Path of the workspace config (relative to the working directory).
     pub fn path() -> PathBuf {
         PathBuf::from(WORKSPACE_CONFIG_FILE)
@@ -668,8 +710,10 @@ impl WorkspaceConfig {
                 path.display()
             ))
         })?;
-        serde_json::from_str(&source)
-            .map_err(|error| settings_error(format!("{}: {error}", path.display())))
+        let config: Self = serde_json::from_str(&source)
+            .map_err(|error| settings_error(format!("{}: {error}", path.display())))?;
+        config.validate()?;
+        Ok(config)
     }
 
     /// Load the workspace config at `path`, or the local default when the file
@@ -1091,6 +1135,7 @@ pub struct GridKeybindings {
     pub move_column_left: KeyChord,
     pub move_column_right: KeyChord,
     pub command_palette: KeyChord,
+    pub show_shortcuts: KeyChord,
     pub undo: KeyChord,
     pub redo: KeyChord,
 }
@@ -1122,6 +1167,7 @@ impl Default for GridKeybindings {
             move_column_left: KeyChord::plain("<"),
             move_column_right: KeyChord::plain(">"),
             command_palette: KeyChord::plain(":"),
+            show_shortcuts: KeyChord::plain("?"),
             undo: KeyChord::ctrl("z"),
             redo: KeyChord::ctrl_shift("z"),
         }
@@ -1200,6 +1246,11 @@ impl GridKeybindings {
                 &self.command_palette,
                 Command::BeginCommandPalette,
             ),
+            (
+                "show_shortcuts",
+                &self.show_shortcuts,
+                Command::ShowShortcutReference,
+            ),
             ("undo", &self.undo, Command::Undo),
             ("redo", &self.redo, Command::Redo),
         ]
@@ -1231,6 +1282,7 @@ impl GridKeybindings {
             "move_column_left" => self.move_column_left = chord,
             "move_column_right" => self.move_column_right = chord,
             "command_palette" => self.command_palette = chord,
+            "show_shortcuts" => self.show_shortcuts = chord,
             "undo" => self.undo = chord,
             "redo" => self.redo = chord,
             _ => {
@@ -1368,12 +1420,13 @@ pub enum GridBindingId {
     MoveColumnLeft,
     MoveColumnRight,
     CommandPalette,
+    ShowShortcuts,
     Undo,
     Redo,
 }
 
 impl GridBindingId {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Quit,
         Self::Save,
         Self::EditCell,
@@ -1398,6 +1451,7 @@ impl GridBindingId {
         Self::MoveColumnLeft,
         Self::MoveColumnRight,
         Self::CommandPalette,
+        Self::ShowShortcuts,
         Self::Undo,
         Self::Redo,
     ];
@@ -1428,6 +1482,7 @@ impl GridBindingId {
             Self::MoveColumnLeft => "Move column left",
             Self::MoveColumnRight => "Move column right",
             Self::CommandPalette => "Command palette",
+            Self::ShowShortcuts => "Keyboard shortcuts",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
         }
@@ -1459,6 +1514,7 @@ impl GridBindingId {
             Self::MoveColumnLeft => Some("column.move_left"),
             Self::MoveColumnRight => Some("column.move_right"),
             Self::CommandPalette => Some("app.command_palette"),
+            Self::ShowShortcuts => Some("app.shortcuts"),
             Self::Undo => Some("edit.undo"),
             Self::Redo => Some("edit.redo"),
         }
@@ -1570,6 +1626,7 @@ impl GridKeybindings {
             GridBindingId::MoveColumnLeft => &self.move_column_left,
             GridBindingId::MoveColumnRight => &self.move_column_right,
             GridBindingId::CommandPalette => &self.command_palette,
+            GridBindingId::ShowShortcuts => &self.show_shortcuts,
             GridBindingId::Undo => &self.undo,
             GridBindingId::Redo => &self.redo,
         }
@@ -1601,6 +1658,7 @@ impl GridKeybindings {
             GridBindingId::MoveColumnLeft => self.move_column_left = chord,
             GridBindingId::MoveColumnRight => self.move_column_right = chord,
             GridBindingId::CommandPalette => self.command_palette = chord,
+            GridBindingId::ShowShortcuts => self.show_shortcuts = chord,
             GridBindingId::Undo => self.undo = chord,
             GridBindingId::Redo => self.redo = chord,
         }

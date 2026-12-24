@@ -771,9 +771,17 @@ proptest::proptest! {
                     let _ = session.dispatch(Command::Cancel).await;
                 }
                 if let Some(step) = &session.state().command_step
-                    && matches!(step.flow_id, "table.export" | "table.import" | "backend.add" | "workspace.switch" | "workspace.create") {
-                        let _ = session.dispatch(Command::Cancel).await;
-                    }
+                    && matches!(
+                        step.flow_id,
+                        "table.export"
+                            | "table.import"
+                            | "backend.add"
+                            | "workspace.switch"
+                            | "workspace.create"
+                    )
+                {
+                    let _ = session.dispatch(Command::Cancel).await;
+                }
                 let state = session.state();
                 assert_state_invariants(&state);
             }
@@ -822,9 +830,10 @@ proptest::proptest! {
                             | "backend.add"
                             | "workspace.switch"
                             | "workspace.create"
-                    ) {
-                        let _ = session.dispatch(Command::Cancel).await;
-                    }
+                    )
+                {
+                    let _ = session.dispatch(Command::Cancel).await;
+                }
                 assert_state_invariants(&session.state());
             }
             for _ in 0..4 {
@@ -1079,9 +1088,10 @@ proptest::proptest! {
                             | "backend.add"
                             | "workspace.switch"
                             | "workspace.create"
-                    ) {
-                        let _ = session.dispatch(Command::Cancel).await;
-                    }
+                    )
+                {
+                    let _ = session.dispatch(Command::Cancel).await;
+                }
                 assert_state_invariants(&session.state());
             }
             for _ in 0..4 {

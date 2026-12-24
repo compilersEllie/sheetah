@@ -265,6 +265,24 @@ ENTRIES = [
         "detail": "screenshots.md#command-palette",
     },
     {
+        "file": "docs/screenshots/gpui-keyboard-shortcuts.png",
+        "title": "Keyboard shortcuts",
+        "surface": "desktop",
+        "capability": "Command palette",
+        "golden": True,
+        "state": "Keyboard shortcuts",
+        "caption": (
+            "The command palette can show a keyboard-shortcut reference "
+            "generated from the active keymap: remappable grid/notes "
+            "bindings, fixed navigation/editing keys, and unbound "
+            "command-registry actions (listed under mapped ones). "
+            "Typing filters by action, scope, or chord; Up/Down scrolls; "
+            "Esc closes."
+        ),
+        "trigger": "Press ? in the grid, or run Keyboard shortcuts from the command palette.",
+        "detail": "screenshots.md#keyboard-shortcuts",
+    },
+    {
         "file": "docs/screenshots/notes-view.png",
         "title": "Notes: rendered Markdown and PKM links",
         "surface": "desktop",
