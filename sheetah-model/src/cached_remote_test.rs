@@ -109,11 +109,11 @@ async fn diverged_table_appends_remote_only_row_and_copies_conflicting_row() {
     let report = apply_snapshot_keep_both(&mut cache, snapshot)
         .await
         .unwrap();
-    // Row 20 exists locally (kept as local + incoming conflict copy) and row 30 is remote-only.
-    assert_eq!(report.conflicts.len(), 1);
-    assert_eq!(report.rows_applied, 2);
+    // Row 20 is identical (idempotent skip); row 30 is remote-only and appended.
+    assert_eq!(report.conflicts.len(), 0);
+    assert_eq!(report.rows_applied, 1);
     let local = cache.get(&id).await.unwrap();
-    assert_eq!(local.shape.rows.order(), &[row, 21, 30]);
+    assert_eq!(local.shape.rows.order(), &[row, 30]);
 }
 
 #[tokio::test]

@@ -93,6 +93,15 @@ fn row_index_for_field(table: &crate::table::Table, field_id: u32) -> Option<Ind
         .map(|ix| Index::new(ix as u32))
 }
 
+fn row_values_equal(a: &crate::value::Values, b: &crate::value::Values) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter()
+        .zip(b.iter())
+        .all(|(av, bv)| av.bytes() == bv.bytes())
+}
+
 fn values_equal(a: &crate::value::Values2D, b: &crate::value::Values2D) -> bool {
     if a.columns().raw() != b.columns().raw() || a.rows().raw() != b.rows().raw() {
         return false;
@@ -179,9 +188,10 @@ pub async fn apply_snapshot_keep_both(
                 continue;
             }
             // Fast path: identical shape+data => no-op.
+            let local_data = table_values(cache, id, &local).await.ok();
             if local.shape == table_snapshot.table.shape
-                && let Ok(local_data) = table_values(cache, id, &local).await
-                && values_equal(&local_data, &table_snapshot.data)
+                && let Some(local_data) = local_data.as_ref()
+                && values_equal(local_data, &table_snapshot.data)
             {
                 continue;
             }
@@ -206,6 +216,15 @@ pub async fn apply_snapshot_keep_both(
                 };
                 let local_len = cache.get(&id).await?.shape.rows.order().len() as u32;
                 if local_rows.contains(&row_id) {
+                    // Same row id: if content is identical, skip (idempotent sync).
+                    let identical = local_data
+                        .as_ref()
+                        .and_then(|ld| row_index_for_field(&local, row_id).map(|ix| (ld, ix)))
+                        .and_then(|(ld, ix)| row_values(ld, ix).ok())
+                        .is_some_and(|local_values| row_values_equal(&local_values, &values));
+                    if identical {
+                        continue;
+                    }
                     // Keep local row, append incoming as a conflict copy with a fresh id.
                     let conflict_row = next_field_id;
                     next_field_id = next_field_id.saturating_add(1);
@@ -614,10 +633,47 @@ mod tests {
         let report = apply_snapshot_keep_both(&mut cache, snapshot)
             .await
             .unwrap();
-        assert_eq!(report.conflicts.len(), 1);
-        assert_eq!(report.rows_applied, 2);
+        assert_eq!(report.conflicts.len(), 0);
+        assert_eq!(report.rows_applied, 1);
         let local = cache.get(&id).await.unwrap();
-        assert_eq!(local.shape.rows.order(), &[row, 21, 30]);
+        assert_eq!(local.shape.rows.order(), &[row, 30]);
+    }
+
+    #[tokio::test]
+    async fn identical_shared_row_is_idempotent_no_conflict() {
+        let mut cache = InMemoryBackend::new(BackendOptions::local_sqlite());
+        let mut table = Table::named(TableName {
+            name: Some("T".into()),
+            clash: 0,
+        });
+        let col = 10u32;
+        let row = 20u32;
+        table
+            .shape
+            .add_field(FieldInfo::new(col, Some("c".into()), 1i32.make_info()))
+            .unwrap();
+        table.shape.columns.add(None, col).unwrap();
+        table.shape.rows.add(None, row).unwrap();
+        let data = Values2D::new(Index::new(1), Index::new(1), vec![Box::new(7i32)]).unwrap();
+        let id = table.id();
+        cache
+            .insert_with_data(id, table.clone(), data.clone())
+            .unwrap();
+
+        let snapshot = BackendSnapshot {
+            cursor: None,
+            tables: vec![crate::sync::TableSnapshot { id, table, data }],
+            tags: vec![],
+            views: vec![],
+            active_table: None,
+        };
+        let report = apply_snapshot_keep_both(&mut cache, snapshot)
+            .await
+            .unwrap();
+        assert!(report.conflicts.is_empty());
+        assert_eq!(report.rows_applied, 0);
+        let local = cache.get(&id).await.unwrap();
+        assert_eq!(local.shape.rows.order(), &[row]);
     }
 
     #[tokio::test]

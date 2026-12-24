@@ -204,7 +204,7 @@ rules, and the `CachedRemoteBackend` wrapper are follow-up slices.
 - Feature-gated `backend-postgres` kind is registered (`Postgres (remote, spike)`) with a minimal real `sqlx` path: connect from `RemoteConnectionConfig`, resolve password from `password_env`, create schema, persist/load whole-backend snapshots, and round-trip through the `Backend` + `ReplicationSync` surface (spike storage shape, not the final normalized Postgres schema).
 - `sheetah_model::sync`: generic replication seam (`ReplicationCursor`, `BackendSnapshot`/`TableSnapshot` with stable stored table id, `RowConflict`/`SyncReport`, `ReplicationSync`) plus `export_backend_snapshot()` for plain `Backend` snapshots.
 - `ReplicationSync` is implemented for in-memory, SQLite, and Postgres backends.
-- `sheetah_model::cached_remote`: `CachedRemoteBackend` (local cache always on) and `apply_snapshot_keep_both()` for whole-backend pull/import with row-level keep-both conflict copies, schema-drift detection, and non-fatal row-append failures.
+- `sheetah_model::cached_remote`: `CachedRemoteBackend` (local cache always on) and `apply_snapshot_keep_both()` for whole-backend pull/import with row-level keep-both conflict copies, identical-shared-row dedupe, schema-drift detection, and non-fatal row-append failures.
 - Workspace config/open mounts remote+cached backends via a local SQLite cache and exposes `RemoteMount` pull/push helpers.
 - Real temporary-Postgres coverage uses `pg-embed` (gated behind `backend-postgres`), and CI runs the DB lane only for DB-related changes.
 
