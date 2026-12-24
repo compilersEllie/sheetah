@@ -197,6 +197,7 @@ impl SafOps for AndroidSafBridge {
                     let name = get_string(env, name)?;
                     let mime = get_string(env, mime)?;
                     if mime == "vnd.android.document/directory" {
+                        if out.len() < 5 { log::info!("sheetah: SAF dir sample name={} id={}", name, child_id); }
                         pending.push(child_id);
                         continue;
                     }
@@ -220,6 +221,9 @@ impl SafOps for AndroidSafBridge {
                         .l()
                         .map_err(|e| e.to_string())?;
                     let uri = get_string(env, uri)?;
+                    if out.len() < 5 {
+                        log::info!("sheetah: SAF doc sample name={} uri={}", name, uri);
+                    }
                     out.push(SafDoc { uri, name });
                 }
                 let _ = env.call_method(&cursor, "close", "()V", &[]);
