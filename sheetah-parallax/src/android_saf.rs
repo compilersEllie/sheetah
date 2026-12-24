@@ -3,6 +3,7 @@
 use parallax::android::jni::objects::{JObject, JString, JValue};
 use parallax::android::jni::{JNIEnv, JavaVM};
 use sheetah_model::error::SheetahError;
+use log;
 use sheetah_model::frontend::{SafDoc, SafOps};
 
 #[derive(Debug)]
@@ -75,7 +76,8 @@ fn resolver<'local>(
 }
 
 fn is_markdown(name: &str) -> bool {
-    name.to_ascii_lowercase().ends_with(".md")
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown")
 }
 
 #[async_trait::async_trait]
@@ -209,9 +211,13 @@ impl SafOps for AndroidSafBridge {
                 let _ = env.call_method(&cursor, "close", "()V", &[]);
             }
             out.sort_by(|a, b| a.name.cmp(&b.name).then(a.uri.cmp(&b.uri)));
+            log::info!("sheetah: SAF listed {} markdown docs from tree", out.len());
             Ok(out)
         })
-        .map_err(SheetahError::NoteStoreError)
+        .map_err(|e| {
+            log::warn!("sheetah: SAF list_markdown_docs failed: {e}");
+            SheetahError::NoteStoreError(e)
+        })
     }
 
     async fn read_doc(&self, doc_uri: &str) -> Result<String, SheetahError> {
