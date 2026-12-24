@@ -76,37 +76,53 @@ fn palette_ordering_puts_pinned_then_recent_first() {
         entry("table.save", "Save", Command::Save),
         entry("table.rename", "Rename table", Command::BeginRename),
     ];
-    let ordered = ordered_entry_indexes(&entries, &["table.save"], &["row.add", "table.new"]);
+    let ordered = ordered_entry_indexes(
+        &entries,
+        &["table.save".to_string()],
+        &["row.add".to_string(), "table.new".to_string()],
+    );
     assert_eq!(
         ordered,
         [2, 1, 0, 3],
         "pinned, then recent MRU, then the rest"
     );
     // Unknown ids are ignored and every entry still appears exactly once.
-    let ordered = ordered_entry_indexes(&entries, &["nope"], &["table.save", "nope"]);
+    let ordered = ordered_entry_indexes(
+        &entries,
+        &["nope".to_string()],
+        &["table.save".to_string(), "nope".to_string()],
+    );
     assert_eq!(ordered, [2, 0, 1, 3]);
 }
 
 #[test]
 fn recent_commands_are_lru_capped_and_pinning_toggles() {
-    let mut recent: Vec<&'static str> = Vec::new();
+    let mut recent: Vec<String> = Vec::new();
     for id in ["a", "b", "c", "d", "e", "f"] {
         record_recent(&mut recent, id);
     }
     assert_eq!(
         recent,
-        ["f", "e", "d", "c", "b"],
+        vec!["f", "e", "d", "c", "b"],
         "oldest evicted at the cap"
     );
     record_recent(&mut recent, "c");
-    assert_eq!(recent.first(), Some(&"c"), "reused command moves to front");
+    assert_eq!(
+        recent.first().map(String::as_str),
+        Some("c"),
+        "reused command moves to front"
+    );
 
-    let mut pinned: Vec<&'static str> = Vec::new();
+    let mut pinned: Vec<String> = Vec::new();
     toggle_pin(&mut pinned, "row.add");
     toggle_pin(&mut pinned, "table.new");
-    assert_eq!(pinned, ["row.add", "table.new"]);
+    assert_eq!(pinned, vec!["row.add".to_string(), "table.new".to_string()]);
     toggle_pin(&mut pinned, "row.add");
-    assert_eq!(pinned, ["table.new"], "toggling a pinned command unpins it");
+    assert_eq!(
+        pinned,
+        vec!["table.new".to_string()],
+        "toggling a pinned command unpins it"
+    );
 }
 
 #[test]

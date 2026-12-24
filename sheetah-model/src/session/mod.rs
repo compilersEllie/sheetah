@@ -4905,7 +4905,20 @@ impl SpreadsheetSession {
     fn take_palette_command(&self) -> Option<Command> {
         let mut state = self.state.lock().expect("session state lock");
         let palette = state.command_palette.take()?;
-        palette.selected_entry().map(|entry| entry.command.clone())
+        let entry = palette.selected_entry()?;
+        let id = entry.id.to_string();
+        let workspace = state.workspace_dir.clone();
+        drop(state);
+        Self::record_palette_recent(id, workspace);
+        Some(entry.command.clone())
+    }
+
+    fn record_palette_recent(id: String, workspace: Option<std::path::PathBuf>) {
+        if let Some(dir) = workspace {
+            let _ = crate::settings::WorkspaceConfig::update_at(&dir, |settings| {
+                settings.command_palette.record_recent(&id);
+            });
+        }
     }
 
     /// Run one platform-neutral command against this session. Frontends map native input to

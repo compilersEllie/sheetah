@@ -62,18 +62,18 @@ pub fn table_title(tables: &[TableSummary], id: TableId) -> String {
 }
 
 /// Record a palette entry id as most-recently used, evicting beyond the cap.
-pub fn record_recent(recent: &mut Vec<&'static str>, id: &'static str) {
-    recent.retain(|existing| *existing != id);
-    recent.insert(0, id);
+pub fn record_recent(recent: &mut Vec<String>, id: &str) {
+    recent.retain(|existing| existing != id);
+    recent.insert(0, id.to_owned());
     recent.truncate(RECENT_LIMIT);
 }
 
 /// Pin or unpin a palette entry id (pinned order is first-pinned first).
-pub fn toggle_pin(pinned: &mut Vec<&'static str>, id: &'static str) {
-    if let Some(ix) = pinned.iter().position(|existing| *existing == id) {
+pub fn toggle_pin(pinned: &mut Vec<String>, id: &str) {
+    if let Some(ix) = pinned.iter().position(|existing| existing == id) {
         pinned.remove(ix);
     } else {
-        pinned.push(id);
+        pinned.push(id.to_owned());
     }
 }
 
@@ -82,13 +82,13 @@ pub fn toggle_pin(pinned: &mut Vec<&'static str>, id: &'static str) {
 /// entry index appears exactly once.
 pub fn ordered_entry_indexes(
     entries: &[PaletteEntry],
-    pinned: &[&str],
-    recent: &[&str],
+    pinned: &[String],
+    recent: &[String],
 ) -> Vec<usize> {
     let mut out: Vec<usize> = Vec::new();
     let mut seen = vec![false; entries.len()];
     for id in pinned.iter().chain(recent.iter()) {
-        if let Some(ix) = entries.iter().position(|entry| entry.id == *id)
+        if let Some(ix) = entries.iter().position(|entry| entry.id == id.as_str())
             && !seen[ix]
         {
             seen[ix] = true;
