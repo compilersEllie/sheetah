@@ -1867,6 +1867,9 @@ impl Demo {
         let backend = self.workspace.spreadsheet().active_backend_sync();
         let store = sheetah_model::frontend::TreePersistence::new(backend.clone());
         self.workspace.set_persistence(backend);
+        self.workspace
+            .spreadsheet()
+            .set_status("Indexing notes vault…".to_string());
         let prefs_dir = self.persistent_dir.clone();
         self.run_on_worker(
             cx,
@@ -5953,6 +5956,14 @@ impl Demo {
                             })),
                     ),
             )
+            .child({
+                let status = self.workspace.spreadsheet().state().status.clone();
+                if status.contains("Indexing") {
+                    div().text_xs().text_color(cx.theme().colors.muted_foreground).child(status).into_any_element()
+                } else {
+                    div().into_any_element()
+                }
+            })
             .when(matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))), |panel| {
                 let (bookmarked, pinned) = self.workspace.notes().with_state(|state| {
                     state
