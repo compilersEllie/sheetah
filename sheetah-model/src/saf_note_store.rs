@@ -265,22 +265,26 @@ impl NoteStore for SafNoteStore {
         };
         let mut out = Vec::new();
         for doc in &docs {
-            let name = Self::note_name_from_doc(&doc.name);
+            let base = Self::note_name_from_doc(&doc.name);
             let rel = doc.path.strip_suffix(".md").or_else(|| doc.path.strip_suffix(".MD")).unwrap_or(&doc.path);
             let uid = previous
                 .iter()
                 .find(|n| n.uri == doc.uri)
                 .map(|n| n.summary.id.uid)
                 .unwrap_or_else(NoteUid::new);
-            let id = match NoteId::new(uid, &name) {
+            let key = rel.replace('/', "__");
+            let id = match NoteId::new(uid, &key) {
                 Ok(id) => id,
-                Err(_) => {
-                    let safe = name.chars().map(|c| if c.is_alphanumeric() || c=='-' || c=='_' || c==' ' { c } else { '-' }).collect::<String>();
-                    match NoteId::new(uid, &safe) {
-                        Ok(id) => id,
-                        Err(_) => continue,
+                Err(_) => match NoteId::new(uid, &base) {
+                    Ok(id) => id,
+                    Err(_) => {
+                        let safe = key.chars().map(|c| if c.is_alphanumeric() || c=='-' || c=='_' || c==' ' { c } else { '-' }).collect::<String>();
+                        match NoteId::new(uid, &safe) {
+                            Ok(id) => id,
+                            Err(_) => continue,
+                        }
                     }
-                }
+                },
             };
             out.push(CachedNote {
                 uri: doc.uri.clone(),
