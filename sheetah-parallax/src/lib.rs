@@ -1357,9 +1357,9 @@ struct Demo {
     /// thread/runtime in submission order; `cx.spawn` only awaits results.
     worker: SessionWorker,
     /// Palette LRU: recently run entry ids, most-recent first (capped).
-    recent_commands: Vec<&'static str>,
+    recent_commands: Vec<String>,
     /// Palette pins, in pin order; always listed before recent entries.
-    pinned_commands: Vec<&'static str>,
+    pinned_commands: Vec<String>,
     /// The vault tree loaded from the sessions, and the file opened from it.
     tree: Vec<FileNode>,
     selected: Option<SelectedFile>,
@@ -3266,6 +3266,25 @@ impl Demo {
     }
 
     /// Run palette entry `ix`, remembering it in the recent-commands LRU.
+    fn persist_palette_history(&self) {
+        let pinned = self.pinned_commands.clone();
+        let recent = self.recent_commands.clone();
+        let workspace = self.persistent_dir.clone();
+        std::thread::spawn(move || {
+            if let Some(dir) = workspace {
+                let _ = sheetah_model::frontend::WorkspaceConfig::update_at(&dir, |s| {
+                    s.command_palette.pinned = pinned.clone();
+                    s.command_palette.recent = recent.clone();
+                });
+            } else {
+                sheetah_model::Settings::update_global(|s| {
+                    s.command_palette.pinned = pinned;
+                    s.command_palette.recent = recent;
+                });
+            }
+        });
+    }
+
     fn run_palette_ix(&mut self, ix: usize, cx: &mut Context<Self>) {
         let id = self.workspace.spreadsheet().with_state(|state| {
             state
@@ -5532,64 +5551,107 @@ impl Demo {
         };
         let primary = cx.theme().colors.primary;
         let primary_foreground = cx.theme().colors.primary_foreground;
-        // With an empty query, pinned then recent commands lead the list;
-        // a typed query uses the session's match ranking as-is.
-        let ordered: Vec<usize> = if palette.query.is_empty() {
-            ordered_entry_indexes(
-                &palette.entries,
-                &self.pinned_commands,
-                &self.recent_commands,
-            )
-        } else {
-            (0..palette.entries.len()).collect()
-        };
         let mut rows: Vec<AnyElement> = Vec::new();
-        if palette.entries.is_empty() {
-            rows.push(
-                div()
-                    .text_sm()
-                    .child("No matching commands")
-                    .into_any_element(),
-            );
-        }
-        for ix in ordered {
-            let entry = &palette.entries[ix];
-            let label = entry.label;
-            let id = entry.id;
-            let is_pinned = self.pinned_commands.contains(&id);
-            rows.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .when(ix == palette.selected, |row| {
-                        row.bg(primary).text_color(primary_foreground)
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .child(label)
-                            .id(ElementId::named_usize("palette-entry", ix))
-                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                this.run_palette_ix(ix, cx);
-                            })),
+        let title = match palette.view {
+            sheetah_model::PaletteView::Commands => "Commands",
+            sheetah_model::PaletteView::Shortcuts => "Keyboard shortcuts",
+        };
+        match palette.view {
+            sheetah_model::PaletteView::Commands => {
+                // With an empty query, pinned then recent commands lead the list;
+                // a typed query uses the session's match ranking as-is.
+                let ordered: Vec<usize> = if palette.query.is_empty() {
+                    ordered_entry_indexes(
+                        &palette.entries,
+                        &self.pinned_commands,
+                        &self.recent_commands,
                     )
-                    .child(
+                } else {
+                    (0..palette.entries.len()).collect()
+                };
+                if palette.entries.is_empty() {
+                    rows.push(
                         div()
                             .text_sm()
-                            .child(if is_pinned { "★" } else { "☆" })
-                            .id(ElementId::named_usize("palette-pin", ix))
-                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                toggle_pin(&mut this.pinned_commands, id);
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            );
+                            .child("No matching commands")
+                            .into_any_element(),
+                    );
+                }
+                for ix in ordered {
+                    let entry = &palette.entries[ix];
+                    let label = entry.label;
+                    let id = entry.id;
+                    let is_pinned = self.pinned_commands.iter().any(|p| p == id);
+                    rows.push(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .when(ix == palette.selected, |row| {
+                                row.bg(primary).text_color(primary_foreground)
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_sm()
+                                    .child(label)
+                                    .id(ElementId::named_usize("palette-entry", ix))
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        this.run_palette_ix(ix, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .child(if is_pinned { "★" } else { "☆" })
+                                    .id(ElementId::named_usize("palette-pin", ix))
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        toggle_pin(&mut this.pinned_commands, id);
+                                        this.persist_palette_history();
+                                        cx.notify();
+                                    })),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
+            sheetah_model::PaletteView::Shortcuts => {
+                if palette.shortcuts.is_empty() {
+                    rows.push(
+                        div()
+                            .text_sm()
+                            .child("No matching shortcuts")
+                            .into_any_element(),
+                    );
+                }
+                for (ix, shortcut) in palette.shortcuts.iter().enumerate() {
+                    rows.push(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .when(ix == palette.selected, |row| {
+                                row.bg(primary).text_color(primary_foreground)
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(div().text_xs().child(format!("[{}]", shortcut.scope)))
+                                    .child(div().text_sm().child(shortcut.action.clone())),
+                            )
+                            .child(div().text_sm().child(shortcut.chord.clone()))
+                            .into_any_element(),
+                    );
+                }
+            }
         }
         div()
             .flex()
@@ -5604,6 +5666,7 @@ impl Demo {
             // Candidates (options) first, scrolling; the input field sits
             // below them and stays visible; then status bar + keyboard.
             .max_h(px(320.))
+            .child(div().text_xs().px_2().child(title))
             .child(
                 div()
                     .id("palette-scroll")
@@ -9023,12 +9086,9 @@ mod tests {
                         sheetah_model::frontend::KeyModifiers::default(),
                     )
                 });
-                let outcome = match &command {
-                    Some(command) => Some(
-                        pollster::block_on(session.dispatch(command.clone())).expect("dispatch"),
-                    ),
-                    None => None,
-                };
+                let outcome = command.as_ref().map(|command| {
+                    pollster::block_on(session.dispatch(command.clone())).expect("dispatch")
+                });
                 trace.push(sheetah_conformance::key_script::KeyStepTrace {
                     key: translated,
                     command,

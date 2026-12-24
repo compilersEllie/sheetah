@@ -1741,6 +1741,8 @@ mod tests {
         assert!(!handle_key(&session, key(KeyCode::Char('s'))).await?);
         assert_eq!(session.state().status, "saved");
         assert!(!handle_key(&session, key(KeyCode::Char('?'))).await?);
+        assert_eq!(session.state().input_mode(), InputMode::CommandPalette);
+        assert!(!handle_key(&session, key(KeyCode::Esc)).await?);
         assert!(handle_key(&session, key(KeyCode::Char('q'))).await?);
         Ok(())
     }
