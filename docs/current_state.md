@@ -214,8 +214,9 @@ unmerged branches.
   the Note column kind, `WorkspaceSession` surface stack, embeds, and `BackendNoteStore` have
   not — [`cross_surface_notes_tables.md`](cross_surface_notes_tables.md).
 - **Storage/backup:** a registered CSV backend (the `backends/csv.rs` stub; the CSV codec and
-  session import/export shipped), Postgres/`sqlx`, Borg backup/restore, encryption at rest, and
-  Android on-device storage for Parallax are planned — [`feature_status.md`](feature_status.md).
+  session import/export shipped), Postgres/`sqlx` (minimal backend + real pg-embed tests landed
+  behind `backend-postgres`; fuller schema/sync still pending), Borg backup/restore, encryption at
+  rest, and Android on-device storage for Parallax are planned — [`feature_status.md`](feature_status.md).
 - **Workspace directories:** selection (settings/env/`--workspace`, recents, runtime
   `switch_workspace`) has landed for GPUI/TUI/CLI, including the palette switching flow with
   notes re-rooting. Parallax desktop and Android builds now persist to a workspace (desktop:
