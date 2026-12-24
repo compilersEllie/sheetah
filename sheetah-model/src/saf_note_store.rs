@@ -266,6 +266,7 @@ impl NoteStore for SafNoteStore {
         let mut out = Vec::new();
         for doc in &docs {
             let name = Self::note_name_from_doc(&doc.name);
+            let rel = doc.path.strip_suffix(".md").or_else(|| doc.path.strip_suffix(".MD")).unwrap_or(&doc.path);
             let uid = previous
                 .iter()
                 .find(|n| n.uri == doc.uri)
@@ -285,7 +286,7 @@ impl NoteStore for SafNoteStore {
                 uri: doc.uri.clone(),
                 summary: NoteSummary {
                     id,
-                    title: name,
+                    title: rel.to_string(),
                     tags: Vec::new(),
                     aliases: Vec::new(),
                 },
