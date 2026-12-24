@@ -1565,7 +1565,7 @@ pub fn shortcut_reference(keybindings: &crate::settings::Keybindings) -> Vec<Sho
         });
         seen_ids.insert(entry.id);
     }
-    unbound.sort_by(|a, b| a.action.to_lowercase().cmp(&b.action.to_lowercase()));
+    unbound.sort_by_key(|a| a.action.to_lowercase());
     rows.extend(unbound);
 
     rows
