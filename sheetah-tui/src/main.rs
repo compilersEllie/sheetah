@@ -626,6 +626,25 @@ async fn sync_notes_vault_request(app: &mut App) {
         .set_notes_vault_path(Some(vault_path.clone()));
     let notes = sheetah_model::frontend::shared_local_notes(vault_path.clone());
     app.workspace.replace_notes(notes);
+    let ws_root = app.workspace.spreadsheet().workspace_dir();
+    let (fmt, tpl) = ws_root
+        .as_ref()
+        .and_then(|dir| {
+            sheetah_model::frontend::WorkspaceConfig::load_or_default(
+                &dir.join(sheetah_model::frontend::WORKSPACE_CONFIG_FILE),
+            )
+            .ok()
+        })
+        .map(|cfg| {
+            (
+                cfg.settings.notes.daily_note_format,
+                cfg.settings.notes.daily_note_template_path,
+            )
+        })
+        .unwrap_or_else(|| ("[year]-[month]-[day]".to_owned(), None));
+    app.workspace
+        .notes()
+        .set_daily_note_config(fmt, tpl, ws_root);
     if let Err(error) = app.workspace.notes().open().await {
         app.workspace
             .spreadsheet()
@@ -1136,6 +1155,13 @@ async fn handle_notes_key(
                 let name = app.workspace.notes().next_note_name();
                 let source = format!("---\ntitle: {name}\n---\n\n");
                 app.workspace.notes().create_note(&name, source).await?;
+                return Ok(false);
+            }
+            KeyCode::Char('D') => {
+                app.workspace
+                    .notes()
+                    .dispatch(sheetah_model::notes_command::NotesCommand::OpenDailyNote)
+                    .await?;
                 return Ok(false);
             }
             KeyCode::Char('d') => {

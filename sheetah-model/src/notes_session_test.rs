@@ -2199,6 +2199,89 @@ async fn toggle_bookmark_and_pin_are_user_state_not_file_changes() {
 }
 
 #[tokio::test]
+async fn open_daily_note_creates_then_selects_existing() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    let session = NotesSession::opened(store).await.expect("session opens");
+    session.set_daily_note_config("[year]-[month]-[day]", None, None);
+    session.open_daily_note().await.expect("open daily note");
+    let first = session.state();
+    let name = first
+        .selected
+        .as_ref()
+        .expect("selected")
+        .as_str()
+        .to_owned();
+    assert_eq!(name.len(), 10);
+    assert!(name.chars().nth(4) == Some('-') && name.chars().nth(7) == Some('-'));
+    assert_eq!(first.notes.len(), 1);
+
+    session
+        .open_daily_note()
+        .await
+        .expect("open daily note again");
+    let second = session.state();
+    assert_eq!(second.notes.len(), 1);
+    assert_eq!(second.selected.as_ref().expect("selected").as_str(), name);
+}
+
+#[tokio::test]
+async fn wikilink_autocomplete_suggests_and_accepts() {
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    let session = NotesSession::opened(store).await.expect("session opens");
+    session
+        .create_note("Trip Plan", "---\ntitle: Trip Plan\n---\n\n")
+        .await
+        .unwrap();
+    session
+        .create_note("Other", "---\ntitle: Other\n---\n\n")
+        .await
+        .unwrap();
+    session.select_note_by_name("Other").await.unwrap();
+    session.start_edit();
+    session.set_draft("See [[Trip");
+    let state = session.state();
+    assert_eq!(state.wikilink_query.as_deref(), Some("Trip"));
+    assert!(
+        state
+            .wikilink_suggestions
+            .iter()
+            .any(|n| n.title == "Trip Plan")
+    );
+    session.accept_wikilink_suggestion();
+    let state = session.state();
+    assert!(state.draft.contains("[[Trip Plan]]"));
+}
+
+#[tokio::test]
+async fn open_daily_note_uses_template_path() {
+    let dir = std::env::temp_dir().join(format!("sheetah-daily-{}", uuid_like()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let template = dir.join("daily.md");
+    std::fs::write(
+        &template,
+        "---\ntitle: {{title}}\ndate: {{date}}\n---\n\n# {{title}}\n",
+    )
+    .expect("template");
+    let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));
+    let session = NotesSession::opened(store).await.expect("session opens");
+    session.set_daily_note_config("[year]-[month]-[day]", Some(template), Some(dir.clone()));
+    session.open_daily_note().await.expect("open daily note");
+    let state = session.state();
+    assert!(state.source.contains("date: "));
+    assert!(state.source.contains("# "));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn uuid_like() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("{}-{nanos}", std::process::id())
+}
+
+#[tokio::test]
 async fn random_note_and_bookmark_commands_dispatch() {
     use crate::notes_command::NotesCommand;
     let store = Arc::new(RwLock::new(InMemoryNoteStore::new()));

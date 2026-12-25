@@ -873,6 +873,26 @@ pub fn notes_status_line(state: &NotesState) -> String {
     if let Some(tag) = &state.tag_filter {
         line.push_str(&format!(" — #{tag}"));
     }
+    if let Some(query) = &state.wikilink_query {
+        let names: Vec<String> = state
+            .wikilink_suggestions
+            .iter()
+            .take(5)
+            .enumerate()
+            .map(|(i, n)| {
+                if i == state.wikilink_selected {
+                    format!("[{}]", n.title)
+                } else {
+                    n.title.clone()
+                }
+            })
+            .collect();
+        if names.is_empty() {
+            line.push_str(&format!(" — [[{}]] (no matches)", query));
+        } else {
+            line.push_str(&format!(" — [[{}]] {}", query, names.join(" ")));
+        }
+    }
     line
 }
 
@@ -884,7 +904,7 @@ pub fn notes_help_line(state: &NotesState) -> &'static str {
         NotesInputMode::TagFilter => "type #tag  Enter apply  Esc cancel",
         NotesInputMode::Search => "type to search  ↑↓ move  Enter open  Esc close",
         _ => {
-            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  b bookmark  p pin  r random  f follow  o outline  m mention  d delete  Ctrl+Z undo  Tab tables  q quit"
+            "↑↓ note  Enter edit  PgUp/PgDn scroll  t tag  n new  D daily  b bookmark  p pin  r random  f follow  o outline  m mention  d delete  Ctrl+Z undo  Tab tables  q quit"
         }
     }
 }

@@ -668,6 +668,17 @@ impl SheetahApp {
         .detach();
     }
 
+    fn open_daily_note(&mut self, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        self.spawn_notes_work(cx, async move {
+            let _ = notes
+                .dispatch(sheetah_model::notes_command::NotesCommand::OpenDailyNote)
+                .await;
+        });
+        self.view = AppView::Notes;
+        cx.notify();
+    }
+
     fn open_random_note(&mut self, cx: &mut Context<Self>) {
         let notes = self.workspace.notes().clone();
         let exclude: Vec<sheetah_model::frontend::NoteUid> = self
@@ -2142,6 +2153,18 @@ impl SheetahApp {
                     )
                     .child(
                         div()
+                            .id("bottom-daily-note")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(theme.surface)
+                            .hover(|style| style.bg(theme.surface_hover))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.open_daily_note(cx)))
+                            .child(div().text_sm().child("Today")),
+                    )
+                    .child(
+                        div()
                             .id("bottom-new-table")
                             .px_2()
                             .py_1()
@@ -3303,6 +3326,12 @@ impl SheetahApp {
         );
         let notes_handle = notes.clone();
         self.workspace.replace_notes(notes);
+        let ws_root = self.workspace.spreadsheet().workspace_dir();
+        self.workspace.notes().set_daily_note_config(
+            self.settings.notes.daily_note_format.clone(),
+            self.settings.notes.daily_note_template_path.clone(),
+            ws_root,
+        );
         let last_opened = self.settings.notes.last_opened.clone();
         self.spawn_notes_work(cx, async move {
             let _ = notes_handle.open().await;
@@ -4784,6 +4813,59 @@ impl SheetahApp {
             } else {
                 let pretty = self.live_pretty_line(line, theme, state, cx);
                 lines.push(self.live_line_click(pretty, draft_line, cx));
+            }
+        }
+        if let Some(query) = &state.wikilink_query {
+            lines.push(
+                div()
+                    .mt_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("Wikilink: [[{}]] (Tab accept, ↑↓ select)", query))
+                    .into_any_element(),
+            );
+            for (ix, suggestion) in state.wikilink_suggestions.iter().enumerate() {
+                let selected = ix == state.wikilink_selected;
+                let title = suggestion.title.clone();
+                let name = suggestion.id.as_str().to_owned();
+                lines.push(
+                    div()
+                        .id(format!("wikilink-suggestion-{ix}-{name}"))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(if selected {
+                            theme.accent
+                        } else {
+                            theme.surface
+                        })
+                        .text_color(if selected {
+                            theme.accent_foreground
+                        } else {
+                            theme.foreground
+                        })
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_hover))
+                        .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
+                            this.workspace.notes().select_wikilink_suggestion(ix);
+                            this.workspace.notes().accept_wikilink_suggestion();
+                            cx.notify();
+                        }))
+                        .child(title)
+                        .into_any_element(),
+                );
+            }
+            if state.wikilink_suggestions.is_empty() {
+                lines.push(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("No matching notes")
+                        .into_any_element(),
+                );
             }
         }
         // The document scrolls inside its own region: tall notes (and embeds) can
