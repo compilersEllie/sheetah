@@ -157,6 +157,22 @@ pub enum Command {
     ClearTagFilter,
     /// Show keybinding conflicts in the status line.
     ShowKeybindingConflicts,
+    /// Reload notes/tables from disk and rebuild the search index.
+    RefreshFromDisk,
+    /// Open note search UI.
+    BeginNoteSearch,
+    /// Open file/folder move flow.
+    BeginFileMove,
+    /// Open new-folder flow.
+    BeginNewFolder,
+    /// Rename the selected file/folder/note.
+    BeginFileRename,
+    /// Duplicate the active note/file.
+    DuplicateFile,
+    /// Open delete-folder picker flow.
+    BeginDeleteFolder,
+    /// Collapse all directories in the file tree.
+    CollapseAllDirs,
     CreateTable,
     BeginRename,
     BeginImportCsv,
@@ -376,7 +392,7 @@ fn palette_entries_for_state(state: Option<&SpreadsheetState>) -> Vec<PaletteEnt
         },
         PaletteEntry {
             id: "table.delete",
-            label: "Delete table",
+            label: "Delete file",
             command: Command::DeleteTable,
             context: ActiveTable,
         },
@@ -536,6 +552,54 @@ fn palette_entries_for_state(state: Option<&SpreadsheetState>) -> Vec<PaletteEnt
             id: "keybindings.conflicts",
             label: "Show keybinding conflicts",
             command: Command::ShowKeybindingConflicts,
+            context: Always,
+        },
+        PaletteEntry {
+            id: "workspace.refresh",
+            label: "Refresh from disk",
+            command: Command::RefreshFromDisk,
+            context: Always,
+        },
+        PaletteEntry {
+            id: "notes.search",
+            label: "Search notes",
+            command: Command::BeginNoteSearch,
+            context: Always,
+        },
+        PaletteEntry {
+            id: "file.move",
+            label: "Move file/folder",
+            command: Command::BeginFileMove,
+            context: Always,
+        },
+        PaletteEntry {
+            id: "file.new_folder",
+            label: "New folder",
+            command: Command::BeginNewFolder,
+            context: Always,
+        },
+        PaletteEntry {
+            id: "file.rename",
+            label: "Rename file/folder",
+            command: Command::BeginFileRename,
+            context: Always,
+        },
+        PaletteEntry {
+            id: "file.duplicate",
+            label: "Duplicate file/note",
+            command: Command::DuplicateFile,
+            context: Always,
+        },
+        PaletteEntry {
+            id: "file.delete_folder",
+            label: "Delete folder…",
+            command: Command::BeginDeleteFolder,
+            context: Always,
+        },
+        PaletteEntry {
+            id: "file.collapse_all",
+            label: "Collapse all folders",
+            command: Command::CollapseAllDirs,
             context: Always,
         },
         PaletteEntry {
@@ -1434,9 +1498,9 @@ pub fn shortcut_reference(keybindings: &crate::settings::Keybindings) -> Vec<Sho
             Some("table.rename"),
         ),
         (
-            "Delete table",
+            "Delete file",
             &grid.delete_table,
-            "Delete table",
+            "Delete file",
             Some("table.delete"),
         ),
         ("Add row", &grid.add_row, "Add row", Some("row.add")),

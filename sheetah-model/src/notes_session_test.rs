@@ -1651,8 +1651,8 @@ async fn toggling_a_task_writes_back_to_the_note_source() {
     session.toggle_task(1).await.expect("toggle saves");
 
     let state = session.state();
-    assert!(state.source.contains("- [ ] stove"));
-    assert!(state.draft.contains("- [ ] stove"));
+    assert!(state.source.contains("- [/] stove"));
+    assert!(state.draft.contains("- [/] stove"));
     assert_eq!(state.status, "saved");
     let stored = store
         .read()
@@ -1660,7 +1660,7 @@ async fn toggling_a_task_writes_back_to_the_note_source() {
         .get_note(&note_id("Trip").uid)
         .await
         .unwrap();
-    assert!(stored.source.contains("- [ ] stove"));
+    assert!(stored.source.contains("- [/] stove"));
 
     session
         .toggle_task(99)
@@ -2230,4 +2230,29 @@ async fn random_note_and_bookmark_commands_dispatch() {
     let after = session.state().selected.clone();
     assert!(after.is_some());
     assert_ne!(before, after);
+}
+
+#[tokio::test]
+async fn warm_search_index_uses_disk_cache_and_persists_it() {
+    let store = store_with_trip_and_packing().await;
+    let session = NotesSession::opened(Arc::clone(&store))
+        .await
+        .expect("session opens");
+    let dir = notes_temp_dir("search-cache");
+    std::fs::create_dir_all(&dir).unwrap();
+    let cache = dir.join("search-index-cache.json");
+
+    session
+        .warm_search_index_with_disk_cache(&|_, _| {}, Some(cache.clone()))
+        .await
+        .expect("warm builds");
+
+    assert!(cache.exists());
+    let text = std::fs::read_to_string(&cache).unwrap();
+    assert!(text.contains("\"entries\""));
+
+    session
+        .warm_search_index_with_disk_cache(&|_, _| {}, Some(cache.clone()))
+        .await
+        .expect("warm reuses");
 }

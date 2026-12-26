@@ -294,7 +294,11 @@ pub fn set_frontmatter_property(
     if !yaml.ends_with('\n') {
         yaml.push('\n');
     }
-    let separator = if body.is_empty() { "" } else { "\n" };
+    let separator = if body.is_empty() || body.starts_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
     Ok(format!("---\n{yaml}---\n{separator}{body}"))
 }
 
@@ -456,7 +460,12 @@ pub fn frontmatter_uid_status(source: &str) -> UidStatus {
 pub fn ensure_note_uid(source: &str, uid: &NoteUid) -> String {
     let line = format!("uid: {uid}");
     let Some(rest) = source.strip_prefix("---\n") else {
-        return format!("---\n{line}\n---\n\n{source}");
+        let sep = if source.is_empty() || source.starts_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        return format!("---\n{line}\n---\n{sep}{source}");
     };
 
     let mut offset = 0usize;
@@ -480,6 +489,12 @@ pub fn ensure_note_uid(source: &str, uid: &NoteUid) -> String {
                 out.push('\n');
             }
             out.push_str("---\n");
+            let sep = if tail.is_empty() || tail.starts_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            out.push_str(sep);
             out.push_str(tail);
             return out;
         }
@@ -487,7 +502,12 @@ pub fn ensure_note_uid(source: &str, uid: &NoteUid) -> String {
     }
 
     // Unterminated frontmatter: treat the whole source as a body without frontmatter.
-    format!("---\n{line}\n---\n\n{source}")
+    let sep = if source.is_empty() || source.starts_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!("---\n{line}\n---\n{sep}{source}")
 }
 
 /// Split source into its body (frontmatter removed, leading blank lines
@@ -928,7 +948,12 @@ fn rewrite_markdown_line(line: &str, old: &str, new: &str) -> String {
 /// source has none. Non-title frontmatter keys are preserved.
 pub fn retitle_source(source: &str, name: &str) -> String {
     let Some(rest) = source.strip_prefix("---\n") else {
-        return format!("---\ntitle: {name}\n---\n\n{source}");
+        let sep = if source.is_empty() || source.starts_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        return format!("---\ntitle: {name}\n---\n{sep}{source}");
     };
 
     let mut offset = 0usize;
@@ -936,6 +961,11 @@ pub fn retitle_source(source: &str, name: &str) -> String {
         if line.trim_end_matches(['\n', '\r']).trim_end() == "---" {
             let head = &rest[..offset];
             let tail = &rest[offset + line.len()..];
+            let sep = if tail.is_empty() || tail.starts_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
             if head
                 .lines()
                 .any(|line| line.trim_start().starts_with("title:"))
@@ -950,16 +980,22 @@ pub fn retitle_source(source: &str, name: &str) -> String {
                     }
                 }
                 out.push_str("---\n");
+                out.push_str(sep);
                 out.push_str(tail);
                 return out;
             }
-            return format!("---\ntitle: {name}\n{head}---\n{tail}");
+            return format!("---\ntitle: {name}\n{head}---\n{sep}{tail}");
         }
         offset += line.len();
     }
 
     // Unterminated frontmatter: treat the whole source as an untitled body.
-    format!("---\ntitle: {name}\n---\n\n{source}")
+    let sep = if source.is_empty() || source.starts_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!("---\ntitle: {name}\n---\n{sep}{source}")
 }
 
 fn format_raw_wiki(inner: &str, embed: bool) -> String {

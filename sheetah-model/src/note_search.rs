@@ -134,7 +134,7 @@ pub fn indexed_body_search_hits(query: &SearchQuery, notes: &[ParsedNote]) -> Ve
     };
     let compiled = CompiledQuery::new(query);
     let mut hits: Vec<SearchHit> = Vec::new();
-    for doc_id in doc_ids {
+    for doc_id in doc_ids.iter().copied() {
         let Some(note) = notes.get(doc_id as usize) else {
             continue;
         };
@@ -237,9 +237,20 @@ pub fn body_hits_from_index(
     let Ok(doc_ids) = index.find(query) else {
         return Vec::new();
     };
+    body_hits_for_doc_ids(query, notes, index, &doc_ids)
+}
+
+/// Body hits for a caller-supplied candidate set (already narrowed), so
+/// incremental searches reuse previous results without a corpus scan.
+pub fn body_hits_for_doc_ids(
+    query: &SearchQuery,
+    notes: &[NoteSummary],
+    index: &TextSearchIndex,
+    doc_ids: &[u64],
+) -> Vec<SearchHit> {
     let compiled = CompiledQuery::new(query);
     let mut hits: Vec<SearchHit> = Vec::new();
-    for doc_id in doc_ids {
+    for doc_id in doc_ids.iter().copied() {
         let Some(note) = notes.get(doc_id as usize) else {
             continue;
         };

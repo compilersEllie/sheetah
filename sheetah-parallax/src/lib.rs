@@ -299,15 +299,6 @@ const LINE_SENTINEL: &str = "\u{200b}";
 
 /// Whether a pretty link destination is an internal note link a tap should
 /// follow (external URLs and table references are not note follows).
-fn note_marker(bookmarked: bool, pinned: bool) -> &'static str {
-    match (bookmarked, pinned) {
-        (true, true) => "★ ",
-        (true, false) => "☆ ",
-        (false, true) => "↑ ",
-        (false, false) => "",
-    }
-}
-
 fn open_note_names(panes: &[Pane]) -> Vec<String> {
     panes
         .iter()
@@ -909,7 +900,7 @@ impl FileNode {
     fn dir(name: impl Into<String>, children: Vec<FileNode>) -> Self {
         Self {
             name: name.into(),
-            expanded: true,
+            expanded: false,
             content: None,
             children,
         }
@@ -988,13 +979,16 @@ async fn load_tree_files<S: sheetah_model::frontend::NoteStore>(
 ) -> Vec<TreeFile> {
     let mut files = Vec::new();
     for summary in notes.note_summaries().iter() {
-        match notes.note_source(&summary.id).await {
-            Ok(source) => files.push(TreeFile {
-                path: std::path::PathBuf::from("notes").join(format!("{}.md", summary.id.as_str())),
-                content: Some(source),
-            }),
-            Err(error) => log::error!("loading {} for the file tree failed: {error}", summary.id),
-        }
+        let rel = if summary.title.contains('/') {
+            summary.title.trim_end_matches(".md").to_string()
+        } else {
+            format!("{}.md", summary.id.as_str())
+        };
+        // Lazy: don't read all note bodies at startup.
+        files.push(TreeFile {
+            path: std::path::PathBuf::from("notes").join(rel),
+            content: Some(String::new()),
+        });
     }
     // Every table as a CSV file under sheets/, named by table, read with
     // `snapshot_table` so loading never switches the active table. The
@@ -1116,6 +1110,15 @@ fn flatten_tree(nodes: &[FileNode], depth: usize, prefix: &mut Vec<usize>, out: 
     }
 }
 
+fn collapse_all_dirs(nodes: &mut [FileNode]) {
+    for node in nodes {
+        if node.content.is_none() {
+            node.expanded = false;
+            collapse_all_dirs(&mut node.children);
+        }
+    }
+}
+
 fn node_mut<'a>(nodes: &'a mut [FileNode], path: &[usize]) -> &'a mut FileNode {
     let (first, rest) = path.split_first().expect("a non-empty path");
     if rest.is_empty() {
@@ -1140,6 +1143,16 @@ fn path_label(nodes: &[FileNode], path: &[usize]) -> String {
         level = &node.children;
     }
     label.join(" / ")
+}
+
+fn node_content_by_path(nodes: &[FileNode], path: &[usize]) -> Option<String> {
+    let (first, rest) = path.split_first()?;
+    let node = nodes.get(*first)?;
+    if rest.is_empty() {
+        node.content.clone()
+    } else {
+        node_content_by_path(&node.children, rest)
+    }
 }
 
 /// Toggle a folder, or return a file's content.
@@ -1234,6 +1247,9 @@ fn icon_source(name: &str) -> &'static str {
         "file-plus" => include_str!("../icons/file-plus.svg"),
         "note" => include_str!("../icons/note.svg"),
         "table" => include_str!("../icons/table.svg"),
+        "bookmark" => include_str!("../icons/bookmark.svg"),
+        "pin" => include_str!("../icons/pin.svg"),
+        "dice" => include_str!("../icons/dice.svg"),
         _ => include_str!("../icons/arrow-right.svg"),
     }
 }
@@ -1276,6 +1292,19 @@ struct Demo {
     /// Reseed queued by a worker job (line split/join), applied next render
     /// where a window is available for `set_text`: (line, text, caret byte).
     pending_line_field: Option<(usize, String, usize)>,
+    /// Visited-file history for Android/system back-forward navigation.
+    nav_back: Vec<Pane>,
+    nav_forward: Vec<Pane>,
+    /// Suppress the next line-row click (used when a checkbox consumed the tap).
+    suppress_next_note_line_click: bool,
+    /// Top line index of the rendered note window (virtualization for large notes).
+    note_window_start: usize,
+    /// Show frontmatter/properties panel.
+    show_frontmatter: bool,
+    pending_begin_file_move: bool,
+    pending_begin_new_folder: bool,
+    pending_begin_file_rename: bool,
+    pending_begin_delete_folder: bool,
     line_field: Entity<TextField>,
     cell_field: Entity<TextField>,
     rename_field: Entity<TextField>,
@@ -1605,10 +1634,22 @@ fn persistent_handles(
         }
     };
     let session = frontend::local_at(resolve(&settings.database.path));
-    let notes = match settings.notes.store {
-        frontend::NoteStoreKind::Backend => frontend::backend_notes(session.active_backend_sync()),
-        frontend::NoteStoreKind::File => {
-            frontend::shared_local_notes(resolve(&settings.notes.vault_path))
+    let vault_text = settings.notes.vault_path.to_string_lossy().into_owned();
+    let notes = if vault_text.starts_with("content://") {
+        // A persisted SAF tree binding: rebuild the SAF-backed store.
+        build_notes_handle(
+            frontend::NoteStoreKind::File,
+            &session,
+            std::path::PathBuf::from(&vault_text),
+        )
+    } else {
+        match settings.notes.store {
+            frontend::NoteStoreKind::Backend => {
+                frontend::backend_notes(session.active_backend_sync())
+            }
+            frontend::NoteStoreKind::File => {
+                frontend::shared_local_notes(resolve(&settings.notes.vault_path))
+            }
         }
     };
     (notes, session)
@@ -1732,6 +1773,11 @@ async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
     session: SpreadsheetSession,
     last_opened: Option<String>,
 ) -> Startup {
+    // Reload from disk on open so external edits are picked up.
+    if let Err(error) = notes.refresh().await {
+        log::warn!("refresh notes on startup failed: {error}");
+    }
+    session.refresh_backend_state().await;
     if notes.with_state(|state| state.notes.is_empty()) {
         for (id, source) in SAMPLE_NOTES {
             if let Err(error) = notes.create_note(id, source).await {
@@ -1748,6 +1794,8 @@ async fn finish_startup<S: sheetah_model::frontend::NoteStore + Send + Sync>(
         log::error!("restore the last-opened note failed: {error}");
     }
     let files = load_tree_files(&notes, &session).await;
+    let note_count = notes.with_state(|s| s.notes.len());
+    log::info!("sheetah: startup loaded {note_count} notes");
     let first_note = notes
         .with_state(|state| {
             state
@@ -1846,14 +1894,12 @@ impl Demo {
 
     fn apply_notes_vault_choice(&mut self, vault: String, cx: &mut Context<Self>) {
         let vault = vault.trim().to_string();
+        log::info!("sheetah: applying notes vault choice: {vault}");
         if vault.is_empty() {
             return;
         }
-        #[cfg(target_os = "android")]
-        if vault.starts_with("content://") {
-            // Best-effort: launch picker (user can select) and take persistable permission for pasted URI.
-            let _ = crate::android_saf::take_persistable_tree_permission(&vault);
-        }
+        // Persist the vault binding (filesystem path or SAF tree URI) so
+        // relaunch reopens the same vault.
         #[cfg(feature = "backend-sqlite")]
         if let Some(dir) = self.workspace.spreadsheet().workspace_dir() {
             persist_notes_vault_path(&dir, &vault);
@@ -1874,6 +1920,9 @@ impl Demo {
         let backend = self.workspace.spreadsheet().active_backend_sync();
         let store = sheetah_model::frontend::TreePersistence::new(backend.clone());
         self.workspace.set_persistence(backend);
+        self.workspace
+            .spreadsheet()
+            .set_status("Indexing notes vault…".to_string());
         let prefs_dir = self.persistent_dir.clone();
         self.run_on_worker(
             cx,
@@ -1885,6 +1934,13 @@ impl Demo {
                         sheetah_model::frontend::Settings::load().unwrap_or_default();
                     let _ = settings.overlay_workspace_config(&dir);
                     notes_for_open.load_preferences_from_settings(&settings.notes);
+                }
+                if notes_for_open.with_state(|s| s.selected.is_none() && !s.notes.is_empty()) {
+                    let _ = notes_for_open
+                        .select_note_by_name(
+                            &notes_for_open.with_state(|s| s.notes[0].id.as_str().to_string()),
+                        )
+                        .await;
                 }
                 let mut loaded = WorkspaceTree::new();
                 let _ = store.load(&mut loaded).await;
@@ -1900,9 +1956,31 @@ impl Demo {
                 let _ = this.workspace.sync_tables(&backend_name, &st.tables);
                 this.tree_view = TreeView::new(this.workspace.tree());
                 this.refresh_tree(cx);
-                this.workspace
-                    .spreadsheet()
-                    .set_status("notes vault updated".to_string());
+                this.sync_notes_workspace(cx);
+                this.sync_note_tab_to_selection(cx);
+                let note_count = this.workspace.notes().with_state(|s| s.notes.len());
+                log::info!("sheetah: notes vault opened, {note_count} notes loaded");
+                // Background index pass: read bodies once so search and link
+                // opens are index-only afterwards. Progress reports to the
+                // status line while it runs.
+                let notes = this.workspace.notes().clone();
+                let session = this.workspace.spreadsheet().clone();
+                let session_done = this.workspace.spreadsheet().clone();
+                let cache = this.search_cache_path();
+                std::thread::spawn(move || {
+                    let rt = tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(2)
+                        .enable_all()
+                        .build();
+                    let Ok(rt) = rt else { return; };
+                    rt.block_on(async move {
+                        let progress = move |done: usize, total: usize| {
+                            session.set_status(format!("Indexing notes… {done}/{total}"));
+                        };
+                        let _ = notes.warm_search_index_with_disk_cache(&progress, cache).await;
+                        session_done.set_status(format!("notes vault updated ({note_count} notes)"));
+                    });
+                });
                 cx.notify();
             },
         );
@@ -1914,51 +1992,40 @@ impl Demo {
             let _ = crate::android_saf::take_picked_tree_uri();
             match crate::android_saf::launch_open_document_tree(window) {
                 Ok(()) => {
+                    log::info!("sheetah: launched SAF tree picker, polling for result");
                     self.poll_picked_tree_uri(cx);
                     return;
                 }
                 Err(error) => {
                     log::warn!("native tree picker unavailable: {error}");
-                    self.workspace
-                        .spreadsheet()
-                        .set_status(format!("error: cannot open folder picker: {error}"));
-                    cx.notify();
-                    return;
                 }
             }
         }
-        #[cfg(not(target_os = "android"))]
-        {
-            let _ = window;
-            self.dispatch_command(
-                Command::BeginMultiStep("notes.choose_vault"),
-                cx,
-                |_, cx| cx.notify(),
-            );
-        }
+        let _ = window;
+        self.dispatch_command(
+            Command::BeginMultiStep("notes.choose_vault"),
+            cx,
+            |_, cx| cx.notify(),
+        );
     }
 
-    /// Apply a tree URI delivered by the Android runtime document-tree picker.
+    /// Poll for a tree URI delivered by the Android runtime document-tree picker.
     #[cfg(target_os = "android")]
     fn poll_picked_tree_uri(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let uri = cx
-                .background_spawn(async move {
-                    for _ in 0..240 {
-                        std::thread::sleep(std::time::Duration::from_millis(500));
-                        if let Some(uri) = crate::android_saf::take_picked_tree_uri() {
-                            return Some(uri);
-                        }
-                    }
-                    None
-                })
-                .await;
-            let Some(uri) = uri else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.apply_notes_vault_choice(uri, cx);
-            });
+            for _ in 0..240 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
+                let uri = crate::android_saf::take_picked_tree_uri();
+                if let Some(uri) = uri {
+                    log::info!("sheetah: received SAF tree uri: {uri}");
+                    let _ = this.update(cx, |this, cx| {
+                        this.apply_notes_vault_choice(uri, cx);
+                    });
+                    return;
+                }
+            }
         })
         .detach();
     }
@@ -1969,6 +2036,46 @@ impl Demo {
     where
         Done: FnOnce(&mut Self, &mut Context<Self>) + Send + 'static,
     {
+        if command == Command::RefreshFromDisk {
+            self.refresh_from_disk(cx);
+            cx.notify();
+            return;
+        }
+        if command == Command::DeleteTable
+            && matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_)))
+        {
+            let notes = self.workspace.notes().clone();
+            let current = self
+                .workspace
+                .notes()
+                .state()
+                .selected
+                .as_ref()
+                .map(|id| id.as_str().to_owned());
+            self.run_on_worker(
+                cx,
+                async move {
+                    if let Err(e) = notes.delete_note().await {
+                        log::error!("delete note failed: {e}");
+                    }
+                },
+                move |this, cx, ()| {
+                    if let Some(name) = current {
+                        let mut ix = 0;
+                        while ix < this.tabs.len() {
+                            if matches!(&this.tabs[ix], Pane::Note(n) if *n == name) {
+                                this.close_tab_at(ix, cx);
+                            } else {
+                                ix += 1;
+                            }
+                        }
+                    }
+                    this.refresh_tree(cx);
+                    cx.notify();
+                },
+            );
+            return;
+        }
         let opens_tag_filter = command == Command::BeginTagFilter;
         let session = self.workspace.spreadsheet().clone();
         let notes = self.workspace.notes().clone();
@@ -2469,12 +2576,21 @@ impl Demo {
         let appearance_mode = root.appearance_mode();
         let workspace = frontend::WorkspaceSession::new(session, notes);
         let mut demo = Self {
-            tabs: Vec::new(),
+            tabs: vec![Pane::Note("inbox".to_string())],
             active_tab: 0,
             show_menu: false,
             editing_line: None,
             line_field_sentinel: false,
             pending_line_field: None,
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
+            suppress_next_note_line_click: false,
+            note_window_start: 0,
+            show_frontmatter: false,
+            pending_begin_file_move: false,
+            pending_begin_new_folder: false,
+            pending_begin_file_rename: false,
+            pending_begin_delete_folder: false,
             line_field,
             cell_field,
             rename_field,
@@ -2506,7 +2622,7 @@ impl Demo {
             seed_column_field: false,
             seed_tag_filter_field: false,
             pending_cell_sync: false,
-            starting: true,
+            starting: false,
             dialog_notice: None,
             last_recorded_note: None,
             persistent_dir: None,
@@ -2792,6 +2908,7 @@ impl Demo {
                 if let Some(state) = screenshot_state {
                     this.apply_screenshot_state(&state, cx);
                 }
+                // Lazy indexing: don't block startup; index builds on demand/background.
                 cx.notify();
             },
         );
@@ -3044,13 +3161,11 @@ impl Demo {
         match self.tabs.get(ix).cloned() {
             Some(Pane::Note(name)) => {
                 self.editing_line = None;
+                self.note_window_start = 0;
                 let notes = self.workspace.notes().clone();
                 self.run_on_worker(
                     cx,
                     async move {
-                        if let Err(error) = notes.refresh().await {
-                            log::warn!("refresh notes failed: {error}");
-                        }
                         if let Err(error) = notes.select_note_by_name(&name).await {
                             log::error!("select note {name} failed: {error}");
                         }
@@ -3092,6 +3207,40 @@ impl Demo {
     }
 
     /// Open a Backlinks-row tap on the session worker (see `open_note_by_id`).
+    /// Select a note by its tree label (name or relative path), then open it.
+    fn select_and_open_note(&mut self, name: String, cx: &mut Context<Self>) {
+        let notes = self.workspace.notes().clone();
+        let want = name.trim_end_matches(".md").to_string();
+        self.run_on_worker(
+            cx,
+            async move {
+                let id = notes.with_state(|s| {
+                    s.notes
+                        .iter()
+                        .find(|n| {
+                            let title = n.title.trim_end_matches(".md");
+                            n.id.as_str() == want
+                                || title == want
+                                || title.rsplit('/').next() == Some(want.as_str())
+                        })
+                        .map(|n| n.id.clone())
+                });
+                if let Some(id) = id {
+                    open_note_by_id(&notes, &id).await;
+                    Some(id.as_str().to_string())
+                } else {
+                    None
+                }
+            },
+            |this, cx, selected| {
+                if let Some(name) = selected {
+                    this.editing_line = None;
+                    this.open_tab(Pane::Note(name), cx);
+                }
+            },
+        );
+    }
+
     fn open_note(&mut self, id: NoteId, cx: &mut Context<Self>) {
         let notes = self.workspace.notes().clone();
         self.run_on_worker(
@@ -3117,6 +3266,7 @@ impl Demo {
     fn open_note_search(&mut self, cx: &mut Context<Self>) {
         self.workspace.notes().begin_search();
         self.seed_palette_for_note_search = true;
+        // Show metadata results immediately.
         let notes = self.workspace.notes().clone();
         self.run_on_worker(
             cx,
@@ -3127,6 +3277,27 @@ impl Demo {
             },
             |_, cx, ()| cx.notify(),
         );
+        // Warm index in background (off the serial worker), then rerun search.
+        let notes = self.workspace.notes().clone();
+        let notes_for_search = self.workspace.notes().clone();
+        let session = self.workspace.spreadsheet().clone();
+        let session_done = self.workspace.spreadsheet().clone();
+        let cache = self.search_cache_path();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build();
+            let Ok(rt) = rt else { return; };
+            rt.block_on(async move {
+                let progress = move |done: usize, total: usize| {
+                    session.set_status(format!("Indexing notes… {done}/{total}"));
+                };
+                let _ = notes.warm_search_index_with_disk_cache(&progress, cache).await;
+                session_done.set_status(String::new());
+                let _ = notes_for_search.run_search().await;
+            });
+        });
     }
 
     fn close_note_search(&mut self, cx: &mut Context<Self>) {
@@ -3135,9 +3306,49 @@ impl Demo {
         cx.notify();
     }
 
+    fn push_nav_history(&mut self) {
+        if let Some(current) = self.tabs.get(self.active_tab).cloned() {
+            if self.nav_back.last() != Some(&current) {
+                self.nav_back.push(current);
+                if self.nav_back.len() > 100 {
+                    let drain = self.nav_back.len() - 100;
+                    self.nav_back.drain(0..drain);
+                }
+            }
+        }
+        self.nav_forward.clear();
+    }
+
     fn open_tab(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        if self.tabs.get(self.active_tab) != Some(&pane) {
+            self.push_nav_history();
+        }
         let ix = open_or_activate_tab(&mut self.tabs, &mut self.active_tab, pane);
         self.activate_tab(ix, cx);
+    }
+
+    fn navigate_back(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(pane) = self.nav_back.pop() else {
+            return false;
+        };
+        if let Some(current) = self.tabs.get(self.active_tab).cloned() {
+            self.nav_forward.push(current);
+        }
+        let ix = open_or_activate_tab(&mut self.tabs, &mut self.active_tab, pane);
+        self.activate_tab(ix, cx);
+        true
+    }
+
+    fn navigate_forward(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(pane) = self.nav_forward.pop() else {
+            return false;
+        };
+        if let Some(current) = self.tabs.get(self.active_tab).cloned() {
+            self.nav_back.push(current);
+        }
+        let ix = open_or_activate_tab(&mut self.tabs, &mut self.active_tab, pane);
+        self.activate_tab(ix, cx);
+        true
     }
 
     fn close_tab_at(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -3295,6 +3506,82 @@ impl Demo {
         });
         if let Some(id) = id {
             record_recent(&mut self.recent_commands, id);
+            if id == "workspace.refresh" {
+                let session = self.workspace.spreadsheet().clone();
+                self.run_on_worker(
+                    cx,
+                    async move { dispatch(&session, Command::Cancel).await },
+                    |this, cx, ()| {
+                        this.refresh_from_disk(cx);
+                        cx.notify();
+                    },
+                );
+                return;
+            }
+            if id == "notes.search" {
+                let session = self.workspace.spreadsheet().clone();
+                self.run_on_worker(cx, async move { dispatch(&session, Command::Cancel).await; }, |this,cx,()| { this.open_note_search(cx); cx.notify(); });
+                return;
+            }
+            if id == "file.move" {
+                let session = self.workspace.spreadsheet().clone();
+                self.run_on_worker(cx, async move { dispatch(&session, Command::Cancel).await; }, |this,cx,()| { this.pending_begin_file_move = true; cx.notify(); });
+                return;
+            }
+            if id == "file.new_folder" {
+                let session = self.workspace.spreadsheet().clone();
+                self.run_on_worker(cx, async move { dispatch(&session, Command::Cancel).await; }, |this,cx,()| { this.pending_begin_new_folder = true; cx.notify(); });
+                return;
+            }
+            if id == "file.rename" {
+                let session = self.workspace.spreadsheet().clone();
+                self.run_on_worker(cx, async move { dispatch(&session, Command::Cancel).await; }, |this,cx,()| { this.pending_begin_file_rename = true; cx.notify(); });
+                return;
+            }
+            if id == "file.duplicate" {
+                let session = self.workspace.spreadsheet().clone();
+                self.run_on_worker(cx, async move { dispatch(&session, Command::Cancel).await; }, |this,cx,()| { this.duplicate_active_file(cx); cx.notify(); });
+                return;
+            }
+            if id == "file.delete_folder" {
+                let session = self.workspace.spreadsheet().clone();
+                self.run_on_worker(cx, async move { dispatch(&session, Command::Cancel).await; }, |this,cx,()| { this.pending_begin_delete_folder = true; cx.notify(); });
+                return;
+            }
+            if id == "file.collapse_all" {
+                let session = self.workspace.spreadsheet().clone();
+                self.run_on_worker(cx, async move { dispatch(&session, Command::Cancel).await; }, |this,cx,()| { collapse_all_dirs(&mut this.tree); cx.notify(); });
+                return;
+            }
+            if id == "table.delete" && matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))) {
+                let session = self.workspace.spreadsheet().clone();
+                let notes = self.workspace.notes().clone();
+                let current = self.workspace.notes().state().selected.as_ref().map(|id| id.as_str().to_owned());
+                self.run_on_worker(
+                    cx,
+                    async move {
+                        let _ = dispatch(&session, Command::Cancel).await;
+                        if let Err(e) = notes.delete_note().await {
+                            log::error!("delete note failed: {e}");
+                        }
+                    },
+                    move |this, cx, ()| {
+                        if let Some(name) = current {
+                            let mut ix = 0;
+                            while ix < this.tabs.len() {
+                                if matches!(&this.tabs[ix], Pane::Note(n) if *n == name) {
+                                    this.close_tab_at(ix, cx);
+                                } else {
+                                    ix += 1;
+                                }
+                            }
+                        }
+                        this.refresh_tree(cx);
+                        cx.notify();
+                    },
+                );
+                return;
+            }
         }
         let session = self.workspace.spreadsheet().clone();
         self.run_on_worker(
@@ -3320,7 +3607,6 @@ impl Demo {
         use parallax::gpui::{InteractiveElement, IntoElement, ParentElement, Styled, div, px};
         let rows = self.tree_view.rows().to_vec();
         let mut out = div().flex().flex_col().gap_1();
-        out = out.child(div().text_xs().child("Workspace tree"));
         for (ix, row) in rows.iter().enumerate() {
             let Some(node) = self.workspace.tree().node(&row.id).cloned() else {
                 continue;
@@ -3397,6 +3683,80 @@ impl Demo {
         }
     }
 
+    fn search_cache_path(&self) -> Option<std::path::PathBuf> {
+        self.persistent_dir
+            .as_ref()
+            .map(|d| d.join("search-index-cache.json"))
+    }
+
+    fn duplicate_active_file(&mut self, cx: &mut Context<Self>) {
+        let note = self.workspace.notes().state().selected.clone();
+        if let Some(id) = note {
+            let notes = self.workspace.notes().clone();
+            let source = self.workspace.notes().state().displayed_source().to_string();
+            let name = format!("{}-copy", id.as_str());
+            self.run_on_worker(
+                cx,
+                async move {
+                    if let Err(error) = notes.create_note(&name, &source).await {
+                        log::error!("duplicate note failed: {error}");
+                    }
+                },
+                |this, cx, ()| {
+                    this.refresh_tree(cx);
+                    cx.notify();
+                },
+            );
+        }
+    }
+
+    /// Reload notes/tables from disk and rebuild the index (manual refresh / resume fallback).
+    fn refresh_from_disk(&self, cx: &mut Context<Self>) {
+        // Disk is source of truth: drop in-memory note edits before reloading.
+        self.workspace.notes().cancel_edit();
+        self.workspace.notes().cancel_property_edit();
+        if let Some(path) = self.search_cache_path() {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path.with_extension("index.json"));
+        }
+        let notes = self.workspace.notes().clone();
+        let session = self.workspace.spreadsheet().clone();
+        self.run_on_worker(
+            cx,
+            async move {
+                if let Err(error) = notes.refresh().await {
+                    log::warn!("refresh notes failed: {error}");
+                }
+                session.refresh_backend_state().await;
+            },
+            |this, cx, ()| {
+                this.refresh_tree(cx);
+                this.sync_notes_workspace(cx);
+                this.sync_note_tab_to_selection(cx);
+                let note_count = this.workspace.notes().with_state(|s| s.notes.len());
+                let notes = this.workspace.notes().clone();
+                let session = this.workspace.spreadsheet().clone();
+                let session_done = this.workspace.spreadsheet().clone();
+                let cache = this.search_cache_path();
+                std::thread::spawn(move || {
+                    let rt = tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(2)
+                        .enable_all()
+                        .build();
+                    let Ok(rt) = rt else { return; };
+                    rt.block_on(async move {
+                        let progress = move |done: usize, total: usize| {
+                            session.set_status(format!("Indexing notes… {done}/{total}"));
+                        };
+                        let _ = notes.warm_search_index_with_disk_cache(&progress, cache).await;
+                        session_done.set_status(format!("notes vault updated ({note_count} notes)"));
+                    });
+                });
+                cx.notify();
+            },
+        );
+    }
+
     /// Reload tree entries from the live sessions (new notes/tables appear),
     /// reapplying presentation moves for files that still exist. The load
     /// runs on the worker; the completion caches the files in `self.files`
@@ -3414,6 +3774,12 @@ impl Demo {
                 this.files = files;
                 this.rebuild_tree();
                 this.sync_shared_tree();
+                // Keep the open file preview in sync with disk (disk is source of truth).
+                if let Some(path) = this.selected.as_ref().map(|s| s.path.clone()) {
+                    if let Some(content) = node_content_by_path(&this.tree, &path) {
+                        this.selected = Some(SelectedFile { path, content });
+                    }
+                }
                 cx.notify();
             },
         );
@@ -3961,6 +4327,29 @@ impl Demo {
         cx.notify();
     }
 
+    /// Pick a folder to delete (then confirm).
+    fn open_delete_folder_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = self
+            .folder_destination_options()
+            .into_iter()
+            .filter(|o| !o.value.is_empty())
+            .collect();
+        self.palette_flow = Some(PaletteFlow {
+            id: "folder-delete".to_string(),
+            title: "Delete folder".to_string(),
+            prompt: "Delete which folder?".to_string(),
+            options,
+            answers: Vec::new(),
+            selected: 0,
+            query: String::new(),
+            free_text: false,
+        });
+        self.palette_field
+            .update(cx, |field, cx| field.set_text("", window, cx));
+        self.show_menu = true;
+        cx.notify();
+    }
+
     /// Create a new folder, asking for its name in the palette.
     fn open_create_folder_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_flow = Some(PaletteFlow {
@@ -4041,7 +4430,29 @@ impl Demo {
         let Some(chosen) = chosen else {
             return;
         };
-        if flow_snapshot.id == "folder-move" {
+        if flow_snapshot.id == "folder-delete" {
+            if flow_snapshot.answers.is_empty() {
+                if let Some(flow) = self.palette_flow.as_mut() {
+                    flow.answers.push(chosen.clone());
+                    flow.prompt = format!("Delete folder \"{}\"?", chosen);
+                    flow.options = vec![
+                        PaletteOption { label: "Delete".to_string(), value: "delete".to_string() },
+                        PaletteOption { label: "Cancel".to_string(), value: "cancel".to_string() },
+                    ];
+                    flow.query = String::new();
+                    flow.selected = 1;
+                    flow.free_text = false;
+                }
+                self.pending_palette_clear = true;
+            } else {
+                let target = flow_snapshot.answers[0].clone();
+                self.palette_flow = None;
+                if chosen == "delete" {
+                    let path = std::path::PathBuf::from(target);
+                    self.delete_target(RenameTarget::Directory(path), cx);
+                }
+            }
+        } else if flow_snapshot.id == "folder-move" {
             if flow_snapshot.answers.is_empty() {
                 let options = self.folder_destination_options();
                 if let Some(flow) = self.palette_flow.as_mut() {
@@ -4164,14 +4575,57 @@ impl Demo {
         let Some(from) = self.move_from.take() else {
             return;
         };
-        let result = move_path_under_dir(&mut self.files, &mut self.extra_dirs, &from, &dest_dir);
-        if result {
-            if let Some(name) = from.file_name() {
-                self.moved_files.push((from.clone(), dest_dir.join(name)));
+        let label = from.to_string_lossy().to_string();
+        match activation_for_label(&label.replace("\\", "/")) {
+            TreeActivation::Note(name) => {
+                let old = name.trim_end_matches(".md").to_string();
+                let file_name = std::path::PathBuf::from(&old)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or(old.clone());
+                let new_name = if dest_dir.as_os_str().is_empty() {
+                    file_name
+                } else {
+                    dest_dir.join(file_name).to_string_lossy().into_owned()
+                };
+                let notes = self.workspace.notes().clone();
+                let old_name = old.clone();
+                self.run_on_worker(
+                    cx,
+                    async move {
+                        if let Err(error) = notes.select_note_by_name(&old_name).await {
+                            log::error!("move note select failed: {error}");
+                            return;
+                        }
+                        if let Err(error) = notes.rename_note(&new_name).await {
+                            log::error!("move note rename failed: {error}");
+                        }
+                    },
+                    move |this, cx, ()| {
+                        this.refresh_tree(cx);
+                        cx.notify();
+                    },
+                );
             }
-            self.rebuild_tree();
+            _ => {
+                let result = move_path_under_dir(&mut self.files, &mut self.extra_dirs, &from, &dest_dir);
+                if result {
+                    if let Some(name) = from.file_name() {
+                        let to = dest_dir.join(&name);
+                        // Best-effort persist for real filesystem paths.
+                        let from_abs = self.workspace.spreadsheet().workspace_dir().map(|d| d.join(&from)).unwrap_or(from.clone());
+                        let to_abs = self.workspace.spreadsheet().workspace_dir().map(|d| d.join(&to)).unwrap_or(to.clone());
+                        if from_abs.exists() {
+                            if let Some(parent) = to_abs.parent() { let _ = std::fs::create_dir_all(parent); }
+                            let _ = std::fs::rename(&from_abs, &to_abs);
+                        }
+                        self.moved_files.push((from.clone(), to));
+                    }
+                    self.rebuild_tree();
+                }
+                cx.notify();
+            }
         }
-        cx.notify();
     }
 
     /// Delete a drawer target, shared across kinds (notes/sheets/dirs/
@@ -4269,16 +4723,80 @@ impl Demo {
     /// (placed by `notes_tab`) still places the cursor.
     fn markdown_view(&self, source: &str, cx: &mut Context<Self>) -> Div {
         let colors = cx.theme().colors;
+        // Normalize leading tabs to spaces so nested list indentation renders consistently
+        // (a tab can be interpreted as a code block in markdown).
+        let owned;
+        let source = {
+            let leading_len = source.chars().take_while(|c| *c == '\t' || *c == ' ').count();
+            if leading_len > 0 && source[..leading_len].contains('\t') {
+                let mut lead = String::new();
+                for c in source[..leading_len].chars() {
+                    if c == '\t' { lead.push_str("  "); } else { lead.push(c); }
+                }
+                owned = format!("{}{}", lead, &source[leading_len..]);
+                owned.as_str()
+            } else {
+                source
+            }
+        };
         let document = render_markdown_cached(source);
         let mut rendered_lines: Vec<Div> = Vec::new();
-        for (line_index, line) in document.lines.iter().cloned().enumerate() {
-            let mut row = div().flex().flex_wrap();
+        for (line_index, mut line) in document.lines.iter().cloned().enumerate() {
+            // Render markdown structure first (checkbox/link/style spans), then let the
+            // row wrap by words between/within spans.
+            let mut row = div().flex().flex_wrap().items_start().w_full();
             if !line.prefix.is_empty() {
                 let color = match line.kind {
                     MarkdownLineKind::Heading(_) => colors.foreground,
                     _ => colors.muted_foreground,
                 };
-                row = row.child(div().text_color(color).child(line.prefix));
+                row = row.child(div().text_color(color).child(line.prefix.clone()));
+            }
+            if let Some(task) = line.task {
+                let task_index = task.index;
+                let (glyph_text, marker_color, filled) = match task.state {
+                    sheetah_model::frontend::TaskState::Done => ("✓", colors.primary, false),
+                    sheetah_model::frontend::TaskState::Todo => ("", colors.muted_foreground, false),
+                    sheetah_model::frontend::TaskState::Cancelled => ("×", colors.muted_foreground, false),
+                    sheetah_model::frontend::TaskState::InProgress => ("◐", colors.primary, false),
+                    sheetah_model::frontend::TaskState::Warning => ("!", colors.primary, false),
+                };
+                let mut box_el = div()
+                    .id(ElementId::named_usize("note-task", task_index))
+                    .mr(px(6.))
+                    .w(px(18.))
+                    .h(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .border_color(marker_color)
+                    .rounded_sm()
+                    .text_xs()
+                    .text_color(marker_color)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.suppress_next_note_line_click = true;
+                        let notes = this.workspace.notes().clone();
+                        this.run_on_worker(
+                            cx,
+                            async move {
+                                if let Err(error) = notes.toggle_task(task_index).await {
+                                    log::error!("toggle task failed: {error}");
+                                }
+                            },
+                            |_, cx, ()| cx.notify(),
+                        );
+                    }));
+                if !glyph_text.is_empty() {
+                    box_el = box_el.child(glyph_text);
+                }
+                if filled {
+                    box_el = box_el.bg(marker_color);
+                }
+                row = row.child(box_el);
+                sheetah_model::frontend::strip_task_marker(&mut line);
             }
             for (span_index, span) in line.spans.into_iter().enumerate() {
                 // Images render as pictures when the span carries a destination.
@@ -4300,9 +4818,10 @@ impl Demo {
                         "note-span",
                         line_index * 1024 + span_index,
                     ))
-                    .flex()
-                    .items_center()
-                    .child(span.text.clone());
+                    .child(span.text.clone())
+                    .whitespace_normal()
+                    .max_w_full();
+                let mut text_color = None;
                 if span.style.contains(InlineStyle::BOLD) {
                     el = el.font_weight(FontWeight::BOLD);
                 }
@@ -4318,6 +4837,20 @@ impl Demo {
                 if span.style.contains(InlineStyle::LINK) || span.style.contains(InlineStyle::IMAGE)
                 {
                     el = el.underline().text_color(colors.primary);
+                    text_color = Some(colors.primary);
+                }
+                if let Some(task) = line.task {
+                    if matches!(
+                        task.state,
+                        sheetah_model::frontend::TaskState::Done
+                            | sheetah_model::frontend::TaskState::Cancelled
+                    ) && text_color.is_none()
+                    {
+                        el = el.text_color(colors.muted_foreground);
+                        if matches!(task.state, sheetah_model::frontend::TaskState::Cancelled) {
+                            el = el.line_through();
+                        }
+                    }
                 }
                 if let Some(dest) = span.link.as_deref() {
                     // Chip-style padding + tint: glyph-only bounds are a
@@ -4327,9 +4860,8 @@ impl Demo {
                     if dest.starts_with("http://") || dest.starts_with("https://") {
                         let url = dest.to_string();
                         el = el
-                            .bg(colors.muted)
-                            .px(px(6.))
-                            .py(px(12.))
+                            .text_color(colors.primary)
+                            .underline()
                             .on_click(cx.listener(move |_this, _, window, cx| {
                                 cx.stop_propagation();
                                 open_external_url(window, cx, &url);
@@ -4337,9 +4869,8 @@ impl Demo {
                     } else if followable_note_link_dest(dest) {
                         let target = dest.to_string();
                         el = el
-                            .bg(colors.muted)
-                            .px(px(6.))
-                            .py(px(12.))
+                            .text_color(colors.primary)
+                            .underline()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.follow_note_link(target.clone(), cx);
@@ -4418,49 +4949,47 @@ impl Demo {
     ) -> AnyElement {
         use sheetah_model::notes_command::NotesCommand;
         let colors = cx.theme().colors;
-        let mut section = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .mt_2()
-            .pt_2()
-            .border_t_1()
-            .border_color(colors.border);
+        let mut section = div().flex().flex_col();
+        let marker = if state.show_trash { "▾" } else { "▸" };
         section = section.child(
-            div().flex().items_center().gap_2().child(
-                Button::new("notes-trash-toggle")
-                    .size(ControlSize::Small)
-                    .child(if state.show_trash {
-                        "Hide trash"
-                    } else {
-                        "Trash"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let notes = this.workspace.notes().clone();
-                        let show = !this.workspace.notes().state().show_trash;
-                        this.run_on_worker(
-                            cx,
-                            async move {
-                                let _ = notes
-                                    .dispatch(if show {
-                                        NotesCommand::ShowTrash
-                                    } else {
-                                        NotesCommand::HideTrash
-                                    })
-                                    .await;
-                            },
-                            |_this, cx, _| cx.notify(),
-                        );
-                    })),
-            ),
+            div()
+                .id("notes-trash-dir")
+                .flex()
+                .items_center()
+                .gap_2()
+                .py_1()
+                .pl(px(4.))
+                .rounded_sm()
+                .cursor_pointer()
+                .child(div().text_sm().child(marker))
+                .child(div().flex_1().text_sm().child("Trash"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let notes = this.workspace.notes().clone();
+                    let show = !this.workspace.notes().state().show_trash;
+                    this.run_on_worker(
+                        cx,
+                        async move {
+                            let _ = notes
+                                .dispatch(if show {
+                                    NotesCommand::ShowTrash
+                                } else {
+                                    NotesCommand::HideTrash
+                                })
+                                .await;
+                        },
+                        |_this, cx, _| cx.notify(),
+                    );
+                })),
         );
         if state.show_trash {
             if state.trash.is_empty() {
                 section = section.child(
                     div()
+                        .pl(px(20.))
+                        .py_1()
                         .text_sm()
                         .text_color(colors.muted_foreground)
-                        .child("Trash is empty."),
+                        .child("(empty)"),
                 );
             } else {
                 for (ix, entry) in state.trash.iter().enumerate() {
@@ -4472,11 +5001,15 @@ impl Demo {
                         .unwrap_or_else(|| entry.trash_name.clone());
                     let mut row = div()
                         .id(ElementId::named_usize("trash-note", ix))
-                        .px_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
                         .py_1()
+                        .pl(px(20.))
                         .rounded_sm()
                         .cursor_pointer()
-                        .child(div().text_sm().child(label));
+                        .child(div().text_sm().child("·"))
+                        .child(div().flex_1().text_sm().child(label));
                     if selected {
                         row = row.bg(colors.muted);
                     }
@@ -4495,10 +5028,13 @@ impl Demo {
                 section = section.child(
                     div()
                         .flex()
-                        .gap_2()
+                        .gap_1()
+                        .pl(px(20.))
+                        .py_1()
                         .child(
                             Button::new("trash-restore")
                                 .size(ControlSize::Small)
+                                .variant(ButtonVariant::Ghost)
                                 .child("Restore")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let notes = this.workspace.notes().clone();
@@ -4520,7 +5056,8 @@ impl Demo {
                         .child(
                             Button::new("trash-purge")
                                 .size(ControlSize::Small)
-                                .child("Delete permanently")
+                                .variant(ButtonVariant::Ghost)
+                                .child("Delete")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.workspace.notes().set_trash_confirm(1);
                                     cx.notify();
@@ -4529,7 +5066,8 @@ impl Demo {
                         .child(
                             Button::new("trash-purge-all")
                                 .size(ControlSize::Small)
-                                .child("Empty trash")
+                                .variant(ButtonVariant::Ghost)
+                                .child("Empty")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.workspace.notes().set_trash_confirm(2);
                                     cx.notify();
@@ -4547,64 +5085,49 @@ impl Demo {
             let confirm = state.trash_confirm;
             section = section.child(
                 div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(parallax::gpui::hsla(0.0, 0.0, 0.0, 0.45))
+                    .mt_1()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(colors.accent)
+                    .bg(colors.surface)
+                    .child(div().text_sm().child(msg))
                     .child(
                         div()
-                            .id("trash-confirm-modal")
                             .flex()
-                            .flex_col()
-                            .gap_3()
-                            .p_4()
-                            .max_w(px(480.))
-                            .rounded_md()
-                            .border_1()
-                            .border_color(colors.accent)
-                            .bg(colors.surface)
-                            .child(div().text_lg().child("Confirm permanent delete"))
-                            .child(div().child(msg))
+                            .gap_2()
+                            .mt_2()
                             .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .justify_end()
-                                    .child(
-                                        Button::new("trash-cancel")
-                                            .size(ControlSize::Small)
-                                            .child("Cancel")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.workspace.notes().set_trash_confirm(0);
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("trash-confirm")
-                                            .size(ControlSize::Small)
-                                            .child("Delete permanently")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let notes = this.workspace.notes().clone();
-                                                this.workspace.notes().set_trash_confirm(0);
-                                                let cmd = if confirm == 1 {
-                                                    NotesCommand::PurgeSelectedTrash
-                                                } else {
-                                                    NotesCommand::PurgeAllTrash
-                                                };
-                                                this.run_on_worker(
-                                                    cx,
-                                                    async move {
-                                                        let _ = notes.dispatch(cmd).await;
-                                                        let _ = notes
-                                                            .dispatch(NotesCommand::ShowTrash)
-                                                            .await;
-                                                    },
-                                                    |_this, cx, _| cx.notify(),
-                                                );
-                                            })),
-                                    ),
+                                Button::new("trash-cancel")
+                                    .size(ControlSize::Small)
+                                    .child("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.workspace.notes().set_trash_confirm(0);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("trash-confirm")
+                                    .size(ControlSize::Small)
+                                    .child("Delete permanently")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let notes = this.workspace.notes().clone();
+                                        this.workspace.notes().set_trash_confirm(0);
+                                        let cmd = if confirm == 1 {
+                                            NotesCommand::PurgeSelectedTrash
+                                        } else {
+                                            NotesCommand::PurgeAllTrash
+                                        };
+                                        this.run_on_worker(
+                                            cx,
+                                            async move {
+                                                let _ = notes.dispatch(cmd).await;
+                                                let _ =
+                                                    notes.dispatch(NotesCommand::ShowTrash).await;
+                                            },
+                                            |_this, cx, _| cx.notify(),
+                                        );
+                                    })),
                             ),
                     ),
             );
@@ -4619,7 +5142,21 @@ impl Demo {
             self.seed_line_field(ix, &text, caret, window, cx);
         }
         let state = self.workspace.notes().state();
-        let source = state.displayed_source().to_string();
+        let raw = if state.editing { state.draft.clone() } else { state.source.clone() };
+        let body_offset = state.body_line_offset();
+        let body_only = if raw.starts_with("---\n") {
+            if let Some(end) = raw[4..].find("\n---\n").map(|i| i + 4 + 5).or_else(|| raw[4..].find("\n---").map(|i| i + 4 + 4)) {
+                raw[end..].trim_start_matches('\n').to_string()
+            } else {
+                raw.clone()
+            }
+        } else {
+            raw.clone()
+        };
+        let show_frontmatter = self.show_frontmatter;
+        let source = if show_frontmatter { raw.clone() } else { body_only.clone() };
+        let line_offset = if show_frontmatter { 0 } else { body_offset };
+        let frontmatter = state.frontmatter.clone();
         // One live surface: pretty-rendered lines everywhere except the
         // cursor line, which renders as an inline single-line field seeded
         // with that line's source (changes splice back into the draft and
@@ -4628,10 +5165,68 @@ impl Demo {
         // and unfilled; no offset hack is needed.
         let cursor_line = self.editing_line;
         let mut rows: Vec<AnyElement> = Vec::new();
+        let has_frontmatter = frontmatter.title.is_some()
+            || !frontmatter.tags.is_empty()
+            || !frontmatter.aliases.is_empty()
+            || raw.trim_start().starts_with("---");
+        if has_frontmatter {
+            let marker = if self.show_frontmatter { "▾" } else { "▸" };
+            rows.push(
+                div()
+                    .id("frontmatter-toggle")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .text_sm()
+                    .text_color(cx.theme().colors.muted_foreground)
+                    .cursor_pointer()
+                    .child(format!("{marker} Properties"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_frontmatter = !this.show_frontmatter;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
         let source_lines: Vec<&str> = source.lines().collect();
+        let total_lines = source_lines.len();
+        const NOTE_WINDOW: usize = 180;
+        if let Some(cursor) = cursor_line {
+            if cursor < self.note_window_start {
+                self.note_window_start = cursor.saturating_sub(20);
+            } else if cursor >= self.note_window_start + NOTE_WINDOW {
+                self.note_window_start = cursor + 20 - NOTE_WINDOW;
+            }
+        }
+        if self.note_window_start > total_lines.saturating_sub(1) {
+            self.note_window_start = total_lines.saturating_sub(NOTE_WINDOW.min(total_lines));
+        }
+        let window_start = self.note_window_start.min(total_lines);
+        let window_end = (window_start + NOTE_WINDOW).min(total_lines);
+        if window_start > 0 {
+            let show_start = window_start.saturating_sub(NOTE_WINDOW);
+            rows.push(
+                div()
+                    .id("note-window-prev")
+                    .px_2()
+                    .py_2()
+                    .text_sm()
+                    .text_color(cx.theme().colors.muted_foreground)
+                    .cursor_pointer()
+                    .child(format!("↑ Show previous lines ({} hidden)", window_start))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.note_window_start = show_start;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
         let mut ix = 0;
         while ix < source_lines.len() {
             let line = source_lines[ix];
+            let actual_ix = ix + line_offset;
             // GFM table: header + divider + body rows; render as a real
             // table grid unless the cursor is inside it (then raw lines,
             // cursor line as the inline field). Tap places the cursor.
@@ -4646,17 +5241,26 @@ impl Demo {
                 {
                     end += 1;
                 }
-                if cursor_line.is_some_and(|cursor| (ix..end).contains(&cursor)) {
+                let actual_end = end + line_offset;
+                if end <= window_start || ix >= window_end {
+                    ix = end;
+                    continue;
+                }
+                if cursor_line.is_some_and(|cursor| (actual_ix..actual_end).contains(&cursor)) {
                     for (table_ix, table_line) in source_lines.iter().enumerate().take(end).skip(ix)
                     {
-                        rows.push(self.note_line_row(table_ix, table_line, cursor_line, cx));
+                        if table_ix < window_start || table_ix >= window_end {
+                            continue;
+                        }
+                        let actual_table_ix = table_ix + line_offset;
+                        rows.push(self.note_line_row(actual_table_ix, table_line, cursor_line, cx));
                     }
                 } else {
                     let block = source_lines[ix..end].join("\n");
                     rows.push(
-                        render_markdown_table(&block, ix, cx)
+                        render_markdown_table(&block, actual_ix, cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.place_note_cursor(ix, window, cx)
+                                this.place_note_cursor(actual_ix, window, cx)
                             }))
                             .into_any_element(),
                     );
@@ -4664,13 +5268,54 @@ impl Demo {
                 ix = end;
                 continue;
             }
-            rows.push(self.note_line_row(ix, line, cursor_line, cx));
+            if ix >= window_start && ix < window_end {
+                rows.push(self.note_line_row(actual_ix, line, cursor_line, cx));
+            }
             ix += 1;
         }
-        // Links and backlinks at the foot of the note (mirrors the
-        // GPUI drawer): tapping a note link follows it (creating an
-        // unresolved target), tapping a backlink opens that note.
+        if window_end < total_lines {
+            let next_start = window_end;
+            rows.push(
+                div()
+                    .id("note-window-next")
+                    .px_2()
+                    .py_2()
+                    .text_sm()
+                    .text_color(cx.theme().colors.muted_foreground)
+                    .cursor_pointer()
+                    .child(format!("↓ Show next lines ({} more)", total_lines - window_end))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.note_window_start = next_start;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        // Links and backlinks at the foot of the note: backlinks first, then links.
         let colors = cx.theme().colors;
+        if !state.backlinks.is_empty() {
+            rows.push(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Backlinks")
+                    .into_any_element(),
+            );
+            for (backlink_ix, backlink) in state.backlinks.iter().enumerate() {
+                let id = backlink.id.clone();
+                rows.push(
+                    div()
+                        .id(ElementId::named_usize("note-backlink", backlink_ix))
+                        .px_2()
+                        .py_1()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_note(id.clone(), cx);
+                        }))
+                        .child(div().child(backlink.title.clone()))
+                        .into_any_element(),
+                );
+            }
+        }
         if !state.links.is_empty() {
             rows.push(
                 div()
@@ -4775,7 +5420,6 @@ impl Demo {
                 );
             }
         }
-        rows.push(self.notes_trash_section(&state, cx));
         if source.is_empty() {
             if cursor_line == Some(0) {
                 let colors = cx.theme().colors;
@@ -4856,6 +5500,10 @@ impl Demo {
     /// Place the cursor on source line `ix` (tap a rendered line): the line
     /// becomes the inline field. Changes splice back via `autosave_note_line`.
     fn place_note_cursor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.suppress_next_note_line_click {
+            self.suppress_next_note_line_click = false;
+            return;
+        }
         self.workspace.notes().ensure_editing();
         self.workspace.notes().cursor_to_line(ix);
         let text = self.workspace.notes().draft_line(ix);
@@ -5763,7 +6411,7 @@ impl Demo {
         let conversion_errors = self.conversion_errors();
         let primary = cx.theme().colors.primary;
         let primary_foreground = cx.theme().colors.primary_foreground;
-        let (tag_filter_editing, tag_filter_draft, tag_filter_active, tag_results) =
+        let (tag_filter_editing, _tag_filter_draft, tag_filter_active, tag_results) =
             self.workspace.spreadsheet().with_state(|state| {
                 (
                     state.tag_filter_editing,
@@ -5777,22 +6425,6 @@ impl Demo {
             .workspace
             .notes()
             .with_state(|state| state.search_mode.is_some());
-
-        let note_markers: std::collections::BTreeMap<String, String> =
-            self.workspace.notes().with_state(|state| {
-                state
-                    .notes
-                    .iter()
-                    .filter_map(|n| {
-                        let marker =
-                            note_marker(state.is_bookmarked(&n.id.uid), state.is_pinned(&n.id.uid));
-                        if marker.is_empty() {
-                            return None;
-                        }
-                        Some((n.id.as_str().to_owned(), marker.to_owned()))
-                    })
-                    .collect()
-            });
 
         let tree: Vec<AnyElement> = rows
             .into_iter()
@@ -5808,13 +6440,6 @@ impl Demo {
                 let path = row.path;
                 let rename_path = path.clone();
                 let delete_path = path.clone();
-                let label = path_label(&self.tree, &path);
-                let note_marker = match activation_for_label(&label) {
-                    TreeActivation::Note(name) => {
-                        note_markers.get(&name).cloned().unwrap_or_default()
-                    }
-                    _ => String::new(),
-                };
                 div()
                     .flex()
                     .items_center()
@@ -5825,12 +6450,7 @@ impl Demo {
                         line.bg(primary).text_color(primary_foreground)
                     })
                     .child(div().text_sm().child(marker))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .child(format!("{note_marker}{}", row.name.clone())),
-                    )
+                    .child(div().flex_1().text_sm().child(row.name.clone()))
                     // Rename + delete only on the last-tapped (focused) entry.
                     .when(is_entry_selected, |line| {
                         line.child(
@@ -5878,7 +6498,7 @@ impl Demo {
                                 content,
                             });
                             match activation_for_label(&label) {
-                                TreeActivation::Note(name) => this.open_tab(Pane::Note(name), cx),
+                                TreeActivation::Note(name) => this.select_and_open_note(name, cx),
                                 TreeActivation::Sheet(name) => {
                                     let id = this
                                         .workspace
@@ -5965,73 +6585,99 @@ impl Demo {
                     .items_center()
                     .gap_2()
                     .child(rising_bars(28.))
-                    .child(div().flex_1().text_sm().child("Files"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_sm().child(workspace_label))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().colors.muted_foreground)
+                                    .child("Workspace"),
+                            ),
+                    )
+                    .child(
+                        Button::new("workspace-switch")
+                            .size(ControlSize::Small)
+                            .child("Switch")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.dispatch_command(
+                                    Command::BeginMultiStep("workspace.switch"),
+                                    cx,
+                                    |this, cx| {
+                                        this.show_menu = false;
+                                        cx.notify();
+                                    },
+                                );
+                            })),
+                    )
                     .child(
                         Button::new("choose-notes-vault")
                             .size(ControlSize::Small)
-                            .child("Vault")
+                            .child("New")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.choose_notes_vault(window, cx);
                             })),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().colors.border)
-                    .bg(cx.theme().colors.surface)
-                    .child(
+            .when(
+                matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))),
+                |panel| {
+                    let (bookmarked, pinned) = self.workspace.notes().with_state(|state| {
+                        state
+                            .selected
+                            .as_ref()
+                            .map(|id| (state.is_bookmarked(&id.uid), state.is_pinned(&id.uid)))
+                            .unwrap_or((false, false))
+                    });
+                    panel.child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .text_sm()
-                            .child("⌂")
-                            .child(div().flex_1().child(workspace_label)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
+                            .gap_1()
                             .child(
-                                Button::new("workspace-switch")
+                                Button::new("random-note")
                                     .size(ControlSize::Small)
-                                    .child("⇄ Switch")
-                                    .on_click(cx.listener(|this, _, _window, cx| {
-                                        this.dispatch_command(
-                                            Command::BeginMultiStep("workspace.switch"),
-                                            cx,
-                                            |this, cx| {
-                                                this.show_menu = false;
-                                                cx.notify();
-                                            },
-                                        );
-                                    })),
+                                    .variant(ButtonVariant::Ghost)
+                                    .child(icon("dice", cx))
+                                    .on_click(
+                                        cx.listener(|this, _, _window, cx| this.random_note(cx)),
+                                    ),
                             )
                             .child(
-                                Button::new("workspace-create")
+                                Button::new("toggle-bookmark")
                                     .size(ControlSize::Small)
-                                    .child("+ New")
-                                    .on_click(cx.listener(|this, _, _window, cx| {
-                                        this.dispatch_command(
-                                            Command::BeginMultiStep("workspace.create"),
-                                            cx,
-                                            |this, cx| {
-                                                this.show_menu = false;
-                                                cx.notify();
-                                            },
-                                        );
-                                    })),
+                                    .variant(if bookmarked {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Ghost
+                                    })
+                                    .child(icon("bookmark", cx))
+                                    .on_click(
+                                        cx.listener(|this, _, _window, cx| {
+                                            this.toggle_bookmark(cx)
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                Button::new("toggle-pin")
+                                    .size(ControlSize::Small)
+                                    .variant(if pinned {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Ghost
+                                    })
+                                    .child(icon("pin", cx))
+                                    .on_click(
+                                        cx.listener(|this, _, _window, cx| this.toggle_pin(cx)),
+                                    ),
                             ),
-                    ),
+                    )
+                },
             )
-            .child(self.render_workspace_tree(cx))
             .child(
                 div()
                     .flex()
@@ -6117,18 +6763,6 @@ impl Demo {
                                 ),
                         )
                     })
-                    .when(
-                        !tag_filter_editing && tag_filter_active.is_none(),
-                        |block| {
-                            let label = if tag_filter_draft.is_empty() {
-                                "No tag filter".to_string()
-                            } else {
-                                format!("Draft: {}", tag_filter_draft)
-                            };
-                            let _ = label;
-                            block
-                        },
-                    )
                     .when(tag_filter_active.is_some(), |block| {
                         let label = tag_filter_active
                             .as_ref()
@@ -6179,10 +6813,20 @@ impl Demo {
                     ),
             )
             .child(
-                ScrollView::new("file-tree")
-                    .flex_1()
-                    .min_h_0()
-                    .child(div().flex().flex_col().children(tree)),
+                ScrollView::new("sidebar-tree").flex_1().min_h_0().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(self.render_workspace_tree(cx))
+                        .children(tree)
+                        .when(
+                            matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_))),
+                            |panel| {
+                                let state = self.workspace.notes().state();
+                                panel.child(self.notes_trash_section(&state, cx))
+                            },
+                        ),
+                ),
             )
             .child(div().h(px(1.)).bg(cx.theme().colors.border))
             .when(!conversion_errors.is_empty(), |menu| {
@@ -7178,6 +7822,21 @@ impl Demo {
         if blocked {
             return;
         }
+        match key.to_ascii_lowercase().as_str() {
+            "browserback" | "mouseback" | "back" => {
+                if self.navigate_back(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+            "browserforward" | "mouseforward" | "forward" => {
+                if self.navigate_forward(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+            _ => {}
+        }
         let palette_open = self
             .workspace
             .spreadsheet()
@@ -7444,6 +8103,24 @@ impl Render for Demo {
             self.pending_cell_sync = false;
             self.sync_cell_field(window, cx);
         }
+        if self.pending_begin_file_move {
+            self.pending_begin_file_move = false;
+            self.open_folder_move_palette(window, cx);
+        }
+        if self.pending_begin_new_folder {
+            self.pending_begin_new_folder = false;
+            self.open_create_folder_palette(window, cx);
+        }
+        if self.pending_begin_file_rename {
+            self.pending_begin_file_rename = false;
+            if let Some(path) = self.selected_entry.clone() {
+                self.open_rename_palette(path, window, cx);
+            }
+        }
+        if self.pending_begin_delete_folder {
+            self.pending_begin_delete_folder = false;
+            self.open_delete_folder_palette(window, cx);
+        }
         let colors = cx.theme().colors;
         let insets = window.insets().effective();
         let note_active = matches!(self.tabs.get(self.active_tab), Some(Pane::Note(_)));
@@ -7465,18 +8142,6 @@ impl Render for Demo {
             || self.palette_flow.is_some()
             || note_search_active
             || tag_filter_editing;
-        let note_status = if note_active {
-            let source = self
-                .workspace
-                .notes()
-                .state()
-                .displayed_source()
-                .to_string();
-            let (chars, line_count) = note_counts(&source);
-            format!("{chars} chars · {line_count} lines")
-        } else {
-            String::new()
-        };
         let content = match self.tabs.get(self.active_tab) {
             Some(Pane::Note(_)) => self.notes_tab(window, cx),
             Some(Pane::Sheet(_)) => self.sheet_tab(cx),
@@ -7598,13 +8263,65 @@ impl Render for Demo {
                                         cx.notify();
                                     })),
                             )
-                            .child(
+                            .child({
+                                let sheet_status = self.workspace.spreadsheet().state().status.clone();
+                                let note_status = self.workspace.notes().state().status.clone();
+                                let status = if sheet_status.starts_with("Indexing") || sheet_status.starts_with("Refreshing") {
+                                    sheet_status
+                                } else if note_active && !note_status.is_empty() && note_status != "ready" {
+                                    note_status
+                                } else if !sheet_status.is_empty() {
+                                    sheet_status
+                                } else {
+                                    note_status
+                                };
+                                let indexing = status.starts_with("Indexing");
+                                let label = if status.is_empty() || status == "ready" {
+                                    if note_active {
+                                        let source = self
+                                            .workspace
+                                            .notes()
+                                            .state()
+                                            .displayed_source()
+                                            .to_string();
+                                        let (chars, line_count) = note_counts(&source);
+                                        format!("{chars} chars · {line_count} lines")
+                                    } else {
+                                        String::new()
+                                    }
+                                } else {
+                                    status
+                                };
                                 div()
+                                    .id("status-line")
                                     .text_sm()
                                     .text_color(colors.muted_foreground)
                                     .overflow_hidden()
-                                    .child(note_status),
-                            ),
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.workspace.spreadsheet().set_status(String::new());
+                                        cx.notify();
+                                    }))
+                                    .when(indexing, |row| {
+                                        row.child(
+                                            div().flex().items_center().gap_1().child(
+                                                div()
+                                                    .w(px(80.))
+                                                    .h(px(4.))
+                                                    .rounded_full()
+                                                    .bg(colors.muted)
+                                                    .child(
+                                                        div()
+                                                            .w(px(32.))
+                                                            .h(px(4.))
+                                                            .rounded_full()
+                                                            .bg(colors.primary),
+                                                    ),
+                                            ),
+                                        )
+                                    })
+                                    .child(label)
+                            }),
                     )
                     // Right: new + commands.
                     .child(
@@ -7630,37 +8347,6 @@ impl Render for Demo {
                                         this.create_table_now(cx)
                                     })),
                             )
-                            .when(note_active, |row| {
-                                row.child(
-                                    Button::new("random-note")
-                                        .size(ControlSize::Small)
-                                        .variant(ButtonVariant::Ghost)
-                                        .child("🎲")
-                                        .on_click(
-                                            cx.listener(|this, _, _window, cx| {
-                                                this.random_note(cx)
-                                            }),
-                                        ),
-                                )
-                                .child(
-                                    Button::new("toggle-bookmark")
-                                        .size(ControlSize::Small)
-                                        .variant(ButtonVariant::Ghost)
-                                        .child("☆")
-                                        .on_click(cx.listener(|this, _, _window, cx| {
-                                            this.toggle_bookmark(cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("toggle-pin")
-                                        .size(ControlSize::Small)
-                                        .variant(ButtonVariant::Ghost)
-                                        .child("↑")
-                                        .on_click(
-                                            cx.listener(|this, _, _window, cx| this.toggle_pin(cx)),
-                                        ),
-                                )
-                            })
                             .child(
                                 Button::new("palette")
                                     .size(ControlSize::Small)
@@ -7860,7 +8546,7 @@ mod tests {
             loaded_file("vault/README.md", "# Vault"),
         ]);
         assert!(activate_node(node_mut(&mut tree, &[0])).is_none());
-        assert!(!tree[0].expanded, "a folder toggles closed");
+        assert!(tree[0].expanded, "a folder toggles open");
         // Children sort by name: "README.md" sorts before "notes".
         let opened = activate_node(node_mut(&mut tree, &[0, 1, 0]));
         assert_eq!(opened.map(|(name, _)| name), Some("inbox.md".to_string()));
@@ -7891,12 +8577,11 @@ mod tests {
         ]);
         let mut rows = Vec::new();
         flatten_tree(&tree, 0, &mut Vec::new(), &mut rows);
-        let expanded = rows.len();
-        tree[0].expanded = false;
+        let collapsed = rows.len();
+        tree[0].expanded = true;
         rows.clear();
         flatten_tree(&tree, 0, &mut Vec::new(), &mut rows);
-        assert_eq!(rows.len(), 1);
-        assert!(expanded > 1);
+        assert!(rows.len() > collapsed);
     }
 
     #[test]
@@ -7943,7 +8628,8 @@ mod tests {
             .iter()
             .find(|f| f.path == std::path::Path::new("notes/inbox.md"))
             .expect("inbox listed by the loader");
-        assert_eq!(inbox.content.as_deref(), Some("# Real inbox\n\nLoaded."));
+        // Lazy load: tree lists notes without reading bodies at startup.
+        assert_eq!(inbox.content.as_deref(), Some(""));
         assert!(
             files
                 .iter()
@@ -8994,6 +9680,15 @@ mod tests {
             .expect("open editor")
             .kind_index;
         assert_eq!(after, (before + 1) % ColumnKind::OPTIONS.len());
+    }
+
+    fn note_marker(bookmarked: bool, pinned: bool) -> &'static str {
+        match (bookmarked, pinned) {
+            (true, true) => "★ ",
+            (true, false) => "☆ ",
+            (false, true) => "↑ ",
+            (false, false) => "",
+        }
     }
 
     #[test]
