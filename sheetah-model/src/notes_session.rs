@@ -407,6 +407,8 @@ pub struct NotesSession<S: NoteStore> {
     /// id = summary position), rebuilt only on invalidation — never per
     /// keystroke. See `ensure_search_cache`.
     search_cache: Arc<Mutex<Option<SearchCache>>>,
+    /// Bumped to cancel in-flight warm jobs.
+    search_warm_generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Cached full-text index: document ids index into `summaries`.
@@ -490,6 +492,7 @@ impl<S: NoteStore> Clone for NotesSession<S> {
             deleted_notes: Arc::clone(&self.deleted_notes),
             deleted_redo: Arc::clone(&self.deleted_redo),
             search_cache: Arc::clone(&self.search_cache),
+            search_warm_generation: Arc::clone(&self.search_warm_generation),
         }
     }
 }
@@ -510,6 +513,7 @@ impl<S: NoteStore> NotesSession<S> {
             deleted_notes: Arc::new(Mutex::new(VecDeque::new())),
             deleted_redo: Arc::new(Mutex::new(VecDeque::new())),
             search_cache: Arc::new(Mutex::new(None)),
+            search_warm_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -527,6 +531,7 @@ impl<S: NoteStore> NotesSession<S> {
 
         let result = async move {
             let store = store.read().await;
+            store.invalidate_cache().await;
             let notes = store.list_notes().await?;
             let report = store.identity_report();
             let Some(first) = notes.first().map(|note| note.id.clone()) else {
@@ -684,9 +689,19 @@ impl<S: NoteStore> NotesSession<S> {
         match result {
             Ok((note, view)) => {
                 self.try_apply(expected, |state| {
-                    state.load_note(&note, view);
-                    state.status =
-                        crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_READY).to_owned();
+                    let same_note = state.selected.as_ref().is_some_and(|id| {
+                        id.uid == note.id.uid || id.name == note.id.name
+                    });
+                    let empty_reload = note.body.trim().is_empty()
+                        && same_note
+                        && !state.displayed_source().trim().is_empty();
+                    if !empty_reload {
+                        state.load_note(&note, view);
+                        state.status =
+                            crate::i18n::t("en", crate::i18n::keys::NOTES_STATUS_READY).to_owned();
+                    } else {
+                        state.status = "kept previous content (empty reload)".to_owned();
+                    }
                 });
                 Ok(())
             }
@@ -798,6 +813,7 @@ impl<S: NoteStore> NotesSession<S> {
 
         let result = async move {
             let store = store.read().await;
+            store.invalidate_cache().await;
             let notes = store.list_notes().await?;
             let report = store.identity_report();
             let loaded = match selected_uid {
@@ -852,13 +868,30 @@ impl<S: NoteStore> NotesSession<S> {
                         // Labels only: drafts and the saved source stay as they are.
                     } else {
                         match &loaded {
-                            Some((note, view)) => state.load_note(note, view.clone()),
+                            Some((note, view)) => {
+                                let same_note = state.selected.as_ref().is_some_and(|id| {
+                                    id.uid == note.id.uid || id.name == note.id.name
+                                });
+                                let empty_reload = note.body.trim().is_empty()
+                                    && same_note
+                                    && !state.displayed_source().trim().is_empty();
+                                if !empty_reload {
+                                    state.load_note(note, view.clone());
+                                    if !state.status.starts_with("error:") {
+                                        state.status = "ready".to_owned();
+                                    }
+                                } else {
+                                    state.status = "kept previous content (empty reload)".to_owned();
+                                }
+                            }
                             None => {
-                                if state.selected.as_ref().is_some_and(|id| {
+                                let selected_missing = state.selected.as_ref().is_some_and(|id| {
                                     !state.notes.iter().any(|n| n.id.uid == id.uid)
-                                }) {
+                                });
+                                if selected_missing || state.selected.is_none() {
                                     state.clear_note();
                                 }
+                                // else: note exists in list but failed to load body - keep current content.
                             }
                         }
                     }
@@ -1493,6 +1526,8 @@ impl<S: NoteStore> NotesSession<S> {
     /// Called at every mutation funnel (save/create/delete/rename/refresh)
     /// so cached hits never outlive the bodies they came from.
     fn invalidate_search_cache(&self) {
+        self.search_warm_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.search_cache.lock().expect("search cache lock").take();
     }
 
@@ -1508,11 +1543,8 @@ impl<S: NoteStore> NotesSession<S> {
             let cache = self.search_cache.lock().expect("search cache lock");
             cache.as_ref().is_some_and(|cache| {
                 cache.summaries.len() == summaries.len()
-                    && cache
-                        .summaries
-                        .iter()
-                        .zip(summaries)
-                        .all(|(cached, current)| cached.id.uid == current.id.uid)
+                    && cache.summaries.iter().all(|a| summaries.iter().any(|b| a.id.uid == b.id.uid))
+                    && summaries.iter().all(|b| cache.summaries.iter().any(|a| a.id.uid == b.id.uid))
             })
         };
         if !fresh {
@@ -1588,45 +1620,238 @@ impl<S: NoteStore> NotesSession<S> {
     where
         S: Send + Sync + 'static,
     {
-        let notes = {
+        self.warm_search_index_with_disk_cache(progress, None)
+            .await
+    }
+
+    pub async fn warm_search_index_with_disk_cache(
+        &self,
+        progress: &(dyn Fn(usize, usize) + Send + Sync),
+        cache_file: Option<std::path::PathBuf>,
+    ) -> Result<()>
+    where
+        S: Send + Sync + 'static,
+    {
+        let generation = self
+            .search_warm_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        let (mut notes, selected_uid) = {
             let state = self.state.lock().expect("notes state lock");
-            state.notes.clone()
+            (state.notes.clone(), state.selected.as_ref().map(|id| id.uid))
         };
         let total = notes.len();
+        if total == 0 {
+            *self.search_cache.lock().expect("search cache lock") = Some(SearchCache {
+                index: TextSearchIndex::new(),
+                summaries: notes,
+                last_literal: None,
+            });
+            progress(0, 0);
+            return Ok(());
+        }
+        // Skip rebuild if cache is already valid for this note list.
+        {
+            let cache = self.search_cache.lock().expect("search cache lock");
+            if let Some(cache) = cache.as_ref() {
+                let same = cache.summaries.len() == notes.len()
+                    && cache.summaries.iter().all(|a| notes.iter().any(|b| a.id.uid == b.id.uid))
+                    && notes.iter().all(|b| cache.summaries.iter().any(|a| a.id.uid == b.id.uid));
+                if same {
+                    progress(total, total);
+                    return Ok(());
+                }
+            }
+        }
+        // Prioritize currently selected note for perceived responsiveness.
+        if let Some(selected_uid) = selected_uid {
+            if let Some(pos) = notes.iter().position(|n| n.id.uid == selected_uid) {
+                let selected = notes.remove(pos);
+                notes.insert(0, selected);
+            }
+        }
+
+        // Try loading a persisted index (fast cold start).
+        let index_cache_file = cache_file.as_ref().map(|p| p.with_extension("index.json"));
+        if let Some(path) = &index_cache_file {
+            if let Ok(text) = tokio::fs::read_to_string(path).await {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                    let manifest_ok = v
+                        .get("manifest")
+                        .and_then(|m| m.as_array())
+                        .is_some_and(|saved| {
+                            saved.len() == notes.len()
+                                && saved.iter().all(|m| {
+                                    let uid = m.get("uid").and_then(|x| x.as_str()).unwrap_or("");
+                                    let name = m.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                                    notes.iter().any(|n| n.id.uid.to_string() == uid && n.id.name.as_str() == name)
+                                })
+                                && notes.iter().all(|n| {
+                                    let uid = n.id.uid.to_string();
+                                    saved.iter().any(|m| m.get("uid").and_then(|x| x.as_str()) == Some(uid.as_str()))
+                                })
+                        });
+                    if manifest_ok {
+                        if let Some(index_val) = v.get("index") {
+                            if let Ok(index) = serde_json::from_value::<crate::search_index::TextSearchIndex>(index_val.clone()) {
+                                *self.search_cache.lock().expect("search cache lock") = Some(SearchCache {
+                                    index,
+                                    summaries: notes.clone(),
+                                    last_literal: None,
+                                });
+                                progress(total, total);
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        #[derive(serde::Deserialize)]
+        struct CacheEntry {
+            body: String,
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            sig: String,
+        }
+
+        let mut cached_bodies: std::collections::HashMap<String, CacheEntry> =
+            std::collections::HashMap::new();
+        if let Some(path) = &cache_file {
+            if let Ok(text) = tokio::fs::read_to_string(path).await {
+                // v2: {"v":2,"entries":{uid:{body,name}}}
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if let Some(entries) = v.get("entries").and_then(|e| e.as_object()) {
+                        for (k, val) in entries {
+                            if let Ok(entry) = serde_json::from_value::<CacheEntry>(val.clone()) {
+                                cached_bodies.insert(k.clone(), entry);
+                            }
+                        }
+                    } else if let Ok(map) =
+                        serde_json::from_str::<std::collections::HashMap<String, String>>(&text)
+                    {
+                        // v1 compat: uid -> body
+                        for (k, body) in map {
+                            cached_bodies.insert(k, CacheEntry { body, name: String::new(), sig: String::new() });
+                        }
+                    }
+                }
+            }
+        }
+
         let mut index = TextSearchIndex::new();
-        // Multithreaded warm pass: read bodies on the blocking pool in
-        // batches so store IO overlaps instead of serializing, then add
-        // each batch to the index in order (positions stay stable).
-        const BATCH: usize = 50;
+        let mut owned_bodies: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        let mut owned_sigs: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        // Read bodies in parallel batches, then add in stable order.
+        const BATCH: usize = 64;
         let mut done = 0usize;
         for chunk in notes.chunks(BATCH) {
-            let store = Arc::clone(&self.store);
-            let batch = chunk.to_vec();
-            let batch_len = batch.len();
-            let bodies = tokio::task::spawn_blocking(move || {
-                let mut out = Vec::new();
-                for summary in &batch {
-                    let store = store.blocking_read();
-                    use futures::future::FutureExt;
-                    let body = store
-                        .get_note(&summary.id.uid)
-                        .now_or_never()
-                        .and_then(|result| result.ok())
-                        .map(|note| note.body);
-                    out.push(body);
+            if self
+                .search_warm_generation
+                .load(std::sync::atomic::Ordering::Relaxed)
+                != generation
+            {
+                return Ok(());
+            }
+            let mut pending: Vec<(usize, NoteUid, String)> = Vec::new();
+            let mut batch_bodies: Vec<Option<String>> = vec![None; chunk.len()];
+            for (offset, summary) in chunk.iter().enumerate() {
+                let uid_str = summary.id.uid.to_string();
+                let store = Arc::clone(&self.store);
+                let uid = summary.id.uid;
+                let current_sig = {
+                    let store = store.read().await;
+                    store.note_signature(&uid).await.unwrap_or_default()
+                };
+                owned_sigs.insert(uid_str.clone(), current_sig.clone());
+                if let Some(entry) = cached_bodies.remove(&uid_str) {
+                    let name_ok = entry.name.is_empty() || entry.name == summary.id.name.as_str();
+                    let sig_ok = entry.sig.is_empty() || current_sig.is_empty() || entry.sig == current_sig;
+                    if name_ok && sig_ok {
+                        batch_bodies[offset] = Some(entry.body);
+                    } else {
+                        pending.push((offset, summary.id.uid, uid_str));
+                    }
+                } else {
+                    pending.push((offset, summary.id.uid, uid_str));
                 }
-                out
-            })
-            .await
-            .unwrap_or_else(|_| Vec::new());
-            for (offset, body) in bodies.into_iter().enumerate() {
+            }
+            if !pending.is_empty() {
+                let mut set = tokio::task::JoinSet::new();
+                for (offset, uid, uid_str) in pending {
+                    let store = Arc::clone(&self.store);
+                    set.spawn(async move {
+                        let body = {
+                            let store = store.read().await;
+                            store.get_note(&uid).await.ok().map(|n| n.body)
+                        };
+                        (offset, uid_str, body)
+                    });
+                }
+                while let Some(res) = set.join_next().await {
+                    if let Ok((offset, _uid_str, body)) = res {
+                        batch_bodies[offset] = body;
+                    }
+                }
+            }
+            for (offset, body) in batch_bodies.into_iter().enumerate() {
                 if let Some(body) = body {
+                    let uid_str = notes[done + offset].id.uid.to_string();
+                    owned_bodies.insert(uid_str, body.clone());
                     index.add((done + offset) as u64, body);
                 }
             }
-            done += batch_len;
+            done += chunk.len();
             progress(done.min(total), total);
         }
+        if self
+            .search_warm_generation
+            .load(std::sync::atomic::Ordering::Relaxed)
+            != generation
+        {
+            return Ok(());
+        }
+        if let Some(path) = &cache_file {
+            if let Some(parent) = path.parent() {
+                let _ = tokio::fs::create_dir_all(parent).await;
+            }
+            let mut out: std::collections::HashMap<String, serde_json::Value> =
+                std::collections::HashMap::new();
+            for (uid, body) in &owned_bodies {
+                let name = notes
+                    .iter()
+                    .find(|n| n.id.uid.to_string() == *uid)
+                    .map(|n| n.id.name.as_str())
+                    .unwrap_or("");
+                let sig = owned_sigs.get(uid).cloned().unwrap_or_default();
+                out.insert(uid.clone(), serde_json::json!({"body": body, "name": name, "sig": sig}));
+            }
+            let payload = serde_json::json!({"v": 2, "entries": out});
+            if let Ok(text) = serde_json::to_string(&payload) {
+                let _ = tokio::fs::write(path, text).await;
+            }
+        }
+        // Persist index for fast cold start.
+        if let Some(path) = &index_cache_file {
+            let manifest: Vec<serde_json::Value> = notes
+                .iter()
+                .map(|n| {
+                    let sig = owned_sigs.get(&n.id.uid.to_string()).cloned().unwrap_or_default();
+                    serde_json::json!({"uid": n.id.uid.to_string(), "name": n.id.name.as_str(), "sig": sig})
+                })
+                .collect();
+            if let Ok(index_val) = serde_json::to_value(&index) {
+                let payload = serde_json::json!({"v": 1, "manifest": manifest, "index": index_val});
+                if let Ok(text) = serde_json::to_string(&payload) {
+                    let _ = tokio::fs::write(path, text).await;
+                }
+            }
+        }
+
         let mut cache = self.search_cache.lock().expect("search cache lock");
         *cache = Some(SearchCache {
             index,

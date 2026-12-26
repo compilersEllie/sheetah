@@ -89,6 +89,14 @@ pub trait NoteStore: Debug + Send + Sync {
     fn identity_report(&self) -> Vec<String> {
         Vec::new()
     }
+
+    /// Drop any in-memory scan/body caches so the next read reflects disk.
+    async fn invalidate_cache(&self) {}
+
+    /// Optional cheap signature for change detection (mtime/size/provider metadata).
+    async fn note_signature(&self, _uid: &NoteUid) -> Option<String> {
+        None
+    }
     /// Root directory media embeds resolve against, for stores backed by a vault directory.
     fn media_root(&self) -> Option<PathBuf> {
         None

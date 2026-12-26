@@ -48,7 +48,7 @@ fn lowered_chars(text: &str) -> Vec<char> {
 }
 
 /// Inverted trigram index plus the document texts it indexes.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct TextSearchIndex {
     texts: HashMap<u64, String>,
     /// Lowercased characters per document, computed once at index time so

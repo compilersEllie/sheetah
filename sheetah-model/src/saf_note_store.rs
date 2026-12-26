@@ -24,6 +24,10 @@ pub struct SafDoc {
     pub name: String,
     /// Vault-relative path (e.g. `kb/topic/note.md`), when known.
     pub path: String,
+    /// Last-modified timestamp from provider, if available.
+    pub last_modified_ms: Option<i64>,
+    /// Size in bytes from provider, if available.
+    pub size: Option<i64>,
 }
 
 #[async_trait]
@@ -55,6 +59,8 @@ impl SafOps for MemorySaf {
                 uri: uri.clone(),
                 name: name.clone(),
                 path: name.clone(),
+                last_modified_ms: None,
+                size: None,
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -95,6 +101,8 @@ impl SafOps for MemorySaf {
             uri,
             name: display_name.to_string(),
             path: display_name.to_string(),
+            last_modified_ms: None,
+            size: None,
         })
     }
     async fn remove_doc(&self, doc_uri: &str) -> Result<()> {
@@ -111,6 +119,8 @@ impl SafOps for MemorySaf {
             uri: doc_uri.to_string(),
             name: new_display_name.to_string(),
             path: new_display_name.to_string(),
+            last_modified_ms: None,
+            size: None,
         })
     }
 }
@@ -163,6 +173,8 @@ impl SafOps for AndroidSaf {
 struct CachedNote {
     uri: String,
     summary: NoteSummary,
+    last_modified_ms: Option<i64>,
+    size: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -239,18 +251,35 @@ impl SafNoteStore {
 
 #[async_trait]
 impl NoteStore for SafNoteStore {
-    async fn list_notes(&self) -> Result<Vec<NoteSummary>> {
-        if let Some(cached) = self.cache.lock().expect("saf notes cache lock").clone() {
-            return Ok(cached.into_iter().map(|n| n.summary).collect());
+    async fn invalidate_cache(&self) {
+        // Keep note cache so UID mapping survives a refresh; clearing docs_cache
+        // forces list_notes() to re-scan and rebuild.
+        *self.docs_cache.lock().expect("saf docs cache lock") = None;
+        self.report.lock().expect("saf report lock").clear();
+    }
+
+    async fn note_signature(&self, uid: &NoteUid) -> Option<String> {
+        if self.cache.lock().expect("saf notes cache lock").is_none() {
+            let _ = self.list_notes().await.ok()?;
         }
-        let previous = self
-            .cache
-            .lock()
-            .expect("saf notes cache lock")
-            .clone()
-            .unwrap_or_default();
-        let docs = if let Some(docs) = self.docs_cache.lock().expect("saf docs cache lock").clone()
-        {
+        let cache = self.cache.lock().expect("saf notes cache lock").clone()?;
+        let entry = cache.into_iter().find(|n| &n.summary.id.uid == uid)?;
+        Some(format!(
+            "{}:{}:{}",
+            entry.last_modified_ms.unwrap_or(-1),
+            entry.size.unwrap_or(-1),
+            entry.summary.id.name
+        ))
+    }
+
+    async fn list_notes(&self) -> Result<Vec<NoteSummary>> {
+        let cached = self.cache.lock().expect("saf notes cache lock").clone();
+        let docs_cached = self.docs_cache.lock().expect("saf docs cache lock").clone();
+        if let (Some(cached), Some(_)) = (&cached, &docs_cached) {
+            return Ok(cached.into_iter().map(|n| n.summary.clone()).collect());
+        }
+        let previous = cached.unwrap_or_default();
+        let docs = if let Some(docs) = docs_cached {
             docs
         } else {
             let mut docs = self.store.list_markdown_docs(&self.tree_uri).await?;
@@ -298,6 +327,8 @@ impl NoteStore for SafNoteStore {
                     tags: Vec::new(),
                     aliases: Vec::new(),
                 },
+                last_modified_ms: doc.last_modified_ms,
+                size: doc.size,
             });
         }
         *self.cache.lock().expect("saf notes cache lock") = Some(out.clone());
@@ -318,7 +349,12 @@ impl NoteStore for SafNoteStore {
             .iter()
             .find(|n| &n.summary.id.uid == uid)
             .ok_or(SheetahError::NoteNotFound(*uid))?;
-        let source = self.store.read_doc(&entry.uri).await?;
+        let mut source = self.store.read_doc(&entry.uri).await?;
+        let mut tries = 0usize;
+        while source.is_empty() && tries < 4 {
+            tries += 1;
+            source = self.store.read_doc(&entry.uri).await?;
+        }
         let mut parsed = parse_note(entry.summary.id.as_str(), &source)?;
         parsed.bind_uid(*uid);
         Ok(parsed)
@@ -344,6 +380,8 @@ impl NoteStore for SafNoteStore {
                 uri: n.uri.clone(),
                 name: format!("{}.md", n.summary.id.as_str()),
                 path: format!("{}.md", n.summary.id.as_str()),
+                last_modified_ms: None,
+                size: None,
             });
         let name_conflict = cached
             .iter()
@@ -352,6 +390,8 @@ impl NoteStore for SafNoteStore {
                 uri: n.uri.clone(),
                 name: format!("{}.md", n.summary.id.as_str()),
                 path: format!("{}.md", n.summary.id.as_str()),
+                last_modified_ms: None,
+                size: None,
             });
         let target_name = Self::display_name_for(id);
         let doc = if let Some(existing) = existing_doc {
@@ -393,6 +433,8 @@ impl NoteStore for SafNoteStore {
                     tags: Vec::new(),
                     aliases: Vec::new(),
                 },
+                last_modified_ms: created.last_modified_ms,
+                size: created.size,
             };
             self.cache
                 .lock()

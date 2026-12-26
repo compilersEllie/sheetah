@@ -871,5 +871,72 @@ fn hot_paths(c: &mut Criterion) {
     );
 }
 
-criterion_group!(benches, hot_paths);
+fn bench_startup_paths(c: &mut Criterion) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    // Notes open/list with a moderate vault.
+    c.bench_function("notes open/list (500 notes)", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                let store = std::sync::Arc::new(tokio::sync::RwLock::new(
+                    sheetah_model::frontend::InMemoryNoteStore::new(),
+                ));
+                {
+                    let mut s = store.write().await;
+                    for i in 0..500 {
+                        let id = NoteId::new(NoteUid::new(), &format!("note-{i}")).unwrap();
+                        let body = format!("# Note {i}\n\nBody text {i} with some searchable content.");
+                        s.put_note(&id, body).await.unwrap();
+                    }
+                }
+                let session = sheetah_model::frontend::NotesSession::opened(store).await.unwrap();
+                black_box(session.state().notes.len());
+            });
+        });
+    });
+
+    // Warm index: cold (no disk cache) vs hot (disk cache present).
+    let store = std::sync::Arc::new(tokio::sync::RwLock::new(
+        sheetah_model::frontend::InMemoryNoteStore::new(),
+    ));
+    runtime.block_on(async {
+        let mut s = store.write().await;
+        for i in 0..500 {
+            let id = NoteId::new(NoteUid::new(), &format!("note-{i}")).unwrap();
+            let body = format!("# Note {i}\n\nBody text {i} with some searchable content.");
+            s.put_note(&id, body).await.unwrap();
+        }
+    });
+    let dir = std::env::temp_dir().join("sheetah-bench-search-cache");
+    std::fs::create_dir_all(&dir).unwrap();
+    let cache = dir.join("cache.json");
+
+    c.bench_function("search warm index cold disk cache (500 notes)", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                let _ = std::fs::remove_file(&cache);
+                let session = sheetah_model::frontend::NotesSession::opened(store.clone()).await.unwrap();
+                session.warm_search_index_with_disk_cache(&|_, _| {}, Some(cache.clone())).await.unwrap();
+            });
+        });
+    });
+    // warm once to create cache
+    runtime.block_on(async {
+        let session = sheetah_model::frontend::NotesSession::opened(store.clone()).await.unwrap();
+        session.warm_search_index_with_disk_cache(&|_, _| {}, Some(cache.clone())).await.unwrap();
+    });
+    c.bench_function("search warm index hot disk cache (500 notes)", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                let session = sheetah_model::frontend::NotesSession::opened(store.clone()).await.unwrap();
+                session.warm_search_index_with_disk_cache(&|_, _| {}, Some(cache.clone())).await.unwrap();
+            });
+        });
+    });
+}
+
+criterion_group!(benches, hot_paths, bench_startup_paths);
 criterion_main!(benches);
