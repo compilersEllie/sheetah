@@ -205,11 +205,11 @@ fn task_lines_carry_their_ordinal_and_checked_state() {
         vec![
             TaskMarker {
                 index: 0,
-                checked: false,
+                state: crate::markdown::TaskState::Todo,
             },
             TaskMarker {
                 index: 1,
-                checked: true,
+                state: crate::markdown::TaskState::Done,
             },
         ]
     );
@@ -222,7 +222,7 @@ fn toggles_the_nth_task_marker_outside_fences() {
     let toggled = toggle_task_marker(source, 1).expect("second task");
     assert_eq!(
         toggled,
-        "- [ ] one\n\n```\n- [ ] not a task\n```\n\n  * [ ] two\n> 1. [ ] three\n"
+        "- [ ] one\n\n```\n- [ ] not a task\n```\n\n  * [/] two\n> 1. [ ] three\n"
     );
 
     let toggled = toggle_task_marker(&toggled, 0).expect("first task");

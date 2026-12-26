@@ -73,12 +73,55 @@ pub enum MarkdownLineKind {
     TableEmbed,
 }
 
+/// State of a GFM/extended task-list marker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskState {
+    Todo,
+    Done,
+    Cancelled,
+    InProgress,
+    Warning,
+}
+
+impl TaskState {
+    pub fn is_done(self) -> bool {
+        matches!(self, Self::Done)
+    }
+
+    pub fn marker_char(self) -> char {
+        match self {
+            Self::Todo => ' ',
+            Self::Done => 'x',
+            Self::Cancelled => '~',
+            Self::InProgress => '/',
+            Self::Warning => '!',
+        }
+    }
+
+    fn from_marker_char(ch: char) -> Option<Self> {
+        match ch {
+            ' ' => Some(Self::Todo),
+            'x' | 'X' => Some(Self::Done),
+            '~' | '-' => Some(Self::Cancelled),
+            '/' => Some(Self::InProgress),
+            '!' => Some(Self::Warning),
+            _ => None,
+        }
+    }
+}
+
 /// A GFM task-list marker on a rendered line.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TaskMarker {
     /// Zero-based ordinal among the document's task items, in source order.
     pub index: usize,
-    pub checked: bool,
+    pub state: TaskState,
+}
+
+impl TaskMarker {
+    pub fn checked(self) -> bool {
+        self.state.is_done()
+    }
 }
 
 /// The indentation of a task line: the leading spaces of its source prefix,
@@ -87,20 +130,23 @@ pub fn task_indent(prefix: &str) -> String {
     " ".repeat(prefix.chars().take_while(|ch| *ch == ' ').count())
 }
 
-/// Remove the leading `[ ] ` / `[x] ` / `[X] ` task marker (or a bare marker)
-/// from a line's first span, for frontends that render a real checkbox
-/// instead of the textual marker.
+/// Remove the leading task marker (or a bare marker) from a line's first span,
+/// for frontends that render a real checkbox instead of the textual marker.
 pub fn strip_task_marker(line: &mut MarkdownLine) {
     let Some(first) = line.spans.first_mut() else {
         return;
     };
-    for marker in ["[ ] ", "[x] ", "[X] "] {
+    let markers = ["[ ] ", "[x] ", "[X] ", "[~] ", "[-] ", "[/] ", "[!] "];
+    for marker in markers {
         if let Some(rest) = first.text.strip_prefix(marker) {
             first.text = rest.to_owned();
             return;
         }
     }
-    if matches!(first.text.as_str(), "[ ]" | "[x]" | "[X]") {
+    if matches!(
+        first.text.as_str(),
+        "[ ]" | "[x]" | "[X]" | "[~]" | "[-]" | "[/]" | "[!]"
+    ) {
         first.text.clear();
     }
 }
@@ -303,8 +349,8 @@ pub fn rendered_source_lines(body: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Byte range of the checkbox character and its checked state for one GFM task-list line.
-fn task_marker(line: &str) -> Option<(std::ops::Range<usize>, bool)> {
+/// Byte range of the checkbox character and its state for one task-list line.
+fn task_marker(line: &str) -> Option<(std::ops::Range<usize>, TaskState)> {
     let mut offset = line.len() - line.trim_start().len();
     let mut rest = &line[offset..];
     while let Some(after) = rest.strip_prefix("> ") {
@@ -329,20 +375,17 @@ fn task_marker(line: &str) -> Option<(std::ops::Range<usize>, bool)> {
     if chars.next()? != '[' {
         return None;
     }
-    let checked = match chars.next()? {
-        ' ' => false,
-        'x' | 'X' => true,
-        _ => return None,
-    };
+    let state = TaskState::from_marker_char(chars.next()?)?;
     if chars.next()? != ']' {
         return None;
     }
     let start = offset + marker + 1;
-    Some((start..start + 1, checked))
+    Some((start..start + 1, state))
 }
 
-/// Toggle the checkbox of the `index`-th GFM task item in `source`, leaving fenced code blocks
-/// untouched. Returns `None` when the source has fewer task items.
+/// Cycle the checkbox state of the `index`-th task item in `source`, leaving fenced code
+/// blocks untouched. Cycle: todo -> done -> in-progress -> cancelled -> warning -> todo.
+/// Returns `None` when the source has fewer task items.
 pub fn toggle_task_marker(source: &str, index: usize) -> Option<String> {
     let mut seen = 0usize;
     let mut toggled = false;
@@ -358,10 +401,17 @@ pub fn toggle_task_marker(source: &str, index: usize) -> Option<String> {
             out.push_str(line);
             continue;
         }
-        if !in_fence && let Some((range, checked)) = task_marker(line) {
+        if !in_fence && let Some((range, state)) = task_marker(line) {
             if seen == index {
+                let next = match state {
+                    TaskState::Todo => TaskState::Done,
+                    TaskState::Done => TaskState::InProgress,
+                    TaskState::InProgress => TaskState::Cancelled,
+                    TaskState::Cancelled => TaskState::Warning,
+                    TaskState::Warning => TaskState::Todo,
+                };
                 out.push_str(&line[..range.start]);
-                out.push(if checked { ' ' } else { 'x' });
+                out.push(next.marker_char());
                 out.push_str(&line[range.end..]);
                 toggled = true;
                 seen += 1;
@@ -633,7 +683,11 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
                 if let Some(line) = lines.last_mut() {
                     line.task = Some(TaskMarker {
                         index: task_index,
-                        checked,
+                        state: if checked {
+                            TaskState::Done
+                        } else {
+                            TaskState::Todo
+                        },
                     });
                 }
                 task_index += 1;
@@ -652,11 +706,46 @@ pub fn render_markdown(source: &str) -> MarkdownDocument {
         }
     }
 
+    // pulldown-cmark only recognizes [ ]/[x] task markers. Detect extended
+    // markers (~, -, /, !) from rendered list-item text so they render as tasks.
+    let mut task_index = 0usize;
+    for line in &mut lines {
+        if line.kind != MarkdownLineKind::ListItem {
+            continue;
+        }
+        if line.task.is_none() {
+            if let Some(state) = detect_extended_task(line) {
+                // Avoid turning plain "[link]" text into a task: only accept known states.
+                line.task = Some(TaskMarker { index: 0, state });
+            }
+        }
+        if let Some(task) = line.task.as_mut() {
+            task.index = task_index;
+            task_index += 1;
+        }
+    }
+
     trim_trailing_blank_lines(&mut lines);
     if lines.is_empty() {
         lines.push(MarkdownLine::default());
     }
     MarkdownDocument { lines }
+}
+
+fn detect_extended_task(line: &MarkdownLine) -> Option<TaskState> {
+    let first = line.spans.first()?;
+    let text = first.text.as_str();
+    let inner = text.strip_prefix('[')?;
+    let mut chars = inner.chars();
+    let ch = chars.next()?;
+    if chars.next()? != ']' {
+        return None;
+    }
+    let rest = chars.as_str();
+    if !(rest.is_empty() || rest.starts_with(' ')) {
+        return None;
+    }
+    TaskState::from_marker_char(ch)
 }
 
 fn heading_level(level: HeadingLevel) -> u8 {

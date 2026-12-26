@@ -5152,6 +5152,21 @@ impl SpreadsheetSession {
                     format!("conflicts: {}", parts.join("; "))
                 };
             }
+            Command::RefreshFromDisk => {
+                // Workspace-level refresh is performed by the frontend (notes+tables+index).
+                // Session-side no-op keeps the command dispatchable.
+                let mut state = self.state.lock().expect("session state lock");
+                state.status = "refreshing from disk…".to_string();
+            }
+            Command::BeginNoteSearch
+            | Command::BeginFileMove
+            | Command::BeginNewFolder
+            | Command::BeginFileRename
+            | Command::DuplicateFile
+            | Command::BeginDeleteFolder
+            | Command::CollapseAllDirs => {
+                // Frontend-owned actions.
+            }
             Command::OpenKeybindingsPanel => self.show_shortcut_reference(),
             Command::CreateTable => self.create_table().await?,
             Command::BeginRename => self.begin_rename(),
