@@ -1306,7 +1306,7 @@ fn note_line(line: &MarkdownLine, palette: Palette) -> Line<'static> {
                 } else {
                     format!("{marker} ")
                 },
-                if task.checked {
+                if task.checked() {
                     Style::default().fg(palette.link)
                 } else {
                     Style::default().fg(palette.muted_foreground)
@@ -1314,7 +1314,7 @@ fn note_line(line: &MarkdownLine, palette: Palette) -> Line<'static> {
             ));
             if !rest.is_empty() {
                 let mut style = markdown_span_style(span.style, line_style, palette);
-                if task.checked {
+                if task.checked() {
                     style = style.add_modifier(Modifier::CROSSED_OUT);
                 }
                 spans.push(Span::styled(rest.to_owned(), style));

@@ -5869,7 +5869,7 @@ impl SheetahApp {
     ) -> AnyElement {
         strip_task_marker(&mut line);
         line.prefix = task_indent(&line.prefix);
-        let checked = task.checked;
+        let checked = task.checked();
         div()
             .flex()
             .items_center()
@@ -6978,7 +6978,7 @@ mod tests {
             line.task,
             Some(TaskMarker {
                 index: 0,
-                checked: true,
+                state: sheetah_model::frontend::TaskState::Done,
             })
         );
         strip_task_marker(&mut line);

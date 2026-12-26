@@ -7,7 +7,7 @@ Sheetah — Budget — Q3 Summary — ready
 │  ▦ Notes             ││ │  New named table…                                │ │
 │                      ││ │  Rename table                                    │ │
 │                      ││ │  Rename view                                     │ │
-│                      ││ │  Delete table                                    │ │
+│                      ││ │  Delete file                                     │ │
 │                      ││ │  Import CSV                                      │ │
 │                      ││ │  Export CSV                                      │ │
 │                      ││ │  Export table to file…                           │ │

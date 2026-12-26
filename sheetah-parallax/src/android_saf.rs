@@ -126,16 +126,22 @@ impl SafOps for AndroidSafBridge {
             let root_doc_id = get_string(env, root_doc_id)?;
 
             let projection = env
-                .new_object_array(3, "java/lang/String", JObject::null())
+                .new_object_array(5, "java/lang/String", JObject::null())
                 .map_err(|e| e.to_string())?;
             let col_id = jstring(env, "document_id")?;
             let col_name = jstring(env, "_display_name")?;
             let col_mime = jstring(env, "mime_type")?;
+            let col_last = jstring(env, "last_modified")?;
+            let col_size = jstring(env, "_size")?;
             env.set_object_array_element(&projection, 0, col_id)
                 .map_err(|e| e.to_string())?;
             env.set_object_array_element(&projection, 1, col_name)
                 .map_err(|e| e.to_string())?;
             env.set_object_array_element(&projection, 2, col_mime)
+                .map_err(|e| e.to_string())?;
+            env.set_object_array_element(&projection, 3, col_last)
+                .map_err(|e| e.to_string())?;
+            env.set_object_array_element(&projection, 4, col_size)
                 .map_err(|e| e.to_string())?;
 
             let mut out = Vec::new();
@@ -199,6 +205,14 @@ impl SafOps for AndroidSafBridge {
                     let child_id = get_string(env, child_id)?;
                     let name = get_string(env, name)?;
                     let mime = get_string(env, mime)?;
+                    let last_modified = env
+                        .call_method(&cursor, "getLong", "(I)J", &[JValue::Int(3)])
+                        .ok()
+                        .and_then(|v| v.j().ok());
+                    let size = env
+                        .call_method(&cursor, "getLong", "(I)J", &[JValue::Int(4)])
+                        .ok()
+                        .and_then(|v| v.j().ok());
                     let rel_path = format!("{prefix}{name}");
                     if mime == "vnd.android.document/directory" {
                         if out.len() < 5 { log::info!("sheetah: SAF dir sample name={} id={}", rel_path, child_id); }
@@ -228,7 +242,13 @@ impl SafOps for AndroidSafBridge {
                     if out.len() < 5 {
                         log::info!("sheetah: SAF doc sample name={} uri={}", rel_path, uri);
                     }
-                    out.push(SafDoc { uri, name, path: rel_path });
+                    out.push(SafDoc {
+                        uri,
+                        name,
+                        path: rel_path,
+                        last_modified_ms: last_modified,
+                        size,
+                    });
                 }
                 let _ = env.call_method(&cursor, "close", "()V", &[]);
             }
@@ -363,7 +383,13 @@ impl SafOps for AndroidSafBridge {
             let bytes = env.byte_array_from_slice(content.as_bytes()).map_err(|e| e.to_string())?;
             env.call_method(&stream, "write", "([B)V", &[JValue::Object(&bytes)]).map_err(|e| e.to_string())?;
             let _ = env.call_method(&stream, "close", "()V", &[]);
-            Ok(SafDoc { uri, name: display_name.to_string(), path: display_name.to_string() })
+            Ok(SafDoc {
+                uri,
+                name: display_name.to_string(),
+                path: display_name.to_string(),
+                last_modified_ms: None,
+                size: None,
+            })
         }).map_err(SheetahError::NoteStoreError)
     }
 
@@ -410,7 +436,13 @@ impl SafOps for AndroidSafBridge {
                 let uri = env.call_method(&new_uri, "toString", "()Ljava/lang/String;", &[]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
                 (get_string(env, uri)?, new_display_name.to_string())
             };
-            Ok(SafDoc { uri, name: final_name.clone(), path: final_name })
+            Ok(SafDoc {
+                uri,
+                name: final_name.clone(),
+                path: final_name,
+                last_modified_ms: None,
+                size: None,
+            })
         }).map_err(SheetahError::NoteStoreError)
     }
 }
